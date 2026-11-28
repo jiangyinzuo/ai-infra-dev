@@ -216,9 +216,6 @@ def setup(tmp_path, monkeypatch):
     root.mkdir(parents=True)
     monkeypatch.setattr(common, "ROOT", root)
     monkeypatch.setattr(common, "is_wsl", lambda: True)
-    from workflow import images
-
-    monkeypatch.setattr(images, "is_wsl", lambda: True)
     return root
 
 
@@ -344,28 +341,3 @@ def test_remote_dispatch_places_subcommand_before_options(
             ["containers", subcommand, "--npu-platform", platform, *options],
         )
     ]
-
-
-def test_local_download_publishes_only_successful_archive(setup, monkeypatch):
-    from workflow import images as module
-
-    monkeypatch.setattr(module, "DATA_ROOT", setup)
-    options = args("localhost", "a3")
-    options.archive = "vllm-ascend:dev-26.2.0.B109-day20261013-A3.tar.gz"
-
-    def run(command, **kwargs):
-        assert command[0] == "wget"
-        assert "/202610/20261013/" in command[-1]
-        Path(command[3]).write_bytes(b"archive")
-        return subprocess.CompletedProcess(command, 0)
-
-    monkeypatch.setattr(module.subprocess, "run", run)
-    assert module.download(options) == 0
-    archives = list((setup / "containers").glob("*.tar.gz"))
-    assert len(archives) == 1 and archives[0].read_bytes() == b"archive"
-    monkeypatch.setattr(
-        module.subprocess,
-        "run",
-        lambda *a, **k: pytest.fail("existing archive downloaded again"),
-    )
-    assert module.download(options) == 0

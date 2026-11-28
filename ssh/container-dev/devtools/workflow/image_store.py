@@ -1,4 +1,4 @@
-"""Shared server-side image presence, archive reuse and Docker import."""
+"""Check, reuse, and import image archives on the upload target."""
 
 import json
 from pathlib import Path

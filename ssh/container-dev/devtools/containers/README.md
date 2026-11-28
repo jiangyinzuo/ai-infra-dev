@@ -1,4 +1,4 @@
-参考：https://quay.io/repository/ascend/vllm-ascend
+镜像来源和拉取命令见[下载 vLLM Ascend 镜像](../../image-download.md)。
 
 https://docs.vllm.ai/projects/ascend/en/latest/tutorials/models/DeepSeek-V4.1-Flash.html#__tabbed_1_1
 

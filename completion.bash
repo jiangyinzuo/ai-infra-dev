@@ -113,7 +113,7 @@ _devtools_cli_complete() {
                 case $group in
                     binaries) _complete_values -h --help download extract sync ;;
                     containers) _complete_values -h --help create delete ls ;;
-                    images) _complete_values -h --help download upload ls ;;
+                    images) _complete_values -h --help upload ls ;;
                     git-repo) _complete_values -h --help update ;;
                     models) _complete_values -h --help discovery fetch upload ;;
                 esac
@@ -131,7 +131,6 @@ _devtools_cli_complete() {
         binaries:sync) options+=(--apply --dry-run) ;;
         containers:create) options+=(--image --name --no-bindfs --share --test-home --npu-platform) ;;
         containers:delete) options+=(--name --keep-bindfs --remove-bindfs --cleanup-bindfs --yes) ;;
-        images:download) options+=(--archive --from) ;;
         images:upload) options+=(--archive) ;;
         containers:ls) options+=(--json) ;;
         models:discovery) options+=(--root --json --timeout) ;;
@@ -144,7 +143,6 @@ _devtools_cli_complete() {
             [[ localhost != "$current"* || " ${COMPREPLY[*]} " == *' localhost '* ]] || COMPREPLY+=(localhost)
             ;;
         --npu-platform) _complete_values a2 a3 ;;
-        --from) _complete_values quay cmc.rnd ;;
         --lock|--output|--repos|--share|--test-home|--root)
             mapfile -t COMPREPLY < <(compgen -f -- "$current")
             compopt -o filenames 2>/dev/null || true

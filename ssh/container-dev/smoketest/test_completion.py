@@ -57,7 +57,7 @@ printf '%s\\n' "${{COMPREPLY[@]}}"
         ),
         (["binaries", "extract", "--"], {"--host", "--output", "--jobs"}),
         (["containers", ""], {"create", "delete", "ls"}),
-        (["images", ""], {"download", "upload"}),
+        (["images", ""], {"upload", "ls"}),
         (
             ["containers", "create", "--"],
             {
@@ -82,7 +82,7 @@ printf '%s\\n' "${{COMPREPLY[@]}}"
             },
         ),
         (
-            ["images", "download", "--"],
+            ["images", "upload", "--"],
             {"--host", "--archive"},
         ),
         (["containers", "ls", "--"], {"--host", "--json"}),
@@ -93,6 +93,8 @@ printf '%s\\n' "${{COMPREPLY[@]}}"
 def test_commands_and_options(tmp_path, prefix, args, expected):
     replies = set(complete(tmp_path, prefix + args))
     assert expected <= replies
+    if args == ["images", ""]:
+        assert "download" not in replies
     if args in ([""], ["--no-hints", ""]):
         assert "sync" not in replies
         assert "nvim-plugins" not in replies
@@ -107,7 +109,7 @@ def test_commands_and_options(tmp_path, prefix, args, expected):
         ["git-repo", "update"],
         ["containers", "create"],
         ["containers", "delete"],
-        ["images", "download"],
+        ["images", "upload"],
         ["containers", "ls"],
     ],
 )
@@ -121,7 +123,7 @@ def test_hosts_and_repeatable_sync_host(tmp_path, args):
 
 def test_platform_and_localhost(tmp_path):
     assert complete(
-        tmp_path, ["devtools/cli.py", "images", "download", "--host", "local"]
+        tmp_path, ["devtools/cli.py", "images", "ls", "--host", "local"]
     ) == ["localhost"]
     assert complete(
         tmp_path, ["devtools/cli.py", "containers", "create", "--npu-platform", ""]

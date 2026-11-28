@@ -40,13 +40,7 @@ def groups(args) -> list:
         ("查看容器和映射", ["containers", "ls", *target]),
         ("删除容器或清理映射", ["containers", "delete", *target]),
     ]
-    images = [
-        ("查看镜像", ["images", "ls", *target]),
-        (
-            "下载容器镜像",
-            ["images", "download", *target, "--archive", "<IMAGE_ARCHIVE>"],
-        ),
-    ]
+    images = [("查看镜像", ["images", "ls", *target])]
     if wsl:
         images.append(
             (

@@ -1,18 +1,14 @@
 #!/usr/bin/env python3
-"""下载 NPU 容器镜像；WSL 必须指定 --host。"""
+"""列出 NPU 容器镜像，从 WSL 上传归档并导入 Docker。"""
 
-import os
 from pathlib import Path
 import subprocess
-import tempfile
 
 import re
 import json
 import shlex
 import shutil
 import sys
-import argparse
-from datetime import date
 from ssh_common.config import REMOTE_USER, REMOTE_DIR
 from ssh_common.remote import (
     SSH_DIR,
@@ -25,35 +21,12 @@ from ssh_common.remote import (
     ssh_arguments,
 )
 from ssh_common.transfer import rsync_command
-from workflow.image_store import ensure_image
 from workflow.sync import remote_path
-from workflow.paths import DATA_ROOT
 
 
 def register(subparsers):
-    parser = subparsers.add_parser("images", help="镜像归档下载与上传")
+    parser = subparsers.add_parser("images", help="镜像列表与归档上传")
     actions = parser.add_subparsers(dest="images_action", required=True)
-    fetcher = actions.add_parser(
-        "download",
-        help="下载镜像归档",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""示例：
-  python3 /home/j00958433/ai-infra-dev/ssh/container-dev/devtools/cli.py images download --from quay --archive nightly-main-a3-openeuler.tar.gz --host localhost
-  URL: https://cmc-lfg-artifactory.cmc.tools.huawei.com/artifactory/generic-8166/hw-cr/quay.io/ascend/vllm-ascend/nightly-main-a3-openeuler.tar.gz
-  python3 /home/j00958433/ai-infra-dev/ssh/container-dev/devtools/cli.py images download --from cmc.rnd --archive vllm-ascend:dev-26.2.0.B109-day20261019-800I-A3-py311-openEuler24.03-lts-aarch64.tar.gz --host localhost
-  URL: https://cmc-nkg-artifactory.cmc.tools.huawei.com/artifactory/cmc-nkg-inner/MindIE/vLLM%20Ascend/26.2.0.daily/202610/20261019/vLLM-Ascend-images/vllm-ascend:dev-26.2.0.B109-day20261019-800I-A3-py311-openEuler24.03-lts-aarch64.tar.gz
-""",
-    )
-    add_host_argument(fetcher)
-    fetcher.add_argument("--archive", required=True, help="完整镜像归档文件名")
-    fetcher.add_argument(
-        "--from",
-        dest="source",
-        choices=["quay", "cmc.rnd"],
-        default="cmc.rnd",
-        help="quay：CMC-LFG Quay 归档；cmc.rnd：原 daily 地址（默认）",
-    )
-    fetcher.set_defaults(handler=execute)
     uploader = actions.add_parser("upload", help="从 WSL 上传镜像归档并导入 Docker")
     add_host_argument(uploader, required=True)
     uploader.add_argument(
@@ -65,83 +38,6 @@ def register(subparsers):
     )
     add_host_argument(listing)
     listing.set_defaults(handler=list_images)
-
-
-def download_location(filename, source="cmc.rnd"):
-    if source == "quay":
-        if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}\.tar\.gz", filename):
-            raise ValueError("Quay 归档名应为 TAG.tar.gz，不包含路径或 repository")
-        url = (
-            "https://cmc-lfg-artifactory.cmc.tools.huawei.com/artifactory/generic-8166/hw-cr/quay.io/ascend/vllm-ascend/"
-            + filename
-        )
-        saved = (
-            filename[:-7] + "-" + date.today().strftime("%Y%m%d") + ".tar.gz"
-            if filename.startswith("nightly-")
-            else filename
-        )
-        return url, saved
-    # Internal daily archives encode the version/date in their complete filename.
-    match = re.fullmatch(
-        r"vllm-ascend:dev-(\d+\.\d+\.\d+)(?:\.B\d+)?[.-]day(\d{8})-[A-Za-z0-9_.-]+\.tar\.gz",
-        filename,
-    )
-    if not match:
-        raise ValueError(
-            "--archive 应为 vllm-ascend:dev-版本[.B构建号]-dayYYYYMMDD-平台.tar.gz"
-        )
-    version, image_date = match.groups()
-    url = f"https://cmc-nkg-artifactory.cmc.tools.huawei.com/artifactory/cmc-nkg-inner/MindIE/vLLM%20Ascend/{version}.daily/{image_date[:6]}/{image_date}/vLLM-Ascend-images/{filename}"
-    return url, filename
-
-
-def download(args):
-    url, filename = download_location(args.archive, getattr(args, "source", "cmc.rnd"))
-    directory = DATA_ROOT / "containers"
-    directory.mkdir(parents=True, exist_ok=True)
-    archive = directory / filename
-    server = not is_wsl()
-    image = image_from_archive(filename)
-    emit = lambda command: print(shlex.join(command), flush=True)
-    if server and ensure_image(directory, image, emit) != "missing":
-        return 0
-    if archive.is_file():
-        print(f"skip {archive} (archive exists)")
-        return 0
-    fd, name = tempfile.mkstemp(prefix=archive.name + ".tmp.", dir=directory)
-    os.close(fd)
-    try:
-        print(f"download {url} -> {archive}", flush=True)
-        result = subprocess.run(
-            [
-                "wget",
-                "--no-check-certificate",
-                "-O",
-                name,
-                "--progress=bar:force:noscroll",
-                url,
-            ],
-            check=False,
-        )
-        if result.returncode:
-            return result.returncode
-        os.replace(name, archive)
-    finally:
-        Path(name).unlink(missing_ok=True)
-    if server and ensure_image(directory, image, emit) == "missing":
-        raise RuntimeError("下载后未找到镜像归档")
-    return 0
-
-
-def execute(args):
-    if is_wsl() and not args.host:
-        raise ValueError("WSL 必须指定 --host（本地使用 localhost）")
-    if is_remote_host(args.host):
-        return run_remote_cli(
-            args.host,
-            ["images", "download", "--archive", args.archive, "--from", args.source],
-        )
-    return download(args)
 
 
 def image_from_archive(filename):

@@ -48,7 +48,6 @@ def test_subprocess_failure_reports_diagnostic_not_shell_payload(
         ["models", "fetch"],
         ["models", "upload"],
         ["images"],
-        ["images", "download"],
         ["images", "upload"],
     ],
 )
