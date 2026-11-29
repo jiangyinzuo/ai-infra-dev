@@ -45,7 +45,8 @@ def register(subparsers):
     )
     uploader.set_defaults(handler=upload)
     listing = actions.add_parser(
-        "ls", help="列出 vllm-ascend 与 quay.io/ascend/vllm-ascend 镜像"
+        "ls",
+        help="列出本地、quay.io 与 quay.nju.edu.cn 的 vllm-ascend 镜像",
     )
     add_host_argument(listing)
     listing.set_defaults(handler=list_images)

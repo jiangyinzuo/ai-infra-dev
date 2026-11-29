@@ -26,13 +26,15 @@ def test_create_interactive_defaults_and_image_selection(monkeypatch, capsys):
     )
 
     def run(*command, **kwargs):
-        assert command[:6] == (
+        assert command[:8] == (
             "docker",
             "images",
             "--filter",
             "reference=vllm-ascend:*",
             "--filter",
             "reference=quay.io/ascend/vllm-ascend:*",
+            "--filter",
+            "reference=quay.nju.edu.cn/ascend/vllm-ascend:*",
         )
         return subprocess.CompletedProcess(command, 0, "\n".join(rows))
 
