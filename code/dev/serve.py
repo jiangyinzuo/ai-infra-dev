@@ -1,6 +1,7 @@
 """Manage only this tool's container-local vLLM process group."""
 
 import fcntl
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -9,7 +10,6 @@ import socket
 import subprocess
 import shlex
 import time
-import importlib.util
 from urllib.error import URLError
 from urllib.request import urlopen
 from serve_config import ServeConfig
@@ -178,6 +178,23 @@ def record_service(process, state_file, log, model, devices, script):
         raise
 
 
+def add_memfabric_library_path(environment: dict[str, str]) -> None:
+    # Locate the package without loading its native dependencies in this process.
+    spec = importlib.util.find_spec("memfabric_hybrid")
+    if spec is None:
+        return
+    for location in spec.submodule_search_locations or ():
+        library = Path(location, "lib").absolute()
+        if not library.is_dir():
+            continue
+        path = str(library)
+        current = environment.get("LD_LIBRARY_PATH")
+        paths = current.split(os.pathsep) if current else []
+        paths = [entry for entry in paths if entry != path]
+        environment["LD_LIBRARY_PATH"] = os.pathsep.join([path, *paths])
+        return
+
+
 def start_service(args, script, config, directory):
     state_file = directory / "service.json"
     model, visibility, devices = select_resources(args, config)
@@ -188,6 +205,8 @@ def start_service(args, script, config, directory):
     # 可能增加写系统调用和 I/O 开销、影响性能；宁可接受日志延迟，也要保留 vLLM 进程原有环境。
     environment = dict(os.environ, MODEL_PATH=model)
     environment[visibility] = devices
+    if args.resource == "vllm-ascend":
+        add_memfabric_library_path(environment)
     print(
         "MODEL_PATH="
         + shlex.quote(model)

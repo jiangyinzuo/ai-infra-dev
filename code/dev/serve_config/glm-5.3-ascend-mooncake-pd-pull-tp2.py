@@ -28,21 +28,54 @@ config = ServeConfig(
 
 def service_commands(model, runtime_dir):
     commands = _GLM["service_commands"](model, transfer_mode="pull", hisparse=False)
+    parallel = {"prefill": {"dp_size": 1, "tp_size": 2}, "decode": {"dp_size": 1, "tp_size": 2}}
     for role in ("prefill", "decode"):
         command = commands[role]
         command[command.index("--tensor-parallel-size") + 1] = "2"
-        command[command.index("--kv-transfer-config") + 1] = json.dumps(
-            {
+        command[command.index("--kv-cache-dtype") + 1] = "fp8"
+        command[command.index("--block-size") + 1] = "128"
+        command.extend(["--cp-kv-cache-interleave-size", "128"])
+        if role == "prefill":
+            command.extend(["--decode-context-parallel-size", "2"])
+            transfer = {
                 "kv_connector": "MooncakeConnectorV2",
-                "kv_role": "kv_producer" if role == "prefill" else "kv_consumer",
-                "engine_id": f"glm-5.3-{role}",
-                "kv_port": 36000 if role == "prefill" else 36100,
+                "kv_role": "kv_producer",
+                "engine_id": "glm-5.3-prefill",
+                "kv_port": 36000,
                 "kv_connector_extra_config": {
-                    "prefill": {"dp_size": 1, "tp_size": 2},
-                    "decode": {"dp_size": 1, "tp_size": 2},
+                    "transfer_backend": "memfabric",
+                    "memfabric_transfer_protocol": "device_urma",
+                    **parallel,
                 },
             }
-        )
+        else:
+            attention_index = command.index("--attention-config") + 1
+            attention = json.loads(command[attention_index])
+            attention["hisparse_config"] = {"device_buffer_size": 2048, "eager_host_mirror": True}
+            command[attention_index] = json.dumps(attention)
+            transfer = {
+                "kv_connector": "MultiConnector",
+                "kv_role": "kv_consumer",
+                "kv_connector_extra_config": {
+                    "connectors": [
+                        {
+                            "kv_connector": "HiSparseConnector",
+                            "kv_role": "kv_consumer",
+                            "kv_connector_extra_config": {"host_pool_gib": 4, "transfer_backend": "memfabric"},
+                        },
+                        {
+                            "kv_connector": "MooncakeConnectorV2",
+                            "kv_role": "kv_consumer",
+                            "kv_connector_extra_config": {
+                                "transfer_backend": "memfabric",
+                                "memfabric_transfer_protocol": "device_urma",
+                                **parallel,
+                            },
+                        },
+                    ]
+                },
+            }
+        command[command.index("--kv-transfer-config") + 1] = json.dumps(transfer)
         # Keep Triton binaries off the bindfs-mounted HOME and separate per instance.
         cache = runtime_dir / role / "triton"
         cache.mkdir(parents=True)

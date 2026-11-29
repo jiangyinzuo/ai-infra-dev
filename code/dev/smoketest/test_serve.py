@@ -154,6 +154,38 @@ def test_gpu_launch_uses_config_model_and_cuda_visibility(service, monkeypatch, 
     os.waitpid(state["pid"], 0)
 
 
+@pytest.mark.parametrize(
+    ("resource", "existing_library"),
+    [("vllm-ascend", False), ("vllm-ascend", True), ("vllm", False)],
+    ids=["ascend", "ascend-existing-path", "gpu"],
+)
+def test_service_library_path(
+    service, monkeypatch, tmp_path, resource, existing_library
+):
+    package = tmp_path / "memfabric_hybrid"
+    library = package / "lib"
+    library.mkdir(parents=True)
+    (package / "__init__.py").write_text('raise AssertionError("unexpected import")\n')
+    monkeypatch.syspath_prepend(str(tmp_path))
+    inherited = ["/existing/lib"]
+    if existing_library:
+        inherited.append(str(library))
+    monkeypatch.setenv("LD_LIBRARY_PATH", os.pathsep.join(inherited))
+
+    assert service.execute(options(resource=resource)) == 0
+    state = json.loads((tmp_path / "service.json").read_text())
+    pid = state["pid"]
+    try:
+        expected = (
+            [str(library), "/existing/lib"] if resource == "vllm-ascend" else inherited
+        )
+        entry = os.fsencode("LD_LIBRARY_PATH=" + os.pathsep.join(expected))
+        assert entry in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+    finally:
+        service.execute(options("stop", resource=resource))
+        os.waitpid(pid, 0)
+
+
 def test_platform_stop_leaves_other_service_running(service, monkeypatch, tmp_path):
     def directory(resource):
         path = tmp_path / "states" / resource
