@@ -12,6 +12,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR.parent))
 from ssh_hosts import build_inventory, load_targets
 from bootstrap import ensure_root_access
+from ssh_common.config import INTERNET_ACCESS_GROUPS
 
 
 def build_plan(targets):
@@ -36,7 +37,18 @@ def build_plan(targets):
             {"src": str(public_key), "name": "id_ed25519.pub", "mode": "0644"},
         ],
     }
-    return [{**target, "users": [user]} for target in targets]
+    return [
+        {
+            **target,
+            "users": [
+                {
+                    **user,
+                    "github_proxy": target["group"] not in INTERNET_ACCESS_GROUPS,
+                }
+            ],
+        }
+        for target in targets
+    ]
 
 
 def describe_plan(plan, mode):
@@ -44,13 +56,18 @@ def describe_plan(plan, mode):
     return {
         "mode": mode,
         "users": [
-            {k: v for k, v in user.items() if k != "authorized_keys"}
+            {
+                k: v
+                for k, v in user.items()
+                if k not in ("authorized_keys", "github_proxy")
+            }
             for user in (plan[0]["users"] if plan else [])
         ],
         "hosts": [
             {
                 "host": target["host"],
                 "group": target["group"],
+                "github_proxy": target["users"][0]["github_proxy"],
             }
             for target in plan
         ],

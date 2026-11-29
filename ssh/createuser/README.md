@@ -46,7 +46,7 @@ root 使用 Windows/WSL SSH 配置对应的密钥对。需安装 ssh-copy-id；W
 
 将 WSL 的 `~/.ssh/id_ed25519.pub` 追加到登录授权，并同步该公钥和私钥到用户 `.ssh/`。WSL 必须存在这对密钥；同名文件按内容更新，私钥权限为 `0600`，其他密钥和已有授权保留。
 
-自动维护 GitHub SSH 配置：通过 `$USG_IP:3128` 代理连接 `ssh.github.com:443`，重复执行不重复添加，保留其他 Host。服务器需安装 `nc`，登录时需有 `USG_IP`；GitHub 公钥仍需自行登记。首次自动信任主机密钥，已有密钥变化时拒绝连接。
+自动维护 GitHub SSH 配置。`suzhou`、`lianqiuhu` 和 `xiaoqiaoling` 组使用 `$USG_IP:3128` 的 HTTP CONNECT 代理，`hidevlab` 组直连 `ssh.github.com:443`，不部署 `github-proxy.py`。配置重复执行可收敛，保留其他 Host。GitHub 公钥仍需自行登记。首次自动信任主机密钥，已有密钥变化时拒绝连接。
 
 ## Home 目录
 

@@ -33,6 +33,16 @@ def test_server_does_not_suggest_wsl_only_fetch(monkeypatch):
     assert not any(command[:2] == ["models", "fetch"] for command in commands)
 
 
+def test_internet_access_host_suggestions_skip_sync(monkeypatch):
+    monkeypatch.setattr(hints, "is_wsl", lambda: True)
+    args = build_parser().parse_args(["binaries", "download", "--host", "hidevlab-1"])
+    commands = [command for _, command in hints.suggestions(args)]
+    assert ["binaries", "download", "--host", "hidevlab-1"] in commands
+    assert ["binaries", "extract", "--host", "hidevlab-1"] in commands
+    assert not any(command[:2] == ["binaries", "sync"] for command in commands)
+    assert ["sync-all", "--host", "hidevlab-1"] in commands
+
+
 def test_dev_hints_only_for_containers_and_use_created_name(monkeypatch, capsys):
     monkeypatch.setattr(hints, "is_wsl", lambda: True)
     dev = Path(__file__).resolve().parents[3] / "code/dev"

@@ -45,3 +45,30 @@ def test_sync_all_rejects_server_before_actions(monkeypatch):
     args = build_parser().parse_args(["sync-all", "--host", "suzhou-one"])
     with pytest.raises(ValueError, match="WSL"):
         sync_all.execute(args)
+
+
+def test_sync_all_downloads_and_extracts_on_internet_host(monkeypatch):
+    monkeypatch.setattr(sync_all, "is_wsl", lambda: True)
+    args = build_parser().parse_args(["sync-all", "--host", "hidevlab-1"])
+    calls = []
+
+    monkeypatch.setattr(
+        sync_all.update_git_repo,
+        "execute",
+        lambda options: calls.append(("git", options)) or 0,
+    )
+    monkeypatch.setattr(
+        sync_all.binaries,
+        "execute",
+        lambda options: calls.append((options.binaries_action, options)) or 0,
+    )
+    monkeypatch.setattr(
+        sync_all.sync,
+        "execute",
+        lambda options: pytest.fail("internet hosts must skip resource sync"),
+    )
+
+    assert sync_all.execute(args) == 0
+    assert [name for name, _ in calls] == ["git", "download", "extract"]
+    assert calls[1][1].host == "hidevlab-1"
+    assert calls[2][1].host == "hidevlab-1"
