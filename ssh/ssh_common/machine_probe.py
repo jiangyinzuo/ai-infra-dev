@@ -59,7 +59,7 @@ NPU_PLATFORMS = {"0xd803": "a3", "0xd802": "a2", "0xd80a": "a5"}
 
 
 def npu_platform():
-    """通过第 0 张卡的 PCI Device ID 识别平台。"""
+    """通过第 0 张卡的 PCI Device ID 或 Device ID 识别平台。"""
     result = {
         "platform": "unknown",
         "models": [],
@@ -82,13 +82,16 @@ def npu_platform():
         key, separator, value = line.partition(":")
         if separator:
             fields[key.strip()] = value.strip()
-    device = fields.get("PCI Device ID", "").lower()
+    device_key = "PCI Device ID" if fields.get("PCI Device ID") else "Device ID"
+    device = fields.get(device_key, "").lower()
     if not re.fullmatch(r"0x[0-9a-f]{4}", device):
-        result["errors"].append("npu-smi board: missing or invalid PCI Device ID")
+        result["errors"].append(
+            "npu-smi board: missing or invalid PCI Device ID/Device ID"
+        )
         return result
     result["status"] = "ok"
     result["platform"] = NPU_PLATFORMS.get(device, "unknown")
-    result["evidence"] = ["PCI Device ID: " + device]
+    result["evidence"] = [device_key + ": " + device]
     model = fields.get("Model")
     if model and model != "NA":
         result["models"] = [model]

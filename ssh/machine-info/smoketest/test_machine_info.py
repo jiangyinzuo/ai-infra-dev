@@ -53,6 +53,26 @@ def test_npu_platform_from_board_pci_device_id(device, expected):
     assert result["evidence"] == ["PCI Device ID: " + device.lower()]
 
 
+def test_npu_platform_accepts_device_id_field():
+    text = (
+        (ROOT / "smoketest/fixtures/npu-board-a3.txt")
+        .read_text()
+        .replace("PCI Device ID", "Device ID")
+        .replace("0xD803", "0xD80A")
+    )
+    with (
+        patch.object(PROBE.shutil, "which", return_value="/bin/npu-smi"),
+        patch.object(
+            PROBE,
+            "command",
+            return_value={"returncode": 0, "stdout": text, "stderr": ""},
+        ),
+    ):
+        result = PROBE.npu_platform()
+    assert result["platform"] == "a5"
+    assert result["evidence"] == ["Device ID: 0xd80a"]
+
+
 def test_missing_npu_smi_is_not_collection_failure():
     with (
         patch.object(PROBE.shutil, "which", return_value=None),
