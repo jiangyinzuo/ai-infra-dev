@@ -30,6 +30,30 @@ def test_inspected_tags_select_distribution(monkeypatch, reference, tags, expect
     assert image.id == "sha256:fixed" and image.openeuler == expected
 
 
+def test_internet_host_uses_image_default_yum_sources(monkeypatch):
+    calls = []
+    monkeypatch.setenv("SSH_HOSTNAME_ALIAS", "hidevlab-2")
+    monkeypatch.setattr(
+        create,
+        "run",
+        lambda *args, **kwargs: calls.append((args, kwargs))
+        or subprocess.CompletedProcess(args, 0),
+    )
+    create.initialize_image("container", create.Image("sha256:fixed", True))
+    assert [call[0] for call in calls] == [
+        (
+            "docker",
+            "exec",
+            "container",
+            "yum",
+            "--disablerepo=debuginfo,source,update-source",
+            "install",
+            "-y",
+            "nmap-ncat",
+        )
+    ]
+
+
 def test_identity_mismatch_rejected(monkeypatch):
     monkeypatch.setattr(
         create,

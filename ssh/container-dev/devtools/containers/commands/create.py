@@ -14,7 +14,12 @@ import socket
 from typing import Optional
 
 from ..core.remote import ROOT
-from ssh_common.config import HOST_ENV_DEFAULTS, CONTAINER_ENV_KEYS, REMOTE_USER
+from ssh_common.config import (
+    CONTAINER_ENV_KEYS,
+    HOST_ENV_DEFAULTS,
+    REMOTE_USER,
+    is_internet_access_host,
+)
 from ..core.mappings import MappingStore
 from ssh_common.npu_devices import discover_devices
 from ..core.process import run
@@ -43,18 +48,19 @@ class Image:
 def initialize_image(name: str, image: Image) -> None:
     if not image.openeuler:
         return
-    repo = ROOT.parent / "openeuler24.03-lts-aarch64/openEuler.repo"
-    run(
-        "docker",
-        "exec",
-        "-i",
-        name,
-        "sh",
-        "-c",
-        "mkdir -p /etc/yum.repos.d && cat > /etc/yum.repos.d/openEuler.repo",
-        input=repo.read_text(),
-        text=True,
-    )
+    if not is_internet_access_host(os.environ.get("SSH_HOSTNAME_ALIAS", "")):
+        repo = ROOT.parent / "openeuler24.03-lts-aarch64/openEuler.repo"
+        run(
+            "docker",
+            "exec",
+            "-i",
+            name,
+            "sh",
+            "-c",
+            "mkdir -p /etc/yum.repos.d && cat > /etc/yum.repos.d/openEuler.repo",
+            input=repo.read_text(),
+            text=True,
+        )
     run(
         "docker",
         "exec",
