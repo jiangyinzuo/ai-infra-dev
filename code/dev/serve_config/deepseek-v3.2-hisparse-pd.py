@@ -128,7 +128,16 @@ def stop_services(processes):
         process.wait()
 
 
-def run_services(commands, devices, directory):
+def run_services(
+    commands,
+    devices,
+    directory,
+    *,
+    devices_per_role=1,
+    visibility_variable="CUDA_VISIBLE_DEVICES",
+):
+    if devices_per_role < 1:
+        raise ValueError("devices_per_role 必须为正整数")
     stopping = threading.Event()
     previous = {}
     processes = []
@@ -139,7 +148,12 @@ def run_services(commands, devices, directory):
             if stopping.is_set():
                 return 0
             environment = dict(os.environ)
-            environment["CUDA_VISIBLE_DEVICES"] = devices[index] if index < 2 else ""
+            if role == "proxy":
+                environment[visibility_variable] = ""
+            else:
+                start = index * devices_per_role
+                selected = devices[start : start + devices_per_role]
+                environment[visibility_variable] = ",".join(selected)
             if role != "proxy":
                 environment["VLLM_NIXL_SIDE_CHANNEL_HOST"] = "127.0.0.1"
                 environment["VLLM_NIXL_SIDE_CHANNEL_PORT"] = str(5600 + index)
@@ -180,16 +194,25 @@ def run_services(commands, devices, directory):
             signal.signal(sig, handler)
 
 
-def main(command_builder=service_commands):
+def main(
+    command_builder=service_commands,
+    *,
+    devices_per_role=1,
+    visibility_variable="CUDA_VISIBLE_DEVICES",
+):
     if len(sys.argv) != 2:
         raise SystemExit(f"请通过 dev vllm serve --script {Path(sys.argv[0]).name} 启动")
-    devices = os.environ.get("CUDA_VISIBLE_DEVICES", "").split(",")
+    devices = os.environ.get(visibility_variable, "").split(",")
+    expected = 2 * devices_per_role
     if (
-        len(devices) != 2
+        len(devices) != expected
         or any(not device.strip() for device in devices)
-        or devices[0] == devices[1]
+        or len(set(devices)) != len(devices)
     ):
-        raise SystemExit("P/D 需要 CUDA_VISIBLE_DEVICES 中两个不同的设备，顺序为 P、D")
+        raise SystemExit(
+            f"P/D 需要 {visibility_variable} 中 {expected} 个不同的设备，"
+            f"前 {devices_per_role} 个为 P，后 {devices_per_role} 个为 D"
+        )
     if importlib.util.find_spec("nixl") is None:
         raise SystemExit("缺少 NIXL；先在 vLLM 环境安装 nixl==1.5.2 和 nixl-cu13==1.5.2")
     if not PROXY.is_file():
@@ -199,7 +222,13 @@ def main(command_builder=service_commands):
         / f"hisparse-pd-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
     )
     directory.mkdir(parents=True)
-    return run_services(command_builder(sys.argv[1]), devices, directory)
+    return run_services(
+        command_builder(sys.argv[1]),
+        devices,
+        directory,
+        devices_per_role=devices_per_role,
+        visibility_variable=visibility_variable,
+    )
 
 
 if __name__ == "__main__":
