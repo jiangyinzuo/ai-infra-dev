@@ -20,7 +20,7 @@ def add_target_args(parser):
     parser.add_argument(
         "--npu-platform",
         choices=NPU_PLATFORMS,
-        help="覆盖本地 NPU 探测；远程与机器记录核对；WSL 本地下载必填",
+        help="覆盖本地 NPU 探测；远程与机器记录核对",
     )
 
 
@@ -31,7 +31,7 @@ def detect_local_platform():
     if result["platform"] not in NPU_PLATFORMS:
         detail = "; ".join(result["errors"] or result["models"]) or result["status"]
         raise ValueError(
-            f"无法识别本地 NPU 平台：{detail}。请指定 --npu-platform a2 或 a3"
+            f"无法识别本地 NPU 平台：{detail}。请指定 --npu-platform a2、a3 或 a5"
         )
     return result["platform"]
 
@@ -43,7 +43,7 @@ def dispatch(args, script, options):
     if not is_remote_host(args.host):
         if not args.npu_platform:
             if wsl:
-                raise ValueError("WSL 本地下载必须指定 --npu-platform a2 或 a3")
+                raise ValueError("WSL 本地操作必须指定 --npu-platform a2、a3 或 a5")
             args.npu_platform = detect_local_platform()
         return None
     host_alias(args.host)

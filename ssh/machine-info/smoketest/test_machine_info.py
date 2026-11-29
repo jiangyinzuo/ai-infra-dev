@@ -28,7 +28,8 @@ from ssh_common import machine_probe as PROBE
 
 
 @pytest.mark.parametrize(
-    "device,expected", [("0xD803", "a3"), ("0xD802", "a2"), ("0xFFFF", "unknown")]
+    "device,expected",
+    [("0xD803", "a3"), ("0xD802", "a2"), ("0xD80A", "a5"), ("0xFFFF", "unknown")],
 )
 def test_npu_platform_from_board_pci_device_id(device, expected):
     text = (

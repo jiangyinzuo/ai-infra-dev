@@ -67,3 +67,7 @@ docker run --rm \
     -v /root/.cache:/root/.cache \
     -it quay.io/ascend/vllm-ascend:${TAG} bash
 ```
+
+a5 (Ascend 950DT) — 8 cards
+
+`containers create --npu-platform a5` 会自动传入宿主机发现的全部 `/dev/davinci*`，并额外挂载 `/dev/ummu`、`/dev/uburma`。镜像使用 `quay.io/ascend/vllm-ascend:<TAG>-a5-openeuler`。

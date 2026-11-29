@@ -127,7 +127,7 @@ def test_platform_and_localhost(tmp_path):
     ) == ["localhost"]
     assert complete(
         tmp_path, ["devtools/cli.py", "containers", "create", "--npu-platform", ""]
-    ) == ["a2", "a3"]
+    ) == ["a2", "a3", "a5"]
 
 
 @pytest.mark.parametrize("python", [False, True])

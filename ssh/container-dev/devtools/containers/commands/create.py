@@ -218,20 +218,34 @@ def docker_command(name: str, home: str) -> list[str]:
     return command
 
 
-def runtime_mounts(home: str) -> list[str]:
+def runtime_mounts(home: str, npu_platform: Optional[str] = None) -> list[str]:
     options: list[str] = []
-    devices = discover_devices()
+    devices = (
+        discover_devices(include_communication=True)
+        if npu_platform == "a5"
+        else discover_devices()
+    )
     if not devices:
-        raise ValueError("没有发现可挂载的昇腾 NPU 字符设备")
+        raise ValueError("没有发现可挂载的昇腾 NPU 设备")
     for device in devices:
         options += ["--device", device["path"]]
-    for path in [
+    paths = [
         "/usr/local/Ascend/driver",
         "/usr/local/dcmi",
         "/usr/local/bin/npu-smi",
         "/etc/ascend_install.info",
         "/etc/hccn.conf",
-    ]:
+    ]
+    if npu_platform == "a5":
+        paths += [
+            "/usr/local/Ascend/firmware",
+            "/usr/local/sbin",
+            "/etc/hixlep",
+            "/etc/hccl_rootinfo.json",
+            "/usr/bin/urma_admin",
+            "/lib/route.conf",
+        ]
+    for path in paths:
         if Path(path).exists():
             options += ["--volume", path + ":" + path + ":ro"]
     # Python tools remain container-private, not shared with host Python.
@@ -329,7 +343,7 @@ def _create_container(
 ) -> None:
     created = False
     image = Image.inspect(args.image)
-    mounts = runtime_mounts(home)
+    mounts = runtime_mounts(home, getattr(args, "npu_platform", None))
     try:
         print(
             green(f"创建容器 {args.name}，镜像 {args.image} ({image.id})"), flush=True

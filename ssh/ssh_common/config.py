@@ -78,4 +78,4 @@ TOOL_PLATFORMS = {
     ("openeuler", "aarch64"): "openeuler24.03-lts-aarch64",
     ("openeuler", "arm64"): "openeuler24.03-lts-aarch64",
 }
-NPU_PLATFORMS = ("a2", "a3")
+NPU_PLATFORMS = ("a2", "a3", "a5")

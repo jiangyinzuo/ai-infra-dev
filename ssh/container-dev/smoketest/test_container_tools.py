@@ -147,11 +147,13 @@ def test_direct_create_needs_neither_bindfs_nor_sudo(monkeypatch, tmp_path):
     monkeypatch.setattr(module.os, "getuid", lambda: 1000)
     monkeypatch.setattr(module.Path, "home", lambda: tmp_path)
     monkeypatch.setattr(module.shutil, "which", lambda name: None)
-    image = "registry.example/vllm-ascend:nightly-main-a2"
+    image = "registry.example/vllm-ascend:nightly-main-a5-openeuler"
     devices = [f"/dev/davinci{index}" for index in range(8)] + [
         "/dev/davinci_manager",
         "/dev/devmm_svm",
         "/dev/hisi_hdc",
+        "/dev/ummu",
+        "/dev/uburma",
     ]
     created = []
 
@@ -171,14 +173,16 @@ def test_direct_create_needs_neither_bindfs_nor_sudo(monkeypatch, tmp_path):
     monkeypatch.setattr(
         module,
         "discover_devices",
-        lambda: [{"path": device, "gid": 1000} for device in devices],
+        lambda include_communication=False: [
+            {"path": device, "gid": 1000} for device in devices
+        ],
     )
     options = build_parser().parse_args(
         [
             "containers",
             "create",
             "--npu-platform",
-            "a2",
+            "a5",
             "--image",
             image,
             "--name",

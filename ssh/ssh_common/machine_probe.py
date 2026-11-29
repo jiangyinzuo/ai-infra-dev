@@ -55,7 +55,7 @@ def operating_system(path=Path("/etc/os-release")):
         return {"pretty_name": None, "errors": [f"{path}: {exc}"]}
 
 
-NPU_PLATFORMS = {"0xd803": "a3", "0xd802": "a2"}
+NPU_PLATFORMS = {"0xd803": "a3", "0xd802": "a2", "0xd80a": "a5"}
 
 
 def npu_platform():

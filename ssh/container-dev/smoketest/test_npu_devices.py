@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from ssh_common import npu_devices
 
 
-def test_discovers_only_supported_character_devices(tmp_path):
+def test_discovers_supported_npu_devices(tmp_path):
     # 使用真实字符设备的符号链接，避免创建设备节点或需要 root。
     for name in (
         "davinci0",
@@ -22,14 +22,18 @@ def test_discovers_only_supported_character_devices(tmp_path):
         "unrelated",
     ):
         (tmp_path / name).symlink_to("/dev/null")
+    (tmp_path / "ummu").mkdir()
+    (tmp_path / "uburma").mkdir()
     (tmp_path / "davinci99").write_text("not a character device")
-    devices = npu_devices.discover_devices(tmp_path)
+    devices = npu_devices.discover_devices(tmp_path, include_communication=True)
     assert {Path(device["path"]).name for device in devices} == {
         "davinci0",
         "davinci17",
         "davinci_manager",
         "devmm_svm",
         "hisi_hdc",
+        "ummu",
+        "uburma",
     }
     assert {device["gid"] for device in devices} == {os.stat("/dev/null").st_gid}
 

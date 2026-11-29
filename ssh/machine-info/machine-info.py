@@ -6,7 +6,7 @@
   ./machine-info/machine-info.py --group suzhou
 
 输出到脚本目录：machines-output.md 保存本次报告，machines-output.csv 按 Host 更新 OS、Arch、NPUPlatform。
-NPUPlatform 通过 sudo -n npu-smi info -t board -i 0 的 PCI Device ID 判断：D803=a3、D802=a2。
+NPUPlatform 通过 sudo -n npu-smi info -t board -i 0 的 PCI Device ID 判断：D803=a3、D802=a2、D80A=a5。
 未查询或采集失败的数据保留；旧三列 CSV 自动升级，原有行的平台为 unknown。
 缺少 npu-smi 不算采集错误；已知平台在检测失败或命令缺失时保留。
 容量是文件系统用量，不是目录大小。
