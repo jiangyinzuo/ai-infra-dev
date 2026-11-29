@@ -92,7 +92,7 @@ def synchronize(plans, args):
         command += [
             "--include=/nvim-plugins/",
             "--include=/nvim-plugins/*.tar.gz",
-            "--include=/nvim-plugins/archive-hashes.json",
+            "--include=/nvim-plugins/lazy-lock.json",
             "--exclude=*",
             str(source),
             str(plugins),

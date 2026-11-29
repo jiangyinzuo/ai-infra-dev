@@ -8,7 +8,13 @@ import sys
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from ssh_common.config import HOST_ENV_DEFAULTS, HOST_ENV_KEYS, PROXY_ENV_KEYS, SSH_ROUTES
+from ssh_common.config import (
+    HOST_ENV_DEFAULTS,
+    HOST_ENV_KEYS,
+    PROXY_ENV_KEYS,
+    SSH_ROUTES,
+    is_internet_access_host,
+)
 
 VALUE_OPTIONS = set("BbcDEeFIiJLlmOopQRSWw")
 
@@ -54,7 +60,16 @@ def build_command(argv):
         raise ValueError(f"unsupported SSH Host: {host}")
     executable, bind_variable = route
     client = [executable]
-    environment = {**HOST_ENV_DEFAULTS, **{key: os.environ[key] for key in HOST_ENV_KEYS if key in os.environ}}
+    internet_access = is_internet_access_host(host)
+    blocked_environment = {*PROXY_ENV_KEYS, "DEVTOOLS_HTTP_PROXY"}
+    environment = {
+        **HOST_ENV_DEFAULTS,
+        **{
+            key: os.environ[key]
+            for key in HOST_ENV_KEYS
+            if key in os.environ and not (internet_access and key in blocked_environment)
+        },
+    }
     if bind_variable:
         ip = os.environ.get(bind_variable)
         if not ip:

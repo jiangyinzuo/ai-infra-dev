@@ -1,10 +1,8 @@
 """Download, synchronize, and extract platform tools and Neovim plugins."""
 
-import argparse
 from pathlib import Path
 import subprocess
 
-from ssh_common.config import is_internet_access_host
 from ssh_common.remote import add_host_argument, is_remote_host, is_wsl, run_remote_cli
 from ssh_common.arguments import add_jobs_argument
 from . import sync, binaries_download, nvim_plugins
@@ -20,9 +18,6 @@ def register(subparsers):
         add_host_argument(command)
         add_jobs_argument(command)
         if action == "download":
-            command.add_argument(
-                "--skip-nvim-plugins", action="store_true", help=argparse.SUPPRESS
-            )
             command.add_argument("--lock", type=Path, help="Neovim plugin lock file")
             command.add_argument(
                 "--repos", type=Path, help="JSON plugin repository overrides"
@@ -38,14 +33,11 @@ def register(subparsers):
 
 def execute(args):
     parser = args.command_parser
-    internet_host = is_remote_host(args.host) and is_internet_access_host(args.host)
     if args.binaries_action == "extract" and is_wsl() and not is_remote_host(args.host):
         parser.error("WSL requires --host HOST")
     if is_remote_host(args.host):
         remote_args = ["binaries", args.binaries_action]
         remote_args.extend(["--jobs", str(args.jobs)])
-        if internet_host and args.binaries_action == "download":
-            remote_args.append("--skip-nvim-plugins")
         for option in ("lock", "repos", "output"):
             value = getattr(args, option, None)
             if value is not None:
@@ -75,9 +67,7 @@ def execute(args):
     except Exception as error:
         failures.append(f"platform tools: {error}")
     try:
-        if args.binaries_action == "download" and not getattr(
-            args, "skip_nvim_plugins", False
-        ):
+        if args.binaries_action == "download":
             nvim_plugins.download_plugins(args)
         elif args.binaries_action == "extract":
             nvim_plugins.extract_plugins(args)

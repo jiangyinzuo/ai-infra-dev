@@ -136,23 +136,6 @@ def test_binaries_download_runs_tools_and_plugins(monkeypatch, tmp_path):
     ]
 
 
-def test_internet_host_downloads_tools_remotely_without_plugins(monkeypatch):
-    calls = []
-    monkeypatch.setattr(binaries, "is_remote_host", lambda host: host == "hidevlab-1")
-    monkeypatch.setattr(binaries, "is_internet_access_host", lambda host: True)
-    monkeypatch.setattr(
-        binaries,
-        "run_remote_cli",
-        lambda host, args: calls.append((host, args)) or 0,
-    )
-    args = build_parser().parse_args(["binaries", "download", "--host", "hidevlab-1"])
-
-    assert args.handler(args) == 0
-    assert calls == [
-        ("hidevlab-1", ["binaries", "download", "--jobs", "8", "--skip-nvim-plugins"])
-    ]
-
-
 @pytest.mark.parametrize("option", ["--lock", "--repos"])
 def test_binaries_extract_rejects_download_only_options(option):
     with pytest.raises(SystemExit) as error:

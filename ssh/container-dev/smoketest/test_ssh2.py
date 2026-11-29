@@ -58,6 +58,16 @@ def test_native_route_does_not_forward_local_git_command(monkeypatch, host):
     assert "GIT_SSH_COMMAND" not in command[-1]
 
 
+def test_internet_access_route_drops_local_proxy_environment(monkeypatch):
+    monkeypatch.setenv("DEVTOOLS_HTTP_PROXY", "http://127.0.0.1:7890")
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:7890")
+    monkeypatch.setenv("OPENAI_API_KEY", "preserve-this")
+    command = MODULE.build_command(["hidevlab-1", "env"])[-1]
+    assert "DEVTOOLS_HTTP_PROXY" not in command
+    assert "HTTP_PROXY" not in command
+    assert "OPENAI_API_KEY" in command
+
+
 def test_native_route_and_quoted_environment(monkeypatch):
     value = "test ' quoted $HOME; $(false)\nnext"
     monkeypatch.setenv("OPENAI_API_KEY", value)

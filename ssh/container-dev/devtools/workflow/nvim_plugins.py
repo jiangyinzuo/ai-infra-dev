@@ -122,7 +122,7 @@ def download_plugins(args):
     overrides = json.loads(args.repos.read_text()) if args.repos else {}
     repositories = resolve_repositories(args.lock.parent, lock, overrides)
     args.output.mkdir(parents=True, exist_ok=True)
-    manifest = args.output / "archive-hashes.json"
+    manifest = args.output / "lazy-lock.json"
     hashes = json.loads(manifest.read_bytes()) if manifest.is_file() else {}
     downloads = {}
 

@@ -38,7 +38,6 @@ def execute(args):
                     lock=None,
                     repos=None,
                     output=None,
-                    skip_nvim_plugins=False,
                     command_parser=args.command_parser,
                 ),
             ),

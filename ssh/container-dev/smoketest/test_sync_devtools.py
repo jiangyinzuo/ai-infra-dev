@@ -112,7 +112,7 @@ def test_host_selects_platform_from_csv(workspace, mode):
         assert str(container / "devtools/containers") not in args
         assert str(container / "devtools/cli.py") not in args
         assert str(data / "nvim-plugins") in args
-        assert "--include=/nvim-plugins/archive-hashes.json" in args
+        assert "--include=/nvim-plugins/lazy-lock.json" in args
         assert "--include=/openeuler24.03-lts-aarch64/*.gz" in args
         assert "--include=/openeuler24.03-lts-aarch64/fzf-*-support/*.sh" in args
         assert "--include=/openeuler24.03-lts-aarch64/omp" in args
