@@ -14,6 +14,16 @@ MAPPING = """NPU ID  Chip ID  Chip Logic ID  Chip Phy-ID  Chip Name
 9 1 7 15 Ascend
 """
 
+A5_METRICS = """+------------------+------------------+------------------+
+| NPU ID | Name | Health | Power(W) | Temp(C) |
+|        |      |        | NPU Util(%) Memory-Usage(MB) HBM-Usage(MB) |
+| 0 | Ascend950DT | OK | 401 | 51 | 0 / 0 |
+|   | NA | 0 | 0 | 0 / 0 100 / 100 |
+| 1 | Ascend950DT | OK | 402 | 52 | 0 / 0 |
+|   | NA | 0 | 0 | 0 / 0 100 / 100 |
+| NPU ID | Process id | Process name |
+"""
+
 
 def metrics(busy=False, processes=True):
     text = "| NPU Name | Health | Power |\n| Chip | Bus-Id | AICore(%) Memory-Usage(MB) HBM-Usage(MB) |\n"
@@ -99,6 +109,16 @@ def test_visibility_mask_preserves_global_ids(resources, monkeypatch):
     monkeypatch.setenv("ASCEND_RT_VISIBLE_DEVICES", "99")
     with pytest.raises(RuntimeError, match="cannot be mapped"):
         resources.choose_devices("99", "vllm-ascend")
+
+
+def test_a5_device_level_metrics_do_not_require_npu_smi_mapping(resources, monkeypatch):
+    def run_smi(*args):
+        if args:
+            pytest.fail("A5 device-level output must not call npu-smi -m")
+        return A5_METRICS
+
+    monkeypatch.setattr(resources, "_run_smi", run_smi)
+    assert resources.choose_devices("0,1", "vllm-ascend") == "0,1"
 
 
 @pytest.mark.parametrize("value", ["", "-1", "1,", "2,2", "0-3", "x"])

@@ -195,13 +195,24 @@ def _ids(value: str, label: str) -> list[int]:
     return ids
 
 
+def _device_mapping(rows):
+    """Build the identity mapping used by device-level NPU telemetry.
+
+    >>> _device_mapping([{"npu": 0, "chip": None}, {"npu": 1, "chip": None}])
+    {0: (0, None), 1: (1, None)}
+    """
+    mapping = {row["npu"]: (row["npu"], None) for row in rows}
+    if len(mapping) != len(rows):
+        raise RuntimeError("Duplicate NPU device IDs")
+    return mapping
+
+
 def _choose_npu_devices(devices: str | None, count: int | None) -> str:
     """Select only fully reported idle cards, returning global runtime device IDs.
 
     A busy or unreported sibling chip makes the entire card ineligible. No sudo,
     guessed card-to-device arithmetic, or fallback on missing metrics is used.
     """
-    mapping = _parse_mapping(_run_smi("-m"))
     summary = _load_summary()
     try:
         rows = summary.parse_summary(_run_smi())
@@ -210,6 +221,12 @@ def _choose_npu_devices(devices: str | None, count: int | None) -> str:
     reported = {(row["npu"], row["chip"]): row for row in rows}
     if len(reported) != len(rows):
         raise RuntimeError("Duplicate NPU occupancy rows")
+    if all(row["chip"] is None for row in rows):
+        # Ascend 950 exposes device-level metrics and does not implement
+        # `npu-smi -m`. Its NPU IDs are already the runtime IDs.
+        mapping = _device_mapping(rows)
+    else:
+        mapping = _parse_mapping(_run_smi("-m"))
     # Without chip-level metrics there is no evidence for mapping individual dies.
     if any(key not in reported for key in mapping.values()):
         raise RuntimeError("NPU metrics do not cover every mapped card/chip")
