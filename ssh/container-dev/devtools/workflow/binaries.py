@@ -44,7 +44,7 @@ def execute(args):
                 remote_args.extend(["--" + option, str(value)])
         return run_remote_cli(args.host, remote_args)
     if args.binaries_action == "download":
-        args.lock = args.lock or Path.home() / ".config/nvim/lazy-lock.json"
+        args.lock = args.lock or DATA_ROOT / "nvim-plugins/lazy-lock.json"
     args.output = args.output or DATA_ROOT / "nvim-plugins"
     failures = []
     result = 0

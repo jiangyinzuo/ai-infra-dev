@@ -3,8 +3,8 @@
 
 用法：cli.py binaries download [--lock PATH] [--output DIR] [--jobs N]
 仓库从 Lua 配置解析；有歧义时用 --repos JSON 指定，不自动猜测。
-按 URL 和 SHA-256 复用缓存，失败时保留已完成下载；哈希不用于来源认证。
-下载仅获取源码；提取使用系统 tar，并按归档哈希和已安装文件状态增量跳过。
+按锁定 commit 复用缓存，失败时保留已完成下载。
+下载仅获取源码；提取使用系统 tar，并按归档内容和已安装文件状态增量跳过。
 """
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -80,14 +80,19 @@ def check_archive(path):
                         pass
 
 
-def download(url, destination, cached):
-    if (
-        cached.get("url") == url
-        and destination.is_file()
-        and sha256(destination) == cached.get("sha256")
-    ):
-        print(f"skip {destination.name} (URL and SHA-256 match)", flush=True)
-        return cached
+def archive_matches_commit(path, commit):
+    try:
+        with tarfile.open(path, "r:gz") as archive:
+            roots = {member.name.split("/", 1)[0] for member in archive}
+        return commit is None or any(root.endswith("-" + commit) for root in roots)
+    except (OSError, tarfile.TarError):
+        return False
+
+
+def download(url, destination, commit=None):
+    if destination.is_file() and archive_matches_commit(destination, commit):
+        print(f"skip {destination.name} (locked commit matches)", flush=True)
+        return
     print(f"download {destination.name}", flush=True)
     temp = None
     try:
@@ -102,9 +107,9 @@ def download(url, destination, cached):
                 for chunk in iter(lambda: response.read(1024 * 1024), b""):
                     stream.write(chunk)
         check_archive(temp)
-        digest = sha256(temp)
+        if commit is not None and not archive_matches_commit(temp, commit):
+            raise ValueError(f"{destination.name}: archive commit does not match {commit}")
         temp.replace(destination)
-        return {"url": url, "sha256": digest}
     finally:
         if temp is not None:
             temp.unlink(missing_ok=True)
@@ -120,41 +125,39 @@ def download_plugins(args):
         if not isinstance(entry, dict) or not COMMIT.fullmatch(entry.get("commit", "")):
             raise ValueError(f"{name}: expected a full 40-character commit")
     overrides = json.loads(args.repos.read_text()) if args.repos else {}
-    repositories = resolve_repositories(args.lock.parent, lock, overrides)
+    config_root = Path.home() / ".config/nvim"
+    if not config_root.is_dir():
+        config_root = args.lock.parent
+    repositories = resolve_repositories(config_root, lock, overrides)
     args.output.mkdir(parents=True, exist_ok=True)
-    manifest = args.output / "lazy-lock.json"
-    hashes = json.loads(manifest.read_bytes()) if manifest.is_file() else {}
     downloads = {}
 
     # Bootstrap lazy.nvim separately because it is not present in this lock file.
     if "lazy.nvim" not in lock:
         downloads["lazy.nvim.tar.gz"] = (
-            "https://github.com/folke/lazy.nvim/archive/refs/tags/v11.17.5.tar.gz"
+            "https://github.com/folke/lazy.nvim/archive/refs/tags/v11.17.5.tar.gz",
+            None,
         )
     for name, entry in lock.items():
         repo = repositories[name]
         commit = entry["commit"]
         downloads[f"{name}.tar.gz"] = (
-            f"https://github.com/{repo}/archive/{commit}.tar.gz"
+            f"https://github.com/{repo}/archive/{commit}.tar.gz",
+            commit,
         )
 
     failures = []
     with ThreadPoolExecutor(max_workers=args.jobs) as executor:
         futures = {
-            executor.submit(
-                download, url, args.output / name, hashes.get(name, {})
-            ): name
-            for name, url in downloads.items()
+            executor.submit(download, url, args.output / name, commit): name
+            for name, (url, commit) in downloads.items()
         }
         for future in as_completed(futures):
             name = futures[future]
             try:
-                hashes[name] = future.result()
+                future.result()
             except Exception as error:
                 failures.append(f"{name}: {error}")
-    atomic_write(
-        manifest, (json.dumps(hashes, indent=2, sort_keys=True) + "\n").encode()
-    )
     if failures:
         raise OSError("download failed:\n" + "\n".join(failures))
 

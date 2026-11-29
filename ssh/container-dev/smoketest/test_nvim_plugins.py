@@ -11,10 +11,10 @@ from cli import build_parser
 from workflow import binaries
 
 
-def archive_bytes(payload):
+def archive_bytes(payload, root="sample-commit"):
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
-        entry = tarfile.TarInfo("sample-commit/plugin.lua")
+        entry = tarfile.TarInfo(root + "/plugin.lua")
         entry.size = len(payload)
         archive.addfile(entry, io.BytesIO(payload))
     return buffer.getvalue()
@@ -24,7 +24,6 @@ def test_plugin_download_reuses_matching_url_and_hash(tmp_path, monkeypatch):
     destination = tmp_path / "sample.tar.gz"
     destination.write_bytes(archive_bytes(b"return true"))
     url = "https://example.invalid/sample/archive/commit.tar.gz"
-    cached = {"url": url, "sha256": nvim_plugins.sha256(destination)}
     original = destination.read_bytes()
     initial_mtime = destination.stat().st_mtime_ns
 
@@ -32,7 +31,7 @@ def test_plugin_download_reuses_matching_url_and_hash(tmp_path, monkeypatch):
         pytest.fail("cached plugin must not make a network request")
 
     monkeypatch.setattr(nvim_plugins.urllib.request, "urlopen", unexpected_request)
-    assert nvim_plugins.download(url, destination, cached) == cached
+    assert nvim_plugins.download(url, destination, "commit") is None
     assert destination.read_bytes() == original
     assert destination.stat().st_mtime_ns == initial_mtime
 
@@ -42,14 +41,15 @@ def test_plugin_download_refreshes_invalid_cache(tmp_path, monkeypatch, change):
     destination = tmp_path / "sample.tar.gz"
     destination.write_bytes(archive_bytes(b"return true"))
     url = "https://example.invalid/sample/archive/commit.tar.gz"
-    cached = {"url": url, "sha256": nvim_plugins.sha256(destination)}
+    commit = "commit"
     if change == "corrupt":
         destination.write_bytes(b"corrupt")
     elif change == "url":
         url = "https://example.invalid/sample/archive/new-commit.tar.gz"
+        commit = "new-commit"
     else:
         destination.unlink()
-    replacement = archive_bytes(b"return false")
+    replacement = archive_bytes(b"return false", "sample-" + commit)
     requests = []
 
     def urlopen(request, timeout):
@@ -57,10 +57,10 @@ def test_plugin_download_refreshes_invalid_cache(tmp_path, monkeypatch, change):
         return io.BytesIO(replacement)
 
     monkeypatch.setattr(nvim_plugins.urllib.request, "urlopen", urlopen)
-    result = nvim_plugins.download(url, destination, cached)
+    result = nvim_plugins.download(url, destination, commit)
     assert requests == [(url, 120)]
     assert destination.read_bytes() == replacement
-    assert result == {"url": url, "sha256": nvim_plugins.sha256(destination)}
+    assert result is None
     assert list(tmp_path.glob("sample.tar.gz.tmp.*")) == []
 
 
