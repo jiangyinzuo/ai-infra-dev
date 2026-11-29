@@ -54,7 +54,7 @@ def test_editable_install_runs_in_project_and_preserves_failure(
     assert builder.main(args) == 17
 
 
-def test_devtools_install_does_not_require_source_checkout(
+def test_vllm_dev_install_does_not_require_source_checkout(
     builder, monkeypatch, tmp_path
 ):
     requirements = tmp_path / "dev/requirements-dev.txt"
@@ -69,10 +69,10 @@ def test_devtools_install_does_not_require_source_checkout(
     pip.chmod(0o755)
     monkeypatch.setenv("PATH", str(tmp_path))
     monkeypatch.chdir(tmp_path.parent)
-    assert builder.main(["devtools", "install"]) == 19
+    assert builder.main(["vllm-dev", "install"]) == 19
 
 
-@pytest.mark.parametrize("resource", ["vllm-ascend", "devtools"])
+@pytest.mark.parametrize("resource", ["vllm-ascend", "vllm-dev"])
 def test_host_forbidden_before_install(builder, monkeypatch, resource):
     monkeypatch.setattr(builder, "is_container", lambda: False)
     with pytest.raises(ValueError):
@@ -83,7 +83,7 @@ def test_host_forbidden_before_install(builder, monkeypatch, resource):
 def test_virtual_environment_forbidden(builder, monkeypatch, variable):
     monkeypatch.setenv(variable, "/some/environment")
     with pytest.raises(ValueError):
-        builder.main(["devtools", "install"])
+        builder.main(["vllm-dev", "install"])
 
 
 def test_invalid_existing_project_not_overwritten(builder, tmp_path):
@@ -153,14 +153,14 @@ def test_missing_checkout_clones_selected_branch_before_install(
 def test_wsl_requires_valid_remote_target(builder, monkeypatch, options):
     monkeypatch.setattr(builder, "is_wsl", lambda: True)
     with pytest.raises(SystemExit) as error:
-        builder.main(["devtools", "install", *options])
+        builder.main(["vllm-dev", "install", *options])
     assert error.value.code == 2
 
 
 def test_unsupported_python_rejected(builder, monkeypatch):
     monkeypatch.setattr(builder.sys, "version_info", (3, 10, 0))
     with pytest.raises(ValueError):
-        builder.main(["devtools", "install"])
+        builder.main(["vllm-dev", "install"])
 
 
 @pytest.mark.parametrize(

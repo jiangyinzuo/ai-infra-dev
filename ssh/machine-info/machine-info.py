@@ -218,6 +218,7 @@ def markdown(report):
 def write_reports(report):
     """写入脚本目录：覆盖 Markdown，按 Host 合并 CSV。"""
     path = SCRIPT_DIR / "machines-output.csv"
+    markdown_path = SCRIPT_DIR / "machines-output.md"
     hosts = {}
     if path.exists():
         with path.open(newline="", encoding="utf-8") as stream:
@@ -246,11 +247,12 @@ def write_reports(report):
             if npu.get("status") == "ok"
             else previous_npu,
         )
-    (SCRIPT_DIR / "machines-output.md").write_text(markdown(report), encoding="utf-8")
+    markdown_path.write_text(markdown(report), encoding="utf-8")
     with path.open("w", newline="", encoding="utf-8") as stream:
         writer = csv.writer(stream)
         writer.writerow(["Host", "OS", "Arch", "NPUPlatform"])
         writer.writerows((host, *values) for host, values in sorted(hosts.items()))
+    return markdown_path, path
 
 
 def main():
@@ -283,7 +285,8 @@ def main():
             "directory_glob": args.directory_glob,
             "machines": machines,
         }
-        write_reports(report)
+        markdown_path, csv_path = write_reports(report)
+        print(f"已保存到 {markdown_path} 和 {csv_path}", flush=True)
         return int(
             any(
                 "error" in r

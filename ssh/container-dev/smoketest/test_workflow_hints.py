@@ -50,7 +50,7 @@ def test_dev_hints_only_for_containers_and_use_created_name(monkeypatch, capsys)
     assert f"python3 {dev} vllm-ascend install --compile-ops" in output
     assert f"python3 {dev} vllm-ascend serve --script qwen3.5-0.8b.py" in output
     assert f"python3 {dev} vllm-ascend serve stop" in output
-    assert f"python3 {dev} devtools install" in output
+    assert f"python3 {dev} vllm-dev install" in output
     assert " vllm install" not in output
     assert " vllm serve" not in output
     assert "--container my-container" in output

@@ -199,7 +199,7 @@ def test_shared_dev_resource_completion(tmp_path, entrypoint):
     prefix = ["python3", str(SSH.parent / "code" / entrypoint)]
     resources = complete(tmp_path, [*prefix, ""])
     assert "vllm" in resources
-    assert "devtools" in resources
+    assert "vllm-dev" in resources
     assert "vllm-ascend" in resources
     assert "serve" in complete(tmp_path, [*prefix, "vllm", ""])
     assert "install" in complete(tmp_path, [*prefix, "vllm", ""])
@@ -217,4 +217,4 @@ def test_shared_dev_resource_completion(tmp_path, entrypoint):
     assert "--compile-ops" in options
     assert "--remove-csrc-build" in options
     assert not any(complete(tmp_path, [*prefix, "vllm", "install", "--"]))
-    assert "serve" not in complete(tmp_path, [*prefix, "devtools", ""])
+    assert "serve" not in complete(tmp_path, [*prefix, "vllm-dev", ""])

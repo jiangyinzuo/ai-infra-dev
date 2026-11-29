@@ -77,3 +77,13 @@ def test_check_and_transport_errors_never_upload(target, monkeypatch, check, mes
     )
     with pytest.raises(ValueError):
         bootstrap.ensure_root_access(target, check=check)
+
+
+def test_password_config_error_explains_ignore_unknown(target, monkeypatch):
+    monkeypatch.setattr(
+        bootstrap.subprocess,
+        "run",
+        lambda *a, **k: response(255, "Bad configuration option: password"),
+    )
+    with pytest.raises(ValueError, match="IgnoreUnknown Password"):
+        bootstrap.ensure_root_access(target)

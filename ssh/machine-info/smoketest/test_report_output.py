@@ -1,6 +1,7 @@
 import csv
 import importlib.util
 from pathlib import Path
+import sys
 
 SPEC = importlib.util.spec_from_file_location(
     "machine_info_output", Path(__file__).resolve().parents[1] / "machine-info.py"
@@ -142,3 +143,16 @@ def test_npu_merge_preserves_known_on_failure_and_updates_supported_unknown(
     CLI.write_reports(report([record]))
     with (tmp_path / "machines-output.csv").open(newline="") as stream:
         assert next(csv.DictReader(stream))["NPUPlatform"] == "unknown"
+
+
+def test_main_prints_saved_report_paths(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(CLI, "SCRIPT_DIR", tmp_path)
+    monkeypatch.setattr(CLI, "load_targets", lambda args: [])
+    monkeypatch.setattr(CLI, "collect_all", lambda targets, args: [])
+    monkeypatch.setattr(sys, "argv", ["machine-info.py"])
+
+    assert CLI.main() == 0
+    assert capsys.readouterr().out == (
+        f"已保存到 {tmp_path / 'machines-output.md'} "
+        f"和 {tmp_path / 'machines-output.csv'}\n"
+    )

@@ -9,7 +9,7 @@
 ```bash
 python3 -m pip install -r requirements-wsl.txt
 uv tool install --force --with ansible ansible-core
-sudo apt install sshpass。
+sudo apt install sshpass
 ```
 
 ## sshconfig示例
@@ -57,11 +57,13 @@ Python 3.9+ 入口，按 Host 前缀选择客户端，配置维护在 `ssh_commo
 - `suzhou*`：Windows SSH，绑定 `$USG0_IP`。
 - `lianqiuhu*`：Windows SSH，绑定 `$USG1_IP`。
 - `xiaoqiaoling*`：WSL `/usr/bin/ssh`，不绑定网卡。
+- `hidevlab*`：WSL `/usr/bin/ssh`，不绑定网卡。
 
 ```bash
 ./ssh2 suzhou-a3-130
 ./ssh2 lianqiuhu-950pr-193 'curl -k -I https://github.com'
 ./ssh2 xiaoqiaoling-a3-24
+./ssh2 hidevlab-1
 ```
 
 网关连接保留 `USG_IP`，并由它生成 `DEVTOOLS_HTTP_PROXY=http://<USG_IP>:3128`；WSL 原生 SSH 透传本地 `DEVTOOLS_HTTP_PROXY`。非空时统一覆盖六个大小写 HTTP/HTTPS/ALL 代理变量；未设置时仍透传已有代理变量。两者均透传已设置的 `SUDOCODE_API_KEY`、`OPENAI_API_KEY`，未设置的不覆盖远端值。SFTP、仅转发及配置查询不注入环境。
@@ -69,12 +71,6 @@ Python 3.9+ 入口，按 Host 前缀选择客户端，配置维护在 `ssh_commo
 GitHub SSH 通过 createuser 部署的 `~/.ssh/config` 和 Python 代理读取 `DEVTOOLS_HTTP_PROXY`，支持 URL 编码的用户名和密码；远端需 ncat，首次克隆前需完成 createuser 配置。认证信息可能出现在进程参数中，请勿分享相关调试输出。
 
 密钥会进入 SSH 进程参数，勿分享包含远端命令的调试日志。
-
-
-Bash completion:
-```bash
-source ~/ai-infra-dev/completion.bash
-```
 
 ### 共享配置
 
@@ -86,7 +82,6 @@ SSH argv 统一由 `ssh_common.remote.ssh_arguments()` 构造，rsync 传输入�
 
 使用 `container-dev/devtools/cli.py models discovery --host HOST --json`，参见 [容器开发工具](container-dev/README.md)。
 
-
 ## machine-info: 查看机器基本情况
 
 输出到 `machine-info/`：`machines-output.md` 保存本次报告，`machines-output.csv` 按 Host 更新 `OS,Arch,NPUPlatform`，保留未查询或采集失败的数据。NPU 平台通过 `sudo -n npu-smi info -t board -i 0` 的 PCI Device ID 判断：`0xD803 → a3`、`0xD802 → a2`、`0xD80A → a5`，其他为 `unknown`；需免密 sudo，缺少 npu-smi 不算采集错误。
@@ -96,6 +91,7 @@ SSH argv 统一由 `ssh_common.remote.ssh_arguments()` 构造，rsync 传输入�
 ```bash
 ./npu-top/cli.py --group suzhou --host-glob '*-130'
 ./npu-top/cli.py --group xiaoqiaoling --containers
+./npu-top/cli.py --group hidevlab --containers
 # -f、--limit、--become 等参数直接传给 Ansible
 ./npu-top/cli.py --group lianqiuhu -f 20
 # 自定义 inventory

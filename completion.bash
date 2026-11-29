@@ -171,12 +171,12 @@ _build_complete() {
     local resource=${COMP_WORDS[start]:-} previous=${COMP_WORDS[COMP_CWORD-1]}
     COMPREPLY=()
     if ((COMP_CWORD == start)); then
-        _complete_values -h --help vllm vllm-ascend devtools
+        _complete_values -h --help vllm vllm-ascend vllm-dev
     elif ((COMP_CWORD == start + 1)); then
         case $resource in
             vllm) _complete_values -h --help install serve ;;
             vllm-ascend) _complete_values -h --help install serve ;;
-            devtools) _complete_values -h --help install ;;
+            vllm-dev) _complete_values -h --help install ;;
         esac
     else
         case $previous in
@@ -200,7 +200,7 @@ _build_complete() {
                     _complete_values -h --help stop status show-log --host --container --model --devices --script
                 elif [[ $resource == vllm-ascend && ${COMP_WORDS[start+1]:-} == install ]]; then
                     _complete_values -h --help --host --container --compile-ops --remove-csrc-build
-                elif [[ $resource == devtools && ${COMP_WORDS[start+1]:-} == install ]]; then
+                elif [[ $resource == vllm-dev && ${COMP_WORDS[start+1]:-} == install ]]; then
                     _complete_values -h --help --host --container
                 fi ;;
         esac

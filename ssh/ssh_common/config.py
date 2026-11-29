@@ -2,11 +2,17 @@
 
 from dataclasses import dataclass
 
-HOST_GROUPS = {"suzhou": "windows", "xiaoqiaoling": "wsl", "lianqiuhu": "windows"}
+HOST_GROUPS = {
+    "suzhou": "windows",
+    "xiaoqiaoling": "wsl",
+    "lianqiuhu": "windows",
+    "hidevlab": "wsl",
+}
 SSH_ROUTES = {
     "suzhou": ("/mnt/c/Windows/System32/OpenSSH/ssh.exe", "USG0_IP"),
     "lianqiuhu": ("/mnt/c/Windows/System32/OpenSSH/ssh.exe", "USG1_IP"),
     "xiaoqiaoling": ("/usr/bin/ssh", None),
+    "hidevlab": ("/usr/bin/ssh", None),
 }
 
 

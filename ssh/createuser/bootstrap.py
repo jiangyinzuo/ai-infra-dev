@@ -61,6 +61,11 @@ def ensure_root_access(target, check=False):
         if result.returncode == 0:
             print(f"{target['host']}: root 公钥登录可用，跳过安装", flush=True)
             return
+        if "bad configuration option: password" in result.stderr.lower():
+            raise ValueError(
+                f"{target['host']}: SSH 配置包含自定义 Password 字段；"
+                "请在 ~/.ssh/config 开头加入：IgnoreUnknown Password"
+            )
         # 连接、主机密钥等故障不应触发密码安装。
         if "permission denied" not in result.stderr.lower():
             raise ValueError(

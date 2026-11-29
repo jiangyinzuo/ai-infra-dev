@@ -51,9 +51,10 @@ def test_gateway_binding_and_all_proxy_values(host, ip, monkeypatch):
     assert "GIT_SSH_COMMAND" not in command[-1]
 
 
-def test_native_route_does_not_forward_local_git_command(monkeypatch):
+@pytest.mark.parametrize("host", ["xiaoqiaoling-one", "hidevlab-1"])
+def test_native_route_does_not_forward_local_git_command(monkeypatch, host):
     monkeypatch.setenv("GIT_SSH_COMMAND", "local-only")
-    command = MODULE.build_command(["xiaoqiaoling-one", "true"])
+    command = MODULE.build_command([host, "true"])
     assert "GIT_SSH_COMMAND" not in command[-1]
 
 

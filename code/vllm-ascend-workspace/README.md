@@ -93,10 +93,10 @@ uv run --no-sync --offline python ../../dev vllm serve stop
 
 ```bash
 # 容器内安装 pyrefly>=1.3.0、pylint（仅安装工具，不构建）
-python3 ~/ai-infra-dev/code/dev devtools install
+python3 ~/ai-infra-dev/code/dev vllm-dev install
 
 # WSL 驱动远程容器安装
-python3 ~/ai-infra-dev/code/dev devtools install \
+python3 ~/ai-infra-dev/code/dev vllm-dev install \
   --host suzhou-a3-130 --container jiangyinzuo-bindfs-dev1
 ```
 

@@ -4,12 +4,12 @@
 
 ```bash
 # 南京大学镜像站
-ssh ascend2 'docker pull quay.nju.edu.cn/ascend/vllm-ascend:nightly-main-a5-openeuler'
+ssh hidevlab-2 'docker pull quay.nju.edu.cn/ascend/vllm-ascend:nightly-main-a5-openeuler'
 # 打tag
-ssh ascend2 'docker tag quay.nju.edu.cn/ascend/vllm-ascend:nightly-main-a5-openeuler quay.io/ascend/vllm-ascend:nightly-main-a5-openeuler'
+ssh hidevlab-2 'docker tag quay.nju.edu.cn/ascend/vllm-ascend:nightly-main-a5-openeuler quay.io/ascend/vllm-ascend:nightly-main-a5-openeuler'
 
 # Quay 上游
-ssh ascend2 'docker pull quay.io/ascend/vllm-ascend:nightly-main-a5-openeuler'
+ssh hidevlab-2 'docker pull quay.io/ascend/vllm-ascend:nightly-main-a5-openeuler'
 ```
 
 ## CMC归档

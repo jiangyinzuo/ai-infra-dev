@@ -20,12 +20,12 @@ from container_command import container_exec
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     resources = parser.add_subparsers(dest="resource", required=True)
-    for resource in ("vllm", "vllm-ascend", "devtools"):
+    for resource in ("vllm", "vllm-ascend", "vllm-dev"):
         group = resources.add_parser(
             resource,
             description=(
                 "开发工具：Pyrefly（Python 类型检查）、Pylint（Python 静态检查）。"
-                if resource == "devtools" else None
+                if resource == "vllm-dev" else None
             ),
         )
         actions = group.add_subparsers(dest="action", required=True)
@@ -47,7 +47,7 @@ def parse_args(argv=None):
                     action="store_true",
                     help="安装前删除 csrc/build，清除跨 Python/镜像复用的构建配置",
                 )
-        if resource != "devtools":
+        if resource != "vllm-dev":
             serve = actions.add_parser("serve", help="后台启动 GPU 服务" if resource == "vllm" else "后台启动 NPU 服务")
             serve.add_argument(
                 "serve_action", nargs="?", choices=["stop", "status", "show-log"],
@@ -89,9 +89,9 @@ def execute(args, parser):
             import serve
 
             return serve.execute(args)
-        case "devtools", "install":
+        case "vllm-dev", "install":
             validate_container_install()
-            return install_devtools()
+            return install_vllm_dev()
         case "vllm-ascend", "install":
             validate_container_install()
             return install_ascend(args)
@@ -132,7 +132,7 @@ def execute_remote(args, parser):
         parser.error("WSL 调用必须同时指定 --host 和 --container")
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", args.container):
         parser.error("--container 必须为容器名称或 ID")
-    interactive = args.resource != "devtools"
+    interactive = args.resource != "vllm-dev"
     remote = shlex.join(container_exec(
         args.container, ["bash", "-lc", remote_command(args)], interactive=interactive
     ))
@@ -176,7 +176,7 @@ def validate_container_install():
         raise ValueError("禁止在虚拟环境内构建；请使用容器自带的 pip")
 
 
-def install_devtools():
+def install_vllm_dev():
     requirements = Path(__file__).resolve().parent / "requirements-dev.txt"
     command = ["pip", "install", "-r", str(requirements)]
     print(shlex.join(command), flush=True)

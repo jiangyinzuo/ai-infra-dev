@@ -137,7 +137,7 @@ def show_dev(args, *, resource=None):
         ],
     }
     for label, arguments in [
-        ("安装开发工具", ["devtools", "install"]),
+        ("安装 vLLM 开发工具", ["vllm-dev", "install"]),
         *install_commands[resource],
         ("启动服务", [resource, "serve", "--script", config]),
         ("服务状态", [resource, "serve", "status"]),
