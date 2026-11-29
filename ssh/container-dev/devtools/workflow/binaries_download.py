@@ -334,7 +334,7 @@ class Downloader:
     def tasks(self):
         specs = [
             ("neovim", "neovim/neovim", r"nvim-linux-arm64\.tar\.gz", "nightly", None),
-            ("omp", "can1357/oh-my-pi", "omp-linux-arm64", "v18.10.3", "omp"),
+            ("omp", "can1357/oh-my-pi", "omp-linux-arm64", "latest", "omp"),
             (
                 "codex",
                 "openai/codex",
