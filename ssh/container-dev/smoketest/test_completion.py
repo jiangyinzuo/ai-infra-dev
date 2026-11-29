@@ -57,7 +57,8 @@ printf '%s\\n' "${{COMPREPLY[@]}}"
         ),
         (["binaries", "extract", "--"], {"--host", "--output", "--jobs"}),
         (["containers", ""], {"create", "delete", "ls"}),
-        (["images", ""], {"upload", "ls"}),
+        (["images", ""], {"download", "upload", "ls"}),
+        (["images", "download", "--"], {"--host"}),
         (
             ["containers", "create", "--"],
             {
@@ -93,8 +94,6 @@ printf '%s\\n' "${{COMPREPLY[@]}}"
 def test_commands_and_options(tmp_path, prefix, args, expected):
     replies = set(complete(tmp_path, prefix + args))
     assert expected <= replies
-    if args == ["images", ""]:
-        assert "download" not in replies
     if args in ([""], ["--no-hints", ""]):
         assert "sync" not in replies
         assert "nvim-plugins" not in replies

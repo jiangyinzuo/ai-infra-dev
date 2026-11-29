@@ -70,6 +70,7 @@ def test_empty_required_command_prints_help(command, capsys):
         ["models", "discovery"],
         ["checkhealth"],
         ["images", "ls"],
+        ["images", "download"],
     ],
 )
 def test_empty_optional_command_preserves_execution(command, capsys):

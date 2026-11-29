@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""列出 NPU 容器镜像，从 WSL 上传归档并导入 Docker。"""
+"""下载、列出 NPU 容器镜像，从 WSL 上传归档并导入 Docker。"""
 
 from pathlib import Path
 import subprocess
@@ -22,11 +22,22 @@ from ssh_common.remote import (
 )
 from ssh_common.transfer import rsync_command
 from workflow.sync import remote_path
+from ssh_common.machine_probe import npu_platform
+
+
+SUPPORTED_PLATFORMS = frozenset({"a2", "a3", "a5"})
+NJU_IMAGE = "quay.nju.edu.cn/ascend/vllm-ascend"
+QUAY_IMAGE = "quay.io/ascend/vllm-ascend"
 
 
 def register(subparsers):
-    parser = subparsers.add_parser("images", help="镜像列表与归档上传")
+    parser = subparsers.add_parser("images", help="下载、列出镜像与归档上传")
     actions = parser.add_subparsers(dest="images_action", required=True)
+    fetcher = actions.add_parser(
+        "download", help="检测当前服务器平台并从南京大学 Quay 镜像站下载日构建"
+    )
+    add_host_argument(fetcher)
+    fetcher.set_defaults(handler=execute)
     uploader = actions.add_parser("upload", help="从 WSL 上传镜像归档并导入 Docker")
     add_host_argument(uploader, required=True)
     uploader.add_argument(
@@ -38,6 +49,42 @@ def register(subparsers):
     )
     add_host_argument(listing)
     listing.set_defaults(handler=list_images)
+
+
+def detect_platform():
+    report = npu_platform()
+    platform = report.get("platform")
+    if platform in SUPPORTED_PLATFORMS:
+        return platform
+    details = "; ".join(report.get("errors", []))
+    message = "无法识别服务器 NPU 平台，支持的平台为 a2、a3、a5"
+    if details:
+        message += "：" + details
+    raise RuntimeError(message)
+
+
+def download(args):
+    platform = detect_platform()
+    print(f"检测到 NPU 平台：{platform}", flush=True)
+    tag = f"nightly-main-{platform}-openeuler"
+    source = f"{NJU_IMAGE}:{tag}"
+    target = f"{QUAY_IMAGE}:{tag}"
+    pull = ["docker", "pull", source]
+    print(shlex.join(pull), flush=True)
+    subprocess.run(pull, check=True)
+    tag_command = ["docker", "tag", source, target]
+    print(shlex.join(tag_command), flush=True)
+    subprocess.run(tag_command, check=True)
+    print("镜像已就绪：" + target, flush=True)
+    return 0
+
+
+def execute(args):
+    if is_wsl() and not args.host:
+        raise ValueError("WSL 必须指定 --host（本地使用 localhost）")
+    if is_remote_host(args.host):
+        return run_remote_cli(args.host, ["images", "download"])
+    return download(args)
 
 
 def image_from_archive(filename):

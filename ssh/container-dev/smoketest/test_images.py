@@ -63,6 +63,52 @@ def test_upload_rejects_server(monkeypatch):
         images.upload(args)
 
 
+def test_download_forwards_remote_platform_detection(monkeypatch):
+    monkeypatch.setattr(images, "is_wsl", lambda: True)
+    monkeypatch.setattr(images, "is_remote_host", lambda host: host == "hidevlab-2")
+    calls = []
+    monkeypatch.setattr(
+        images,
+        "run_remote_cli",
+        lambda host, command: calls.append((host, command)) or 0,
+    )
+    args = build_parser().parse_args(["images", "download", "--host", "hidevlab-2"])
+    assert images.execute(args) == 0
+    assert calls == [("hidevlab-2", ["images", "download"])]
+
+
+@pytest.mark.parametrize("platform", ["a2", "a3", "a5"])
+def test_download_pulls_nju_image_and_tags_quay(monkeypatch, platform):
+    monkeypatch.setattr(images, "is_wsl", lambda: False)
+    monkeypatch.setattr(images, "detect_platform", lambda: platform)
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append(command)
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(images.subprocess, "run", run)
+    args = build_parser().parse_args(["images", "download", "--host", "localhost"])
+    assert images.execute(args) == 0
+    tag = f"nightly-main-{platform}-openeuler"
+    source = f"quay.nju.edu.cn/ascend/vllm-ascend:{tag}"
+    target = f"quay.io/ascend/vllm-ascend:{tag}"
+    assert calls == [
+        ["docker", "pull", source],
+        ["docker", "tag", source, target],
+    ]
+
+
+def test_download_rejects_unknown_platform(monkeypatch):
+    monkeypatch.setattr(
+        images,
+        "npu_platform",
+        lambda: {"platform": "unknown", "errors": ["npu-smi unavailable"]},
+    )
+    with pytest.raises(RuntimeError, match="npu-smi unavailable"):
+        images.detect_platform()
+
+
 @pytest.mark.parametrize(
     "filename",
     [
