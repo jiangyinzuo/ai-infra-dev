@@ -1,8 +1,10 @@
 """GLM-5.3 tiny random P/D，使用 vLLM Ascend Mooncake pull，P/D 各两张 NPU。"""
 
 import json
+import os
 import runpy
 import sys
+from tempfile import TemporaryDirectory
 from pathlib import Path
 
 if __name__ == "__main__":
@@ -24,7 +26,7 @@ config = ServeConfig(
 )
 
 
-def service_commands(model):
+def service_commands(model, runtime_dir):
     commands = _GLM["service_commands"](model, transfer_mode="pull", hisparse=False)
     for role in ("prefill", "decode"):
         command = commands[role]
@@ -41,32 +43,42 @@ def service_commands(model):
                 },
             }
         )
+        # Keep Triton binaries off the bindfs-mounted HOME and separate per instance.
+        cache = runtime_dir / role / "triton"
+        cache.mkdir(parents=True)
+        environment = [f"TRITON_CACHE_DIR={cache}"]
+        if "PROMETHEUS_MULTIPROC_DIR" in os.environ:
+            metrics = cache.with_name("prometheus")
+            metrics.mkdir()
+            environment.append(f"PROMETHEUS_MULTIPROC_DIR={metrics}")
+        commands[role] = ["env", *environment, *command]
     return commands
 
 
 def main():
-    return _GLM["_PD"]["main"](
-        service_commands,
-        devices_per_role=2,
-        visibility_variable="ASCEND_RT_VISIBLE_DEVICES",
-        require_nixl=False,
-        proxy_command=[
-            sys.executable,
-            str(_PROXY),
-            "--host",
-            "127.0.0.1",
-            "--port",
-            "8192",
-            "--prefiller-hosts",
-            "127.0.0.1",
-            "--prefiller-ports",
-            "8100",
-            "--decoder-hosts",
-            "127.0.0.1",
-            "--decoder-ports",
-            "8200",
-        ],
-    )
+    with TemporaryDirectory(prefix="vllm-ascend-glm-pd-", dir="/tmp") as runtime_dir:
+        return _GLM["_PD"]["main"](
+            lambda model: service_commands(model, Path(runtime_dir)),
+            devices_per_role=2,
+            visibility_variable="ASCEND_RT_VISIBLE_DEVICES",
+            require_nixl=False,
+            proxy_command=[
+                sys.executable,
+                str(_PROXY),
+                "--host",
+                "127.0.0.1",
+                "--port",
+                "8192",
+                "--prefiller-hosts",
+                "127.0.0.1",
+                "--prefiller-ports",
+                "8100",
+                "--decoder-hosts",
+                "127.0.0.1",
+                "--decoder-ports",
+                "8200",
+            ],
+        )
 
 
 if __name__ == "__main__":
