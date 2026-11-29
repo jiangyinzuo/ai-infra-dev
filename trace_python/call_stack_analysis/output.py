@@ -41,7 +41,7 @@ class Writer:
         if self._base_prefix is not None:
             prefix = _process_prefix(self._base_prefix, identity)
             if prefix != self.prefix:
-                for suffix in (".jsonl", ".txt", ".tree.json", ".tree.txt"):
+                for suffix in (".jsonl", ".txt", ".tree.json", ".tree.md"):
                     Path(str(self.prefix) + suffix).rename(str(prefix) + suffix)
                 self.prefix = prefix
         identity["output_prefix"] = str(self.prefix)
@@ -51,12 +51,6 @@ class Writer:
             self.tree.add(record)
         elif record["type"] == "summary":
             self.tree.write_json(self.tree_json, record)
-            for name in (
-                "run_id", "process_instance_id", "pid", "ppid",
-                "process_label", "process_name",
-            ):
-                if name in record:
-                    print(f"{name}={record[name]}", file=self.tree_text)
             self.tree.write_text(self.tree_text, record)
         print(
             json.dumps(record, ensure_ascii=False, allow_nan=False),
@@ -113,20 +107,25 @@ class Writer:
 def open_writer(
     prefix: Path, *, identity: dict[str, Any] | None = None,
 ) -> Iterator[Writer]:
-    """保存 JSONL、文本、调用树 JSON 和调用树文本。"""
+    """保存 JSONL、可读日志、调用树 JSON 和 Markdown。"""
     base_prefix = prefix if identity is not None else None
     if identity is not None:
         prefix = _process_prefix(prefix, identity)
     with contextlib.ExitStack() as stack:
         def open_output(suffix: str) -> TextIO:
             path = Path(str(prefix) + suffix)
-            return stack.enter_context(path.open("w", encoding="utf-8"))
+            output = stack.enter_context(path.open("w", encoding="utf-8"))
+            if suffix == ".tree.md":
+                print("<!-- vim:nowrap -->", file=output, flush=True)
+            elif suffix == ".txt":
+                print("<!-- vllmclass -->", file=output, flush=True)
+            return output
 
         writer = Writer(
             open_output(".jsonl"),
             open_output(".txt"),
             open_output(".tree.json"),
-            open_output(".tree.txt"),
+            open_output(".tree.md"),
             prefix=prefix,
             base_prefix=base_prefix,
         )

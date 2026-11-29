@@ -270,7 +270,7 @@ def read_capture(jsonl: Path, expected_status: str = "ok") -> dict[str, Any]:
             assert frame["file"] and frame["function"] and frame["line"] > 0, frame
     assert all(summary["counts"][name] >= count for name, count in hits.items()), summary
     base = str(jsonl)[:-len(".jsonl")]
-    paths = [Path(base + suffix) for suffix in (".jsonl", ".txt", ".tree.json", ".tree.txt")]
+    paths = [Path(base + suffix) for suffix in (".jsonl", ".txt", ".tree.json", ".tree.md")]
     tree = json.loads(paths[2].read_text(encoding="utf-8"))
     assert tree["summary"] == summary, tree
     assert isinstance(tree["tree"], dict), tree

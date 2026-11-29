@@ -152,12 +152,13 @@ config = TraceConfig(
             "positions", "kv_c", "k_pe", "slot_mapping", "mla_kv_cache",
             "mla_kv_cache_dtype", "indexer_slot_mapping", "indexer_k_cache",
         ), 256, note="融合归一化、RoPE 与 KV 写入"),
-        Target(SM120, "FlashInferMLASparseSM120Impl.forward_mqa", (
+        Target("vllm/model_executor/layers/attention/sparse_mla_attention.py",
+               "SparseMLACommonImpl.forward_mqa", (
             "q", "kv_c_and_k_pe_cache", "attn_metadata.num_decode_tokens",
             "attn_metadata.block_table",
         ), 256),
-        Target(SM120, "FlashInferMLASparseSM120Impl._run_mqa_kernel", (
-            "q", "kv_cache", "topk_indices_physical",
+        Target(SM120, "FlashInferMLASparseSM120Impl._forward_mqa_kernel", (
+            "q", "kv_cache", "topk_indices",
         ), 256, note="按物理 Top-k 读取 KV 计算 Attention"),
         Target(SCHEDULER, "Scheduler.update_from_output", BATCH, 64),
         # 释放请求引用不等同于清除前缀索引，也不等同于归还 GPU 显存。

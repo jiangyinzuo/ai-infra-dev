@@ -276,7 +276,7 @@ def check_capture(
 ) -> dict[str, Any]:
     prefix = Path(capture["output_prefix"])
     paths = [Path(str(prefix) + suffix)
-             for suffix in (".jsonl", ".txt", ".tree.json", ".tree.txt")]
+             for suffix in (".jsonl", ".txt", ".tree.json", ".tree.md")]
     assert all(path.is_file() for path in paths), paths
     records = [json.loads(line) for line in paths[0].read_text(encoding="utf-8").splitlines()]
     run, *events, summary = records
@@ -296,7 +296,7 @@ def check_capture(
     assert summary["output_prefix"] == str(prefix), summary
     if run["output_prefix"] != str(prefix):
         assert not any(Path(run["output_prefix"] + suffix).exists()
-                       for suffix in (".jsonl", ".txt", ".tree.json", ".tree.txt")), run
+                       for suffix in (".jsonl", ".txt", ".tree.json", ".tree.md")), run
     assert [event["sequence"] for event in events] == list(range(1, 7)), events
     expected_counts = {f"{SOURCE}:{name}": calls_per_target for name in (*FUNCTIONS, "count_only")}
     assert summary["counts"] == expected_counts, summary

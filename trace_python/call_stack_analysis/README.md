@@ -17,7 +17,7 @@ python -m trace_python.call_stack_analysis.attach \
 采集入口刷新进程名并重命名文件，不依赖正常退出；run 保留初始身份，event/summary 记录当前身份。
 `capture(output_prefix=...)` 保持指定前缀不变。
 
-`.tree.txt` 用 `🔎[事件号]` 在函数下展示变量，每条路径最多 2 次；其余记录查看 `.txt` 或 `.jsonl`。
+`.tree.md` 用 `🔎[事件号]` 在函数下展示变量，每条路径最多 2 次；文件包裹在 `vllmclass` 代码块中。其余记录查看 `.txt` 或 `.jsonl`。
 文本中每个变量单独一行，容器使用 Python 语法；最多展示 16 项，超出以 `...` 和 `length` 标明。
 `Target(..., caller_fields=("needed", "available"))` 读取直接调用者变量，以 `👆` 标识；不跳过包装函数，与 `🔎` 共用 2 次展示上限。
 
@@ -64,7 +64,7 @@ TRACE_VLLM_STARTUP_OUTPUT_PREFIX="/tmp/runtime/startup-trace/glm-push" \
   --output-prefix /tmp/runtime/startup-trace/controller
 ```
 
-查看 `glm-push-*.D.EngineCore.*.tree.txt`：入口事件记录 KV 注册过程、`_mixed_mem_types` 和 DRAM/VRAM 区域。
+查看 `glm-push-*.D.EngineCore.*.tree.md`：入口事件记录 KV 注册过程、`_mixed_mem_types` 和 DRAM/VRAM 区域。
 预期原始异常为 `NixlPushConnector does not support mixed-memory KV caches`；树不采集异常事件，需结合进程日志阅读。`status=ok` 和控制端退出码只表示采集结束，不表示服务启动成功。
 
 ## Limit

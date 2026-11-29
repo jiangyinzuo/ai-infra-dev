@@ -272,7 +272,7 @@ def main() -> int:
     delta = {name: after[name] - before[name] for name in _METRICS}
     (directory / "metrics.json").write_text(json.dumps({"before": before, "after": after, "delta": delta}, indent=2))
     for capture in report["captures"]:
-        print("调用树：" + capture["output_prefix"] + ".tree.txt")
+        print("调用树：" + capture["output_prefix"] + ".tree.md")
     print("采集器均已卸载；指标增量：" + json.dumps(delta), flush=True)
     return 0
 

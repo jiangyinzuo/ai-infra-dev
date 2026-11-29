@@ -117,6 +117,14 @@ def test_direct_cli_preserves_outputs_and_target_context(tmp_path: Path, entrypo
     assert result.stdout == "", result.stdout
     assert all(f"business:{value}" in result.stderr for value in ("inactive", "first", "second", "third"))
     capture = smoke.read_capture(Path(str(prefix) + ".jsonl"))
+    for suffix, marker in ((".txt", "<!-- vllmclass -->"),
+                           (".tree.md", "<!-- vim:nowrap -->")):
+        text = Path(str(prefix) + suffix).read_text(encoding="utf-8")
+        assert text.splitlines()[0] == marker
+    tree_lines = Path(str(prefix) + ".tree.md").read_text(encoding="utf-8").splitlines()
+    assert tree_lines[0] == "<!-- vim:nowrap -->"
+    assert tree_lines[1] == "```vllmclass"
+    assert tree_lines[-1] == "```"
     assert capture["run"]["argv"] == command
     assert capture["run"]["cwd"] == str(invocation)
     assert capture["run"]["root"] == str(config.parent)
@@ -236,7 +244,7 @@ def test_tree_values_stay_under_target_and_reset_between_captures(tmp_path: Path
         assert len(capture["events"]) == 15
         assert sum(event["values"] == {"value": f"run-{run}:值-4\nnext"}
                    for event in capture["events"]) == 2
-        lines = Path(str(prefix) + ".tree.txt").read_text().splitlines()
+        lines = Path(str(prefix) + ".tree.md").read_text().splitlines()
         displayed = [line.split("value = ", 1)[1] for line in lines if "─value = " in line]
         assert [ast.literal_eval(value) for value in displayed] == [
             f"run-{run}:值-{index}\nnext"
@@ -304,7 +312,7 @@ def test_caller_fields_use_direct_frame_and_share_tree_limit(tmp_path: Path, fie
         assert len(capture["events"]) == 3
         text = Path(str(prefix) + ".txt").read_text()
         assert "👆 caller=Caller.wrapper" in text and "value = 'caller-2'" in text
-        tree = Path(str(prefix) + ".tree.txt").read_text().splitlines()
+        tree = Path(str(prefix) + ".tree.md").read_text().splitlines()
         position = next(i for i, line in enumerate(tree) if "─observe 🎯" in line)
         branch = tree[position].index("─observe") - 1
         child_prefix = tree[position][:branch] + "  "
@@ -342,7 +350,7 @@ def test_text_values_preserve_python_container_semantics(tmp_path: Path, busines
     prefix = tmp_path / "python-values"
     with _session(business, prefix).capture(output_prefix=prefix):
         business.observe(value)
-    for suffix in (".txt", ".tree.txt"):
+    for suffix in (".txt", ".tree.md"):
         lines = Path(str(prefix) + suffix).read_text().splitlines()
         rendered, = [line.split("value = ", 1)[1] for line in lines if "value = " in line]
         parsed = ast.parse(rendered, mode="eval").body
@@ -364,7 +372,7 @@ def test_text_values_bound_large_containers(tmp_path: Path, business: Any, value
     capture = smoke.read_capture(Path(str(prefix) + ".jsonl"))
     snapshot = capture["events"][0]["values"]["value"]
     assert snapshot["length"] == 20 and len(snapshot["items"]) == 16
-    for suffix in (".txt", ".tree.txt"):
+    for suffix in (".txt", ".tree.md"):
         lines = Path(str(prefix) + suffix).read_text().splitlines()
         rendered, = [line.split("value = ", 1)[1] for line in lines if "value = " in line]
         body, length = rendered.rsplit(" (length=", 1)
@@ -390,7 +398,7 @@ def test_text_values_bound_cycles_and_never_repr_business_objects(tmp_path: Path
     prefix = tmp_path / "cycle"
     with _session(business, prefix).capture(output_prefix=prefix):
         business.observe({Opaque(): cycle})
-    for suffix in (".txt", ".tree.txt"):
+    for suffix in (".txt", ".tree.md"):
         text = Path(str(prefix) + suffix).read_text()
         assert "Opaque>" in text
         assert "[...] (length=1)" in text
@@ -581,7 +589,7 @@ def test_process_rename_moves_outputs_before_exit_even_after_hit_limit(
     session = replace(_session(business, tmp_path / "capture"), process_label="P/节点")
     process = multiprocessing.current_process()
     previous_name = process.name
-    suffixes = (".jsonl", ".txt", ".tree.json", ".tree.txt")
+    suffixes = (".jsonl", ".txt", ".tree.json", ".tree.md")
     try:
         with session.capture() as tracer:
             assert os.environ["TRACE_PROCESS_LABEL"] == "P/节点"
@@ -657,7 +665,7 @@ def test_note_is_attached_only_to_its_target(tmp_path: Path, business: Any) -> N
     event, = [r for r in records if r["type"] == "event"]
     assert event["values"] == {"value": 42}
     assert event["note"] == "记录目标对象"
-    for suffix in (".tree.txt", ".tree.json"):
+    for suffix in (".tree.md", ".tree.json"):
         text = Path(str(prefix) + suffix).read_text()
         assert "observe" in text and text.count("记录目标对象") == 1
 
