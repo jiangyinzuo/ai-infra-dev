@@ -34,7 +34,7 @@ def attach(args):
         container_exec(args.container, ["tail", "-n", "100", "-f", "--", log])
     )
     transport = ssh_args(args.host, command)
-    reattach = shlex.join(transport) + " | less -R +F"
+    reattach = shlex.join(transport) + " | LESSCHARSET=utf-8 less -R +F"
     try:
         if (
             not sys.stdin.isatty()
@@ -54,7 +54,7 @@ def attach(args):
             pager = subprocess.Popen(
                 ["less", "-R", "+F"],
                 stdin=stream.stdout,
-                env={**os.environ, "LESSSECURE": "1"},
+                env={**os.environ, "LESSCHARSET": "utf-8", "LESSSECURE": "1"},
             )
             stream.stdout.close()
             while True:

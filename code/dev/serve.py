@@ -216,7 +216,7 @@ def start_service(args, script, config, directory):
             f"服务启动失败，退出码 {process.returncode}；日志：{log}"
         )
     print(f"后台进程已启动 PID={process.pid}，设备={devices}（不代表 API 已就绪）")
-    print(f"日志：{log}\n查看：tail -f {log}")
+    print(f"查看日志：LESSCHARSET=utf-8 less -R +F -- {shlex.quote(str(log))}")
     return 0
 
 

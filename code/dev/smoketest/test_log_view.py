@@ -27,7 +27,8 @@ def test_exit_pager_detaches_only_log_transport(monkeypatch, tmp_path, capsys):
     ssh.chmod(0o755)
     pager = tmp_path / "less"
     pager.write_text(
-        '#!/bin/sh\nIFS= read -r line\nprintf "%s" "$line" > "$PAGER_CAPTURE"\n'
+        '#!/bin/sh\n[ "$LESSCHARSET" = utf-8 ] || exit 2\n'
+        'IFS= read -r line\nprintf "%s" "$line" > "$PAGER_CAPTURE"\n'
     )
     pager.chmod(0o755)
     monkeypatch.setattr(log_view, "SSH_DIR", tmp_path)
@@ -47,6 +48,7 @@ def test_exit_pager_detaches_only_log_transport(monkeypatch, tmp_path, capsys):
         )(),
     )
     monkeypatch.setenv("PATH", str(tmp_path) + ":" + os.environ["PATH"])
+    monkeypatch.setenv("LESSCHARSET", "ascii")
     monkeypatch.setenv("PAGER_CAPTURE", str(tmp_path / "captured"))
     log_view.attach(SimpleNamespace(resource="vllm-ascend", host="suzhou-one", container="dev1"))
     assert (tmp_path / "captured").read_text() == "live service log"
