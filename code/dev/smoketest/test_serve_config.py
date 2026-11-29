@@ -1,4 +1,5 @@
 import importlib.util
+import json
 from pathlib import Path
 import sys
 
@@ -15,10 +16,15 @@ def load_script(name):
     return module
 
 
-def test_glm_pd_tp2_uses_four_devices_and_two_device_tensor_parallelism():
-    module = load_script("glm-5.3-nixl-pd-pull-tp2.py")
+def test_glm_pd_tp2_uses_four_devices_and_mooncake():
+    module = load_script("glm-5.3-mooncake-pd-pull-tp2.py")
     assert module.config.device_count == 4
     commands = module.service_commands("/model")
     for role in ("prefill", "decode"):
         command = commands[role]
         assert command[command.index("--tensor-parallel-size") + 1] == "2"
+        transfer = json.loads(command[command.index("--kv-transfer-config") + 1])
+        assert transfer["kv_connector"] == "MooncakeConnectorV2"
+        assert transfer["kv_role"] == (
+            "kv_producer" if role == "prefill" else "kv_consumer"
+        )

@@ -135,6 +135,7 @@ def run_services(
     *,
     devices_per_role=1,
     visibility_variable="CUDA_VISIBLE_DEVICES",
+    proxy_command=None,
 ):
     if devices_per_role < 1:
         raise ValueError("devices_per_role 必须为正整数")
@@ -154,13 +155,16 @@ def run_services(
                 start = index * devices_per_role
                 selected = devices[start : start + devices_per_role]
                 environment[visibility_variable] = ",".join(selected)
-            if role != "proxy":
+            if role != "proxy" and proxy_command is None:
                 environment["VLLM_NIXL_SIDE_CHANNEL_HOST"] = "127.0.0.1"
                 environment["VLLM_NIXL_SIDE_CHANNEL_PORT"] = str(5600 + index)
                 environment["UCX_NET_DEVICES"] = "all"
             if role == "proxy":
-                command = [sys.executable, str(PROXY_WRAPPER), *command[1:]]
-                environment["TRACE_PROXY_OUTPUT_PREFIX"] = str(directory / "proxy-trace")
+                if proxy_command is None:
+                    command = [sys.executable, str(PROXY_WRAPPER), *command[1:]]
+                    environment["TRACE_PROXY_OUTPUT_PREFIX"] = str(directory / "proxy-trace")
+                else:
+                    command = proxy_command
             log = directory / f"{role}.log"
             print(f"{role}: {shlex.join(command)}\n日志：{log}", flush=True)
             with log.open("ab") as output:
@@ -199,6 +203,8 @@ def main(
     *,
     devices_per_role=1,
     visibility_variable="CUDA_VISIBLE_DEVICES",
+    require_nixl=True,
+    proxy_command=None,
 ):
     if len(sys.argv) != 2:
         raise SystemExit(f"请通过 dev vllm serve --script {Path(sys.argv[0]).name} 启动")
@@ -213,9 +219,9 @@ def main(
             f"P/D 需要 {visibility_variable} 中 {expected} 个不同的设备，"
             f"前 {devices_per_role} 个为 P，后 {devices_per_role} 个为 D"
         )
-    if importlib.util.find_spec("nixl") is None:
+    if require_nixl and importlib.util.find_spec("nixl") is None:
         raise SystemExit("缺少 NIXL；先在 vLLM 环境安装 nixl==1.5.2 和 nixl-cu13==1.5.2")
-    if not PROXY.is_file():
+    if proxy_command is None and not PROXY.is_file():
         raise SystemExit(f"找不到 NIXL 代理：{PROXY}")
     directory = (
         ROOT / "runtime"
@@ -228,6 +234,7 @@ def main(
         directory,
         devices_per_role=devices_per_role,
         visibility_variable=visibility_variable,
+        proxy_command=proxy_command,
     )
 
 
