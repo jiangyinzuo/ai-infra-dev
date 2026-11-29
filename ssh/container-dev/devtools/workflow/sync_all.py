@@ -2,7 +2,6 @@
 
 from argparse import Namespace
 from ssh_common.arguments import add_jobs_argument
-from ssh_common.config import is_internet_access_host
 from ssh_common.remote import add_host_argument, is_wsl, is_remote_host
 from ssh_common.terminal import color
 from . import binaries, update_git_repo, sync
@@ -18,7 +17,6 @@ def register(actions):
 def execute(args):
     if not is_wsl() or not is_remote_host(args.host):
         raise ValueError("sync-all 只能在 WSL 执行，且 --host 必须指定远程服务器")
-    internet = is_internet_access_host(args.host)
     steps = [
         (
             "拉取远程仓库",
@@ -26,35 +24,7 @@ def execute(args):
             Namespace(host=args.host, debug=False, command_parser=args.command_parser),
         ),
     ]
-    if internet:
-        steps += [
-            (
-                "远端下载工具",
-                binaries.execute,
-                Namespace(
-                    host=args.host,
-                    binaries_action="download",
-                    jobs=args.jobs,
-                    lock=None,
-                    repos=None,
-                    output=None,
-                    command_parser=args.command_parser,
-                ),
-            ),
-            (
-                "远端解压",
-                binaries.execute,
-                Namespace(
-                    host=args.host,
-                    binaries_action="extract",
-                    jobs=args.jobs,
-                    output=None,
-                    command_parser=args.command_parser,
-                ),
-            ),
-        ]
-    else:
-        steps += [
+    steps += [
             (
                 "下载至本地 WSL",
                 binaries.execute,
@@ -80,8 +50,8 @@ def execute(args):
                     command_parser=args.command_parser,
                 ),
             ),
-        ]
-    total = len(steps)
+    ]
+    total = 4
     for index, (label, handler, options) in enumerate(steps, 1):
         print(color(f"[{index}/{total}] {label}", "1;35"), flush=True)
         result = handler(options) or 0

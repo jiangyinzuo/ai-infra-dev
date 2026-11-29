@@ -8,7 +8,6 @@ from .paths import DATA_ROOT, DEVTOOLS
 
 SSH_DIR = DEVTOOLS.parent.parent
 from ssh_common.config import (
-    is_internet_access_host,
     REMOTE_USER,
     REMOTE_DIR,
     TOOL_PLATFORMS,
@@ -110,11 +109,6 @@ def synchronize(plans, args):
 
 
 def execute(args):
-    blocked = [host for host in args.host if is_internet_access_host(host)]
-    if blocked:
-        raise ValueError(
-            "可访问外网的主机组不支持 binaries sync：" + ", ".join(blocked)
-        )
     plans = build_plan(args.host)
     if not shutil.which("rsync"):
         raise ValueError("rsync is required")

@@ -4,7 +4,6 @@ from pathlib import Path
 import shlex
 import sys
 from ssh_common.remote import is_wsl
-from ssh_common.config import is_internet_access_host
 from ssh_common.terminal import color
 
 
@@ -17,38 +16,24 @@ def groups(args) -> list:
     )
     remote = ["--host", hosts[0]] if hosts else []
     wsl = is_wsl()
-    internet = bool(hosts and is_internet_access_host(hosts[0]))
     target = remote if remote or not wsl else ["--host", "<HOST>"]
     sync_hosts = hosts or ["<HOST>"]
     workflow = [
         ("拉取仓库", ["git-repo", "update", *target]),
+        ("下载至本地 WSL" if wsl else "本地下载", ["binaries", "download"]),
+        (
+            "同步资源",
+            [
+                "binaries",
+                "sync",
+                *[word for h in sync_hosts for word in ("--host", h)],
+                "--apply",
+            ],
+        ),
+        ("解压安装", ["binaries", "extract", *target]),
     ]
-    if internet:
-        workflow += [
-            ("远端下载工具", ["binaries", "download", *target]),
-            ("远端解压工具", ["binaries", "extract", *target]),
-        ]
-    else:
-        workflow += [
-            ("下载至本地 WSL" if wsl else "本地下载", ["binaries", "download"]),
-            (
-                "同步资源",
-                [
-                    "binaries",
-                    "sync",
-                    *[word for h in sync_hosts for word in ("--host", h)],
-                    "--apply",
-                ],
-            ),
-            ("解压安装", ["binaries", "extract", *target]),
-        ]
     if wsl:
-        workflow.append(
-            (
-                "一键执行远端下载和解压" if internet else "一键执行以上四步",
-                ["sync-all", *target],
-            )
-        )
+        workflow.append(("一键执行以上四步", ["sync-all", *target]))
     workflow.append(("检查开发环境", ["checkhealth", *target]))
     container = [
         ("创建容器", ["containers", "create", *target]),
