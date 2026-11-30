@@ -19,8 +19,12 @@ WORKSPACE = CODE_DIR / "vllm-ascend-workspace"
 VLLM = CODE_DIR / "vllm-workspace/vllm"
 ASCEND = WORKSPACE / "vllm-ascend"
 WORKTREE = WORKSPACE / "vllm"
-VLLM_URL = "https://github.com/vllm-project/vllm.git"
-ASCEND_URL = "https://github.com/vllm-project/vllm-ascend.git"
+# VLLM_URL = "https://github.com/vllm-project/vllm.git"
+# ASCEND_URL = "https://github.com/vllm-project/vllm-ascend.git"
+VLLM_URL = "git@github.com:vllm-project/vllm.git"
+ASCEND_URL = "git@github.com:vllm-project/vllm-ascend.git"
+JYZ_VLLM_URL = "git@github.com:jiangyinzuo/vllm.git"
+JYZ_ASCEND_URL = "git@github.com:jiangyinzuo/vllm-ascend.git"
 COMMIT_FILE = ASCEND / ".github/vllm-main-verified.commit"
 
 
@@ -81,12 +85,14 @@ def check_worktree() -> None:
         raise ValueError(f"对齐 worktree 必须处于 detached HEAD：{WORKTREE}")
 
 
-def update_main(repo: Path, url: str) -> None:
+def update_main(repo: Path, url: str, jyz_url: str) -> None:
     if not repo.exists():
-        git(None, "clone", "--branch", "main", url, str(repo))
+        git(None, "clone", "--depth=1", "--branch", "main", url, str(repo))
     else:
         git(repo, "fetch", "origin", "main")
         git(repo, "merge", "--ff-only", "origin/main")
+    if "jyz" not in git(repo, "remote", capture=True).splitlines():
+        git(repo, "remote", "add", "jyz", jyz_url)
 
 
 def main() -> None:
@@ -97,8 +103,8 @@ def main() -> None:
     check_main_repo(ASCEND, ASCEND_URL)
     check_worktree()
     WORKSPACE.mkdir(parents=True, exist_ok=True)
-    update_main(VLLM, VLLM_URL)
-    update_main(ASCEND, ASCEND_URL)
+    update_main(VLLM, VLLM_URL, JYZ_VLLM_URL)
+    update_main(ASCEND, ASCEND_URL, JYZ_ASCEND_URL)
 
     # 使用 Ascend 仓库记录的验证版本，而不是猜测当前 vLLM main 是否兼容。
     commit = COMMIT_FILE.read_text(encoding="utf-8").strip()
