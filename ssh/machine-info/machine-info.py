@@ -10,7 +10,7 @@ NPUPlatform 通过 sudo -n npu-smi info -t board -i 0 的 PCI Device ID 或 Devi
 未查询或采集失败的数据保留；旧三列 CSV 自动升级，原有行的平台为 unknown。
 缺少 npu-smi 不算采集错误；已知平台在检测失败或命令缺失时保留。
 容量是文件系统用量，不是目录大小。
-远端需 Python 3、GNU df 和 SSH 密钥登录；USG 连接前需设置 USG0_IP/USG1_IP。
+远端需 Python 3、GNU df 和 SSH 密钥登录。连接 suzhou 主机前需设置 USG0_IP。
 退出码：0 表示采集完整，1 表示有错误（保留已采集结果）。
 """
 

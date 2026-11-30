@@ -163,11 +163,9 @@ def test_inventory_filters_concrete_hosts_and_rejects_empty_selection(
 
 def test_npu_inventory_cli_preserves_each_profile_connection(tmp_path, monkeypatch):
     config = tmp_path / "ssh-config"
-    config.write_text("Host local-one remote-two\n User root\n")
+    config.write_text("Host lianqiuhu-one suzhou-two\n User root\n")
     import ssh_hosts
     from dataclasses import replace
-
-    monkeypatch.setattr(ssh_hosts, "HOST_GROUPS", {"local": "wsl", "remote": "windows"})
 
     monkeypatch.setitem(
         ssh_hosts.SSH_SOURCES,
@@ -185,7 +183,9 @@ def test_npu_inventory_cli_preserves_each_profile_connection(tmp_path, monkeypat
             "WINDOWS_SSH_HOME": str(tmp_path),
         },
     )
-    targets = ssh_hosts.load_targets(argparse.Namespace(group=None, host_glob=None))
+    targets = ssh_hosts.load_targets(
+        argparse.Namespace(group=["lianqiuhu", "suzhou"], host_glob=None)
+    )
     inventory = tmp_path / "inventory.json"
     inventory.write_text(
         json.dumps(
@@ -199,15 +199,16 @@ def test_npu_inventory_cli_preserves_each_profile_connection(tmp_path, monkeypat
         check=True,
     )
     hosts = json.loads(resolved.stdout)["_meta"]["hostvars"]
-    assert set(hosts) == {"local-one", "remote-two"}
-    for host in ("local-one", "remote-two"):
+    assert set(hosts) == {"lianqiuhu-one", "suzhou-two"}
+    for host in hosts:
         assert hosts[host]["ansible_ssh_executable"] == str(ROOT.parent / "ssh2")
     import shlex
 
     assert (
-        shlex.split(hosts["remote-two"]["ansible_ssh_args"])[1]
+        shlex.split(hosts["suzhou-two"]["ansible_ssh_args"])[1]
         == "C:\\Users\\example user\\.ssh\\config"
     )
+    assert shlex.split(hosts["lianqiuhu-one"]["ansible_ssh_args"])[1] == str(config)
 
 
 def test_directory_capacity_resolves_links_and_excludes_files(tmp_path):

@@ -5,7 +5,7 @@ from dataclasses import dataclass
 HOST_GROUPS = {
     "suzhou": "windows",
     "xiaoqiaoling": "wsl",
-    "lianqiuhu": "windows",
+    "lianqiuhu": "wsl",
     "hidevlab": "wsl",
 }
 INTERNET_ACCESS_GROUPS = frozenset({"hidevlab"})
@@ -13,9 +13,11 @@ INTERNET_ACCESS_GROUPS = frozenset({"hidevlab"})
 
 def is_internet_access_host(host):
     return any(host.startswith(group) for group in INTERNET_ACCESS_GROUPS)
+
+
 SSH_ROUTES = {
     "suzhou": ("/mnt/c/Windows/System32/OpenSSH/ssh.exe", "USG0_IP"),
-    "lianqiuhu": ("/mnt/c/Windows/System32/OpenSSH/ssh.exe", "USG1_IP"),
+    "lianqiuhu": ("/usr/bin/ssh", None),
     "xiaoqiaoling": ("/usr/bin/ssh", None),
     "hidevlab": ("/usr/bin/ssh", None),
 }

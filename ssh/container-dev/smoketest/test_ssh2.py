@@ -21,13 +21,11 @@ def environment(monkeypatch):
     for key in MODULE.HOST_ENV_KEYS:
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("USG0_IP", "192.0.2.10")
-    monkeypatch.setenv("USG1_IP", "192.0.2.11")
+    monkeypatch.delenv("USG1_IP", raising=False)
 
 
-@pytest.mark.parametrize(
-    "host,ip", [("suzhou-one", "192.0.2.10"), ("user@lianqiuhu-one", "192.0.2.11")]
-)
-def test_gateway_binding_and_all_proxy_values(host, ip, monkeypatch):
+def test_gateway_binding_and_all_proxy_values(monkeypatch):
+    host, ip = "suzhou-one", "192.0.2.10"
     monkeypatch.setenv("GIT_SSH_COMMAND", "do-not-forward-local-command")
     command = MODULE.build_command(["-p", "2222", host, "true"])
     assert command[:5] == [
@@ -68,12 +66,13 @@ def test_internet_access_route_drops_local_proxy_environment(monkeypatch):
     assert "OPENAI_API_KEY" in command
 
 
-def test_native_route_and_quoted_environment(monkeypatch):
+@pytest.mark.parametrize("target", ["xiaoqiaoling-one", "user@lianqiuhu-one"])
+def test_native_route_and_quoted_environment(monkeypatch, target):
     value = "test ' quoted $HOME; $(false)\nnext"
     monkeypatch.setenv("OPENAI_API_KEY", value)
     monkeypatch.setenv("https_proxy", "http://native-proxy:3128")
-    command = MODULE.build_command(["xiaoqiaoling-one", "true"])
-    assert command[:2] == ["/usr/bin/ssh", "xiaoqiaoling-one"]
+    command = MODULE.build_command([target, "true"])
+    assert command[:2] == ["/usr/bin/ssh", target]
     check = subprocess.run(
         [
             "sh",

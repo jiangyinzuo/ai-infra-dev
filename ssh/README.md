@@ -21,6 +21,14 @@ Host xiaoqiaoling-a3-xx
     Hostname 10.246.63.xx
     User root
     PassWord xxxxx
+Host lianqiuhu-950pr-xx
+    HostName 141.61.41.xx
+    User root
+    PassWord  xxxxx
+Host lianqiuhu-950dt-xx
+    HostName 141.61.141.xx
+    User root
+    PassWord  xxxxx
 Host github.com
     HostName ssh.github.com
     Port 443
@@ -39,14 +47,6 @@ Host suzhou-a3-xx
     HostName 80.5.17.xx
     User root
     PassWord  xxxxx
-Host lianqiuhu-950pr-xx
-    HostName 141.61.41.xx
-    User root
-    PassWord  xxxxx
-Host lianqiuhu-950dt-xx
-    HostName 141.61.141.xx
-    User root
-    PassWord  xxxxx
 ```
 
 ## ssh连接基础脚本
@@ -55,7 +55,7 @@ Host lianqiuhu-950dt-xx
 
 Python 3.9+ 入口，按 Host 前缀选择客户端，配置维护在 `ssh_common/config.py`：
 - `suzhou*`：Windows SSH，绑定 `$USG0_IP`。
-- `lianqiuhu*`：Windows SSH，绑定 `$USG1_IP`。
+- `lianqiuhu*` 使用 WSL 的 `/usr/bin/ssh`，读取 `~/.ssh/config`。
 - `xiaoqiaoling*`：WSL `/usr/bin/ssh`，不绑定网卡。
 - `hidevlab*`：WSL `/usr/bin/ssh`，不绑定网卡。
 
