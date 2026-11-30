@@ -45,6 +45,10 @@ https://cmc-szv.clouddragon.huawei.com/cmcversion/index/componentVersionView?del
 如果HDK升级失败，需升级BIOS，版本建议 >= 20.11
 ```
 
+## 升级HDK
+
+升级结束后`npu-smi info -t board -i 0`的Firmware Version显示NA，需要重启
+
 ## npu-smi 查看npu
 
 只能看出是910，看不出具体型号
