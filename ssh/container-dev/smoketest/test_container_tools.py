@@ -1,5 +1,6 @@
 import importlib
 import csv
+from io import StringIO
 from pathlib import Path
 import subprocess
 import sys
@@ -9,8 +10,9 @@ import pytest
 CONTAINERS = Path(__file__).resolve().parents[1] / "devtools/containers"
 sys.path.insert(0, str(CONTAINERS.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from containers import interface
 from containers.core import remote as common
-from cli import build_parser
+from cli import build_parser, main
 from ssh_common import remote as shared_remote
 
 
@@ -107,7 +109,7 @@ def test_create_prepare_uses_interactive_defaults(monkeypatch, tmp_path):
     monkeypatch.setattr(module.os, "getuid", lambda: 1000)
     monkeypatch.setattr(module.shutil, "which", lambda name: "/usr/bin/bindfs")
     monkeypatch.setattr(module.Path, "home", lambda: tmp_path)
-    answers = iter(("", ""))
+    answers = iter(("", "", ""))
     monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
 
     args, home, sources, bindfs = module.prepare(
@@ -135,6 +137,7 @@ def test_default_shares_do_not_mount_container_tmp(monkeypatch, tmp_path, direct
         "run",
         lambda *command, **kwargs: subprocess.CompletedProcess(command, 0, ""),
     )
+    monkeypatch.setattr("builtins.input", lambda prompt: "")
     options = ["containers", "create", "--image", "image", "--name", "test-container"]
     if direct:
         options.append("--no-bindfs")
@@ -143,12 +146,38 @@ def test_default_shares_do_not_mount_container_tmp(monkeypatch, tmp_path, direct
     assert sources[0] == tmp_path
 
 
-def test_direct_create_needs_neither_bindfs_nor_sudo(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    "answer,ssh_alias,add_pip_env",
+    [
+        ("y\n", None, True),
+        ("yes\n", "hidevlab-2", True),
+        ("n\n", "suzhou-a3-130", False),
+        ("\n", None, False),
+        ("", None, False),
+    ],
+)
+def test_direct_create_needs_neither_bindfs_nor_sudo(
+    monkeypatch, tmp_path, capsys, answer, ssh_alias, add_pip_env
+):
     module = load("create")
     monkeypatch.setattr(module, "require_host", lambda: None)
     monkeypatch.setattr(module.os, "getuid", lambda: 1000)
     monkeypatch.setattr(module.Path, "home", lambda: tmp_path)
     monkeypatch.setattr(module.shutil, "which", lambda name: None)
+    monkeypatch.setattr(interface, "is_wsl", lambda: False)
+    monkeypatch.setattr(common, "is_wsl", lambda: False)
+    monkeypatch.setattr(sys, "stdin", StringIO(answer))
+    if ssh_alias is None:
+        monkeypatch.delenv("SSH_HOSTNAME_ALIAS", raising=False)
+    else:
+        monkeypatch.setenv("SSH_HOSTNAME_ALIAS", ssh_alias)
+    pip_settings = (
+        "PIP_INDEX_URL=https://mirrors.tools.huawei.com/pypi/simple",
+        "PIP_EXTRA_INDEX_URL=",
+        "PIP_TRUSTED_HOST=mirrors.tools.huawei.com",
+    )
+    for setting in pip_settings:
+        monkeypatch.setenv(setting.partition("=")[0], "host-value")
     image = "registry.example/vllm-ascend:nightly-main-a5-openeuler"
     devices = [f"/dev/davinci{index}" for index in range(8)] + [
         "/dev/davinci_manager",
@@ -169,6 +198,8 @@ def test_direct_create_needs_neither_bindfs_nor_sudo(monkeypatch, tmp_path):
             )
         if command[:2] == ("docker", "create"):
             created.append(command)
+        if command[:2] == ("docker", "start"):
+            raise subprocess.CalledProcessError(1, command)
         return subprocess.CompletedProcess(command, 0, "")
 
     monkeypatch.setattr(module, "run", run)
@@ -179,8 +210,12 @@ def test_direct_create_needs_neither_bindfs_nor_sudo(monkeypatch, tmp_path):
             {"path": device, "gid": 1000} for device in devices
         ],
     )
-    options = build_parser().parse_args(
+    monkeypatch.setattr(
+        sys,
+        "argv",
         [
+            "devtools/cli.py",
+            "--no-hints",
             "containers",
             "create",
             "--npu-platform",
@@ -190,24 +225,24 @@ def test_direct_create_needs_neither_bindfs_nor_sudo(monkeypatch, tmp_path):
             "--name",
             "test",
             "--no-bindfs",
-        ]
+        ],
     )
-    options, home, sources, bindfs = module.prepare(options)
-    assert bindfs is None
     original = tmp_path / "keep"
     original.write_text("user data")
 
-    def fail_start(*command, **kwargs):
-        if command[:2] == ("docker", "start"):
-            raise subprocess.CalledProcessError(1, command)
-        return run(*command, **kwargs)
-
-    monkeypatch.setattr(module, "run", fail_start)
-    with pytest.raises(subprocess.CalledProcessError):
-        module.create_container(options, home, sources, bindfs)
+    assert main() == 1
+    transcript = capsys.readouterr().out
+    assert "\n".join(pip_settings) + "\n" in transcript
+    assert "[y/N]" in transcript
     (command,) = created
     assert command[-1] == "sha256:test"
-    assert f"{tmp_path}:{home}" in command
+    pip_options = [
+        value
+        for flag, value in zip(command, command[1:])
+        if flag == "--env" and value.startswith("PIP_")
+    ]
+    assert pip_options == (list(pip_settings) if add_pip_env else [])
+    assert f"{tmp_path}:{tmp_path}" in command
     assert [
         command[index + 1] for index, flag in enumerate(command) if flag == "--device"
     ] == devices
@@ -274,8 +309,8 @@ def test_remote_uses_inventory_platform_and_safe_arguments(setup, monkeypatch):
     directory.mkdir()
     with (directory / "machines-output.csv").open("w", newline="") as stream:
         writer = csv.writer(stream)
-        writer.writerow(["Host", "OS", "Arch", "NPUPlatform"])
-        writer.writerow(["suzhou-one", "openEuler", "aarch64", "a3"])
+        writer.writerow(["Host", "OS", "Arch", "NPUPlatform", "HDKVersion"])
+        writer.writerow(["suzhou-one", "openEuler", "aarch64", "a3", "26.1.0"])
     calls = []
 
     def run(command, **kwargs):

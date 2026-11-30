@@ -7,7 +7,7 @@ from containers.commands import create
 
 
 def test_docker_command_uses_host_ipc():
-    command = create.docker_command("example", "/home/user")
+    command = create.docker_command("example", "/home/user", add_pip_env=False)
 
     assert "--ipc=host" in command
     assert "--shm-size" not in command

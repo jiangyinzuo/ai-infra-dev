@@ -84,7 +84,9 @@ SSH argv 统一由 `ssh_common.remote.ssh_arguments()` 构造，rsync 传输入�
 
 ## machine-info: 查看机器基本情况
 
-输出到 `machine-info/`：`machines-output.md` 保存本次报告，`machines-output.csv` 按 Host 更新 `OS,Arch,NPUPlatform`，保留未查询或采集失败的数据。NPU 平台通过 `sudo -n npu-smi info -t board -i 0` 的 PCI Device ID 判断：`0xD803 → a3`、`0xD802 → a2`、`0xD80A → a5`，其他为 `unknown`；需免密 sudo，缺少 npu-smi 不算采集错误。
+`machine-info/machines-output.md` 保存本次报告，`machine-info/machines-output.csv` 按 Host 更新 `OS,Arch,NPUPlatform,HDKVersion`，保留未查询或采集失败的数据。旧三列或四列 CSV 会自动升级。
+
+`sudo -n npu-smi info -t board -i 0` 查询第 0 张 NPU。`NPUPlatform` 根据 `PCI Device ID` 或 `Device ID` 判断，`0xD803` 为 `a3`、`0xD802` 为 `a2`、`0xD80A` 为 `a5`，其他为 `unknown`。`HDKVersion` 取同次查询的 `Software Version`，版本不可用时保留 CSV 中已有的值，无历史值则留空。查询需要免密 sudo，缺少 npu-smi 不算采集错误。
 
 ## npu-top: 查看npu使用率
 

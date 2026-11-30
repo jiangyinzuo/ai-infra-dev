@@ -47,18 +47,23 @@ def test_npu_platform_from_board_pci_device_id(device, expected):
     ):
         result = PROBE.npu_platform()
     assert result["platform"] == expected
+    assert result["hdk_version"] == "26.1.0"
     assert result["models"] == []
     assert result["status"] == "ok"
     assert result["errors"] == []
     assert result["evidence"] == ["PCI Device ID: " + device.lower()]
 
 
-def test_npu_platform_accepts_device_id_field():
+@pytest.mark.parametrize(
+    "version,expected", [("25.6.rc1", "25.6.rc1"), ("NA", None), ("", None)]
+)
+def test_npu_platform_accepts_device_id_field(version, expected):
     text = (
         (ROOT / "smoketest/fixtures/npu-board-a3.txt")
         .read_text()
         .replace("PCI Device ID", "Device ID")
         .replace("0xD803", "0xD80A")
+        .replace("26.1.0", version)
     )
     with (
         patch.object(PROBE.shutil, "which", return_value="/bin/npu-smi"),
@@ -70,6 +75,8 @@ def test_npu_platform_accepts_device_id_field():
     ):
         result = PROBE.npu_platform()
     assert result["platform"] == "a5"
+    assert result["hdk_version"] == expected
+    assert result["errors"] == []
     assert result["evidence"] == ["Device ID: 0xd80a"]
 
 
@@ -82,6 +89,7 @@ def test_missing_npu_smi_is_not_collection_failure():
     command.assert_not_called()
     assert result == {
         "platform": "unknown",
+        "hdk_version": None,
         "models": [],
         "evidence": [],
         "status": "not-found",
@@ -90,14 +98,28 @@ def test_missing_npu_smi_is_not_collection_failure():
 
 
 @pytest.mark.parametrize(
-    "response",
+    "response,expected_hdk",
     [
-        {"returncode": 1, "stdout": "| 0 910C | OK |", "stderr": "driver unavailable"},
-        {"returncode": None, "stdout": "", "stderr": "timed out"},
-        {"returncode": 0, "stdout": "npu-smi version 910C; hostname a3", "stderr": ""},
+        (
+            {
+                "returncode": 1,
+                "stdout": "PCI Device ID : 0xD803\nSoftware Version : 26.1.0",
+                "stderr": "driver unavailable",
+            },
+            None,
+        ),
+        ({"returncode": None, "stdout": "", "stderr": "timed out"}, None),
+        (
+            {
+                "returncode": 0,
+                "stdout": "npu-smi version 910C; hostname a3\nSoftware Version : 25.6.rc1",
+                "stderr": "",
+            },
+            "25.6.rc1",
+        ),
     ],
 )
-def test_npu_failure_does_not_infer_platform(response):
+def test_npu_failure_does_not_infer_platform(response, expected_hdk):
     with (
         patch.object(PROBE.shutil, "which", return_value="npu-smi"),
         patch.object(PROBE, "command", return_value=response),
@@ -105,6 +127,7 @@ def test_npu_failure_does_not_infer_platform(response):
         result = PROBE.npu_platform()
     assert result["status"] == "failed"
     assert result["platform"] == "unknown"
+    assert result["hdk_version"] == expected_hdk
     assert result["models"] == []
     assert result["errors"]
 

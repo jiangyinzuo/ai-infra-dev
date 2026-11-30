@@ -28,6 +28,13 @@ from ..core.host import require_host
 from ssh_common.images import image_list_command
 
 
+PIP_MIRROR_ENV = (
+    "PIP_INDEX_URL=https://mirrors.tools.huawei.com/pypi/simple",
+    "PIP_EXTRA_INDEX_URL=",
+    "PIP_TRUSTED_HOST=mirrors.tools.huawei.com",
+)
+
+
 @dataclass(frozen=True)
 class Image:
     id: str
@@ -176,10 +183,16 @@ def prepare(
         raise ValueError("Container name already exists")
     if bindfs is not None:
         run("sudo", "-n", "true")
+    print(*PIP_MIRROR_ENV, sep="\n")
+    try:
+        answer = input(green("添加以上 pip 环境变量？[y/N] "))
+    except EOFError:
+        answer = ""
+    args.add_pip_env = answer.strip().lower() in ("y", "yes")
     return args, home, sources, bindfs
 
 
-def docker_command(name: str, home: str) -> list[str]:
+def docker_command(name: str, home: str, *, add_pip_env: bool) -> list[str]:
     command = [
         "docker",
         "create",
@@ -205,18 +218,15 @@ def docker_command(name: str, home: str) -> list[str]:
         "--env",
         "LOGNAME=root",
         "--env",
-        "PIP_INDEX_URL=https://mirrors.tools.huawei.com/pypi/simple",
-        "--env",
-        "PIP_EXTRA_INDEX_URL=",
-        "--env",
-        "PIP_TRUSTED_HOST=mirrors.tools.huawei.com",
-        "--env",
         "NODE_TLS_REJECT_UNAUTHORIZED="
         + os.environ.get(
             "NODE_TLS_REJECT_UNAUTHORIZED",
             HOST_ENV_DEFAULTS["NODE_TLS_REJECT_UNAUTHORIZED"],
         ),
     ]
+    if add_pip_env:
+        for assignment in PIP_MIRROR_ENV:
+            command += ["--env", assignment]
     # Docker inherits values from this process; logs contain names, not secrets.
     for key in CONTAINER_ENV_KEYS:
         if key not in HOST_ENV_DEFAULTS and key in os.environ:
@@ -366,7 +376,7 @@ def _create_container(
                 ),
                 flush=True,
             )
-        command = docker_command(args.name, home)
+        command = docker_command(args.name, home, add_pip_env=args.add_pip_env)
         for index, source in enumerate(sources):
             destination = home if index == 0 else str(source)
             if bindfs is not None:

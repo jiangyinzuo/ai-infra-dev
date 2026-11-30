@@ -5,10 +5,10 @@
   ./machine-info/machine-info.py --group suzhou --host-glob '*-130'
   ./machine-info/machine-info.py --group suzhou
 
-输出到脚本目录：machines-output.md 保存本次报告，machines-output.csv 按 Host 更新 OS、Arch、NPUPlatform。
-NPUPlatform 通过 sudo -n npu-smi info -t board -i 0 的 PCI Device ID 或 Device ID 判断：D803=a3、D802=a2、D80A=a5。
-未查询或采集失败的数据保留；旧三列 CSV 自动升级，原有行的平台为 unknown。
-缺少 npu-smi 不算采集错误；已知平台在检测失败或命令缺失时保留。
+输出到脚本目录。machines-output.md 保存本次报告，machines-output.csv 按 Host 更新 OS、Arch、NPUPlatform、HDKVersion。
+sudo -n npu-smi info -t board -i 0 查询第 0 张 NPU。NPUPlatform 根据 PCI Device ID 或 Device ID 判断，D803=a3、D802=a2、D80A=a5。
+HDKVersion 取同次查询的 Software Version。版本不可用时保留已有值，无历史值则留空。
+旧三列或四列 CSV 自动升级。未查询或采集失败的数据保留，缺少 npu-smi 不算采集错误。
 容量是文件系统用量，不是目录大小。
 远端需 Python 3、GNU df 和 SSH 密钥登录。连接 suzhou 主机前需设置 USG0_IP。
 退出码：0 表示采集完整，1 表示有错误（保留已采集结果）。
@@ -123,13 +123,13 @@ def markdown(report):
         "Capacity is for each directory's filesystem, not directory contents. Shared filesystems must not be summed.",
         "Versions are local component versions; running kubelet does not imply node Ready. not-detected is not proof of absence.",
         "",
-        "| Group | Host | OS | Arch | NPU platform | NPU model / evidence | Kubernetes | Service states |",
-        "|---|---|---|---|---|---|---|---|",
+        "| Group | Host | OS | Arch | NPU platform | HDK version | NPU model / evidence | Kubernetes | Service states |",
+        "|---|---|---|---|---|---|---|---|---|",
     ]
     for record in report["machines"]:
         if "error" in record:
             lines.append(
-                f"| {cell(record['group'])} | {cell(record['host'])} | — | — | — | — | Query failed | {cell(record['error'])} |"
+                f"| {cell(record['group'])} | {cell(record['host'])} | — | — | — | — | — | Query failed | {cell(record['error'])} |"
             )
             continue
         k8s = record["kubernetes"]
@@ -160,6 +160,7 @@ def markdown(report):
                         record["os"]["pretty_name"] or "Unknown",
                         record["arch"],
                         npu.get("platform", "unknown"),
+                        npu.get("hdk_version") or "—",
                         npu_evidence,
                         kubernetes,
                         states,
@@ -217,27 +218,28 @@ def markdown(report):
 
 def write_reports(report):
     """写入脚本目录：覆盖 Markdown，按 Host 合并 CSV。"""
+    columns = ["Host", "OS", "Arch", "NPUPlatform", "HDKVersion"]
     path = SCRIPT_DIR / "machines-output.csv"
     markdown_path = SCRIPT_DIR / "machines-output.md"
     hosts = {}
     if path.exists():
         with path.open(newline="", encoding="utf-8") as stream:
             reader = csv.DictReader(stream)
-            columns = ["Host", "OS", "Arch", "NPUPlatform"]
-            if reader.fieldnames not in (columns[:3], columns):
-                raise ValueError(f"{path}: expected Host,OS,Arch,NPUPlatform columns")
+            if reader.fieldnames not in (columns[:3], columns[:4], columns):
+                raise ValueError(f"{path}: expected {','.join(columns)} columns")
             hosts = {
                 row["Host"]: (
                     row["OS"],
                     row["Arch"],
                     row.get("NPUPlatform") or "unknown",
+                    row.get("HDKVersion") or "",
                 )
                 for row in reader
             }
     for record in report["machines"]:
         host = record["host"]
-        previous_os, previous_arch, previous_npu = hosts.get(
-            host, ("Unknown", "Unknown", "unknown")
+        previous_os, previous_arch, previous_npu, previous_hdk = hosts.get(
+            host, ("Unknown", "Unknown", "unknown", "")
         )
         npu = record.get("npu", {})
         hosts[host] = (
@@ -246,11 +248,12 @@ def write_reports(report):
             npu.get("platform", "unknown")
             if npu.get("status") == "ok"
             else previous_npu,
+            npu.get("hdk_version") or previous_hdk,
         )
     markdown_path.write_text(markdown(report), encoding="utf-8")
     with path.open("w", newline="", encoding="utf-8") as stream:
         writer = csv.writer(stream)
-        writer.writerow(["Host", "OS", "Arch", "NPUPlatform"])
+        writer.writerow(columns)
         writer.writerows((host, *values) for host, values in sorted(hosts.items()))
     return markdown_path, path
 

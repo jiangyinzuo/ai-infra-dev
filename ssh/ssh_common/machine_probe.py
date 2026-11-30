@@ -59,9 +59,10 @@ NPU_PLATFORMS = {"0xd803": "a3", "0xd802": "a2", "0xd80a": "a5"}
 
 
 def npu_platform():
-    """通过第 0 张卡的 PCI Device ID 或 Device ID 识别平台。"""
+    """查询第 0 张 NPU 的平台和 HDK 版本。"""
     result = {
         "platform": "unknown",
+        "hdk_version": None,
         "models": [],
         "evidence": [],
         "status": "not-found",
@@ -82,6 +83,9 @@ def npu_platform():
         key, separator, value = line.partition(":")
         if separator:
             fields[key.strip()] = value.strip()
+    version = fields.get("Software Version")
+    if version and version != "NA":
+        result["hdk_version"] = version
     device_key = "PCI Device ID" if fields.get("PCI Device ID") else "Device ID"
     device = fields.get(device_key, "").lower()
     if not re.fullmatch(r"0x[0-9a-f]{4}", device):
