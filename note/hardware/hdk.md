@@ -3,6 +3,36 @@ https://zhuanlan.zhihu.com/p/1978037417261946625
 
 ## PD分离 + HiSparse A5用到的memfabric依赖HDK 26.3.0.B050
 
+npu-smi info可以看HDK版本（Software Version）
+```
+(base) [root@141-61-133-127 ~]# npu-smi info -t board -i 0
+        NPU ID                         : 0
+        Product Name                   : IT23HMDB_D22
+        NPU Name                       : 9582
+        Chip Name                      : Ascend950DT
+        Chip Version                   : V120
+        Model                          : IT23HMDB_D22
+        Manufacturer                   : Huawei
+        Serial Number                  : 036VJB10S5100037
+        Software Version               : 25.6.rc1
+        Firmware Version               : 9.0.0.200.200
+        Compatibility                  : UNKNOWN
+        Board ID                       : 0x31
+        Main Board ID                  : 0x27
+        PCB ID                         : A
+        BOM ID                         : 1
+        PCIe Bus Info                  : NA
+        Slot ID                        : 0
+        Class ID                       : NA
+        Vendor ID                      : 0xCC08
+        Device ID                      : 0xD80A
+        Module Vendor ID               : 0xCC08
+        Module ID                      : 0x0223
+        Chip Count                     : 1
+        DDie ID                        : 670410BB 20C0ED08 A886391A BEB40A0A 62100203
+        Chip Position ID               : 0
+```
+
 ```
 memfabric 版本建议使用最新的日构建包
 日构建包地址： https://mirrors.huaweicloud.com/ascend/repos/pypi/nightly/
