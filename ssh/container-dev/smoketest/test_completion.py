@@ -56,7 +56,7 @@ printf '%s\\n' "${{COMPREPLY[@]}}"
             {"--host", "--lock", "--output", "--repos", "--jobs"},
         ),
         (["binaries", "extract", "--"], {"--host", "--output", "--jobs"}),
-        (["containers", ""], {"create", "delete", "ls"}),
+        (["containers", ""], {"create", "recover", "delete", "ls"}),
         (["images", ""], {"download", "upload", "ls"}),
         (["images", "download", "--"], {"--host"}),
         (
@@ -71,6 +71,7 @@ printf '%s\\n' "${{COMPREPLY[@]}}"
                 "--npu-platform",
             },
         ),
+        (["containers", "recover", "--"], {"--host", "--name"}),
         (
             ["containers", "delete", "--"],
             {
@@ -107,6 +108,7 @@ def test_commands_and_options(tmp_path, prefix, args, expected):
         ["binaries", "sync", "--host", "server-one"],
         ["git-repo", "update"],
         ["containers", "create"],
+        ["containers", "recover"],
         ["containers", "delete"],
         ["images", "upload"],
         ["containers", "ls"],

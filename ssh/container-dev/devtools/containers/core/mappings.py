@@ -1,4 +1,4 @@
-"""Persistent bindfs mappings shared by create/delete; Python 3.9+."""
+"""Persistent bindfs mappings shared by container commands."""
 
 from ssh_common.config import REMOTE_USER
 from contextlib import contextmanager
@@ -8,8 +8,22 @@ import json
 import os
 from pathlib import Path
 import re
+from typing import Optional
 from .bindfs_limits import NOFILE
 from .process import containers, run
+
+
+def _mapping_record(source: Path) -> dict:
+    return {
+        "source": str(source),
+        "uid": os.getuid(),
+        "gid": os.getgid(),
+        "policy": "ignore-chown-v1",
+    }
+
+
+def _mapping_key(record: dict) -> str:
+    return hashlib.sha256(json.dumps(record, sort_keys=True).encode()).hexdigest()[:24]
 
 
 class MappingStore:
@@ -29,16 +43,8 @@ class MappingStore:
         source = source.resolve()
         if source == self.root or source in self.root.parents:
             raise ValueError("源目录不能包含映射注册目录：" + str(source))
-        record = {
-            "source": str(source),
-            "uid": os.getuid(),
-            "gid": os.getgid(),
-            "policy": "ignore-chown-v1",
-        }
-        key = hashlib.sha256(json.dumps(record, sort_keys=True).encode()).hexdigest()[
-            :24
-        ]
-        directory = self.root / key
+        record = _mapping_record(source)
+        directory = self.root / _mapping_key(record)
         directory.mkdir(exist_ok=True)
         metadata = directory / "mapping.json"
         target = directory / "view"
@@ -76,6 +82,32 @@ class MappingStore:
             str(target),
         )
         return target
+
+    def source_for(self, target: Path) -> Optional[Path]:
+        if self.root not in target.parents:
+            return None
+        metadata = target.parent / "mapping.json"
+        if (
+            target.parent.parent != self.root
+            or target.name != "view"
+            or target.is_symlink()
+            or target.parent.is_symlink()
+            or metadata.is_symlink()
+            or not metadata.is_file()
+        ):
+            raise ValueError("无法识别托管 bindfs 映射：" + str(target))
+        record = json.loads(metadata.read_text())
+        source = Path(record["source"])
+        if (
+            record != _mapping_record(source)
+            or target.parent.name != _mapping_key(record)
+            or source.resolve() != source
+            or source == self.root
+            or source in self.root.parents
+            or not source.is_dir()
+        ):
+            raise ValueError("bindfs 映射记录或源目录无效：" + str(metadata))
+        return source
 
     def validate_mount(self, target: Path, source: Path) -> None:
         info = json.loads(
@@ -161,16 +193,26 @@ def remove_mapping_entry(target: Path, mounted: bool, managed: bool) -> None:
         run("rmdir", str(target.parent))
 
 
-def mount_table() -> dict:
+def mount_identities(mountinfo: Optional[str] = None) -> dict:
     def decode(value):
         return re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), value)
 
+    if mountinfo is None:
+        mountinfo = Path("/proc/self/mountinfo").read_text()
     result = {}
-    for line in Path("/proc/self/mountinfo").read_text().splitlines():
+    for line in mountinfo.splitlines():
         left, right = line.split(" - ", 1)
-        fields = right.split()
-        result[decode(left.split()[4])] = (fields[0], decode(fields[1]))
+        device, _, target = left.split()[2:5]
+        fstype, source = right.split()[:2]
+        result[decode(target)] = (device, fstype, decode(source))
     return result
+
+
+def mount_table() -> dict:
+    return {
+        target: (fstype, source)
+        for target, (_, fstype, source) in mount_identities().items()
+    }
 
 
 def repair_bindfs_limit(target: Path, source: Path) -> None:

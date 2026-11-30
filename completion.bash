@@ -112,7 +112,7 @@ _devtools_cli_complete() {
             if [[ -z $action ]]; then
                 case $group in
                     binaries) _complete_values -h --help download extract sync ;;
-                    containers) _complete_values -h --help create delete ls ;;
+                    containers) _complete_values -h --help create recover delete ls ;;
                     images) _complete_values -h --help upload ls ;;
                     git-repo) _complete_values -h --help update ;;
                     models) _complete_values -h --help discovery fetch upload ;;
@@ -130,6 +130,7 @@ _devtools_cli_complete() {
         binaries:extract) options+=(--output --jobs) ;;
         binaries:sync) options+=(--apply --dry-run) ;;
         containers:create) options+=(--image --name --no-bindfs --share --test-home --npu-platform) ;;
+        containers:recover) options+=(--name) ;;
         containers:delete) options+=(--name --keep-bindfs --remove-bindfs --cleanup-bindfs --yes) ;;
         images:upload) options+=(--archive) ;;
         containers:ls) options+=(--json) ;;

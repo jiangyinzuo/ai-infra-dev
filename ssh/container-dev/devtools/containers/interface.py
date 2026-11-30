@@ -6,7 +6,7 @@ from ssh_common.config import REMOTE_USER
 import argparse
 import sys
 from contextlib import redirect_stdout
-from .commands import create, delete, ls
+from .commands import create, delete, ls, recover
 from .core.remote import add_target_args
 from ssh_common.remote import add_host_argument, is_remote_host, is_wsl, run_remote_cli
 
@@ -31,6 +31,10 @@ def register(subparsers) -> None:
     add_target_args(creator)
     creator.add_argument("--connection-host", help=argparse.SUPPRESS)
     creator.set_defaults(handler=execute, container_handler=create.execute)
+    recovery = commands.add_parser("recover", help="恢复容器的 bindfs 映射并启动")
+    recovery.add_argument("--name", required=True, help="已有容器的名称")
+    add_host_argument(recovery)
+    recovery.set_defaults(handler=execute, container_handler=recover.execute)
     remover = commands.add_parser("delete", help="删除容器或清理未引用映射")
     remover.add_argument("--name", help="容器名称；默认交互选择")
     mode = remover.add_mutually_exclusive_group()

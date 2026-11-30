@@ -131,7 +131,14 @@ python3 ~/ai-infra-dev/ssh/container-dev/devtools/cli.py containers delete --cle
 
 残留映射清理默认交互确认，自动化可加 `--yes`。
 
-宿主机未重启时可直接 `docker restart 容器名`。宿主机重启后，先重新执行创建时输出的 `sudo bindfs ...` 命令恢复映射，再 `docker start 容器名`；不要在恢复前启动容器，否则共享目录可能为空。容器及其内部数据仍保留，无需重建。
+宿主机重启后，以创建容器的普通用户恢复托管 bindfs 映射并启动已有容器：
+
+```bash
+python3 ~/ai-infra-dev/ssh/container-dev/devtools/cli.py containers recover \
+  --name jiangyinzuo-bindfs-dev1
+```
+
+若容器已用正确的映射运行，命令直接返回。若容器启动时缺少映射，命令会先停止该容器，备份临时挂载点中已写入的文件，再恢复映射并启动原容器。终端会显示备份路径。容器可写层和 Docker 卷随原容器保留。恢复 bindfs 需要宿主机上的 sudo 权限。若共享目录依赖宿主机额外的数据盘或网络挂载，请先恢复该挂载。
 
 ## 补全与测试
 
