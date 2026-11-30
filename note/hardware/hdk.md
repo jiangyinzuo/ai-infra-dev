@@ -1,7 +1,21 @@
 昇腾 DSA Ascend910 架构梳理 - hal3515的文章 - 知乎
 https://zhuanlan.zhihu.com/p/1978037417261946625
 
-## 查看npu型号
+## PD分离 + HiSparse A5用到的memfabric依赖HDK 26.3.0.B050
+
+```
+memfabric 版本建议使用最新的日构建包
+日构建包地址： https://mirrors.huaweicloud.com/ascend/repos/pypi/nightly/
+
+通过pip方式安装memfabric的话，会缺少libmf_hybm_accoffload.so。 需要手动进行编译 mfcli kernel install --soc-version A5
+
+HDK 必须>= 26.3.0.B050
+https://cmc-szv.clouddragon.huawei.com/cmcversion/index/componentVersionView?deltaId=15745684504660352&isSelect=Software
+
+如果HDK升级失败，需升级BIOS，版本建议 >= 20.11
+```
+
+## npu-smi 查看npu
 
 只能看出是910，看不出具体型号
 ```
