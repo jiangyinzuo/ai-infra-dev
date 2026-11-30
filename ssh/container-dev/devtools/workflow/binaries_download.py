@@ -336,6 +336,13 @@ class Downloader:
             ("neovim", "neovim/neovim", r"nvim-linux-arm64\.tar\.gz", "nightly", None),
             ("omp", "can1357/oh-my-pi", "omp-linux-arm64", "latest", "omp"),
             (
+                "gh",
+                "cli/cli",
+                r"gh_[0-9]+\.[0-9]+\.[0-9]+_linux_arm64\.tar\.gz",
+                "latest",
+                "gh-linux-arm64.tar.gz",
+            ),
+            (
                 "codex",
                 "openai/codex",
                 r"codex-package-aarch64-unknown-linux-musl\.tar\.gz",

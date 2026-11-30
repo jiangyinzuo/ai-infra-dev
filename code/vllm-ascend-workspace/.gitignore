@@ -1,4 +1,6 @@
 coordinator/
 vllm/
+vllm*/
 vllm-ascend/
+vllm-ascend*/
 /dev/serve_config/runtime/

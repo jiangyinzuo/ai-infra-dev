@@ -89,7 +89,7 @@ python3 ~/ai-infra-dev/ssh/container-dev/devtools/cli.py git-repo update
 
 插件下载在来源 URL 和归档哈希均匹配时跳过；解压在归档和目标状态均未变化时跳过，目标缺失或被修改时重新解压。
 
-解压时会安装缺失的 bindfs。首次安装后在服务器运行 `source ~/.bashrc`。
+工具包含官方 Linux ARM64 版 GitHub CLI。解压时也会安装缺失的 bindfs。首次解压后在服务器运行 `source ~/.bashrc`，再用 `gh --version` 查看版本。
 
 ## 容器
 

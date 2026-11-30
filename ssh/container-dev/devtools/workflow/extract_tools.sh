@@ -25,6 +25,18 @@ for archive in "${archives[@]}"; do
     printf 'extract %s\n' "$archive"
     destination=$script_dir
     case $archive in
+        gh-linux-arm64.tar.gz)
+            mkdir -p bin
+            (
+                gh_tmp=$(mktemp bin/.gh.XXXXXX)
+                trap 'rm -f -- "$gh_tmp"' EXIT
+                env -u TAR_OPTIONS tar --extract --to-stdout --file="$archive" \
+                    --wildcards --no-wildcards-match-slash -- 'gh_*_linux_arm64/bin/gh' > "$gh_tmp"
+                chmod 755 -- "$gh_tmp"
+                mv -fT -- "$gh_tmp" bin/gh
+            )
+            continue
+            ;;
         fzf-*-linux_arm64.tar.gz)
             version=${archive#fzf-}
             version=${version%-linux_arm64.tar.gz}

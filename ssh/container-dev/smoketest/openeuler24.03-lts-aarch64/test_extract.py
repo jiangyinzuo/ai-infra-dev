@@ -39,6 +39,8 @@ def workspace(tmp_path):
         "gzip",
         "mkdir",
         "rm",
+        "mktemp",
+        "mv",
         "rmdir",
         "chmod",
         "cp",
@@ -275,6 +277,36 @@ def test_single_gzip_renames_tree_sitter_and_makes_it_executable(workspace):
         check=True,
     )
     assert result.stdout == "tree-sitter-smoke"
+
+
+def test_github_cli_upgrades_on_path_and_survives_failed_extraction(workspace):
+    _, tools, env = workspace
+    template = Path("openeuler24.03-lts-aarch64/bashrc")
+    shutil.copy2(DEVTOOLS / template, Path(env["TEST_CODE_DIR"]) / template)
+    archive = tools / "gh-linux-arm64.tar.gz"
+
+    def gh_version():
+        return subprocess.check_output(
+            ["bash", "-c", 'source "$HOME/.bashrc"; gh --version'],
+            env=env,
+            text=True,
+            timeout=30,
+        ).strip()
+
+    for version in ("2.9.0", "2.10.0"):
+        payload = f"#!/bin/sh\necho 'gh version {version}'\n".encode()
+        with tarfile.open(archive, "w:gz") as tar:
+            entry = tarfile.TarInfo(f"gh_{version}_linux_arm64/bin/gh")
+            entry.mode = 0o755
+            entry.size = len(payload)
+            tar.addfile(entry, io.BytesIO(payload))
+        result = extract(workspace)
+        assert result.returncode == 0, result.stderr
+        assert gh_version() == f"gh version {version}"
+
+    archive.write_bytes(b"corrupt archive")
+    assert extract(workspace).returncode != 0
+    assert gh_version() == "gh version 2.10.0"
 
 
 def test_corrupt_archive_fails_before_bashrc_changes(workspace):
