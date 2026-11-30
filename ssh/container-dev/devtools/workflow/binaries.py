@@ -1,7 +1,10 @@
 """Download, synchronize, and extract platform tools and Neovim plugins."""
 
+import gzip
 from pathlib import Path
+import shutil
 import subprocess
+import tempfile
 
 from ssh_common.remote import add_host_argument, is_remote_host, is_wsl, run_remote_cli
 from ssh_common.arguments import add_jobs_argument
@@ -31,6 +34,21 @@ def register(subparsers):
     sync.register(actions)
 
 
+def _extract_tree_sitter(directory):
+    archive = directory / "tree-sitter-linux-arm64.gz"
+    if not archive.is_file():
+        return
+    print(f"extract {archive.name}", flush=True)
+    with tempfile.TemporaryDirectory(prefix=".tree-sitter.", dir=directory) as temp:
+        binary = Path(temp) / "tree-sitter"
+        with gzip.open(archive, "rb") as source, binary.open("wb") as target:
+            shutil.copyfileobj(source, target)
+            if target.tell() == 0:
+                raise OSError(f"{archive.name}: empty executable")
+        binary.chmod(0o755)
+        binary.replace(directory / binary.name)
+
+
 def execute(args):
     parser = args.command_parser
     if args.binaries_action == "extract" and is_wsl() and not is_remote_host(args.host):
@@ -52,6 +70,7 @@ def execute(args):
         if args.binaries_action == "download":
             result = binaries_download.download(PLATFORM_DIR, args.jobs)
         else:
+            _extract_tree_sitter(PLATFORM_DIR)
             result = subprocess.run(
                 [
                     "bash",

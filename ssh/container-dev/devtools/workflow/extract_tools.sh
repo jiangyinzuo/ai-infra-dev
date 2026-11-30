@@ -86,12 +86,9 @@ for archive in "${archives[@]}"; do
 done
 
 for archive in "${gzip_archives[@]}"; do
-    file=${archive%.gz}
-    # The Tree-sitter release filename includes the platform; the CLI does not.
-    [[ $archive != tree-sitter-linux-arm64.gz ]] || file=tree-sitter
+    [[ $archive != tree-sitter-linux-arm64.gz ]] || continue # Installed by binaries.py.
     printf 'extract %s\n' "$archive"
-    gzip -dc -- "$archive" > "$file"
-    [[ $file != tree-sitter ]] || chmod +x -- "$file"
+    gzip -dc -- "$archive" > "${archive%.gz}"
 done
 
 # Source the repository template, never management code from the resource directory.

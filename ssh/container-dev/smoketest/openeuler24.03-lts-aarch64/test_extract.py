@@ -257,26 +257,35 @@ def test_tar_overwrites_files_preserving_extras_and_archive(workspace):
     assert (home / ".bashrc").read_text().count(" || source ") == 1
 
 
-def test_single_gzip_renames_tree_sitter_and_makes_it_executable(workspace):
+def test_tree_sitter_upgrades_on_path_and_survives_failed_extraction(workspace):
     _, tools, env = workspace
-    payload = b"#!/bin/sh\nprintf tree-sitter-smoke\n"
+    template = Path("openeuler24.03-lts-aarch64/bashrc")
+    shutil.copy2(DEVTOOLS / template, Path(env["TEST_CODE_DIR"]) / template)
     archive = tools / "tree-sitter-linux-arm64.gz"
-    archive.write_bytes(gzip.compress(payload))
     (tools / "notes.gz").write_bytes(gzip.compress(b"notes\n"))
-    result = extract(workspace)
-    assert result.returncode == 0, result.stderr
-    assert (tools / "tree-sitter").read_bytes() == payload
+
+    def tree_sitter_version():
+        return subprocess.check_output(
+            ["bash", "-c", 'source "$HOME/.bashrc"; tree-sitter --version'],
+            env=env,
+            text=True,
+            timeout=30,
+        ).strip()
+
+    for version in ("0.26.0", "0.27.2"):
+        payload = f"#!/bin/sh\necho 'tree-sitter {version}'\n".encode()
+        archive.write_bytes(gzip.compress(payload))
+        result = extract(workspace)
+        assert result.returncode == 0, result.stderr
+        assert tree_sitter_version() == f"tree-sitter {version}"
+
     assert not (tools / "tree-sitter-linux-arm64").exists()
     assert (tools / "notes").read_bytes() == b"notes\n"
     assert archive.is_file()
-    result = subprocess.run(
-        [str(tools / "tree-sitter")],
-        env=env,
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    assert result.stdout == "tree-sitter-smoke"
+    for corrupt_archive in (b"", gzip.compress(b"partial executable")[:-4]):
+        archive.write_bytes(corrupt_archive)
+        assert extract(workspace).returncode != 0
+        assert tree_sitter_version() == "tree-sitter 0.27.2"
 
 
 def test_github_cli_upgrades_on_path_and_survives_failed_extraction(workspace):
