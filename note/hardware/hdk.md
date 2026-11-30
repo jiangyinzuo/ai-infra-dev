@@ -47,7 +47,10 @@ https://cmc-szv.clouddragon.huawei.com/cmcversion/index/componentVersionView?del
 
 ## 升级HDK
 
-升级结束后`npu-smi info -t board -i 0`的Firmware Version显示NA，需要重启
+升级结束后`npu-smi info -t board -i 0`的Firmware Version显示NA，需要重启。
+重启后还是NA，用这个命令查看固件版本：
+`sudo /usr/local/Ascend/driver/tools/upgrade-tool   --device_index -1 --component -1 --version`
+
 
 ## npu-smi 查看npu
 
