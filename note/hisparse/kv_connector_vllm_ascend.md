@@ -40,3 +40,7 @@ class MooncakeConnectorV2(MooncakeBaseConnector):
             return _HiSparseMooncakePullConnector
         return MooncakePullConnector
 ```
+
+### Push模式
+
+[#23495](https://github.com/vllm-project/vllm-ascend/pull/23495)
