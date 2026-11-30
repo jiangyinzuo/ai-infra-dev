@@ -217,5 +217,13 @@ def test_shared_dev_resource_completion(tmp_path, entrypoint):
     options = complete(tmp_path, [*prefix, "vllm-ascend", "install", "--"])
     assert "--compile-ops" in options
     assert "--remove-csrc-build" in options
-    assert not any(complete(tmp_path, [*prefix, "vllm", "install", "--"]))
+    assert "--worktree" in options
+    gpu_options = complete(tmp_path, [*prefix, "vllm", "install", "--"])
+    assert "--worktree" in gpu_options
+    assert "--host" not in gpu_options
+    (tmp_path / "feature checkout").mkdir()
+    for resource in ("vllm", "vllm-ascend"):
+        assert complete(
+            tmp_path, [*prefix, resource, "install", "--worktree", "feature"]
+        ) == ["feature checkout"]
     assert "serve" not in complete(tmp_path, [*prefix, "vllm-dev", ""])

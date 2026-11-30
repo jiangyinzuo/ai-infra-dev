@@ -1,5 +1,3 @@
-源码更新与版本对齐见 [code/README.md](../README.md)。
-
 ## 本地 PC 初始化 uv 环境
 
 ```bash
@@ -9,18 +7,20 @@ uv venv --python 3.12 --seed --managed-python --system-certs
 
 ## 容器内构建 vllm-ascend
 
-共享入口 `~/ai-infra-dev/code/dev` 要求 Python >=3.11，使用容器自带的 `pip`，不创建虚拟环境、不预先卸载。默认不编译算子；首次安装需加 `--compile-ops`。
+构建脚本 `~/ai-infra-dev/code/dev` 要求 Python >=3.11，使用容器自带的 `pip`，不创建虚拟环境、不预先卸载。
 
-`vllm-ascend install` 只面向 Ascend，安装 `code/vllm-ascend-workspace/vllm-ascend`，仅允许容器内执行。`vllm install` 在 GPU checkout 中查找并验证已发布的 CUDA wheel，然后执行 `uv pip install -e .`，使用当前 uv 环境；查找失败不安装。`vllm serve` 使用 NVIDIA GPU，`vllm-ascend serve` 使用 NPU；两者均可在容器、宿主机或已准备好的虚拟环境运行。服务启动命令不会自动安装运行时依赖；预编译 wheel 可下载不代表与当前源码 ABI 兼容。
+`vllm-ascend` 的默认源码目录不存在时，交互询问仓库 URL 和分支，默认 `git@github.com:vllm-project/vllm-ascend.git`、`main`，以 `--depth=1000` 克隆后继续安装。已有目录不覆盖、不自动切分支；远程安装需要交互终端。
 
-源码目录不存在时交互询问仓库 URL 和分支，默认 `git@github.com:vllm-project/vllm-ascend.git`、`main`，以 `--depth=1000` 克隆后继续安装。已有目录不覆盖、不自动切分支；远程安装需要交互终端。
-
-切换 Python 版本或镜像后，若共享的 `csrc/build` 缓存仍引用旧 Python/ninja 路径，可加 `--remove-csrc-build`。它默认关闭；启用后在 pip install 前删除当前项目的 `csrc/build`，保留 `csrc/build_cache`，会失去该目录的增量构建结果。共享源码的其他容器也会受此删除影响，勿与其他构建同时执行。
+切换 Python 版本或镜像后，若共享的 `csrc/build` 缓存仍引用旧 Python/ninja 路径，可加 `--remove-csrc-build`。
 
 ```bash
 # 容器内执行（自动定位 workspace 下的 vllm-ascend）
 python3 ~/ai-infra-dev/code/dev vllm-ascend install
 python3 ~/ai-infra-dev/code/dev vllm-ascend install --compile-ops
+
+# 从已有 worktree 安装
+python3 ~/ai-infra-dev/code/dev vllm install --worktree ~/worktrees/vllm-feature
+python3 ~/ai-infra-dev/code/dev vllm-ascend install --worktree /workspace/vllm-ascend-feature
 
 # WSL 控制远程容器
 python3 ~/ai-infra-dev/code/dev vllm-ascend install \

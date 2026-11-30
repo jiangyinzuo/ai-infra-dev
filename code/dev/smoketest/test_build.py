@@ -86,10 +86,15 @@ def test_virtual_environment_forbidden(builder, monkeypatch, variable):
         builder.main(["vllm-dev", "install"])
 
 
-def test_invalid_existing_project_not_overwritten(builder, tmp_path):
-    (tmp_path / "vllm-ascend-workspace/vllm-ascend").mkdir(parents=True)
-    with pytest.raises(ValueError):
-        builder.main(["vllm-ascend", "install"])
+@pytest.mark.parametrize("use_worktree", [False, True])
+def test_invalid_checkout_is_rejected(builder, tmp_path, use_worktree):
+    args = ["vllm-ascend", "install"]
+    if use_worktree:
+        args.extend(["--worktree", str(tmp_path / "missing worktree")])
+    else:
+        (tmp_path / "vllm-ascend-workspace/vllm-ascend").mkdir(parents=True)
+    with pytest.raises(ValueError, match="未找到 vllm-ascend 项目"):
+        builder.main(args)
 
 
 def test_missing_checkout_clones_selected_branch_before_install(
@@ -192,13 +197,16 @@ def test_interactive_remote_uses_managed_user(
     )
 
 
+@pytest.mark.parametrize("use_worktree", [False, True])
 @pytest.mark.parametrize("remove", [False, True])
 def test_csrc_build_cleanup_is_opt_in_and_precedes_pip(
-    builder, monkeypatch, tmp_path, remove
+    builder, monkeypatch, tmp_path, remove, use_worktree
 ):
     import os
 
-    project = tmp_path / "vllm-ascend-workspace/vllm-ascend"
+    project = tmp_path / (
+        "vllm-ascend feature" if use_worktree else "vllm-ascend-workspace/vllm-ascend"
+    )
     build = project / "csrc/build"
     build.mkdir(parents=True)
     (project / "setup.py").touch()
@@ -215,20 +223,26 @@ def test_csrc_build_cleanup_is_opt_in_and_precedes_pip(
     pip.chmod(0o755)
     monkeypatch.setenv("PATH", str(tmp_path) + ":" + os.environ["PATH"])
     arguments = ["vllm-ascend", "install"] + (["--remove-csrc-build"] if remove else [])
+    if use_worktree:
+        monkeypatch.chdir(tmp_path)
+        arguments.extend(["--worktree", project.name])
     assert builder.main(arguments) == 17
     assert build.exists() == (not remove)
     assert (cache / "keep").read_text() == "valid cache"
 
 
-def test_remote_cleanup_flag_reaches_container(builder, monkeypatch):
+def test_remote_install_options_reach_container(builder, monkeypatch):
     import shlex
 
+    worktree = "~/work trees/feature's vllm-ascend"
     monkeypatch.setattr(builder, "is_wsl", lambda: True)
     monkeypatch.setattr(builder, "checked_command", lambda host, command: command)
 
     def ssh(host, command, **kwargs):
         container = shlex.split(command)
-        assert "--remove-csrc-build" in shlex.split(container[-1])
+        args, _ = builder.parse_args(shlex.split(container[-1])[3:])
+        assert args.remove_csrc_build
+        assert args.worktree == worktree
         return 17
 
     monkeypatch.setattr(builder, "ssh_command", ssh)
@@ -238,6 +252,8 @@ def test_remote_cleanup_flag_reaches_container(builder, monkeypatch):
                 "vllm-ascend",
                 "install",
                 "--remove-csrc-build",
+                "--worktree",
+                worktree,
                 "--host",
                 "suzhou-one",
                 "--container",
@@ -258,13 +274,16 @@ def test_host_venv_can_stop_managed_service(builder, monkeypatch, tmp_path):
     assert builder.main(["vllm", "serve", "stop", "--no-hints"]) == 0
 
 
+@pytest.mark.parametrize("use_worktree", [False, True])
 @pytest.mark.parametrize("discovery_fails", [False, True])
-def test_gpu_install_pins_wheel_or_skips_install(builder, monkeypatch, tmp_path, discovery_fails):
+def test_gpu_install_pins_wheel_or_skips_install(
+    builder, monkeypatch, tmp_path, discovery_fails, use_worktree
+):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
     import os
     import precompiled
 
-    project = tmp_path / "vllm-workspace/vllm"
+    project = tmp_path / ("vllm feature" if use_worktree else "vllm-workspace/vllm")
     project.mkdir(parents=True)
     (project / "pyproject.toml").touch()
     marker = tmp_path / "installed"
@@ -290,10 +309,13 @@ def test_gpu_install_pins_wheel_or_skips_install(builder, monkeypatch, tmp_path,
         return {"VLLM_USE_PRECOMPILED": "1", "VLLM_PRECOMPILED_WHEEL_COMMIT": "verified", "VLLM_PRECOMPILED_WHEEL_VARIANT": "cu130"}
 
     monkeypatch.setattr(precompiled, "find_vllm_precompiled_commit", discover)
+    args = ["vllm", "install"]
+    if use_worktree:
+        args.extend(["--worktree", str(project)])
     if discovery_fails:
         with pytest.raises(ValueError, match="wheel unavailable"):
-            builder.main(["vllm", "install"])
+            builder.main(args)
         assert not marker.exists()
     else:
-        assert builder.main(["vllm", "install"]) == 17
+        assert builder.main(args) == 17
         assert marker.exists()

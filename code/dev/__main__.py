@@ -29,10 +29,19 @@ def parse_args(argv=None):
             ),
         )
         actions = group.add_subparsers(dest="action", required=True)
-        if resource == "vllm":
-            actions.add_parser("install", help="查找已发布 CUDA wheel 并执行 uv pip install -e .")
+        install = actions.add_parser(
+            "install",
+            help=(
+                "查找已发布 CUDA wheel 并执行 uv pip install -e ."
+                if resource == "vllm" else "安装 " + resource
+            ),
+        )
+        if resource != "vllm-dev":
+            install.add_argument(
+                "--worktree", metavar="PATH",
+                help="已有源码工作目录，默认使用对应 workspace 的 checkout",
+            )
         if resource != "vllm":
-            install = actions.add_parser("install", help="安装 " + resource)
             install.add_argument(
                 "--host", type=host_alias, help="WSL 远程服务器 SSH Host 别名"
             )
@@ -78,7 +87,7 @@ def parse_args(argv=None):
 def execute(args, parser):
     match args.resource, args.action:
         case "vllm", "install":
-            return install_gpu()
+            return install_gpu(args.worktree)
     validate_serve(args, parser)
     if is_wsl():
         return execute_remote(args, parser)
@@ -118,6 +127,9 @@ def remote_command(args):
         command += " --compile-ops"
     if getattr(args, "remove_csrc_build", False):
         command += " --remove-csrc-build"
+    worktree = getattr(args, "worktree", None)
+    if worktree is not None:
+        command += " " + shlex.quote("--worktree=" + worktree)
     if args.action == "serve":
         if args.serve_action:
             command += " " + args.serve_action
@@ -146,10 +158,15 @@ def execute_remote(args, parser):
     return result
 
 
-def install_gpu():
+def install_gpu(worktree):
     from precompiled import find_vllm_precompiled_commit
 
-    project = Path(__file__).resolve().parents[1] / "vllm-workspace/vllm"
+    if worktree is None:
+        project = Path(__file__).resolve().parents[1] / "vllm-workspace/vllm"
+    else:
+        project = Path(worktree).expanduser().resolve()
+        if not project.is_dir():
+            raise ValueError("未找到 vLLM 工作目录：" + str(project))
     environment = dict(os.environ, **find_vllm_precompiled_commit())
     command = ["uv", "pip", "install", "-e", "."]
     print("工作目录：" + str(project), flush=True)
@@ -185,7 +202,9 @@ def install_vllm_dev():
 
 def install_ascend(args):
     project = Path(__file__).resolve().parents[1] / "vllm-ascend-workspace/vllm-ascend"
-    if not project.exists() and not project.is_symlink():
+    if args.worktree is not None:
+        project = Path(args.worktree).expanduser().resolve()
+    elif not project.exists() and not project.is_symlink():
         url = (
             input(
                 "vllm-ascend 仓库 URL [git@github.com:vllm-project/vllm-ascend.git]："

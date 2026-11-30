@@ -183,7 +183,7 @@ _build_complete() {
         case $previous in
             --host) _ssh_usg_complete "$HOME/.ssh/config" ;;
             --container|--devices) return ;;
-            --model) mapfile -t COMPREPLY < <(compgen -d -- "$current"); compopt -o filenames 2>/dev/null || true ;;
+            --model|--worktree) mapfile -t COMPREPLY < <(compgen -d -- "$current"); compopt -o filenames 2>/dev/null || true ;;
             --script)
                 local config name
                 local base=${_cli_completion_command:-${COMP_WORDS[0]}}
@@ -199,8 +199,10 @@ _build_complete() {
             *)
                 if [[ ( $resource == vllm || $resource == vllm-ascend ) && ${COMP_WORDS[start+1]:-} == serve ]]; then
                     _complete_values -h --help stop status show-log --host --container --model --devices --script
+                elif [[ $resource == vllm && ${COMP_WORDS[start+1]:-} == install ]]; then
+                    _complete_values -h --help --worktree
                 elif [[ $resource == vllm-ascend && ${COMP_WORDS[start+1]:-} == install ]]; then
-                    _complete_values -h --help --host --container --compile-ops --remove-csrc-build
+                    _complete_values -h --help --host --container --compile-ops --remove-csrc-build --worktree
                 elif [[ $resource == vllm-dev && ${COMP_WORDS[start+1]:-} == install ]]; then
                     _complete_values -h --help --host --container
                 fi ;;
