@@ -41,3 +41,11 @@ https://zhuanlan.zhihu.com/p/1978037417261946625
         Subsystem Device ID            : 0x3000
         Chip Count                     : 2
 ```
+
+NPU算子取消验证签名
+```bash
+for id in 0 1 2 3 4 5 6 7; do
+    npu-smi set -t custom-op-secverify-enable -i "$id" -d 1
+    npu-smi set -t custom-op-secverify-mode -i "$id" -d 0
+done
+```
