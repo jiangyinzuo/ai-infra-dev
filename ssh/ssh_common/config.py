@@ -84,6 +84,8 @@ HOST_ENV_KEYS = (
 # SoC 由服务器宿主机决定，不能从 WSL 经 SSH 覆盖。
 CONTAINER_ENV_KEYS = (
     *HOST_ENV_KEYS,
+    # NOTE: 该变量仅用于交互式 Bash 提示符，不得用于脚本判断逻辑。
+    # 因为用户可能直接用ssh直连服务器，此时该环境变量不存在
     "SSH_HOSTNAME_ALIAS",
     "SOC_VERSION",
 )

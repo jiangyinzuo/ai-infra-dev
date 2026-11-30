@@ -1,6 +1,7 @@
 import importlib
 import csv
 from io import StringIO
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -147,17 +148,18 @@ def test_default_shares_do_not_mount_container_tmp(monkeypatch, tmp_path, direct
 
 
 @pytest.mark.parametrize(
-    "answer,ssh_alias,add_pip_env",
+    "answer,ssh_alias,openeuler,use_internal_mirrors",
     [
-        ("y\n", None, True),
-        ("yes\n", "hidevlab-2", True),
-        ("n\n", "suzhou-a3-130", False),
-        ("\n", None, False),
-        ("", None, False),
+        ("y\n", None, True, True),
+        ("yes\n", "hidevlab-2", True, True),
+        ("n\n", "suzhou-a3-130", True, False),
+        ("\n", None, True, False),
+        ("", None, True, False),
+        ("y\n", None, False, True),
     ],
 )
 def test_direct_create_needs_neither_bindfs_nor_sudo(
-    monkeypatch, tmp_path, capsys, answer, ssh_alias, add_pip_env
+    monkeypatch, tmp_path, capsys, answer, ssh_alias, openeuler, use_internal_mirrors
 ):
     module = load("create")
     monkeypatch.setattr(module, "require_host", lambda: None)
@@ -178,7 +180,9 @@ def test_direct_create_needs_neither_bindfs_nor_sudo(
     )
     for setting in pip_settings:
         monkeypatch.setenv(setting.partition("=")[0], "host-value")
-    image = "registry.example/vllm-ascend:nightly-main-a5-openeuler"
+    image = "registry.example/vllm-ascend:nightly-main-a5-" + (
+        "openeuler" if openeuler else "ubuntu"
+    )
     devices = [f"/dev/davinci{index}" for index in range(8)] + [
         "/dev/davinci_manager",
         "/dev/devmm_svm",
@@ -187,6 +191,7 @@ def test_direct_create_needs_neither_bindfs_nor_sudo(
         "/dev/uburma",
     ]
     created = []
+    repo_writes = []
 
     def run(*command, **kwargs):
         if command[0] != "docker":
@@ -194,12 +199,19 @@ def test_direct_create_needs_neither_bindfs_nor_sudo(
         if command[:3] == ("docker", "image", "inspect"):
             assert command[3] == image
             return subprocess.CompletedProcess(
-                command, 0, '[{"Id":"sha256:test","RepoTags":[]}]'
+                command, 0, json.dumps([{"Id": "sha256:test", "RepoTags": [image]}])
             )
         if command[:2] == ("docker", "create"):
             created.append(command)
-        if command[:2] == ("docker", "start"):
-            raise subprocess.CalledProcessError(1, command)
+        if command[:2] == ("docker", "exec") and "input" in kwargs:
+            repo_writes.append((command[-1], kwargs["input"]))
+        if command[:4] == ("docker", "exec", "test", "python3") and kwargs.get(
+            "capture_output"
+        ):
+            home = str(tmp_path)
+            return subprocess.CompletedProcess(
+                command, 0, json.dumps([0, 0, home, home, home])
+            )
         return subprocess.CompletedProcess(command, 0, "")
 
     monkeypatch.setattr(module, "run", run)
@@ -230,18 +242,24 @@ def test_direct_create_needs_neither_bindfs_nor_sudo(
     original = tmp_path / "keep"
     original.write_text("user data")
 
-    assert main() == 1
+    assert main() == 0
     transcript = capsys.readouterr().out
     assert "\n".join(pip_settings) + "\n" in transcript
-    assert "[y/N]" in transcript
+    assert transcript.count("[y/N]") == 1
     (command,) = created
     assert command[-1] == "sha256:test"
-    pip_options = [
-        value
-        for flag, value in zip(command, command[1:])
-        if flag == "--env" and value.startswith("PIP_")
+    environment = [
+        value for flag, value in zip(command, command[1:]) if flag == "--env"
     ]
-    assert pip_options == (list(pip_settings) if add_pip_env else [])
+    pip_options = [value for value in environment if value.startswith("PIP_")]
+    assert pip_options == (list(pip_settings) if use_internal_mirrors else [])
+    assert ("SSH_HOSTNAME_ALIAS" in environment) == (ssh_alias is not None)
+    if openeuler and use_internal_mirrors:
+        ((install_command, repo),) = repo_writes
+        assert "/etc/yum.repos.d/openEuler.repo" in install_command
+        assert "baseurl=https://mirrors.tools.huawei.com/openeuler/" in repo
+    else:
+        assert repo_writes == []
     assert f"{tmp_path}:{tmp_path}" in command
     assert [
         command[index + 1] for index, flag in enumerate(command) if flag == "--device"

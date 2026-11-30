@@ -30,16 +30,19 @@ def test_inspected_tags_select_distribution(monkeypatch, reference, tags, expect
     assert image.id == "sha256:fixed" and image.openeuler == expected
 
 
-def test_internet_host_uses_image_default_yum_sources(monkeypatch):
+def test_declining_internal_mirrors_uses_image_default_yum_sources(monkeypatch):
     calls = []
-    monkeypatch.setenv("SSH_HOSTNAME_ALIAS", "hidevlab-2")
+    monkeypatch.setenv("SSH_HOSTNAME_ALIAS", "suzhou-one")
     monkeypatch.setattr(
         create,
         "run",
-        lambda *args, **kwargs: calls.append((args, kwargs))
-        or subprocess.CompletedProcess(args, 0),
+        lambda *args, **kwargs: (
+            calls.append((args, kwargs)) or subprocess.CompletedProcess(args, 0)
+        ),
     )
-    create.initialize_image("container", create.Image("sha256:fixed", True))
+    create.initialize_image(
+        "container", create.Image("sha256:fixed", True), use_internal_mirrors=False
+    )
     assert [call[0] for call in calls] == [
         (
             "docker",

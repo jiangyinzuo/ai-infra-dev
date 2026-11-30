@@ -14,12 +14,7 @@ import socket
 from typing import Optional
 
 from ..core.remote import ROOT
-from ssh_common.config import (
-    CONTAINER_ENV_KEYS,
-    HOST_ENV_DEFAULTS,
-    REMOTE_USER,
-    is_internet_access_host,
-)
+from ssh_common.config import CONTAINER_ENV_KEYS, HOST_ENV_DEFAULTS, REMOTE_USER
 from ..core.mappings import MappingStore
 from ssh_common.npu_devices import discover_devices
 from ..core.process import run
@@ -52,10 +47,10 @@ class Image:
         return cls(data["Id"], any("openeuler" in tag.lower() for tag in names))
 
 
-def initialize_image(name: str, image: Image) -> None:
+def initialize_image(name: str, image: Image, *, use_internal_mirrors: bool) -> None:
     if not image.openeuler:
         return
-    if not is_internet_access_host(os.environ.get("SSH_HOSTNAME_ALIAS", "")):
+    if use_internal_mirrors:
         repo = ROOT.parent / "openeuler24.03-lts-aarch64/openEuler.repo"
         run(
             "docker",
@@ -184,15 +179,16 @@ def prepare(
     if bindfs is not None:
         run("sudo", "-n", "true")
     print(*PIP_MIRROR_ENV, sep="\n")
+    print("openEuler 镜像的内网 yum 源使用仓库中的 openEuler.repo")
     try:
-        answer = input(green("添加以上 pip 环境变量？[y/N] "))
+        answer = input(green("是否使用内网镜像源（pip、yum）？[y/N] "))
     except EOFError:
         answer = ""
-    args.add_pip_env = answer.strip().lower() in ("y", "yes")
+    args.use_internal_mirrors = answer.strip().lower() in ("y", "yes")
     return args, home, sources, bindfs
 
 
-def docker_command(name: str, home: str, *, add_pip_env: bool) -> list[str]:
+def docker_command(name: str, home: str, *, use_internal_mirrors: bool) -> list[str]:
     command = [
         "docker",
         "create",
@@ -224,7 +220,7 @@ def docker_command(name: str, home: str, *, add_pip_env: bool) -> list[str]:
             HOST_ENV_DEFAULTS["NODE_TLS_REJECT_UNAUTHORIZED"],
         ),
     ]
-    if add_pip_env:
+    if use_internal_mirrors:
         for assignment in PIP_MIRROR_ENV:
             command += ["--env", assignment]
     # Docker inherits values from this process; logs contain names, not secrets.
@@ -376,7 +372,9 @@ def _create_container(
                 ),
                 flush=True,
             )
-        command = docker_command(args.name, home, add_pip_env=args.add_pip_env)
+        command = docker_command(
+            args.name, home, use_internal_mirrors=args.use_internal_mirrors
+        )
         for index, source in enumerate(sources):
             destination = home if index == 0 else str(source)
             if bindfs is not None:
@@ -390,7 +388,9 @@ def _create_container(
         created = True
         run("docker", "start", args.name)
         initialize_home(args.name, home)
-        initialize_image(args.name, image)
+        initialize_image(
+            args.name, image, use_internal_mirrors=args.use_internal_mirrors
+        )
         verify_identity(args.name, home)
         print_instructions(args.name, home, getattr(args, "connection_host", None))
     except BaseException:
