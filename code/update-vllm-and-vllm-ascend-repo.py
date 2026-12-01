@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""更新 vLLM/Ascend 主仓库并对齐开发 worktree（只依赖 Python 3 和 Git）。
+"""更新 vLLM/Ascend 主仓库，对齐worktree
+要求在Python 3.9能够运行
 
 用法：python3 code/update-vllm-and-vllm-ascend-repo.py，可从任意目录调用。
 首次运行克隆 main，后续只做 fast-forward，不重置本地提交或覆盖本地修改。
@@ -11,7 +12,7 @@ import shlex
 import subprocess
 import sys
 from pathlib import Path
-from typing import Literal, overload
+from typing import Literal, Optional, overload
 
 
 CODE_DIR = Path(__file__).resolve().parent
@@ -29,14 +30,14 @@ COMMIT_FILE = ASCEND / ".github/vllm-main-verified.commit"
 
 
 @overload
-def git(repo: Path | None, *args: str, capture: Literal[True]) -> str: ...
+def git(repo: Optional[Path], *args: str, capture: Literal[True]) -> str: ...
 
 
 @overload
-def git(repo: Path | None, *args: str, capture: Literal[False] = False) -> None: ...
+def git(repo: Optional[Path], *args: str, capture: Literal[False] = False) -> None: ...
 
 
-def git(repo: Path | None, *args: str, capture: bool = False) -> str | None:
+def git(repo: Optional[Path], *args: str, capture: bool = False) -> Optional[str]:
     """所有 Git 调用使用参数数组，避免路径或参数被 shell 解释。"""
     command = ["git"]
     if repo is not None:

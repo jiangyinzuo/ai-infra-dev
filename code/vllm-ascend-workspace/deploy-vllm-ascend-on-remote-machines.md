@@ -1,4 +1,8 @@
-# 临时远程服务器部署 vLLM-Ascend
+# 临时远程服务器安装/部署 vLLM-Ascend
+
+临时的远程服务器，假设外网不可用，无法在远程服务器上git pull/push, yum install ...
+
+## 上传同步ai-infra-dev
 
 ## 上传本地 worktree
 
@@ -7,7 +11,7 @@
 在 WSL 的 `ai-infra-dev` 根目录执行。`--worktree` 填本地 Git 工作树根目录；`--host` 填 `ssh2` 使用的 SSH 别名，可重复指定。
 
 ```bash
-python3 code/dev vllm-ascend upload-worktree \
+python3 dev/ vllm-ascend upload-worktree \
   --worktree code/vllm-ascend-workspace/vllm-ascend-hisparse-dcp \
   --host suzhou-a3-130 --host suzhou-a3-131
 ```
@@ -27,4 +31,6 @@ python3 ssh/container-dev/devtools/cli.py containers create \
   --no-bindfs --no-download-package
 ```
 
-##
+## pip install 本地源码安装vllm-ascend
+
+python3 dev/ vllm-ascend install --worktree ...
