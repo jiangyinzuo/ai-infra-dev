@@ -170,6 +170,15 @@ def run_startup(start, mode: str, config_path: Path) -> None:
         raise ValueError(
             "Set TRACE_VLLM_STARTUP_DEVICES to two GPU UUIDs or indices"
         )
+    env = os.environ.copy()
+    if devices:
+        env["CUDA_VISIBLE_DEVICES"] = devices
+    run_traced_service(start, command, mode, config_path, cwd=VLLM_ROOT, env=env)
+
+
+def run_traced_service(
+    start, command: list[str], mode: str, config_path: Path, *, cwd: Path, env: dict[str, str],
+) -> None:
     start()
     run_id = uuid.uuid4().hex
     base_prefix = Path(
@@ -180,9 +189,6 @@ def run_startup(start, mode: str, config_path: Path) -> None:
     ).resolve()
     prefix = base_prefix.with_name(f"{base_prefix.name}-{run_id[:8]}")
     prefix.parent.mkdir(parents=True, exist_ok=True)
-    env = os.environ.copy()
-    if devices:
-        env["CUDA_VISIBLE_DEVICES"] = devices
     existing_pythonpath = env.get("PYTHONPATH")
     with tempfile.TemporaryDirectory(prefix="vllm-startup-trace-") as bootstrap_dir:
         Path(bootstrap_dir, "sitecustomize.py").write_text(
@@ -201,9 +207,7 @@ def run_startup(start, mode: str, config_path: Path) -> None:
         # Spawn reruns sitecustomize in every API, EngineCore, and Worker process.
         env["VLLM_WORKER_MULTIPROC_METHOD"] = "spawn"
         print("命令：" + shlex.join(command), flush=True)
-        process = subprocess.Popen(
-            command, cwd=VLLM_ROOT, env=env, start_new_session=True
-        )
+        process = subprocess.Popen(command, cwd=cwd, env=env, start_new_session=True)
         seconds = float(os.environ.get("TRACE_VLLM_STARTUP_SECONDS", "0"))
         stopped = False
         try:
