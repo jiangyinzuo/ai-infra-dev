@@ -132,6 +132,13 @@ def select_container_name(names: list[str], mapped: bool = True) -> str:
     return input(green(f"容器名 [{default}]: ")) or default
 
 
+def _confirm(prompt: str) -> bool:
+    try:
+        return input(green(prompt + "[y/N] ")).strip().lower() in ("y", "yes")
+    except EOFError:
+        return False
+
+
 def prepare(
     args: argparse.Namespace,
 ) -> tuple[argparse.Namespace, str, list[Path], Optional[str]]:
@@ -178,13 +185,14 @@ def prepare(
         raise ValueError("Container name already exists")
     if bindfs is not None:
         run("sudo", "-n", "true")
-    print(*PIP_MIRROR_ENV, sep="\n")
-    print("openEuler 镜像的内网 yum 源使用仓库中的 openEuler.repo")
-    try:
-        answer = input(green("是否使用内网镜像源（pip、yum）？[y/N] "))
-    except EOFError:
-        answer = ""
-    args.use_internal_mirrors = answer.strip().lower() in ("y", "yes")
+    args.no_download_package = args.no_download_package or not _confirm(
+        "是否下载yum/pip等安装包？"
+    )
+    args.use_internal_mirrors = False
+    if not args.no_download_package:
+        print(*PIP_MIRROR_ENV, sep="\n")
+        print("openEuler 镜像的内网 yum 源使用仓库中的 openEuler.repo")
+        args.use_internal_mirrors = _confirm("是否使用内网镜像源（pip、yum）？")
     return args, home, sources, bindfs
 
 
@@ -388,9 +396,10 @@ def _create_container(
         created = True
         run("docker", "start", args.name)
         initialize_home(args.name, home)
-        initialize_image(
-            args.name, image, use_internal_mirrors=args.use_internal_mirrors
-        )
+        if not args.no_download_package:
+            initialize_image(
+                args.name, image, use_internal_mirrors=args.use_internal_mirrors
+            )
         verify_identity(args.name, home)
         print_instructions(args.name, home, getattr(args, "connection_host", None))
     except BaseException:

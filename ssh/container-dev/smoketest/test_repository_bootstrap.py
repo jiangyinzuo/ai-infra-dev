@@ -107,6 +107,35 @@ def test_remote_debug_preserves_incoming_proxy(tmp_path, monkeypatch):
     assert set((home / "ssh-command-log").read_text().splitlines()) == {proxy + " -vvv"}
 
 
+@pytest.mark.parametrize("action", ["clone", "pull"])
+def test_remote_git_failure_preserves_diagnostic_and_suggests_proxy(
+    tmp_path, monkeypatch, capfd, action
+):
+    home = tmp_path / "home with spaces"
+    home.mkdir()
+    if action == "pull":
+        (home / "ai-infra-dev/.git").mkdir(parents=True)
+    binary = tmp_path / "bin/git"
+    binary.write_text(
+        '#!/bin/sh\n[ "$3" != rev-parse ] || exit 0\n'
+        + "printf '%s\\n' 'Ncat: Proxy returned status code 400.' >&2\nexit 128\n"
+    )
+    binary.chmod(0o755)
+    monkeypatch.setenv("HOME", str(home))
+
+    def execute(host, command):
+        return subprocess.run(["sh", "-c", command], check=False).returncode
+
+    monkeypatch.setattr(remote, "ssh_command", execute)
+    assert remote.update_remote_repositories("lianqiuhu-test") == 128
+    output = capfd.readouterr()
+    assert action in output.out
+    assert "vimrc" not in output.out
+    assert output.err.index("Ncat: Proxy returned status code 400.") < output.err.index(
+        "DEVTOOLS_HTTP_PROXY"
+    )
+
+
 @pytest.mark.parametrize("available", [(), ("git",), ("ncat",)])
 def test_missing_prerequisites_stop_before_repository_changes(
     tmp_path, monkeypatch, available

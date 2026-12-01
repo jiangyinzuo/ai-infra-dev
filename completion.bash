@@ -129,7 +129,7 @@ _devtools_cli_complete() {
         binaries:download) options+=(--lock --output --repos --jobs --prune) ;;
         binaries:extract) options+=(--output --jobs) ;;
         binaries:sync) options+=(--apply --dry-run --prune) ;;
-        containers:create) options+=(--image --name --no-bindfs --share --test-home --npu-platform) ;;
+        containers:create) options+=(--image --name --no-bindfs --no-download-package --share --test-home --npu-platform) ;;
         containers:recover) options+=(--name) ;;
         containers:delete) options+=(--name --keep-bindfs --remove-bindfs --cleanup-bindfs --yes) ;;
         images:upload) options+=(--archive) ;;

@@ -14,6 +14,7 @@ from .config import REMOTE_USER
 
 SSH_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = SSH_DIR.parent
+GIT_PROXY_HINT = "若上方有 Ncat 或 HTTP CONNECT 代理报错，请检查 DEVTOOLS_HTTP_PROXY 的地址、端口和认证配置。"
 
 
 def local_commit() -> str:
@@ -88,6 +89,11 @@ def update_remote_repositories(host: str, debug: bool = False) -> int:
         commands.append(
             'export GIT_TRACE=1; export GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh} -vvv"'
         )
+    on_git_failure = (
+        "|| { status=$?; "
+        + f"printf '%s\\n' {shlex.quote(GIT_PROXY_HINT)} >&2; "
+        + 'exit "$status"; }'
+    )
     # 面向程序员的工具优先展示实际命令，不用抽象流程标签代替。
     for name in ("ai-infra-dev", "vimrc"):
         path = '"$HOME"/' + name
@@ -98,8 +104,9 @@ def update_remote_repositories(host: str, debug: bool = False) -> int:
             f'printf "%s\\n" "Not a Git repository: {name}" >&2; exit 2; fi; '
             f"git -C {path} rev-parse --show-toplevel >/dev/null; "
             f'printf "git -C %s pull --ff-only\\n" {path}; '
-            f"git -C {path} pull --ff-only; "
-            f'else printf "git clone %s %s\\n" {url} {path}; git clone {url} {path}; '
+            f"git -C {path} pull --ff-only {on_git_failure}; "
+            f'else printf "git clone %s %s\\n" {url} {path}; '
+            f"git clone {url} {path} {on_git_failure}; "
             + (f"(cd {path} && ./install/setup.sh); " if name == "vimrc" else "")
             + "fi"
         )

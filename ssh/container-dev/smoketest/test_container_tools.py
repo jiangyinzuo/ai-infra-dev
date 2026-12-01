@@ -148,18 +148,23 @@ def test_default_shares_do_not_mount_container_tmp(monkeypatch, tmp_path, direct
 
 
 @pytest.mark.parametrize(
-    "answer,ssh_alias,openeuler,use_internal_mirrors",
+    "answers,skip_download,ssh_alias,openeuler,download_packages,use_internal_mirrors",
     [
-        ("y\n", None, True, True),
-        ("yes\n", "hidevlab-2", True, True),
-        ("n\n", "suzhou-a3-130", True, False),
-        ("\n", None, True, False),
-        ("", None, True, False),
-        ("y\n", None, False, True),
+        ("y\ny\n", False, None, True, True, True),
+        ("yes\nyes\n", False, "hidevlab-2", True, True, True),
+        ("y\nn\n", False, "suzhou-a3-130", True, True, False),
+        ("y\n\n", False, None, True, True, False),
+        ("y\n", False, None, True, True, False),
+        ("y\ny\n", False, None, False, True, True),
+        ("n\n", False, None, True, False, False),
+        ("\n", False, None, True, False, False),
+        ("", False, None, True, False, False),
+        ("y\ny\n", True, None, True, False, False),
     ],
 )
 def test_direct_create_needs_neither_bindfs_nor_sudo(
-    monkeypatch, tmp_path, capsys, answer, ssh_alias, openeuler, use_internal_mirrors
+    monkeypatch, tmp_path, capsys, answers, skip_download, ssh_alias, openeuler,
+    download_packages, use_internal_mirrors,
 ):
     module = load("create")
     monkeypatch.setattr(module, "require_host", lambda: None)
@@ -168,7 +173,7 @@ def test_direct_create_needs_neither_bindfs_nor_sudo(
     monkeypatch.setattr(module.shutil, "which", lambda name: None)
     monkeypatch.setattr(interface, "is_wsl", lambda: False)
     monkeypatch.setattr(common, "is_wsl", lambda: False)
-    monkeypatch.setattr(sys, "stdin", StringIO(answer))
+    monkeypatch.setattr(sys, "stdin", StringIO(answers))
     if ssh_alias is None:
         monkeypatch.delenv("SSH_HOSTNAME_ALIAS", raising=False)
     else:
@@ -190,19 +195,18 @@ def test_direct_create_needs_neither_bindfs_nor_sudo(
         "/dev/ummu",
         "/dev/uburma",
     ]
-    created = []
+    commands = []
     repo_writes = []
 
     def run(*command, **kwargs):
         if command[0] != "docker":
             pytest.fail("direct mode requires a non-Docker command")
+        commands.append(command)
         if command[:3] == ("docker", "image", "inspect"):
             assert command[3] == image
             return subprocess.CompletedProcess(
                 command, 0, json.dumps([{"Id": "sha256:test", "RepoTags": [image]}])
             )
-        if command[:2] == ("docker", "create"):
-            created.append(command)
         if command[:2] == ("docker", "exec") and "input" in kwargs:
             repo_writes.append((command[-1], kwargs["input"]))
         if command[:4] == ("docker", "exec", "test", "python3") and kwargs.get(
@@ -237,6 +241,7 @@ def test_direct_create_needs_neither_bindfs_nor_sudo(
             "--name",
             "test",
             "--no-bindfs",
+            *(["--no-download-package"] if skip_download else []),
         ],
     )
     original = tmp_path / "keep"
@@ -244,9 +249,13 @@ def test_direct_create_needs_neither_bindfs_nor_sudo(
 
     assert main() == 0
     transcript = capsys.readouterr().out
-    assert "\n".join(pip_settings) + "\n" in transcript
-    assert transcript.count("[y/N]") == 1
-    (command,) = created
+    assert ("是否下载yum/pip等安装包" in transcript) == (not skip_download)
+    assert ("是否使用内网镜像源" in transcript) == download_packages
+    assert ("\n".join(pip_settings) + "\n" in transcript) == download_packages
+    (command,) = (call for call in commands if call[:2] == ("docker", "create"))
+    assert ("docker", "start", "test") in commands
+    packages = [call[-1] for call in commands if call[:4] == ("docker", "exec", "test", "yum")]
+    assert packages == (["nmap-ncat"] if openeuler and download_packages else [])
     assert command[-1] == "sha256:test"
     environment = [
         value for flag, value in zip(command, command[1:]) if flag == "--env"

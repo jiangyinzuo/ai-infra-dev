@@ -69,6 +69,7 @@ printf '%s\\n' "${{COMPREPLY[@]}}"
                 "--share",
                 "--test-home",
                 "--no-bindfs",
+                "--no-download-package",
                 "--npu-platform",
             },
         ),
@@ -236,5 +237,9 @@ def test_upload_worktree_completion(tmp_path):
     upload = [*prefix, "upload-worktree"]
     assert {"--host", "--worktree"} <= set(complete(tmp_path, [*upload, "--"]))
     (tmp_path / "feature checkout").mkdir()
-    assert complete(tmp_path, [*upload, "--worktree", "feature"]) == ["feature checkout"]
-    assert complete(tmp_path, [*upload, "--host", "server-one", "--host", "server-t"]) == ["server-two"]
+    assert complete(tmp_path, [*upload, "--worktree", "feature"]) == [
+        "feature checkout"
+    ]
+    assert complete(
+        tmp_path, [*upload, "--host", "server-one", "--host", "server-t"]
+    ) == ["server-two"]

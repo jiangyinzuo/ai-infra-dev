@@ -112,7 +112,9 @@ python3 ~/ai-infra-dev/ssh/container-dev/devtools/cli.py containers ls --json
 
 创建支持 Atlas 800I A2、A3 和 Ascend 950DT/A5，并根据宿主机上实际存在的昇腾设备生成挂载选项。在服务器宿主机上使用有 Docker 权限的普通用户运行，可用 `--npu-platform a2`、`a3` 或 `a5` 显式选择。A5 会额外挂载 `/dev/ummu` 和 `/dev/uburma`，同时传入所有已发现的 `/dev/davinci*` 设备。通过 `--host` 远程执行时，平台取自机器清单，显式参数必须与清单一致。
 
-创建容器前会显示 `PIP_INDEX_URL`、`PIP_EXTRA_INDEX_URL` 和 `PIP_TRUSTED_HOST` 的值，并统一询问是否使用内网镜像源。输入 `y` 或 `yes` 会添加这三项，并为 openEuler 镜像写入仓库提供的 `openEuler.repo`。输入 `n`、直接回车或输入结束时，沿用镜像自带的源。
+创建时询问「是否下载 yum/pip 等安装包」。输入 `n`、直接回车或输入结束时跳过软件包安装，并沿用镜像的软件源。指定 `--no-download-package` 可直接跳过这一步。
+
+输入 `y` 或 `yes` 后，才会显示 `PIP_INDEX_URL`、`PIP_EXTRA_INDEX_URL` 和 `PIP_TRUSTED_HOST` 并询问是否使用内网镜像源。确认使用内网源会添加这三项，并为 openEuler 镜像写入仓库提供的 `openEuler.repo`。openEuler 镜像会通过所选软件源安装 `nmap-ncat`。
 
 默认通过 bindfs 共享 HOME，容器内 root 创建的文件归宿主机当前用户。`--no-bindfs` 使用 Docker 直接挂载，容器创建不需要 bindfs 或挂载映射所用的 sudo，容器新文件可能归宿主机 root 所有。`--share PATH` 添加共享目录，`--test-home PATH` 使用隔离目录代替真实 HOME。
 

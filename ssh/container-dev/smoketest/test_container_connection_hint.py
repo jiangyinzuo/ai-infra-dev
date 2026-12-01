@@ -17,9 +17,11 @@ def test_wsl_remote_create_forwards_origin_and_actual_name(monkeypatch, capsys):
     monkeypatch.setattr(
         remote, "dispatch", lambda args, action, options: calls.append(options) or 0
     )
-    args = build_parser().parse_args(["containers", "create", "--host", "suzhou-one"])
+    args = build_parser().parse_args(
+        ["containers", "create", "--host", "suzhou-one", "--no-download-package"]
+    )
     assert interface.execute(args) == 0
-    assert calls[0][-2:] == ["--connection-host", "suzhou-one"]
+    assert calls == [["--no-download-package", "--connection-host", "suzhou-one"]]
     create.print_instructions("chosen-container", "/home/user", "suzhou-one")
     lines = capsys.readouterr().out.splitlines()
     command = next(line for line in lines if line.startswith("ssh2 "))

@@ -131,6 +131,39 @@ def test_debug_preserves_git_ssh_proxy(workspace):
     }
 
 
+def test_pull_proxy_failure_preserves_diagnostic_and_exit_status(workspace):
+    home, _, env = workspace
+    assert run_script(env).returncode == 0
+    git(
+        "remote",
+        "set-url",
+        "origin",
+        "git@github.com:jiangyinzuo/ai-infra-dev.git",
+        cwd=home / "ai-infra-dev",
+        env=env,
+    )
+    ssh = home / "failing-ssh"
+    ssh.write_text(
+        "#!/bin/sh\nprintf '%s\\n' 'Ncat: Proxy returned status code 400.' >&2\nexit 1\n"
+    )
+    ssh.chmod(0o755)
+    env.pop("GIT_SSH_COMMAND", None)
+    env.update(GIT_SSH=str(ssh), GIT_SSH_VARIANT="ssh")
+    git_result = subprocess.run(
+        [env["REAL_GIT"], "-C", str(home / "ai-infra-dev"), "pull", "--ff-only"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    result = run_script(env)
+    assert result.returncode == git_result.returncode != 0
+    assert result.stderr.index(
+        "Ncat: Proxy returned status code 400."
+    ) < result.stderr.index("DEVTOOLS_HTTP_PROXY")
+    assert "vimrc" not in result.stdout
+
+
 def test_setup_failure_is_reported(workspace):
     home, sources, env = workspace
     source = sources / "vimrc"
@@ -138,6 +171,7 @@ def test_setup_failure_is_reported(workspace):
     git("commit", "-am", "failing setup", cwd=source, env=env)
     result = run_script(env)
     assert result.returncode == 23
+    assert "DEVTOOLS_HTTP_PROXY" not in result.stderr
     assert (home / "vimrc/.git").is_dir()
 
 

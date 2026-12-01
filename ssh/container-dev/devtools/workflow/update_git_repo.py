@@ -4,9 +4,12 @@
 import os
 from pathlib import Path
 import shutil
+import subprocess
+import sys
 
 from ssh_common.config import REMOTE_USER
 from ssh_common.remote import (
+    GIT_PROXY_HINT,
     add_host_argument,
     is_remote_host,
     is_wsl,
@@ -42,7 +45,11 @@ def update_repositories(debug):
             if not (git_dir.is_dir() or git_dir.is_file()):
                 raise RuntimeError(f"{destination} exists but is not a Git repository")
             command = ["git", "-C", str(destination), "pull", "--ff-only"]
-        run(*command, env=env)
+        try:
+            run(*command, env=env)
+        except subprocess.CalledProcessError:
+            print(GIT_PROXY_HINT, file=sys.stderr)
+            raise
         if repo == "vimrc" and cloning:
             run("./install/setup.sh", cwd=destination)
     return 0

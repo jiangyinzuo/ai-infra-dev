@@ -19,4 +19,12 @@ python3 code/dev vllm-ascend upload-worktree \
 
 ## 查询可用镜像，创建容器
 
+使用服务器上已缓存的镜像创建容器。加 `--no-download-package` 可跳过创建时的软件包安装。通过 `--host` 调用时，两端 `ai-infra-dev` 须在同一提交。
+
+```bash
+python3 ssh/container-dev/devtools/cli.py containers create \
+  --host lianqiuhu-a5-129 --npu-platform a5 --image fbf4704a0852 \
+  --no-bindfs --no-download-package
+```
+
 ##
