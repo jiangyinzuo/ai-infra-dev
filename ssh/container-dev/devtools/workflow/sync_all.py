@@ -11,6 +11,9 @@ def register(actions):
     parser = actions.add_parser("sync-all", help="WSL 一键拉取、下载、同步、解压")
     add_host_argument(parser, required=True)
     add_jobs_argument(parser)
+    parser.add_argument(
+        "--prune", action="store_true", help="清理本地和远端的旧工具归档"
+    )
     parser.set_defaults(handler=execute, command_parser=parser)
 
 
@@ -24,32 +27,38 @@ def execute(args):
             Namespace(host=args.host, debug=False, command_parser=args.command_parser),
         ),
     ]
+    machine_info_path = sync.SSH_DIR / "machine-info/machines-output.csv"
     steps += [
-            (
-                "下载至本地 WSL",
-                binaries.execute,
-                Namespace(
-                    host=None,
-                    binaries_action="download",
-                    jobs=args.jobs,
-                    lock=None,
-                    repos=None,
-                    output=None,
-                    command_parser=args.command_parser,
-                ),
+        (
+            "下载至本地 WSL",
+            binaries.execute,
+            Namespace(
+                host=None,
+                binaries_action="download",
+                jobs=args.jobs,
+                lock=None,
+                repos=None,
+                output=None,
+                prune=args.prune,
+                command_parser=args.command_parser,
             ),
-            ("同步资源", sync.execute, Namespace(host=[args.host], apply=True)),
-            (
-                "远程解压",
-                binaries.execute,
-                Namespace(
-                    host=args.host,
-                    binaries_action="extract",
-                    jobs=args.jobs,
-                    output=None,
-                    command_parser=args.command_parser,
-                ),
+        ),
+        (
+            f"同步资源（依赖 {machine_info_path}）",
+            sync.execute,
+            Namespace(host=[args.host], apply=True, prune=args.prune),
+        ),
+        (
+            "远程解压",
+            binaries.execute,
+            Namespace(
+                host=args.host,
+                binaries_action="extract",
+                jobs=args.jobs,
+                output=None,
+                command_parser=args.command_parser,
             ),
+        ),
     ]
     total = 4
     for index, (label, handler, options) in enumerate(steps, 1):

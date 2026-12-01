@@ -5,6 +5,7 @@ import shlex
 import shutil
 
 from .paths import DATA_ROOT, DEVTOOLS
+from .tool_archives import fzf_support, select_archives
 
 SSH_DIR = DEVTOOLS.parent.parent
 from ssh_common.config import (
@@ -13,7 +14,7 @@ from ssh_common.config import (
     TOOL_PLATFORMS,
     NVIM_PLUGIN_EXCLUDES,
 )
-from ssh_common.remote import add_host_argument, checked_command
+from ssh_common.remote import add_host_argument, run_remote
 from ssh_common.inventory import read_machines, machine_record
 from ssh_common.terminal import green, run
 from ssh_common.transfer import rsync_command
@@ -27,6 +28,9 @@ def register(subparsers):
     )
     parser.add_argument(
         "--dry-run", dest="apply", action="store_false", help="仅预览（默认）"
+    )
+    parser.add_argument(
+        "--prune", action="store_true", help="只同步当前版本并清理远端旧版本归档"
     )
     parser.set_defaults(apply=False, handler=execute)
 
@@ -66,12 +70,18 @@ def synchronize(plans, args):
     plugins.mkdir(parents=True, exist_ok=True)
     destination = REMOTE_DIR
     for host, source, ssh in plans:
+        active, older = select_archives(source) if args.prune else ([], [])
+        support = next(
+            (fzf_support(name) for name in active if name.startswith("fzf-")),
+            "fzf-*-support",
+        )
         remote_command = "exec rsync"
         if args.apply:
             remote_command = f"mkdir -p -- {remote_path(destination)} && exec rsync"
         command = rsync_command(host, ssh, remote_command, ["-av", "--info=progress2"])
         if not args.apply:
             command.append("--dry-run")
+        command += [f"--exclude=/{source.name}/{name}" for name in older]
         command += [
             f"--exclude=/nvim-plugins/{name}.tar.gz"
             for name in sorted(NVIM_PLUGIN_EXCLUDES)
@@ -80,9 +90,9 @@ def synchronize(plans, args):
         command += [
             f"--include=/{source.name}/",
             f"--include=/{source.name}/omp",
-            f"--include=/{source.name}/fzf-*-support/",
-            f"--include=/{source.name}/fzf-*-support/*.sh",
-            f"--include=/{source.name}/fzf-*-support/fzf-tmux",
+            f"--include=/{source.name}/{support}/",
+            f"--include=/{source.name}/{support}/*.sh",
+            f"--include=/{source.name}/{support}/fzf-tmux",
         ]
         command += [
             f"--include=/{source.name}/*{suffix}"
@@ -105,6 +115,13 @@ def synchronize(plans, args):
         result = run(*command, check=False)
         if result.returncode:
             return result.returncode
+        if active:
+            options = [source.name, *active]
+            if args.apply:
+                options.append("--apply")
+            status = run_remote(host, "workflow/tool_archives.py", options)
+            if status:
+                return status
     return 0
 
 

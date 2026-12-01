@@ -4,8 +4,9 @@ set -euo pipefail
 # Internal extraction helper; the Python workflow owns CLI and remote dispatch.
 # Extract platform archives only, preserving archives and unrelated files.
 code_dir=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-(($# == 1)) || { echo 'error: expected platform data directory' >&2; exit 2; }
+(($# >= 1)) || { echo 'error: expected platform data directory' >&2; exit 2; }
 script_dir=$(CDPATH= cd -- "$1" && pwd)
+shift
 cd -- "$script_dir"
 
 command -v tar >/dev/null || { echo "error: tar is required" >&2; exit 1; }
@@ -22,6 +23,12 @@ if ((${#archives[@]} == 0 && ${#gzip_archives[@]} == 0)); then
 fi
 
 for archive in "${archives[@]}"; do
+    for older in "$@"; do
+        if [[ $archive == "$older" ]]; then
+            printf 'skip %s (superseded archive)\n' "$archive"
+            continue 2
+        fi
+    done
     printf 'extract %s\n' "$archive"
     destination=$script_dir
     case $archive in

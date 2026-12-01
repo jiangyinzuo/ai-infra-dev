@@ -9,8 +9,9 @@ from cli import build_parser
 from workflow import sync_all, binaries
 
 
+@pytest.mark.parametrize("flags", [[], ["--prune"]])
 @pytest.mark.parametrize("fail", [None, 0, 1, 2, 3])
-def test_order_local_download_and_stop_on_failure(monkeypatch, fail):
+def test_order_local_download_and_stop_on_failure(monkeypatch, fail, flags):
     monkeypatch.setattr(sync_all, "is_wsl", lambda: True)
     calls = []
 
@@ -29,15 +30,17 @@ def test_order_local_download_and_stop_on_failure(monkeypatch, fail):
     monkeypatch.setattr(binaries, "execute", binary)
     monkeypatch.setattr(sync_all.sync, "execute", step(2))
     args = build_parser().parse_args(
-        ["sync-all", "--host", "suzhou-one", "--jobs", "3"]
+        ["sync-all", "--host", "suzhou-one", "--jobs", "3", *flags]
     )
     assert sync_all.execute(args) == (0 if fail is None else 23)
     assert [i for i, _ in calls] == list(range(4 if fail is None else fail + 1))
     if len(calls) > 1:
         assert calls[1][1].host is None
         assert calls[1][1].jobs == 3
+        assert calls[1][1].prune == bool(flags)
     if len(calls) > 2:
         assert calls[2][1].apply and calls[2][1].host == ["suzhou-one"]
+        assert calls[2][1].prune == bool(flags)
 
 
 def test_sync_all_rejects_server_before_actions(monkeypatch):

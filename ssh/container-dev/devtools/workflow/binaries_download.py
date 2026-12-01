@@ -169,7 +169,7 @@ class Downloader:
                 total=path.stat().st_size,
                 reset=True,
             )
-            return
+            return filename
         fd, temporary = tempfile.mkstemp(prefix=path.name + ".tmp.", dir=path.parent)
         os.close(fd)
         temporary = Path(temporary)
@@ -187,6 +187,7 @@ class Downloader:
             )
         finally:
             temporary.unlink(missing_ok=True)
+        return filename
 
     def release(self, name, repo, tag="latest"):
         suffix = "latest" if tag == "latest" else "tags/" + tag
@@ -204,7 +205,7 @@ class Downloader:
         digest = asset.get("digest") or ""
         if not digest.startswith("sha256:"):
             raise ValueError("asset lacks SHA-256: " + asset["name"])
-        self.download(
+        return self.download(
             name,
             filename or asset["name"],
             asset["browser_download_url"],
@@ -213,9 +214,10 @@ class Downloader:
         )
 
     def github(self, name, repo, pattern, tag="latest", filename=None):
-        self.asset(name, self.release(name, repo, tag), pattern, filename)
+        filename = self.asset(name, self.release(name, repo, tag), pattern, filename)
         if name == "omp":
             (self.directory / "omp").chmod(0o755)
+        return filename
 
     def node(self):
         filename = "node-v24.21.0-linux-arm64.tar.xz"
@@ -228,12 +230,12 @@ class Downloader:
         ]
         if len(matches) != 1:
             raise ValueError("cannot obtain Node.js checksum")
-        self.download("node", filename, url + filename, matches[0])
+        return self.download("node", filename, url + filename, matches[0])
 
     def fzf(self):
         release = self.release("fzf", "junegunn/fzf")
         tag = release["tag_name"]
-        self.asset(
+        filename = self.asset(
             "fzf",
             release,
             re.escape("fzf-{}-linux_arm64.tar.gz".format(tag.lstrip("v"))),
@@ -254,6 +256,7 @@ class Downloader:
                 ),
                 expected,
             )
+        return filename
 
     def bindfs(self):
         # Official releases are hosted here, not in GitHub release assets.
@@ -282,7 +285,7 @@ class Downloader:
                     total=size,
                     reset=True,
                 )
-                return
+                return archive.name
         fd, temporary = tempfile.mkstemp(
             prefix=archive.name + ".tmp.", dir=archive.parent
         )
@@ -333,6 +336,7 @@ class Downloader:
             )
         finally:
             temporary.unlink(missing_ok=True)
+        return archive.name
 
     def tasks(self):
         specs = [
@@ -395,7 +399,8 @@ class Downloader:
         return tasks
 
 
-def download(directory, jobs=8):
+def download(directory, jobs=8) -> tuple[int, list[str]]:
+    """Return the exit status and the archive names resolved for this download."""
     if jobs < 1:
         raise ValueError("--jobs requires a positive integer")
     if not shutil.which("curl"):
@@ -415,6 +420,7 @@ def download(directory, jobs=8):
     executor = ThreadPoolExecutor(max_workers=jobs)
     failed = False
     errors = []
+    filenames = []
     interrupted = False
     futures = {}
     if display.progress:
@@ -424,7 +430,7 @@ def download(directory, jobs=8):
         for future in as_completed(futures):
             name = futures[future]
             try:
-                future.result()
+                filenames.append(future.result())
             except Exception as exc:
                 failed = True
                 errors.append("[{}] {}".format(name, exc))
@@ -445,4 +451,4 @@ def download(directory, jobs=8):
                 print(message, file=sys.stderr)
         for sig, handler in old_handlers.items():
             signal.signal(sig, handler)
-    return 130 if interrupted else int(failed)
+    return (130 if interrupted else int(failed)), filenames

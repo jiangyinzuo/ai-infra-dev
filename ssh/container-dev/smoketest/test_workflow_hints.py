@@ -33,7 +33,6 @@ def test_server_does_not_suggest_wsl_only_fetch(monkeypatch):
     assert not any(command[:2] == ["models", "fetch"] for command in commands)
 
 
-
 def test_dev_hints_only_for_containers_and_use_created_name(monkeypatch, capsys):
     monkeypatch.setattr(hints, "is_wsl", lambda: True)
     dev = Path(__file__).resolve().parents[3] / "code/dev"

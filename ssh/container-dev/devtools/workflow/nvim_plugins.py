@@ -108,7 +108,9 @@ def download(url, destination, commit=None):
                     stream.write(chunk)
         check_archive(temp)
         if commit is not None and not archive_matches_commit(temp, commit):
-            raise ValueError(f"{destination.name}: archive commit does not match {commit}")
+            raise ValueError(
+                f"{destination.name}: archive commit does not match {commit}"
+            )
         temp.replace(destination)
     finally:
         if temp is not None:

@@ -173,15 +173,18 @@ def test_bindfs_package_failure_prevents_build(workspace):
 
 def test_fzf_installs_all_three_tools_in_plugin_bin(workspace):
     home, tools, env = workspace
-    support = tools / "fzf-0.74.5-support"
-    support.mkdir()
-    for name in ("fzf-preview.sh", "fzf-tmux"):
-        (support / name).write_text(f"#!/bin/sh\nprintf '{name}'\n")
-    binary = b"#!/bin/sh\nprintf fzf-smoke\n"
-    with tarfile.open(tools / "fzf-0.74.5-linux_arm64.tar.gz", "w:gz") as archive:
-        entry = tarfile.TarInfo("fzf")
-        entry.size = len(binary)
-        archive.addfile(entry, io.BytesIO(binary))
+    for version in ("0.9.0", "0.10.0"):
+        support = tools / f"fzf-{version}-support"
+        support.mkdir()
+        for name in ("fzf-preview.sh", "fzf-tmux"):
+            (support / name).write_text(f"#!/bin/sh\nprintf '{name} {version}'\n")
+        binary = f"#!/bin/sh\nprintf 'fzf {version}'\n".encode()
+        with tarfile.open(
+            tools / f"fzf-{version}-linux_arm64.tar.gz", "w:gz"
+        ) as archive:
+            entry = tarfile.TarInfo("fzf")
+            entry.size = len(binary)
+            archive.addfile(entry, io.BytesIO(binary))
     destination = home / "plugged/fzf/bin"
     destination.mkdir(parents=True)
     (destination / "keep").write_text("preserved")
@@ -189,9 +192,9 @@ def test_fzf_installs_all_three_tools_in_plugin_bin(workspace):
         result = extract(workspace)
         assert result.returncode == 0, result.stderr
     for name, expected in (
-        ("fzf", "fzf-smoke"),
-        ("fzf-preview.sh", "fzf-preview.sh"),
-        ("fzf-tmux", "fzf-tmux"),
+        ("fzf", "fzf 0.10.0"),
+        ("fzf-preview.sh", "fzf-preview.sh 0.10.0"),
+        ("fzf-tmux", "fzf-tmux 0.10.0"),
     ):
         result = subprocess.run(
             [str(destination / name)],
@@ -203,6 +206,7 @@ def test_fzf_installs_all_three_tools_in_plugin_bin(workspace):
         assert result.stdout == expected
     assert (destination / "keep").read_text() == "preserved"
     assert not (tools / "fzf").exists()
+    assert (tools / "fzf-0.9.0-linux_arm64.tar.gz").is_file()
 
 
 def test_no_archives_configures_bashrc_once(workspace):

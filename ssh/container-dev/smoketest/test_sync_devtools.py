@@ -1,3 +1,4 @@
+from argparse import Namespace
 import csv
 import json
 import os
@@ -150,6 +151,80 @@ def test_rsync_failure_stops_remaining_hosts(workspace):
     result = run(workspace, "--apply", "--host", "one", "--host", "two")
     assert result.returncode == 23
     assert len(Path(env["SYNC_LOG"]).read_text().splitlines()) == 1
+
+
+@pytest.mark.parametrize("mode", ["preview", "apply", "failed transfer"])
+def test_prune_syncs_one_version_and_limits_remote_deletions(
+    tmp_path, monkeypatch, capfd, mode
+):
+    rsync = shutil.which("rsync")
+    if not rsync:
+        pytest.skip("requires rsync")
+    monkeypatch.syspath_prepend(str(ROOT.parent))
+    monkeypatch.syspath_prepend(str(ROOT / "devtools"))
+    from workflow import sync
+
+    platform = "openeuler24.03-lts-aarch64"
+    source = tmp_path / "client data" / platform
+    target = tmp_path / "server checkout" / platform
+    helper = target.parent / "workflow/tool_archives.py"
+    helper.parent.mkdir(parents=True)
+    shutil.copy2(ROOT / "devtools/workflow/tool_archives.py", helper)
+    new = "fzf-0.10.0-linux_arm64.tar.gz"
+    stale_source = "fzf-0.8.0-linux_arm64.tar.gz"
+    stale_target = "fzf-0.9.0-linux_arm64.tar.gz"
+    tracked = "fzf-0.9.0-support/fzf-preview.sh"
+    stale_helper = "fzf-0.9.0-support/fzf-tmux"
+    unrelated = ("manual.tar.gz", "bindfs-1.18.4.tar.gz", "fzf-0.9.0-support/local.sh")
+    for root, names in (
+        (
+            source,
+            (
+                new,
+                stale_source,
+                "fzf-0.10.0-support/fzf-tmux",
+                "fzf-0.10.0-support/fzf-preview.sh",
+            ),
+        ),
+        (target, (stale_target, tracked, stale_helper, *unrelated)),
+    ):
+        for name in names:
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(name)
+    subprocess.run(["git", "init", "-q", str(target.parent)], check=True)
+    subprocess.run(["git", "-C", str(target), "add", "-f", "--", tracked], check=True)
+
+    def transfer(*command, check):
+        if mode == "failed transfer":
+            return subprocess.CompletedProcess(command, 23)
+        return subprocess.run([*command[:-1], str(target.parent) + "/"], check=check)
+
+    def prune_remote(host, script, options):
+        return subprocess.run(
+            [sys.executable, str(target.parent / script), *options]
+        ).returncode
+
+    monkeypatch.setattr(sync, "DATA_ROOT", source.parent)
+    monkeypatch.setattr(
+        sync, "rsync_command", lambda host, ssh, command, options: [rsync, *options]
+    )
+    monkeypatch.setattr(sync, "run", transfer)
+    monkeypatch.setattr(sync, "run_remote", prune_remote)
+    args = Namespace(apply=mode != "preview", prune=True)
+    status = sync.synchronize([("suzhou-one", source, "unused")], args)
+    assert status == (23 if mode == "failed transfer" else 0)
+    output = capfd.readouterr().out
+    if mode == "preview":
+        assert f"would prune {target / stale_target}" in output
+        assert f"would prune {target / stale_helper}" in output
+    assert (target / new).exists() == (mode == "apply")
+    assert (target / stale_target).exists() == (mode != "apply")
+    assert (target / stale_helper).exists() == (mode != "apply")
+    assert not (target / stale_source).exists()
+    for name in (tracked, *unrelated):
+        assert (target / name).read_text() == name
+    assert (source / stale_source).is_file()
 
 
 @pytest.mark.parametrize("kernel", ["Linux", "microsoft-WSL2"])

@@ -119,16 +119,16 @@ _devtools_cli_complete() {
                 esac
                 return
             fi ;;
-        sync-all) options+=(--jobs) ;;
+        sync-all) options+=(--jobs --prune) ;;
         checkhealth) ;;
         *) return ;;
     esac
     options+=(--host)
     case $group:$action in
         git-repo:update) options+=(--debug) ;;
-        binaries:download) options+=(--lock --output --repos --jobs) ;;
+        binaries:download) options+=(--lock --output --repos --jobs --prune) ;;
         binaries:extract) options+=(--output --jobs) ;;
-        binaries:sync) options+=(--apply --dry-run) ;;
+        binaries:sync) options+=(--apply --dry-run --prune) ;;
         containers:create) options+=(--image --name --no-bindfs --share --test-home --npu-platform) ;;
         containers:recover) options+=(--name) ;;
         containers:delete) options+=(--name --keep-bindfs --remove-bindfs --cleanup-bindfs --yes) ;;

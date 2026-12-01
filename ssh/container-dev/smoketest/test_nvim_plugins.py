@@ -1,3 +1,4 @@
+import hashlib
 import io
 from pathlib import Path
 import sys
@@ -88,6 +89,7 @@ def test_merged_binaries_remote_forwards_plugin_options(monkeypatch, action):
             *options,
             "--output",
             "plugin archives",
+            *(["--prune"] if action == "download" else []),
         ]
     )
     assert args.handler(args) == 7
@@ -102,6 +104,7 @@ def test_merged_binaries_remote_forwards_plugin_options(monkeypatch, action):
                 *options,
                 "--output",
                 "plugin archives",
+                *(["--prune"] if action == "download" else []),
             ],
         )
     ]
@@ -118,7 +121,7 @@ def test_binaries_download_runs_tools_and_plugins(monkeypatch, tmp_path):
     monkeypatch.setattr(
         binaries.binaries_download,
         "download",
-        lambda output, jobs: calls.append(("tools", output, jobs)) or 0,
+        lambda output, jobs: (0, calls.append(("tools", output, jobs)) or []),
     )
     monkeypatch.setattr(
         binaries.nvim_plugins,
@@ -136,15 +139,50 @@ def test_binaries_download_runs_tools_and_plugins(monkeypatch, tmp_path):
     ]
 
 
-@pytest.mark.parametrize("option", ["--lock", "--repos"])
+@pytest.mark.parametrize("failure", [None, "tools", "plugins"])
+def test_download_prunes_after_all_downloads_succeed(monkeypatch, tmp_path, failure):
+    old = tmp_path / "fd-v10.5.2-aarch64-unknown-linux-musl.tar.gz"
+    selected = tmp_path / "fd-v10.5.0-aarch64-unknown-linux-musl.tar.gz"
+    custom = tmp_path / "fd-custom-aarch64-unknown-linux-musl.tar.gz"
+    for path in (old, selected, custom):
+        path.write_bytes(b"archive")
+    digest = "invalid" if failure == "tools" else hashlib.sha256(b"archive").hexdigest()
+
+    def tasks(downloader):
+        return {
+            "fd": lambda: downloader.download(
+                "fd", selected.name, "https://example.invalid", digest
+            )
+        }
+
+    def plugins(args):
+        if failure == "plugins":
+            raise OSError("plugin download failed")
+
+    monkeypatch.setattr(binaries, "PLATFORM_DIR", tmp_path)
+    monkeypatch.setattr(binaries.binaries_download.Downloader, "tasks", tasks)
+    monkeypatch.setattr(binaries.nvim_plugins, "download_plugins", plugins)
+    args = build_parser().parse_args(["binaries", "download", "--prune"])
+    if failure is None:
+        assert args.handler(args) == 0
+    else:
+        with pytest.raises(OSError, match="failed"):
+            args.handler(args)
+    assert old.exists() is (failure is not None)
+    assert selected.read_bytes() == custom.read_bytes() == b"archive"
+
+
+@pytest.mark.parametrize(
+    "option", [["--lock", "unused.json"], ["--repos", "unused.json"], ["--prune"]]
+)
 def test_binaries_extract_rejects_download_only_options(option):
     with pytest.raises(SystemExit) as error:
-        build_parser().parse_args(["binaries", "extract", option, "unused.json"])
+        build_parser().parse_args(["binaries", "extract", *option])
     assert error.value.code == 2
 
 
 def test_binaries_download_cancellation_does_not_start_plugins(monkeypatch):
-    monkeypatch.setattr(binaries.binaries_download, "download", lambda *args: 130)
+    monkeypatch.setattr(binaries.binaries_download, "download", lambda *args: (130, []))
 
     def unexpected_plugins(args):
         pytest.fail("cancellation must not start plugin downloads")

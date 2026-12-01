@@ -9,6 +9,7 @@ import tempfile
 from ssh_common.remote import add_host_argument, is_remote_host, is_wsl, run_remote_cli
 from ssh_common.arguments import add_jobs_argument
 from . import sync, binaries_download, nvim_plugins
+from .tool_archives import prune_archives, select_archives
 
 from .paths import DATA_ROOT, PLATFORM_DIR
 
@@ -24,6 +25,9 @@ def register(subparsers):
             command.add_argument("--lock", type=Path, help="Neovim plugin lock file")
             command.add_argument(
                 "--repos", type=Path, help="JSON plugin repository overrides"
+            )
+            command.add_argument(
+                "--prune", action="store_true", help="下载成功后清理本地旧版本归档"
             )
         command.add_argument(
             "--output",
@@ -60,6 +64,8 @@ def execute(args):
             value = getattr(args, option, None)
             if value is not None:
                 remote_args.extend(["--" + option, str(value)])
+        if args.binaries_action == "download" and args.prune:
+            remote_args.append("--prune")
         return run_remote_cli(args.host, remote_args)
     if args.binaries_action == "download":
         args.lock = args.lock or DATA_ROOT / "nvim-plugins/lazy-lock.json"
@@ -68,14 +74,16 @@ def execute(args):
     result = 0
     try:
         if args.binaries_action == "download":
-            result = binaries_download.download(PLATFORM_DIR, args.jobs)
+            result, archives = binaries_download.download(PLATFORM_DIR, args.jobs)
         else:
+            _, older = select_archives(PLATFORM_DIR)
             _extract_tree_sitter(PLATFORM_DIR)
             result = subprocess.run(
                 [
                     "bash",
                     str(Path(__file__).with_name("extract_tools.sh")),
                     str(PLATFORM_DIR),
+                    *older,
                 ],
                 check=False,
             ).returncode
@@ -94,4 +102,6 @@ def execute(args):
         failures.append(f"Neovim plugins: {error}")
     if failures:
         raise OSError("\n".join(failures))
+    if args.binaries_action == "download" and args.prune:
+        prune_archives(PLATFORM_DIR, archives, apply=True)
     return 0
