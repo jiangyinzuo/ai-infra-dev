@@ -17,6 +17,9 @@ import threading
 import time
 import tarfile
 
+# Newer ARM64 releases require GLIBC_2.39; the target servers provide GLIBC_2.38.
+TREE_SITTER_TAG = "v0.25.10"
+
 
 class Cancelled(Exception):
     pass
@@ -374,7 +377,7 @@ class Downloader:
                 "tree-sitter",
                 "tree-sitter/tree-sitter",
                 r"tree-sitter-linux-arm64\.gz",
-                "latest",
+                TREE_SITTER_TAG,
                 None,
             ),
             (

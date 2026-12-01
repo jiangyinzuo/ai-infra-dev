@@ -10,6 +10,24 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "devtools"))
 from workflow.binaries_download import Downloader, Display
 
 
+def test_tree_sitter_uses_glibc_238_compatible_release(tmp_path, monkeypatch):
+    downloader = Downloader(tmp_path, Display(["tree-sitter"]))
+    calls = []
+    monkeypatch.setattr(downloader, "github", lambda *args: calls.append(args))
+
+    downloader.tasks()["tree-sitter"]()
+
+    assert calls == [
+        (
+            "tree-sitter",
+            "tree-sitter/tree-sitter",
+            r"tree-sitter-linux-arm64\.gz",
+            "v0.25.10",
+            None,
+        )
+    ]
+
+
 @pytest.mark.parametrize(
     "extra", [None, "bindfs-1.18.4/../escape", "/absolute", "other/file"]
 )

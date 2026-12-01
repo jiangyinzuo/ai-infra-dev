@@ -89,7 +89,7 @@ python3 ~/ai-infra-dev/ssh/container-dev/devtools/cli.py git-repo update
 
 插件下载在来源 URL 和归档哈希均匹配时跳过；解压在归档和目标状态均未变化时跳过，目标缺失或被修改时重新解压。
 
-解压时会安装缺失的 bindfs。首次解压后在服务器运行 `source ~/.bashrc`
+Tree-sitter CLI 固定使用官方 Linux ARM64 v0.25.10，以兼容服务器的 glibc 2.38。解压时会安装缺失的 bindfs。首次解压后在服务器运行 `source ~/.bashrc`，再执行 `tree-sitter --version`。
 
 ## 容器
 
