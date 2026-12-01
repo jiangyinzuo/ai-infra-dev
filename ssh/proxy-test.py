@@ -226,6 +226,7 @@ def main() -> int:
         parser.error(str(error))
 
     auth = "yes" if proxy.authorization is not None else "no"
+    print("(请在远程服务器执行)")
     print("定位思路：")
     print("  1. 先测代理 TCP，区分代理地址不可达和 HTTP 请求被拒绝。")
     print("  2. 再测 CONNECT，确认代理是否允许访问目标端口。")

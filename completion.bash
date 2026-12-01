@@ -176,7 +176,7 @@ _build_complete() {
     elif ((COMP_CWORD == start + 1)); then
         case $resource in
             vllm) _complete_values -h --help install serve ;;
-            vllm-ascend) _complete_values -h --help install serve ;;
+            vllm-ascend) _complete_values -h --help install serve upload-worktree ;;
             vllm-dev) _complete_values -h --help install ;;
         esac
     else
@@ -203,6 +203,8 @@ _build_complete() {
                     _complete_values -h --help --worktree
                 elif [[ $resource == vllm-ascend && ${COMP_WORDS[start+1]:-} == install ]]; then
                     _complete_values -h --help --host --container --compile-ops --remove-csrc-build --worktree
+                elif [[ $resource == vllm-ascend && ${COMP_WORDS[start+1]:-} == upload-worktree ]]; then
+                    _complete_values -h --help --host --worktree
                 elif [[ $resource == vllm-dev && ${COMP_WORDS[start+1]:-} == install ]]; then
                     _complete_values -h --help --host --container
                 fi ;;

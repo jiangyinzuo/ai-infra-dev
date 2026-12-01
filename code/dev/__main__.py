@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""在容器中管理 vLLM 服务、安装 Ascend 插件；也可从 WSL 驱动远程容器。"""
+"""管理 vLLM 服务、安装 Ascend 插件，以及从 WSL 上传 Ascend 源码。"""
 
 import argparse
 import os
@@ -12,13 +12,16 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "ssh"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from ssh_common.remote import checked_command, host_alias, is_wsl, ssh_command
+from ssh_common.remote import add_host_argument, checked_command, host_alias, is_wsl, ssh_command
 from ssh_common.container import is_container
 from container_command import container_exec
 
 
 def parse_args(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        epilog="离线上传：vllm-ascend upload-worktree（通过 SSH 传输 git bundle）。",
+    )
     resources = parser.add_subparsers(dest="resource", required=True)
     for resource in ("vllm", "vllm-ascend", "vllm-dev"):
         group = resources.add_parser(
@@ -56,6 +59,20 @@ def parse_args(argv=None):
                     action="store_true",
                     help="安装前删除 csrc/build，清除跨 Python/镜像复用的构建配置",
                 )
+        if resource == "vllm-ascend":
+            upload = actions.add_parser(
+                "upload-worktree",
+                help="从 WSL 通过 SSH 上传 git bundle",
+                description=(
+                    "将本地 HEAD 的历史及可达 tag 打包为 git bundle，经 SSH 传到目标机，"
+                    "还原为独立的 Git checkout。目标机无需访问外网。"
+                ),
+            )
+            upload.add_argument(
+                "--worktree", required=True, type=Path, metavar="PATH",
+                help="本地 vllm-ascend Git 工作树根目录（须有完整 Git 历史且工作树干净）",
+            )
+            add_host_argument(upload, required=True, multiple=True)
         if resource != "vllm-dev":
             serve = actions.add_parser("serve", help="后台启动 GPU 服务" if resource == "vllm" else "后台启动 NPU 服务")
             serve.add_argument(
@@ -88,6 +105,12 @@ def execute(args, parser):
     match args.resource, args.action:
         case "vllm", "install":
             return install_gpu(args.worktree)
+        case "vllm-ascend", "upload-worktree":
+            if not is_wsl() or "localhost" in args.host:
+                parser.error("upload-worktree 只能从 WSL 上传到远程服务器")
+            from upload_worktree import upload
+
+            return upload(args.worktree, args.host)
     validate_serve(args, parser)
     if is_wsl():
         return execute_remote(args, parser)

@@ -3,6 +3,7 @@
 import importlib.util
 from pathlib import Path
 import sys
+import subprocess
 
 import pytest
 
@@ -319,3 +320,90 @@ def test_gpu_install_pins_wheel_or_skips_install(
     else:
         assert builder.main(args) == 17
         assert marker.exists()
+
+
+@pytest.fixture
+def worktree_upload(builder, monkeypatch, tmp_path):
+    from ssh_common import remote
+
+    def git(repo, *args):
+        return subprocess.check_output(
+            ["git", "-C", str(repo), "-c", "user.name=Smoke",
+             "-c", "user.email=smoke@example.test", *args],
+            text=True,
+        ).strip()
+
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+    origin = tmp_path / "main"
+    git(tmp_path, "init", "-q", "--initial-branch=main", str(origin))
+    (origin / "vllm_ascend").mkdir()
+    (origin / "vllm_ascend/__init__.py").write_text("# main\n")
+    git(origin, "add", ".")
+    git(origin, "commit", "-qm", "main")
+    git(origin, "tag", "-am", "release", "v1.0.0")
+    worktree = tmp_path / "Ascend's feature"
+    git(origin, "worktree", "add", "-q", "--detach", str(worktree))
+    (worktree / "vllm_ascend/__init__.py").write_text("# linked worktree\n")
+    git(worktree, "commit", "-qam", "local-only commit")
+    commit = git(worktree, "rev-parse", "HEAD")
+
+    # Execute the real receiving command with a separate HOME per SSH target.
+    ssh = tmp_path / "ssh2"
+    ssh.write_text(
+        '#!/bin/sh\n'
+        'test "$1" = -T || exit 81\n'
+        'export HOME="$TEST_HOMES/${2#*@}"\n'
+        'if [ "${TEST_TRUNCATED:-}" ]; then exec bash -c "$3" </dev/null; fi\n'
+        'exec bash -c "$3"\n'
+    )
+    ssh.chmod(0o755)
+    homes = tmp_path / "remote homes"
+    monkeypatch.setenv("TEST_HOMES", str(homes))
+    monkeypatch.setattr(remote, "SSH_DIR", tmp_path)
+    monkeypatch.setattr(builder, "is_wsl", lambda: True)
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    command = ["vllm-ascend", "upload-worktree", "--worktree", str(worktree)]
+    return command, worktree, commit, homes, git
+
+
+def test_upload_restores_linked_worktree_on_both_hosts(builder, worktree_upload):
+    command, worktree, commit, homes, git = worktree_upload
+    hosts = ["suzhou-one", "suzhou-two"]
+    assert builder.main([*command, "--host", hosts[0], "--host", hosts[1]]) == 0
+    for host in hosts:
+        destination = homes / host / "vllm-ascend-worktrees" / f"{worktree.name}-{commit[:12]}"
+        assert git(destination, "rev-parse", "HEAD") == commit
+        assert git(destination, "describe", "--tags") == git(worktree, "describe", "--tags")
+        assert (destination / ".git").is_dir()
+        assert (destination / "vllm_ascend/__init__.py").read_text() == "# linked worktree\n"
+        assert not (homes / host / "ai-infra-dev").exists()
+
+
+@pytest.mark.parametrize("tracked", [False, True])
+def test_upload_rejects_uncommitted_worktree(builder, worktree_upload, tracked):
+    command, worktree, _, homes, _ = worktree_upload
+    path = "vllm_ascend/__init__.py" if tracked else "not committed.py"
+    (worktree / path).write_text("# do not omit\n")
+    with pytest.raises(ValueError, match="未提交或未跟踪"):
+        builder.main([*command, "--host", "suzhou-one"])
+    assert not homes.exists()
+
+
+def test_truncated_upload_leaves_no_checkout(builder, worktree_upload, monkeypatch):
+    command, _, _, homes, _ = worktree_upload
+    monkeypatch.setenv("TEST_TRUNCATED", "1")
+    assert builder.main([*command, "--host", "suzhou-one"]) != 0
+    assert not list((homes / "suzhou-one/vllm-ascend-worktrees").iterdir())
+
+
+def test_upload_preserves_existing_destination(builder, worktree_upload):
+    command, worktree, commit, homes, _ = worktree_upload
+    parent = homes / "suzhou-one/vllm-ascend-worktrees"
+    destination = parent / f"{worktree.name}-{commit[:12]}"
+    destination.mkdir(parents=True)
+    marker = destination / "already here"
+    marker.write_text("existing checkout")
+    assert builder.main([*command, "--host", "suzhou-one"]) != 0
+    assert marker.read_text() == "existing checkout"
+    assert list(parent.iterdir()) == [destination]

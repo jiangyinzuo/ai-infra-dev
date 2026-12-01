@@ -228,3 +228,13 @@ def test_shared_dev_resource_completion(tmp_path, entrypoint):
             tmp_path, [*prefix, resource, "install", "--worktree", "feature"]
         ) == ["feature checkout"]
     assert "serve" not in complete(tmp_path, [*prefix, "vllm-dev", ""])
+
+
+def test_upload_worktree_completion(tmp_path):
+    prefix = ["python3", str(SSH.parent / "code/dev"), "vllm-ascend"]
+    assert "upload-worktree" in complete(tmp_path, [*prefix, "upload"])
+    upload = [*prefix, "upload-worktree"]
+    assert {"--host", "--worktree"} <= set(complete(tmp_path, [*upload, "--"]))
+    (tmp_path / "feature checkout").mkdir()
+    assert complete(tmp_path, [*upload, "--worktree", "feature"]) == ["feature checkout"]
+    assert complete(tmp_path, [*upload, "--host", "server-one", "--host", "server-t"]) == ["server-two"]
