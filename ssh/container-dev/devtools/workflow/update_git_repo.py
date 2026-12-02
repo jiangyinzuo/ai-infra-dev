@@ -9,8 +9,8 @@ import sys
 
 from ssh_common.config import REMOTE_USER
 from ssh_common.remote import (
-    GIT_PROXY_HINT,
     add_host_argument,
+    git_proxy_hint,
     is_remote_host,
     is_wsl,
     update_remote_repositories,
@@ -48,7 +48,7 @@ def update_repositories(debug):
         try:
             run(*command, env=env)
         except subprocess.CalledProcessError:
-            print(GIT_PROXY_HINT, file=sys.stderr)
+            print(git_proxy_hint(), file=sys.stderr)
             raise
         if repo == "vimrc" and cloning:
             run("./install/setup.sh", cwd=destination)

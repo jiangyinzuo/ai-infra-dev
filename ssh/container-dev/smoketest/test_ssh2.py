@@ -20,6 +20,7 @@ loader.exec_module(MODULE)
 def environment(monkeypatch):
     for key in MODULE.HOST_ENV_KEYS:
         monkeypatch.delenv(key, raising=False)
+    monkeypatch.delenv("LIANQIUHU_HTTP_PROXY", raising=False)
     monkeypatch.setenv("USG0_IP", "192.0.2.10")
     monkeypatch.delenv("USG1_IP", raising=False)
 
@@ -85,6 +86,26 @@ def test_native_route_and_quoted_environment(monkeypatch, target):
         check=True,
     )
     assert json.loads(check.stdout) == [value, "http://native-proxy:3128"]
+
+
+@pytest.mark.parametrize("value", [None, ""])
+def test_lianqiuhu_missing_proxy_does_not_inherit_generic_proxy(monkeypatch, value):
+    monkeypatch.setenv("DEVTOOLS_HTTP_PROXY", "http://default-proxy:3128")
+    monkeypatch.setenv("https_proxy", "http://native-proxy:3128")
+    if value is not None:
+        monkeypatch.setenv("LIANQIUHU_HTTP_PROXY", value)
+
+    command = MODULE.build_command(
+        ["lianqiuhu-one", 'printf \'%s\\n\' "$DEVTOOLS_HTTP_PROXY" "$https_proxy"']
+    )
+    check = subprocess.run(
+        ["sh", "-c", command[-1]],
+        env={"DEVTOOLS_HTTP_PROXY": "http://old-remote-proxy:3128"},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert check.stdout.splitlines() == ["", "http://native-proxy:3128"]
 
 
 def test_native_proxy_uses_ssh_config_helper(monkeypatch, tmp_path):

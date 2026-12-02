@@ -1,14 +1,11 @@
 # Docker 容器开发环境
 
-统一入口为 `./devtools/cli.py`；服务器使用 `python3 ~/ai-infra-dev/ssh/container-dev/devtools/cli.py`。支持 Python 3.9。两端资源默认都保存在仓库的 `ssh/container-dev/devtools/`，不依赖运行目录；可用绝对路径 `DEVTOOLS_DATA_DIR` 覆盖本机数据目录。
+统一脚本: `./devtools/cli.py`。包含git仓库更新、二进制下载同步、容器创建删除、镜像上传、模型发现等功能。
 
-```text
-git-repo update
-binaries download / extract / sync
-containers create / delete / ls
-images ls / upload
-models discovery
-```
+服务器使用 `python3 ~/ai-infra-dev/ssh/container-dev/devtools/cli.py`。需要兼容 Python 3.9。
+可以运行`./devtools/cli.py`查看帮助。
+
+两端资源默认都保存在仓库的 `ssh/container-dev/devtools/`，不依赖运行目录；可用绝对路径 `DEVTOOLS_DATA_DIR` 覆盖本机数据目录。
 
 各操作均支持 `--host HOST`；服务器本地执行时省略。WSL 更新仓库或解压时必须指定远程主机。使用 `--help` 查看选项，入口处加 `--no-hints` 可关闭后续步骤提示。
 

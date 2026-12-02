@@ -4,17 +4,16 @@
 import shlex
 import shutil
 
-from .paths import DATA_ROOT, DEVTOOLS
+from .paths import DATA_ROOT
 from .tool_archives import fzf_support, select_archives
 
-SSH_DIR = DEVTOOLS.parent.parent
 from ssh_common.config import (
     REMOTE_USER,
     REMOTE_DIR,
     TOOL_PLATFORMS,
     NVIM_PLUGIN_EXCLUDES,
 )
-from ssh_common.remote import add_host_argument, run_remote
+from ssh_common.remote import SSH_DIR, add_host_argument, run_remote
 from ssh_common.inventory import read_machines, machine_record
 from ssh_common.terminal import green, run
 from ssh_common.transfer import rsync_command
@@ -86,10 +85,11 @@ def synchronize(plans, args):
             f"--exclude=/nvim-plugins/{name}.tar.gz"
             for name in sorted(NVIM_PLUGIN_EXCLUDES)
         ]
-        # Only resource archives, plugin metadata, and fzf runtime helpers cross SSH.
+        # 仅传输工具、归档、插件元数据和 fzf 辅助脚本。
         command += [
             f"--include=/{source.name}/",
             f"--include=/{source.name}/omp",
+            f"--include=/{source.name}/socat",
             f"--include=/{source.name}/{support}/",
             f"--include=/{source.name}/{support}/*.sh",
             f"--include=/{source.name}/{support}/fzf-tmux",

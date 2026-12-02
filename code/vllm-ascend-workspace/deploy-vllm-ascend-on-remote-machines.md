@@ -6,7 +6,7 @@
 
 ## 上传本地 worktree
 
-命令用 [`git bundle`](https://git-scm.com/docs/git-bundle) 打包所选 worktree 的 `HEAD` 历史及可达 tag，经 `ssh2` 传输。不直接复制 linked worktree 的 `.git` 文件，因为它指向本机仓库；bundle 可以在远端还原为独立 checkout，并保留安装时生成版本号所需的 tag。
+用 [`git bundle`](https://git-scm.com/docs/git-bundle) 打包所选 worktree 的 `HEAD` 历史及可达 tag，经 `ssh2` 传输。不直接复制 linked worktree 的 `.git` 文件，因为它指向本机仓库；bundle 可以在远端还原为独立 checkout，并保留安装时生成版本号所需的 tag。
 
 在 WSL 的 `ai-infra-dev` 根目录执行。`--worktree` 填本地 Git 工作树根目录；`--host` 填 `ssh2` 使用的 SSH 别名，可重复指定。
 

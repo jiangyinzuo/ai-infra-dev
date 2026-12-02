@@ -132,7 +132,7 @@ def test_remote_git_failure_preserves_diagnostic_and_suggests_proxy(
     assert action in output.out
     assert "vimrc" not in output.out
     assert output.err.index("Ncat: Proxy returned status code 400.") < output.err.index(
-        "DEVTOOLS_HTTP_PROXY"
+        "LIANQIUHU_HTTP_PROXY"
     )
 
 

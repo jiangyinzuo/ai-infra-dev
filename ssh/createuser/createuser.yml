@@ -187,6 +187,19 @@
       no_log: true
       diff: false
 
+    # 代理要能引导首次 Git 克隆，二进制随脚本部署到 .ssh。
+    - name: 同步 GitHub HTTP CONNECT 代理所用的 socat
+      ansible.builtin.copy:
+        src: "{{ github_proxy_socat_src }}"
+        dest: "{{ ansible_facts.getent_passwd[item.name][4] }}/.ssh/socat"
+        owner: "{{ item.name }}"
+        group: "{{ ansible_facts.getent_passwd[item.name][2] }}"
+        mode: '0700'
+      when:
+        - item.name in ansible_facts.getent_passwd
+        - item.github_proxy | default(true) | bool
+      loop: "{{ managed_users }}"
+
     - name: 配置 GitHub HTTP CONNECT 代理解析器
       ansible.builtin.copy:
         src: ../ssh_common/http_proxy.py

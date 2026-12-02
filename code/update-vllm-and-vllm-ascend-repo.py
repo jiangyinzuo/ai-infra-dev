@@ -2,7 +2,7 @@
 """更新 vLLM/Ascend 主仓库，对齐worktree
 要求在Python 3.9能够运行
 
-用法：python3 code/update-vllm-and-vllm-ascend-repo.py，可从任意目录调用。
+用法：python3 code/update-vllm-and-vllm-ascend-repo.py [--vllm-ascend-only]，可从任意目录调用。
 首次运行克隆 main，后续只做 fast-forward，不重置本地提交或覆盖本地修改。
 本脚本不安装依赖；失败可能保留已完成的更新，修复原因后可再次运行。
 """
@@ -97,15 +97,26 @@ def update_main(repo: Path, url: str, jyz_url: str) -> None:
 
 
 def main() -> None:
-    if len(sys.argv) != 1:
-        raise ValueError("用法：python3 code/update-vllm-and-vllm-ascend-repo.py（不接受参数）")
+    vllm_ascend_only = sys.argv[1:] == ["--vllm-ascend-only"]
+    if sys.argv[1:] not in ([], ["--vllm-ascend-only"]):
+        raise ValueError(
+            "用法：python3 code/update-vllm-and-vllm-ascend-repo.py "
+            "[--vllm-ascend-only]"
+        )
     # 先检查所有现有目录，避免明知另一目录有修改时仍更新第一个仓库。
-    check_main_repo(VLLM, VLLM_URL)
+    if not vllm_ascend_only:
+        check_main_repo(VLLM, VLLM_URL)
     check_main_repo(ASCEND, ASCEND_URL)
-    check_worktree()
+    if not vllm_ascend_only:
+        check_worktree()
     WORKSPACE.mkdir(parents=True, exist_ok=True)
-    update_main(VLLM, VLLM_URL, JYZ_VLLM_URL)
+    if not vllm_ascend_only:
+        update_main(VLLM, VLLM_URL, JYZ_VLLM_URL)
     update_main(ASCEND, ASCEND_URL, JYZ_ASCEND_URL)
+
+    if vllm_ascend_only:
+        print(f"Ascend main：{git(ASCEND, 'rev-parse', 'HEAD', capture=True)}")
+        return
 
     # 使用 Ascend 仓库记录的验证版本，而不是猜测当前 vLLM main 是否兼容。
     commit = COMMIT_FILE.read_text(encoding="utf-8").strip()

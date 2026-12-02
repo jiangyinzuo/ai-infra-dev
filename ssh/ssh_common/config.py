@@ -1,6 +1,8 @@
 """WSL 与服务器共用的配置；不存储密钥值。"""
 
 from dataclasses import dataclass
+import os
+from pathlib import Path
 
 HOST_GROUPS = {
     "suzhou": "windows",
@@ -47,6 +49,7 @@ SSH_SOURCES = {
 REMOTE_USER = "jiangyinzuo"
 USER_IN_CONTAINER = "root"
 REMOTE_DIR = "~/ai-infra-dev/ssh/container-dev/devtools"
+DEVTOOLS_DIR = Path(__file__).resolve().parents[1] / "container-dev/devtools"
 NVIM_PLUGIN_EXCLUDES = frozenset(
     {
         "blackjack.nvim",
@@ -65,6 +68,15 @@ PROXY_ENV_KEYS = (
     "HTTPS_PROXY",
     "ALL_PROXY",
 )
+
+
+def proxy_env_for_host(host: str) -> str:
+    """选择直接从本地环境读取代理时使用的变量。"""
+    if host.startswith("lianqiuhu"):
+        return "LIANQIUHU_HTTP_PROXY"
+    return "DEVTOOLS_HTTP_PROXY"
+
+
 HOST_ENV_DEFAULTS = {"NODE_TLS_REJECT_UNAUTHORIZED": "0"}
 HOST_ENV_KEYS = (
     "USG_IP",
@@ -89,8 +101,19 @@ CONTAINER_ENV_KEYS = (
     "SSH_HOSTNAME_ALIAS",
     "SOC_VERSION",
 )
+ARM64_TOOL_PLATFORM = "openeuler24.03-lts-aarch64"
 TOOL_PLATFORMS = {
-    ("openeuler", "aarch64"): "openeuler24.03-lts-aarch64",
-    ("openeuler", "arm64"): "openeuler24.03-lts-aarch64",
+    ("openeuler", "aarch64"): ARM64_TOOL_PLATFORM,
+    ("openeuler", "arm64"): ARM64_TOOL_PLATFORM,
 }
 NPU_PLATFORMS = ("a2", "a3", "a5")
+
+
+def devtools_data_root() -> Path:
+    override = os.environ.get("DEVTOOLS_DATA_DIR")
+    if not override:
+        return DEVTOOLS_DIR
+    data_root = Path(override).expanduser()
+    if not data_root.is_absolute():
+        raise ValueError("DEVTOOLS_DATA_DIR 必须是绝对路径")
+    return data_root

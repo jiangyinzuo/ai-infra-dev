@@ -3,6 +3,7 @@
 from pathlib import Path
 import shlex
 import subprocess
+import sys
 import tempfile
 
 from ssh_common.remote import ssh_arguments
@@ -13,6 +14,16 @@ set -eu
 parent="$HOME/vllm-ascend-worktrees"
 dest="$parent/$1"
 commit=$2
+
+run_git() {
+    {
+        printf 'git'
+        printf ' %q' "$@"
+        printf '\\n'
+    } >&2
+    git "$@"
+}
+
 occupied() {
     printf 'error: destination already exists: %s\\n' "$dest" >&2
     exit 1
@@ -23,13 +34,13 @@ mkdir -p -- "$parent"
 stage=$(mktemp -d -- "$parent/.upload.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 cat > "$stage/source.bundle"
-git init -q "$stage/checkout"
-git -C "$stage/checkout" fetch -q --tags -- "$stage/source.bundle" HEAD
-if [ "$(git -C "$stage/checkout" rev-parse --verify FETCH_HEAD)" != "$commit" ]; then
+run_git init -q "$stage/checkout"
+run_git -C "$stage/checkout" fetch -q --tags -- "$stage/source.bundle" HEAD
+if [ "$(run_git -C "$stage/checkout" rev-parse --verify FETCH_HEAD)" != "$commit" ]; then
     printf 'error: bundle HEAD does not match %s\\n' "$commit" >&2
     exit 1
 fi
-git -C "$stage/checkout" checkout -q --detach "$commit"
+run_git -C "$stage/checkout" checkout -q --detach "$commit"
 
 # Stage on the same filesystem and do not replace a concurrent upload.
 mv -nT -- "$stage/checkout" "$dest"
@@ -38,9 +49,15 @@ printf 'checkout %s: %s\\n' "$commit" "$dest"
 """
 
 
+def _logged_git_command(worktree: Path, *args: str) -> list[str]:
+    command = ["git", "-C", str(worktree), *args]
+    print(shlex.join(command), file=sys.stderr, flush=True)
+    return command
+
+
 def _git(worktree: Path, *args: str) -> str:
     return subprocess.check_output(
-        ["git", "-C", str(worktree), *args], text=True
+        _logged_git_command(worktree, *args), text=True
     ).rstrip("\n")
 
 
@@ -61,7 +78,7 @@ def upload(path: Path, hosts: list[str]) -> int:
     command = shlex.join(["bash", "-c", _RESTORE, "upload-worktree", destination, commit])
     with tempfile.TemporaryFile() as bundle:
         subprocess.run(
-            ["git", "-C", str(worktree), "bundle", "create", "-", "--stdin"],
+            _logged_git_command(worktree, "bundle", "create", "-", "--stdin"),
             input="HEAD\n" + (tags + "\n" if tags else ""),
             text=True,
             stdout=bundle,

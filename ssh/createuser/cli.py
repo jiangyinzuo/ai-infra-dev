@@ -3,16 +3,23 @@
 
 import argparse
 import json
+import shlex
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from typing import Optional
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR.parent))
 from ssh_hosts import build_inventory, load_targets
 from bootstrap import ensure_root_access
-from ssh_common.config import INTERNET_ACCESS_GROUPS
+from ssh_common.config import (
+    ARM64_TOOL_PLATFORM,
+    DEVTOOLS_DIR,
+    INTERNET_ACCESS_GROUPS,
+    devtools_data_root,
+)
 
 
 def build_plan(targets):
@@ -105,9 +112,24 @@ def host_variables(target):
     }
 
 
-def run_playbook(plan, args):
+def _local_socat_source(plan) -> Optional[Path]:
+    if not any(user["github_proxy"] for target in plan for user in target["users"]):
+        return None
+    source = devtools_data_root() / ARM64_TOOL_PLATFORM / "socat"
+    if not source.is_file():
+        download = shlex.join(
+            ["python3", str(DEVTOOLS_DIR / "cli.py"), "binaries", "download"]
+        )
+        raise ValueError(f"本地缺少 socat 文件 {source}，请先运行 {download}")
+    return source.resolve()
+
+
+def run_playbook(plan, args, *, socat_source: Optional[Path]):
     """隔离临时 inventory，并返回 Ansible 退出码。"""
     inventory_data = build_inventory(plan, host_variables)
+    if socat_source is not None:
+        variables = inventory_data["all"].setdefault("vars", {})
+        variables["github_proxy_socat_src"] = str(socat_source)
     with tempfile.TemporaryDirectory(prefix="createuser-") as directory:
         # inventory 只含公钥和私钥路径；临时目录隔离访问，运行后自动清理。
         inventory = Path(directory) / "inventory.json"
@@ -137,9 +159,10 @@ def main():
         )
         if not args.apply and not args.check:
             return 0
+        socat_source = _local_socat_source(plan)
         for target in plan:
             ensure_root_access(target, check=args.check)
-        return run_playbook(plan, args)
+        return run_playbook(plan, args, socat_source=socat_source)
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
         print("Error: " + str(exc), file=sys.stderr)
         return 1

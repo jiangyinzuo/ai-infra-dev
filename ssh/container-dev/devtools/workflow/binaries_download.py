@@ -219,6 +219,21 @@ class Downloader:
             (self.directory / "omp").chmod(0o755)
         return filename
 
+    def _socat(self):
+        # 该 release 未提供 digest，固定已核验的 ARM64 静态二进制的 SHA-256。
+        url = "https://github.com/ernw/static-toolbox/releases/download/" + (
+            "socat-v1.7.4.4/socat-1.7.4.4-aarch64"
+        )
+        filename = self.download(
+            "socat",
+            "socat",
+            url,
+            "758f023d9a27ae3b7f5f633ef41bed65b812af0dd86b4afede37925e405ddc3d",
+            size=3114296,
+        )
+        (self.directory / filename).chmod(0o755)
+        return filename
+
     def node(self):
         filename = "node-v24.21.0-linux-arm64.tar.xz"
         url = "https://nodejs.org/dist/v24.21.0/"
@@ -396,6 +411,7 @@ class Downloader:
         tasks["node"] = self.node
         tasks["fzf"] = self.fzf
         tasks["bindfs"] = self.bindfs
+        tasks["socat"] = self._socat
         return tasks
 
 
