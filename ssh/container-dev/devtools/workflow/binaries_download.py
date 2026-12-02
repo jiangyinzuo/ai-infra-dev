@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ARM64 tool downloads: Python 3.9+, curl transport, optional Rich progress."""
+"""ARM64 tool downloads on Python 3.9+, with optional gh API and Rich progress."""
 
 import base64
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -19,6 +19,8 @@ import tarfile
 
 # Newer ARM64 releases require GLIBC_2.39; the target servers provide GLIBC_2.38.
 TREE_SITTER_TAG = "v0.25.10"
+_GITHUB_API = "https://api.github.com/"
+_METADATA_TIMEOUT = 60
 
 
 class Cancelled(Exception):
@@ -77,16 +79,54 @@ class Display:
                 print("[{}] {}".format(name, state), file=sys.stderr, flush=True)
             self.states[name] = state
 
+    def warning(self, message):
+        message = "WARNING: " + message
+        with self.lock:
+            if self.progress:
+                self.progress.console.print(message, markup=False, highlight=False)
+            else:
+                print(message, file=sys.stderr, flush=True)
+
 
 class Downloader:
     def __init__(self, directory, display):
         self.directory = Path(directory)
         self.display = display
         self.cancel = threading.Event()
+        self.gh = shutil.which("gh")
 
     def check_cancel(self):
         if self.cancel.is_set():
             raise Cancelled()
+
+    def _run_request(self, command, *, progress=None, timeout=None, **options):
+        self.check_cancel()
+        deadline = time.monotonic() + timeout if timeout is not None else None
+        # 临时文件保存 stderr，避免子进程因管道写满而阻塞。
+        with tempfile.TemporaryFile() as errors:
+            process = subprocess.Popen(command, stderr=errors, **options)
+            try:
+                while process.poll() is None:
+                    self.check_cancel()
+                    if deadline is not None and time.monotonic() >= deadline:
+                        raise subprocess.TimeoutExpired(command, timeout)
+                    if progress is not None:
+                        progress()
+                    self.cancel.wait(0.1)
+                self.check_cancel()
+            finally:
+                if process.poll() is None:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait()
+            if process.returncode == 0:
+                return 0, ""
+            errors.seek(0)
+            message = errors.read().decode("utf-8", errors="replace").strip()
+            return process.returncode, message
 
     def transfer(self, name, url, output, size=None, metadata=False):
         """Keep curl's proxy/TLS behavior; own retries so the UI shows each attempt."""
@@ -102,43 +142,57 @@ class Downloader:
                 "--connect-timeout",
                 "10",
                 "--max-time",
-                "60" if metadata else "1800",
+                str(_METADATA_TIMEOUT) if metadata else "1800",
             ]
             if not metadata:
                 command += ["--speed-limit", "1024", "--speed-time", "60"]
             command += ["--output", str(output), url]
-            # File-backed stderr avoids pipe deadlocks and preserves HTTP errors.
-            with tempfile.TemporaryFile() as errors:
-                process = subprocess.Popen(command, stderr=errors)
-                try:
-                    while process.poll() is None:
-                        self.check_cancel()
-                        if not metadata:
-                            self.display.update(
-                                name, state, completed=output.stat().st_size
-                            )
-                        self.cancel.wait(0.1)
-                    self.check_cancel()
-                finally:
-                    if process.poll() is None:
-                        process.terminate()
-                        try:
-                            process.wait(timeout=2)
-                        except subprocess.TimeoutExpired:
-                            process.kill()
-                            process.wait()
-                if process.returncode == 0:
-                    return
-                errors.seek(0)
-                message = errors.read().decode("utf-8", errors="replace").strip()
+
+            def update_progress():
+                self.display.update(name, state, completed=output.stat().st_size)
+
+            status, message = self._run_request(
+                command, progress=None if metadata else update_progress
+            )
+            if status == 0:
+                return
             # Retry transient transport errors, not HTTP 4xx or invalid content.
-            if attempt == 2 or process.returncode not in (5, 6, 7, 18, 28, 52, 55, 56):
-                raise RuntimeError("{}: {}".format(url, message or process.returncode))
+            if attempt == 2 or status not in (5, 6, 7, 18, 28, 52, 55, 56):
+                raise RuntimeError("{}: {}".format(url, message or status))
             self.display.update(name, "retry pending: " + message)
             if self.cancel.wait(2):
                 raise Cancelled()
 
     def metadata(self, name, url, as_json=True):
+        endpoint = url.removeprefix(_GITHUB_API)
+        if as_json and self.gh and endpoint != url:
+            self.display.update(name, "gh api " + url, completed=0, reset=True)
+            command = [self.gh, "api", "--hostname", "github.com", endpoint]
+            try:
+                with tempfile.TemporaryFile() as response:
+                    status, _ = self._run_request(
+                        command,
+                        timeout=_METADATA_TIMEOUT,
+                        stdin=subprocess.DEVNULL,
+                        stdout=response,
+                        env={
+                            **os.environ,
+                            "GH_PROMPT_DISABLED": "1",
+                            "GH_NO_UPDATE_NOTIFIER": "1",
+                        },
+                    )
+                    if status == 0:
+                        response.seek(0)
+                        return json.load(response)
+            except subprocess.TimeoutExpired:
+                reason = "请求超时"
+            except OSError:
+                reason = "无法执行 gh 或读取响应"
+            except ValueError:
+                reason = "JSON 响应解析失败"
+            else:
+                reason = f"退出码 {status}"
+            self.display.warning(f"[{name}] gh api 查询失败（{reason}），回退到 curl")
         with tempfile.TemporaryDirectory(prefix="tool-metadata-") as directory:
             path = Path(directory) / "response"
             self.transfer(name, url, path, metadata=True)
@@ -442,6 +496,8 @@ def download(directory, jobs=8) -> tuple[int, list[str]]:
     if display.progress:
         display.progress.start()
     try:
+        if downloader.gh is None:
+            display.warning("未找到 gh，GitHub API 查询回退到 curl")
         futures = {executor.submit(task): name for name, task in tasks.items()}
         for future in as_completed(futures):
             name = futures[future]
