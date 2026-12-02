@@ -137,6 +137,7 @@ def fastest_endpoint(endpoints=None):
 
 
 def main():
+    print("NOTE: modelscope通常比huggingface快")
     endpoints = sys.argv[1:] or DEFAULTS
     print(f"HF 下载测速 · {len(endpoints)} 个站点（并发）", flush=True)
     print(f"每站请求一次，最多下载 1 MiB，超时 12 秒；文件：{FILE}", flush=True)
