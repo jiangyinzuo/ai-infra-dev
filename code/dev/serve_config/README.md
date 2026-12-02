@@ -12,6 +12,19 @@ vllm-workspace/vllm/.venv/bin/python dev vllm serve \
   --devices "${P_GPU_UUID:?请设置P卡完整UUID},${D_GPU_UUID:?请设置D卡完整UUID}"
 ```
 
+## GLM-5.3 单机 8 卡
+
+完整的 `GLM-5.3-w4a4c8-mxfp4` 权重，适用于 8 张 96 GB Ascend950DT，配置为 DP1/TP8 与专家并行。模型服务监听 `127.0.0.1:8000`，服务名为 `glm`。[vLLM-Ascend 单机部署配方](../../vllm-ascend-workspace/vllm-ascend/docs/source/tutorials/models/GLM5.2.md#glm52-53-5-1-1-950dt)
+
+在部署容器内的仓库根目录运行，`GLM53_MODEL_DIR` 指向容器可见的完整权重目录。省略 `--model` 时会从发现的目录中交互选择。
+
+```bash
+python3 code/dev vllm-ascend serve \
+  --script glm-5.3-w4a4c8-mxfp4-ascend-tp8.py \
+  --model "${GLM53_MODEL_DIR:?请设置 GLM-5.3 MXFP4 权重目录}" \
+  --devices 0,1,2,3,4,5,6,7
+```
+
 ## GLM-5.3 P/D
 
 tiny random BF16，模型名 `tiny-glm-5.3`；两张 SM120 GPU，设备顺序 P、D。
