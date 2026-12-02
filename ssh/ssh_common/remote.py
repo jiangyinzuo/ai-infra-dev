@@ -3,18 +3,18 @@
 
 import argparse
 import os
-from pathlib import Path, PurePosixPath
 import platform
 import re
 import shlex
 import subprocess
 import sys
+from pathlib import Path, PurePosixPath
 
 from .config import REMOTE_USER
 
 SSH_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = SSH_DIR.parent
-GIT_PROXY_HINT = "若上方有 Ncat 或 HTTP CONNECT 代理报错，请检查 DEVTOOLS_HTTP_PROXY 的地址、端口和认证配置。"
+GIT_PROXY_HINT = "若上方有 Ncat 或 HTTP CONNECT 代理报错，请尝试更换DEVTOOLS_HTTP_PROXY，端口有时候是8080，有时候是8888。域名有时候是proxysg.huawei.com，有时候是proxyjp.huawei.com"
 
 
 def local_commit() -> str:
