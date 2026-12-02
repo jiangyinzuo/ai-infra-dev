@@ -231,6 +231,18 @@ def test_shared_dev_resource_completion(tmp_path, entrypoint):
     assert "serve" not in complete(tmp_path, [*prefix, "vllm-dev", ""])
 
 
+def test_repo_update_and_push_completion(tmp_path):
+    prefix = ["python3", str(SSH.parent / "code/dev")]
+    assert complete(tmp_path, [*prefix, "rep"]) == ["repo"]
+    assert complete(tmp_path, [*prefix, "repo", "up"]) == ["update"]
+    assert {"all", "vllm-ascend"} <= set(complete(tmp_path, [*prefix, "repo", "update", ""]))
+    ascend = [*prefix, "vllm-ascend"]
+    assert complete(tmp_path, [*ascend, "git-"]) == ["git-push-remote"]
+    push = [*ascend, "git-push-remote"]
+    assert "--host" in complete(tmp_path, [*push, "--"])
+    assert complete(tmp_path, [*push, "--host", "server-t"]) == ["server-two"]
+
+
 def test_upload_worktree_completion(tmp_path):
     prefix = ["python3", str(SSH.parent / "code/dev"), "vllm-ascend"]
     assert "upload-worktree" in complete(tmp_path, [*prefix, "upload"])

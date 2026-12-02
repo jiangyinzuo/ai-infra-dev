@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""管理 vLLM 服务、安装 Ascend 插件，以及从 WSL 上传 Ascend 源码。"""
+"""管理 vLLM 开发仓库、安装、服务与源码上传。"""
 
 import argparse
 import os
@@ -36,6 +36,13 @@ def parse_args(argv=None):
         epilog="离线上传：vllm-ascend upload-worktree（通过 SSH 传输 git bundle）。",
     )
     resources = parser.add_subparsers(dest="resource", required=True)
+    repo = resources.add_parser("repo", help="管理本地 vLLM 开发仓库")
+    repo_actions = repo.add_subparsers(dest="action", required=True)
+    update = repo_actions.add_parser(
+        "update", help="克隆或 fast-forward 更新主仓库",
+        description="更新本地 main。all 同时对齐 vLLM-Ascend 使用的 vLLM worktree。",
+    )
+    update.add_argument("target", choices=("all", "vllm-ascend"))
     for resource in ("vllm", "vllm-ascend", "vllm-dev"):
         group = resources.add_parser(
             resource,
@@ -94,6 +101,14 @@ def parse_args(argv=None):
                 help="本地 vllm-ascend Git 工作树根目录（须有完整 Git 历史且工作树干净）",
             )
             add_host_argument(upload, required=True, multiple=True)
+            push = actions.add_parser(
+                "git-push-remote", help="通过 SSH 推送本地当前分支到远程 vLLM-Ascend 仓库",
+                description=(
+                    "将默认 vllm-ascend checkout 的当前分支及可达的 annotated tag 推送到远程。"
+                    "目标服务器必须已有 ~/ai-infra-dev Git 仓库，首次推送会初始化目标 checkout。"
+                ),
+            )
+            add_host_argument(push, required=True)
         if resource != "vllm-dev":
             serve = RemoteDependency.REMOTE_HAS_AI_INFRA_DEV.add_parser(
                 actions,
@@ -128,6 +143,14 @@ def parse_args(argv=None):
 
 
 def execute(args, parser):
+    if args.resource == "repo":
+        from repositories import update
+
+        return update(Path(__file__).resolve().parents[1], args.target)
+    if args.action == "git-push-remote":
+        from repositories import push_remote
+
+        return push_remote(Path(__file__).resolve().parents[1], args.host)
     validate_serve(args, parser)
     dependencies = args.remote_dependencies
     if dependencies.can_execute_on_remote:
@@ -142,21 +165,18 @@ def execute(args, parser):
             return execute_remote(args, parser)
         if args.host or args.container:
             parser.error("--host 和 --container 仅用于 WSL 远程调用")
-    match args.resource, args.action:
-        case "vllm", "install":
-            return install_gpu(args.worktree)
-        case "vllm" | "vllm-ascend", "serve":
-            import serve
+    if args.action == "serve":
+        import serve
 
-            return serve.execute(args)
-        case "vllm-dev", "install":
-            validate_container_install()
+        return serve.execute(args)
+    if args.action == "install":
+        if args.resource == "vllm":
+            return install_gpu(args.worktree)
+        validate_container_install()
+        if args.resource == "vllm-dev":
             return install_vllm_dev()
-        case "vllm-ascend", "install":
-            validate_container_install()
-            return install_ascend(args)
-        case _:
-            parser.error("不支持的命令组合")
+        return install_ascend(args)
+    parser.error("不支持的命令组合")
 
 
 def validate_serve(args, parser):
@@ -304,9 +324,12 @@ def install_ascend(args):
 
 
 def main(argv=None):
-    if sys.version_info < (3, 11):
-        raise ValueError("dev 要求 Python >= 3.11")
     args, parser = parse_args(argv)
+    if args.resource == "repo":
+        if sys.version_info < (3, 9):
+            raise ValueError("repo update 要求 Python >= 3.9")
+    elif sys.version_info < (3, 11):
+        raise ValueError("dev 要求 Python >= 3.11")
     result = execute(args, parser)
     if result == 0 and not getattr(args, "no_hints", True):
         sys.path.insert(0, str(ROOT / "ssh/container-dev/devtools"))

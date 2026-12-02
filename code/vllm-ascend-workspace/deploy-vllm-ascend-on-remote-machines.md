@@ -6,6 +6,16 @@
 
 网络环境良好时，最好可以使用`./ssh/container-dev/devtools/cli.py`上传同步ai-infra-dev仓。
 
+## 通过 Git SSH 更新远程 vLLM-Ascend
+
+在本地 `ai-infra-dev` 根目录运行，必填的 `--host` 取 `ssh2` 的 SSH 别名。
+
+```bash
+python3 code/dev vllm-ascend git-push-remote --host suzhou-a3-130
+```
+
+远程须已有 `~/ai-infra-dev` Git 仓库。首次推送会在 `code/vllm-ascend-workspace/vllm-ascend` 初始化 checkout，并签出推送的分支。后续推送当前分支的已提交历史和可达的 annotated tag。若远程正在签出该分支，Git 会在工作树可安全更新时同步签出新提交。远程签出其他分支时，只更新推送分支的引用。
+
 ## 上传本地 worktree（无需依赖远程服务器ai-infra-dev）
 
 用 [`git bundle`](https://git-scm.com/docs/git-bundle) 打包所选 worktree 的 `HEAD` 历史及可达 tag，经 `ssh2` 传输。不直接复制 linked worktree 的 `.git` 文件，因为它指向本机仓库；bundle 可以在远端还原为独立 checkout，并保留安装时生成版本号所需的 tag。
@@ -13,7 +23,7 @@
 在 WSL 的 `ai-infra-dev` 根目录执行。`--worktree` 填本地 Git 工作树根目录；`--host` 填 `ssh2` 使用的 SSH 别名，可重复指定。
 
 ```bash
-python3 dev/ vllm-ascend upload-worktree \
+python3 code/dev vllm-ascend upload-worktree \
   --worktree code/vllm-ascend-workspace/vllm-ascend-hisparse-dcp \
   --host suzhou-a3-130 --host suzhou-a3-131
 ```
@@ -33,9 +43,13 @@ python3 ssh/container-dev/devtools/cli.py containers create \
   --no-bindfs --no-download-package
 ```
 
+## 查找模型
+
+常用的模型，modelscope下载速度比huggingface快。
+
 ## pip install 本地源码安装vllm-ascend
 
-python3 dev/ vllm-ascend install --worktree ...
+python3 code/dev vllm-ascend install --worktree ...
 
 ## 查询空余NPU
 

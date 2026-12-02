@@ -3,9 +3,9 @@
 from pathlib import Path
 import shlex
 import subprocess
-import sys
 import tempfile
 
+from git_command import git, git_command
 from pyscript_common.dependency import DependencyWhenExecuteOnRemote
 from ssh_common.remote import checked_command, ssh_arguments
 
@@ -50,38 +50,29 @@ printf 'checkout %s: %s\\n' "$commit" "$dest"
 """
 
 
-def _logged_git_command(worktree: Path, *args: str) -> list[str]:
-    command = ["git", "-C", str(worktree), *args]
-    print(shlex.join(command), file=sys.stderr, flush=True)
-    return command
-
-
-def _git(worktree: Path, *args: str) -> str:
-    return subprocess.check_output(
-        _logged_git_command(worktree, *args), text=True
-    ).rstrip("\n")
-
-
 def upload(
     path: Path, hosts: list[str], remote_dependencies: DependencyWhenExecuteOnRemote
 ) -> int:
     worktree = path.expanduser().resolve()
     if not (worktree / "vllm_ascend/__init__.py").is_file() or Path(
-        _git(worktree, "rev-parse", "--show-toplevel")
+        git(worktree, "rev-parse", "--show-toplevel", capture=True)
     ).resolve() != worktree:
         raise ValueError(f"--worktree 必须指定 vllm-ascend Git 工作树根目录：{worktree}")
-    if _git(worktree, "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"):
+    if git(
+        worktree, "status", "--porcelain", "--untracked-files=normal",
+        "--ignore-submodules=none", capture=True,
+    ):
         raise ValueError(f"工作树有未提交或未跟踪的文件，请先提交或移出：{worktree}")
-    if _git(worktree, "rev-parse", "--is-shallow-repository") == "true":
+    if git(worktree, "rev-parse", "--is-shallow-repository", capture=True) == "true":
         raise ValueError(f"离线 bundle 需要完整历史，请先补全浅克隆：{worktree}")
 
-    commit = _git(worktree, "rev-parse", "--verify", "HEAD")
-    tags = _git(worktree, "for-each-ref", f"--merged={commit}", "--format=%(refname)", "refs/tags")
+    commit = git(worktree, "rev-parse", "--verify", "HEAD", capture=True)
+    tags = git(worktree, "for-each-ref", f"--merged={commit}", "--format=%(refname)", "refs/tags", capture=True)
     destination = f"{worktree.name}-{commit[:12]}"
     command = shlex.join(["bash", "-c", _RESTORE, "upload-worktree", destination, commit])
     with tempfile.TemporaryFile() as bundle:
         subprocess.run(
-            _logged_git_command(worktree, "bundle", "create", "-", "--stdin"),
+            git_command(worktree, "bundle", "create", "-", "--stdin"),
             input="HEAD\n" + (tags + "\n" if tags else ""),
             text=True,
             stdout=bundle,

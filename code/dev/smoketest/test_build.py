@@ -369,8 +369,9 @@ def test_gpu_install_pins_wheel_or_skips_install(
 
 
 @pytest.fixture
-def worktree_upload(builder, monkeypatch, tmp_path):
-    from ssh_common import remote
+def workspace_git(monkeypatch, tmp_path):
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "git-config"))
 
     def git(repo, *args):
         return subprocess.check_output(
@@ -379,8 +380,14 @@ def worktree_upload(builder, monkeypatch, tmp_path):
             text=True,
         ).strip()
 
-    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+    return git
+
+
+@pytest.fixture
+def worktree_upload(builder, monkeypatch, tmp_path, workspace_git):
+    from ssh_common import remote
+
+    git = workspace_git
     origin = tmp_path / "main"
     git(tmp_path, "init", "-q", "--initial-branch=main", str(origin))
     (origin / "vllm_ascend").mkdir()
@@ -453,3 +460,175 @@ def test_upload_preserves_existing_destination(builder, worktree_upload):
     assert builder.main([*command, "--host", "suzhou-one"]) != 0
     assert marker.read_text() == "existing checkout"
     assert list(parent.iterdir()) == [destination]
+
+
+@pytest.fixture
+def repo_upstream(monkeypatch, tmp_path, workspace_git):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+
+    def create(name):
+        git = workspace_git
+        origin = tmp_path / f"{name}-origin"
+        git(tmp_path, "init", "-q", "--initial-branch=main", str(origin))
+        git(origin, "commit", "--allow-empty", "-qm", "first commit")
+        git(origin, "config", "uploadpack.allowReachableSHA1InWant", "true")
+        git(tmp_path, "config", "--global", f"url.{origin.as_uri()}.insteadOf",
+            f"git@github.com:vllm-project/{name}.git")
+        return origin
+
+    return create
+
+
+@pytest.mark.parametrize(
+    "origin_url",
+    [
+        "https://github.com/vllm-project/vllm-ascend.git",
+        "ssh://git@github.com/vllm-project/vllm-ascend",
+    ],
+)
+def test_repo_update_ascend_only_skips_vllm(
+    builder, workspace_git, repo_upstream, tmp_path, monkeypatch, origin_url,
+):
+    monkeypatch.setattr(builder.sys, "version_info", (3, 9, 0))
+    git = workspace_git
+    upstream = repo_upstream("vllm-ascend")
+    (tmp_path / "vllm-workspace/vllm").mkdir(parents=True)  # Would fail preflight for all.
+    command = ["repo", "update", "vllm-ascend"]
+    assert builder.main(command) == 0
+    checkout = tmp_path / "vllm-ascend-workspace/vllm-ascend"
+    git(tmp_path, "config", "--global", "--add", f"url.{upstream.as_uri()}.insteadOf", origin_url)
+    git(checkout, "remote", "set-url", "origin", origin_url)
+    git(upstream, "commit", "--allow-empty", "-qm", "new main")
+    assert builder.main(command) == 0
+    assert git(checkout, "rev-parse", "HEAD") == git(upstream, "rev-parse", "HEAD")
+    assert git(checkout, "config", "--get", "remote.origin.url") == origin_url
+    assert not (checkout.parent / "vllm").exists()
+
+
+def test_repo_update_all_aligns_vllm_worktree(builder, workspace_git, repo_upstream, tmp_path):
+    git = workspace_git
+    upstream = repo_upstream("vllm")
+    verified = git(upstream, "rev-parse", "HEAD")
+    git(upstream, "commit", "--allow-empty", "-qm", "new vllm main")
+    ascend_origin = repo_upstream("vllm-ascend")
+    version_file = ascend_origin / ".github/vllm-main-verified.commit"
+    version_file.parent.mkdir()
+    version_file.write_text(verified + "\n")
+    git(ascend_origin, "add", ".")
+    git(ascend_origin, "commit", "-qm", "pin older vllm")
+    command = ["repo", "update", "all"]
+    assert builder.main(command) == 0
+    base = tmp_path / "vllm-workspace/vllm"
+    worktree = tmp_path / "vllm-ascend-workspace/vllm"
+    assert git(base, "rev-parse", "HEAD") == git(upstream, "rev-parse", "HEAD")
+    assert git(worktree, "rev-parse", "HEAD") == verified
+    assert git(worktree, "rev-parse", "--abbrev-ref", "HEAD") == "HEAD"
+    assert git(worktree, "rev-parse", "--path-format=absolute", "--git-common-dir") == str(base / ".git")
+
+    git(upstream, "commit", "--allow-empty", "-qm", "advance vllm main again")
+    latest = git(upstream, "rev-parse", "HEAD")
+    version_file.write_text(latest + "\n")
+    git(ascend_origin, "commit", "-qam", "pin latest vllm")
+    assert builder.main(command) == 0
+    assert git(base, "rev-parse", "HEAD") == latest
+    assert git(worktree, "rev-parse", "HEAD") == latest
+
+
+@pytest.fixture
+def push_workspace(monkeypatch, tmp_path, workspace_git, repo_upstream):
+    from ssh_common import remote
+
+    git = workspace_git
+    origin = repo_upstream("vllm-ascend")
+    git(origin, "commit", "--allow-empty", "-qm", "shallow tip")
+    source = tmp_path / "vllm-ascend-workspace/vllm-ascend"
+    git(tmp_path, "clone", "-q", "--depth=1", origin.as_uri(), str(source))
+    git(source, "switch", "-c", "feature/ascend's-port")
+    (source / "tracked").write_text("committed\n")
+    git(source, "add", "tracked")
+    git(source, "commit", "-qm", "local source")
+    git(source, "tag", "-am", "release", "v1.0.0")
+
+    ssh = tmp_path / "ssh2"
+    ssh.write_text(
+        '#!/bin/bash\n'
+        'test "$1" = -T && test "${@: -2:1}" = jiangyinzuo@suzhou-one || exit 81\n'
+        'exec env HOME="$TEST_GIT_REMOTE_HOME" bash -c "${!#}"\n'
+    )
+    ssh.chmod(0o755)
+    home = tmp_path / "remote HOME"
+    home.mkdir()
+    monkeypatch.setenv("TEST_GIT_REMOTE_HOME", str(home))
+    monkeypatch.setattr(remote, "SSH_DIR", tmp_path)
+    destination = home / "ai-infra-dev/code/vllm-ascend-workspace/vllm-ascend"
+    return ["vllm-ascend", "git-push-remote", "--host", "suzhou-one"], source, home, destination
+
+
+def test_git_push_remote_requires_host(builder, capsys):
+    with pytest.raises(SystemExit) as error:
+        builder.main(["vllm-ascend", "git-push-remote"])
+    assert error.value.code == 2
+    assert "--host" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("plain_directory", [False, True])
+def test_git_push_remote_requires_ai_infra_dev(builder, push_workspace, capfd, plain_directory):
+    command, _, home, destination = push_workspace
+    if plain_directory:
+        (home / "ai-infra-dev").mkdir()
+    assert builder.main(command) != 0
+    assert "远程 ai-infra-dev Git 仓库不存在或无效" in capfd.readouterr().err
+    assert not destination.exists()
+
+
+def test_git_push_remote_preserves_existing_non_repo(builder, push_workspace, workspace_git, capfd):
+    command, _, home, destination = push_workspace
+    workspace_git(home, "init", "-q", "ai-infra-dev")
+    destination.mkdir(parents=True)
+    marker = destination / "existing"
+    marker.write_text("preserve this directory\n")
+    assert builder.main(command) != 0
+    assert "远程目标已存在且不是可用的 Git 工作树" in capfd.readouterr().err
+    assert list(destination.iterdir()) == [marker]
+    assert marker.read_text() == "preserve this directory\n"
+
+
+@pytest.mark.parametrize("existing_empty_directory", [False, True])
+def test_git_push_remote_bootstraps_and_updates_checkout(
+    builder, push_workspace, workspace_git, existing_empty_directory,
+):
+    git = workspace_git
+    command, source, home, destination = push_workspace
+    git(home, "init", "-q", "ai-infra-dev")
+    if existing_empty_directory:
+        destination.mkdir(parents=True)
+    assert builder.main(command) == 0
+    assert git(destination, "rev-parse", "HEAD") == git(source, "rev-parse", "HEAD")
+    assert git(destination, "branch", "--show-current") == "feature/ascend's-port"
+    assert git(destination, "rev-parse", "--is-shallow-repository") == "true"
+    assert git(destination, "describe", "--tags") == "v1.0.0"
+    assert (destination / "tracked").read_text() == "committed\n"
+
+    (source / "tracked").write_text("next commit\n")
+    git(source, "commit", "-qam", "advance branch")
+    (source / "tracked").write_text("uncommitted local edit\n")
+    assert builder.main(command) == 0
+    assert git(destination, "rev-parse", "HEAD") == git(source, "rev-parse", "HEAD")
+    assert (destination / "tracked").read_text() == "next commit\n"
+
+
+@pytest.mark.parametrize("commit_remote", [False, True])
+def test_git_push_remote_preserves_remote_changes(builder, push_workspace, workspace_git, commit_remote):
+    git = workspace_git
+    command, source, home, destination = push_workspace
+    git(home, "init", "-q", "ai-infra-dev")
+    assert builder.main(command) == 0
+    (destination / "tracked").write_text("remote edit\n")
+    if commit_remote:
+        git(destination, "commit", "-qam", "remote commit")
+    remote_head = git(destination, "rev-parse", "HEAD")
+    (source / "tracked").write_text("local edit\n")
+    git(source, "commit", "-qam", "local commit")
+    assert builder.main(command) != 0
+    assert git(destination, "rev-parse", "HEAD") == remote_head
+    assert (destination / "tracked").read_text() == "remote edit\n"
