@@ -8,9 +8,10 @@ from concurrent.futures import ThreadPoolExecutor
 from itertools import count
 from urllib.parse import urlencode
 
+from ssh_common.images import SWR_IMAGE
+
 _ACTIONS = "repos/vllm-project/vllm-ascend/actions"
 _WORKFLOW = "schedule_nightly_image_build_with_base.yaml"
-_IMAGE = "swr.cn-north-12.myhuaweicloud.com/atlas_inference/vllm-ascend"
 _VARIANTS = tuple(
     (chip, os_name)
     for chip in ("a2", "a3", "a5", "310p")
@@ -112,7 +113,7 @@ def _manifest_steps(api, run_id):
 def _published_image(api, variant, endpoint, run_number):
     chip, os_name = variant
     os_suffix = "-openeuler" if os_name == "openeuler" else ""
-    stable_ref = re.escape(f"{_IMAGE}:nightly-ci-main-{chip}{os_suffix}")
+    stable_ref = re.escape(f"{SWR_IMAGE}:nightly-ci-main-{chip}{os_suffix}")
     match = re.search(
         rf"Creating multi-arch manifests: {stable_ref} and "
         rf"({stable_ref}-cann[a-z0-9_.-]+-[0-9]{{8}}-r{run_number})[ \t]*$",

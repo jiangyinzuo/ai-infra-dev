@@ -19,7 +19,9 @@ from ssh_common.remote import (
     run_remote_cli,
     host_alias,
     ssh_arguments,
+    ssh_command,
 )
+from ssh_common.images import image_list_command
 from ssh_common.transfer import rsync_command
 from workflow import nightly_images
 from workflow.sync import remote_path
@@ -47,7 +49,7 @@ def register(subparsers):
     uploader.set_defaults(handler=upload)
     listing = actions.add_parser(
         "ls",
-        help="列出本地、quay.io 与 quay.nju.edu.cn 的 vllm-ascend 镜像",
+        help="列出宿主机上受支持的 vllm-ascend 镜像",
     )
     add_host_argument(listing)
     listing.set_defaults(handler=list_images)
@@ -198,12 +200,12 @@ def upload(args):
 
 
 def list_images(args):
-    if is_remote_host(args.host):
-        return run_remote_cli(args.host, ["images", "ls"])
-    if is_wsl():
+    remote = is_remote_host(args.host)
+    if not remote and is_wsl():
         raise ValueError("WSL 请通过 --host 指定服务器")
-    from ssh_common.images import image_list_command
-
     command = image_list_command()
-    print(shlex.join(command), flush=True)
+    shell_command = shlex.join(command)
+    print(shell_command, flush=True)
+    if remote:
+        return ssh_command(args.host, checked_command(args.host, shell_command))
     return subprocess.run(command, check=False).returncode

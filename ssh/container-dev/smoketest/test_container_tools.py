@@ -75,9 +75,18 @@ def test_create_selects_quay_image_with_real_subprocess(monkeypatch, tmp_path, c
     module = load("create")
     docker = tmp_path / "docker"
     docker.write_text(
-        "#!"
-        + sys.executable
-        + '\nimport sys\nfilters=[sys.argv[i+1] for i,arg in enumerate(sys.argv) if arg=="--filter"]\nfor repo,created,tag in [("vllm-ascend","2026-10-14","old"),("quay.io/ascend/vllm-ascend","2026-10-19","nightly-main-a3-openeuler-20261019")]:\n if "reference="+repo+":*" in filters: print(created+"\\t"+repo+":"+tag)\n'
+        f"#!{sys.executable}\n"
+        """\
+import sys
+filters = [sys.argv[i + 1] for i, arg in enumerate(sys.argv) if arg == "--filter"]
+for repo, created, tag in [
+    ("vllm-ascend", "2026-10-14", "old"),
+    ("quay.io/ascend/vllm-ascend", "2026-10-19", "nightly-main-a3-openeuler-20261019"),
+    ("swr.cn-north-12.myhuaweicloud.com/atlas_inference/vllm-ascend", "2026-10-18", "nightly-ci-main-a5-openeuler"),
+]:
+    if f"reference={repo}:*" in filters:
+        print(f"{created}\\t{repo}:{tag}")
+"""
     )
     docker.chmod(0o755)
     import os
@@ -86,7 +95,12 @@ def test_create_selects_quay_image_with_real_subprocess(monkeypatch, tmp_path, c
     monkeypatch.setattr("builtins.input", lambda prompt: "")
     selected = module.select_image()
     assert selected == "quay.io/ascend/vllm-ascend:nightly-main-a3-openeuler-20261019"
-    assert "2) vllm-ascend:old" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert (
+        "2) swr.cn-north-12.myhuaweicloud.com/atlas_inference/vllm-ascend:nightly-ci-main-a5-openeuler"
+        in output
+    )
+    assert "3) vllm-ascend:old" in output
 
 
 def test_create_prepare_uses_interactive_defaults(monkeypatch, tmp_path):
