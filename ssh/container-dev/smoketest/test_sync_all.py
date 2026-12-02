@@ -9,7 +9,7 @@ from cli import build_parser
 from workflow import sync_all, binaries
 
 
-@pytest.mark.parametrize("flags", [[], ["--prune"]])
+@pytest.mark.parametrize("flags", [[], ["--prune", "--pull-from-github"]])
 @pytest.mark.parametrize("fail", [None, 0, 1, 2, 3])
 def test_order_local_download_and_stop_on_failure(monkeypatch, fail, flags):
     monkeypatch.setattr(sync_all, "is_wsl", lambda: True)
@@ -34,6 +34,7 @@ def test_order_local_download_and_stop_on_failure(monkeypatch, fail, flags):
     )
     assert sync_all.execute(args) == (0 if fail is None else 23)
     assert [i for i, _ in calls] == list(range(4 if fail is None else fail + 1))
+    assert calls[0][1].pull_from_github == ("--pull-from-github" in flags)
     if len(calls) > 1:
         assert calls[1][1].host is None
         assert calls[1][1].jobs == 3

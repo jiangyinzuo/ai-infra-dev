@@ -19,7 +19,7 @@ def groups(args) -> list:
     target = remote if remote or not wsl else ["--host", "<HOST>"]
     sync_hosts = hosts or ["<HOST>"]
     workflow = [
-        ("拉取仓库", ["git-repo", "update", *target]),
+        ("更新开发仓库", ["git-repo", "update", *target]),
         ("下载至本地 WSL" if wsl else "本地下载", ["binaries", "download"]),
         (
             "同步资源",

@@ -1,15 +1,16 @@
-"""WSL 上依次拉取、下载、同步、解压；复用各命令的执行函数。"""
+"""WSL 上依次更新仓库、下载、同步、解压。"""
 
 from argparse import Namespace
 from ssh_common.arguments import add_jobs_argument
-from ssh_common.remote import add_host_argument, is_wsl, is_remote_host
+from ssh_common.git_repositories import add_update_arguments
+from ssh_common.remote import is_wsl, is_remote_host
 from ssh_common.terminal import color
 from . import binaries, update_git_repo, sync
 
 
 def register(actions):
-    parser = actions.add_parser("sync-all", help="WSL 一键拉取、下载、同步、解压")
-    add_host_argument(parser, required=True)
+    parser = actions.add_parser("sync-all", help="WSL 一键更新仓库、下载、同步、解压")
+    add_update_arguments(parser, required_host=True)
     add_jobs_argument(parser)
     parser.add_argument(
         "--prune", action="store_true", help="清理本地和远端的旧工具归档"
@@ -22,9 +23,12 @@ def execute(args):
         raise ValueError("sync-all 只能在 WSL 执行，且 --host 必须指定远程服务器")
     steps = [
         (
-            "拉取远程仓库",
+            "更新远程仓库",
             update_git_repo.execute,
-            Namespace(host=args.host, debug=False, command_parser=args.command_parser),
+            Namespace(
+                host=args.host, debug=False, pull_from_github=args.pull_from_github,
+                with_vllm_ascend=False, command_parser=args.command_parser,
+            ),
         ),
     ]
     machine_info_path = sync.SSH_DIR / "machine-info/machines-output.csv"

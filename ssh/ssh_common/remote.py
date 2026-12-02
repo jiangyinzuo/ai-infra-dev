@@ -40,7 +40,7 @@ def checked_command(host: str, command: str) -> str:
     expected = local_commit()
     if not re.fullmatch(r"[0-9a-f]{40,64}", expected):
         raise ValueError("无法识别本地 Git commit")
-    hint = "请先提交并推送本地改动，再执行：" + update_command(host)
+    hint = "请先将所需提交同步到本机的 origin 主线，再执行下方命令。\n" + update_command(host)
     color_warning = "1" if sys.stderr.isatty() and "NO_COLOR" not in os.environ else "0"
     # Check and execute in one SSH session; preserve stdin for interactive commands.
     return (
@@ -72,45 +72,6 @@ def ssh_command(host: str, command: str, *, interactive: bool = False) -> int:
     return subprocess.run(
         ssh_arguments(host, command, tty=True if interactive else None), check=False
     ).returncode
-
-
-def update_remote_repositories(host: str, debug: bool = False) -> int:
-    """唯一引导例外：仓库不存在/版本不同时也能克隆或快进更新。"""
-    host_alias(host)
-    commands = ["set -e"]
-    # Bootstrap cannot import remote repository helpers yet; use POSIX builtins.
-    commands.append(
-        "missing=0; for program in git ncat; do "
-        'if ! command -v "$program" >/dev/null 2>&1; then '
-        'printf "缺少必需命令：%s；请安装后重试（不会自动安装）\\n" "$program" >&2; missing=1; fi; '
-        'done; [ "$missing" -eq 0 ] || exit 127'
-    )
-    if debug:
-        commands.append(
-            'export GIT_TRACE=1; export GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh} -vvv"'
-        )
-    on_git_failure = (
-        "|| { status=$?; "
-        + f"printf '%s\\n' {shlex.quote(GIT_PROXY_HINT)} >&2; "
-        + 'exit "$status"; }'
-    )
-    # 面向程序员的工具优先展示实际命令，不用抽象流程标签代替。
-    for name in ("ai-infra-dev", "vimrc"):
-        path = '"$HOME"/' + name
-        url = shlex.quote(f"git@github.com:{REMOTE_USER}/{name}.git")
-        commands.append(
-            f"if [ -e {path} ] || [ -L {path} ]; then "
-            f"if [ ! -d {path}/.git ] && [ ! -f {path}/.git ]; then "
-            f'printf "%s\\n" "Not a Git repository: {name}" >&2; exit 2; fi; '
-            f"git -C {path} rev-parse --show-toplevel >/dev/null; "
-            f'printf "git -C %s pull --ff-only\\n" {path}; '
-            f"git -C {path} pull --ff-only {on_git_failure}; "
-            f'else printf "git clone %s %s\\n" {url} {path}; '
-            f"git clone {url} {path} {on_git_failure}; "
-            + (f"(cd {path} && ./install/setup.sh); " if name == "vimrc" else "")
-            + "fi"
-        )
-    return ssh_command(host, "; ".join(commands))
 
 
 def host_alias(value: str) -> str:

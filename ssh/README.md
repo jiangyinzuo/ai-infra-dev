@@ -109,4 +109,4 @@ SSH argv 统一由 `ssh_common.remote.ssh_arguments()` 构造，rsync 传输入�
 
 ## container-dev: 初始化容器开发环境
 
-参见 [开发环境说明](container-dev/README.md)。先推送本地提交到远端可访问的上游，再运行 `./container-dev/devtools/cli.py git-repo update --host HOST`，之后才同步资源。服务器入口为 `python3 ~/ai-infra-dev/ssh/container-dev/devtools/cli.py`；两端资源均默认保存在仓库的 devtools 目录，sync 不传管理脚本。远程 CLI（引导更新除外）要求两端 HEAD 一致；不一致时先重新更新仓库，再重试。
+运行 `./container-dev/devtools/cli.py git-repo update --host HOST`，先从本机缓存的 `origin` 主线推送开发仓库，再同步资源。加 `--pull-from-github` 时由目标机从 GitHub 拉取。省略 `--host` 时更新本机。两端资源均默认保存在仓库的 devtools 目录。普通远程操作要求两端 `ai-infra-dev` 的 HEAD 一致，版本有差异时先更新，再重试。参见[开发环境说明](container-dev/README.md)。

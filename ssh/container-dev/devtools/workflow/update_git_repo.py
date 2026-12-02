@@ -1,58 +1,12 @@
 #!/usr/bin/env python3
-"""Update development repositories through the SSH HTTP CONNECT proxy."""
+"""Register the container development repository update command."""
 
-import os
 from pathlib import Path
-import shutil
-import subprocess
-import sys
 
-from ssh_common.config import REMOTE_USER
-from ssh_common.remote import (
-    GIT_PROXY_HINT,
-    add_host_argument,
-    is_remote_host,
-    is_wsl,
-    update_remote_repositories,
+from ssh_common.git_repositories import (
+    AI_INFRA_DEV, ASCEND, VIMRC, add_update_arguments, update_host, update_repositories,
 )
-from ssh_common.terminal import run
-
-
-def update_repositories(debug):
-    missing = [name for name in ("git", "ncat") if shutil.which(name) is None]
-    if missing:
-        raise RuntimeError(
-            "缺少必需命令：" + ", ".join(missing) + "；请安装后重试（不会自动安装）"
-        )
-    env = dict(os.environ)
-    if debug:
-        env.update(
-            GIT_TRACE="1",
-            GIT_SSH_COMMAND=(env.get("GIT_SSH_COMMAND") or "ssh") + " -vvv",
-        )
-    for repo in ("ai-infra-dev", "vimrc"):
-        destination = Path.home() / repo
-        cloning = not (destination.exists() or destination.is_symlink())
-        if cloning:
-            command = [
-                "git",
-                "clone",
-                f"git@github.com:{REMOTE_USER}/{repo}.git",
-                str(destination),
-            ]
-        else:
-            git_dir = destination / ".git"
-            if not (git_dir.is_dir() or git_dir.is_file()):
-                raise RuntimeError(f"{destination} exists but is not a Git repository")
-            command = ["git", "-C", str(destination), "pull", "--ff-only"]
-        try:
-            run(*command, env=env)
-        except subprocess.CalledProcessError:
-            print(GIT_PROXY_HINT, file=sys.stderr)
-            raise
-        if repo == "vimrc" and cloning:
-            run("./install/setup.sh", cwd=destination)
-    return 0
+from ssh_common.remote import REPO_ROOT, is_wsl
 
 
 def register(subparsers):
@@ -61,22 +15,30 @@ def register(subparsers):
     parser = actions.add_parser(
         "update",
         description=(
-            "更新 ~/ai-infra-dev 和 ~/vimrc：不存在时 git clone，已有仓库执行 git pull --ff-only。"
-            + "首次克隆 vimrc 后执行 install/setup.sh。"
-            + f"WSL 必须指定 --host（用户固定为 {REMOTE_USER}）；服务器本地执行可省略。"
+            "更新 ~/ai-infra-dev 和 ~/vimrc。省略 --host 时在本机从 GitHub 拉取。"
+            "指定远端时默认推送本机缓存的 origin 主线。首次初始化 vimrc 后运行 install/setup.sh。"
         ),
     )
-    add_host_argument(parser)
+    add_update_arguments(parser)
     parser.add_argument(
-        "--debug", action="store_true", help="启用 Git/SSH 调试日志，保留已有代理配置"
+        "--debug", action="store_true", help="启用 Git/SSH 调试日志"
+    )
+    parser.add_argument(
+        "--with-vllm-ascend", action="store_true", help="一并更新 vLLM-Ascend 主线",
     )
     parser.set_defaults(handler=execute, command_parser=parser)
 
 
 def execute(args):
-    parser = args.command_parser
-    if is_wsl() and not is_remote_host(args.host):
-        parser.error(f"WSL requires --host HOST (user: {REMOTE_USER})")
-    if is_remote_host(args.host):
-        return update_remote_repositories(args.host, args.debug)
-    return update_repositories(args.debug)
+    host = update_host(args, args.command_parser)
+    repositories = (AI_INFRA_DEV, VIMRC, ASCEND) if args.with_vllm_ascend else (AI_INFRA_DEV, VIMRC)
+    home = Path.home()
+    return update_repositories(
+        {repo: home / repo.path for repo in repositories}, host,
+        pull_from_github=args.pull_from_github, debug=args.debug,
+        require_ncat=host is not None or not is_wsl(),
+        push_sources={
+            repo: REPO_ROOT / repo.path.relative_to(AI_INFRA_DEV.path)
+            for repo in repositories if repo.path.is_relative_to(AI_INFRA_DEV.path)
+        },
+    )

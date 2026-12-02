@@ -5,7 +5,7 @@ import shlex
 import subprocess
 import tempfile
 
-from git_command import git, git_command
+from ssh_common.git_command import git, git_command
 from pyscript_common.dependency import DependencyWhenExecuteOnRemote
 from ssh_common.remote import checked_command, ssh_arguments
 

@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "ssh"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from pyscript_common.dependency import DependencyWhenExecuteOnRemote as RemoteDependency
+from ssh_common.git_repositories import add_update_arguments, update_host
 from ssh_common.remote import add_host_argument, checked_command, host_alias, is_wsl, ssh_command
 from ssh_common.container import is_container
 from container_command import container_exec
@@ -36,13 +37,16 @@ def parse_args(argv=None):
         epilog="离线上传：vllm-ascend upload-worktree（通过 SSH 传输 git bundle）。",
     )
     resources = parser.add_subparsers(dest="resource", required=True)
-    repo = resources.add_parser("repo", help="管理本地 vLLM 开发仓库")
-    repo_actions = repo.add_subparsers(dest="action", required=True)
-    update = repo_actions.add_parser(
-        "update", help="克隆或 fast-forward 更新主仓库",
-        description="更新本地 main。all 同时对齐 vLLM-Ascend 使用的 vLLM worktree。",
+    update = resources.add_parser(
+        "repo-update", help="更新 vLLM 开发仓库",
+        description=(
+            "省略 --host 时在本机从 GitHub 更新 main。指定远端时默认推送本机缓存的 origin/main。"
+            "all 同时对齐 vLLM-Ascend 所需的 vLLM worktree。"
+        ),
     )
     update.add_argument("target", choices=("all", "vllm-ascend"))
+    add_update_arguments(update)
+    update.set_defaults(command_parser=update)
     for resource in ("vllm", "vllm-ascend", "vllm-dev"):
         group = resources.add_parser(
             resource,
@@ -101,14 +105,6 @@ def parse_args(argv=None):
                 help="本地 vllm-ascend Git 工作树根目录（须有完整 Git 历史且工作树干净）",
             )
             add_host_argument(upload, required=True, multiple=True)
-            push = actions.add_parser(
-                "git-push-remote", help="通过 SSH 推送本地当前分支到远程 vLLM-Ascend 仓库",
-                description=(
-                    "将默认 vllm-ascend checkout 的当前分支及可达的 annotated tag 推送到远程。"
-                    "目标服务器必须已有 ~/ai-infra-dev Git 仓库，首次推送会初始化目标 checkout。"
-                ),
-            )
-            add_host_argument(push, required=True)
         if resource != "vllm-dev":
             serve = RemoteDependency.REMOTE_HAS_AI_INFRA_DEV.add_parser(
                 actions,
@@ -143,14 +139,11 @@ def parse_args(argv=None):
 
 
 def execute(args, parser):
-    if args.resource == "repo":
+    if args.resource == "repo-update":
+        host = update_host(args, args.command_parser)
         from repositories import update
 
-        return update(Path(__file__).resolve().parents[1], args.target)
-    if args.action == "git-push-remote":
-        from repositories import push_remote
-
-        return push_remote(Path(__file__).resolve().parents[1], args.host)
+        return update(Path(__file__).resolve().parents[1], args.target, host, args.pull_from_github)
     validate_serve(args, parser)
     dependencies = args.remote_dependencies
     if dependencies.can_execute_on_remote:
@@ -325,9 +318,9 @@ def install_ascend(args):
 
 def main(argv=None):
     args, parser = parse_args(argv)
-    if args.resource == "repo":
+    if args.resource == "repo-update":
         if sys.version_info < (3, 9):
-            raise ValueError("repo update 要求 Python >= 3.9")
+            raise ValueError("repo-update 要求 Python >= 3.9")
     elif sys.version_info < (3, 11):
         raise ValueError("dev 要求 Python >= 3.11")
     result = execute(args, parser)

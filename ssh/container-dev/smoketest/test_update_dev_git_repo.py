@@ -161,7 +161,7 @@ def test_pull_proxy_failure_preserves_diagnostic_and_exit_status(workspace):
     assert result.stderr.index(
         "Ncat: Proxy returned status code 400."
     ) < result.stderr.index("DEVTOOLS_HTTP_PROXY")
-    assert "vimrc" not in result.stdout
+    assert "vimrc" not in result.stderr
 
 
 def test_setup_failure_is_reported(workspace):
@@ -217,18 +217,19 @@ def test_rejects_non_alias_remote_target(workspace, target):
 
 
 @pytest.mark.parametrize("args", [(), ("--host", "localhost")])
-def test_wsl_requires_host(workspace, args):
+def test_wsl_updates_locally_without_remote_host(workspace, args):
     home, _, env = workspace
     env["TEST_KERNEL_RELEASE"] = "6.1-microsoft-standard-WSL2"
     result = run_script(env, *args)
-    assert result.returncode == 2
-    assert "WSL requires --host" in result.stderr
-    assert not (home / "ai-infra-dev").exists()
-
-
-def test_server_localhost_updates_locally(workspace):
-    home, _, env = workspace
-    result = run_script(env, "--host", "localhost")
     assert result.returncode == 0, result.stderr
     assert (home / "ai-infra-dev/.git").is_dir()
     assert (home / "vimrc/.git").is_dir()
+
+
+@pytest.mark.parametrize("args", [(), ("--host", "localhost")])
+def test_github_flag_requires_remote_host(workspace, args):
+    home, _, env = workspace
+    result = run_script(env, "--pull-from-github", *args)
+    assert result.returncode == 2
+    assert "--pull-from-github 需要指定远程 --host" in result.stderr
+    assert not (home / "ai-infra-dev").exists()

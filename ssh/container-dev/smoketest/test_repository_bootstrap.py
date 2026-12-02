@@ -17,67 +17,101 @@ def ncat_available(tmp_path, monkeypatch):
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "devtools"))
+from cli import build_parser
 from ssh_common import remote
+from workflow import update_git_repo
 
 
-def test_remote_bootstrap_clone_then_update_without_deployed_scripts(
-    tmp_path, monkeypatch
-):
-    home = tmp_path / "home"
-    home.mkdir()
+def run_update(host, *flags):
+    args = build_parser().parse_args(["git-repo", "update", "--host", host, *flags])
+    return args.handler(args)
+
+
+@pytest.mark.parametrize("from_github, setup_status", [(False, 0), (True, 0), (False, 23)])
+def test_updates_three_remote_checkouts(tmp_path, monkeypatch, from_github, setup_status):
+    local = tmp_path / "local"
+    home = tmp_path / "remote HOME"
     origins = tmp_path / "origins"
-    origins.mkdir()
-    env = dict(
-        os.environ,
-        HOME=str(home),
-        GIT_CONFIG_NOSYSTEM="1",
-        GIT_CONFIG_GLOBAL=os.devnull,
-    )
+    for directory in (local, home, origins):
+        directory.mkdir()
+    for key, value in {
+        "HOME": str(local),
+        "TEST_REPO_UPDATE_HOME": str(home),
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": str(tmp_path / "git-config"),
+    }.items():
+        monkeypatch.setenv(key, value)
 
     def git(path, *args):
-        return subprocess.run(
-            ["git", "-C", str(path), *args],
-            env=env,
-            capture_output=True,
-            text=True,
-            check=True,
-        )
+        return subprocess.check_output(
+            ["git", "-C", str(path), "-c", "user.name=Smoke",
+             "-c", "user.email=smoke@example.test", *args], text=True,
+        ).strip()
 
-    for name in ("ai-infra-dev", "vimrc"):
-        p = origins / name
-        p.mkdir()
-        git(p, "init")
-        (p / "content").write_text("first")
+    ssh = tmp_path / "ssh2"
+    ssh.write_text(
+        '#!/bin/bash\n'
+        'test "${@: -2:1}" = jiangyinzuo@suzhou-test || exit 81\n'
+        'export HOME="$TEST_REPO_UPDATE_HOME"\n'
+        'exec bash -c "${!#}"\n'
+    )
+    ssh.chmod(0o755)
+    monkeypatch.setattr(remote, "SSH_DIR", tmp_path)
+    monkeypatch.setattr(update_git_repo, "REPO_ROOT", local / "ai-infra-dev")
+    repo_paths = {
+        "ai-infra-dev": "ai-infra-dev",
+        "vimrc": "vimrc",
+        "vllm-ascend": "ai-infra-dev/code/vllm-ascend-workspace/vllm-ascend",
+    }
+    for name, path in repo_paths.items():
+        origin = origins / name
+        branch = "master" if name == "vimrc" else "main"
+        git(origins, "init", "-q", "--initial-branch=" + branch, name)
+        (origin / "content").write_text("first\n")
         if name == "vimrc":
-            (p / "install").mkdir()
-            setup = p / "install/setup.sh"
-            setup.write_text('#!/bin/sh\necho setup >> "$HOME/setup-runs"\n')
+            (origin / "install").mkdir()
+            setup = origin / "install/setup.sh"
+            setup.write_text(f'#!/bin/sh\necho setup >> "$HOME/setup-runs"\nexit {setup_status}\n')
             setup.chmod(0o755)
-        git(p, "add", ".")
-        git(
-            p,
-            "-c",
-            "user.name=Smoke",
-            "-c",
-            "user.email=smoke@example.invalid",
-            "commit",
-            "-m",
-            "initial",
-        )
+        git(origin, "add", ".")
+        git(origin, "commit", "-qm", "initial")
+        owner = "vllm-project" if name == "vllm-ascend" else "jiangyinzuo"
+        git(tmp_path, "config", "--global", "--add", f"url.{origin.as_uri()}.insteadOf",
+            f"git@github.com:{owner}/{name}.git")
+        if not from_github:
+            git(local, "clone", "-q", origin.as_uri(), str(local / path))
+            git(local / path, "commit", "--allow-empty", "-qm", "local-only commit")
 
-    def execute(host, command):
-        for name in ("ai-infra-dev", "vimrc"):
-            command = command.replace(
-                "git@github.com:jiangyinzuo/" + name + ".git", str(origins / name)
-            )
-        return subprocess.run(
-            ["sh", "-c", command], env=env, capture_output=True, text=True, check=True
-        ).returncode
+    def update():
+        flags = ["--with-vllm-ascend"]
+        if from_github:
+            flags.append("--pull-from-github")
+        with monkeypatch.context() as context:
+            if not from_github:
+                context.setenv("GIT_ALLOW_PROTOCOL", "ssh")
+            return run_update("suzhou-test", *flags)
 
-    monkeypatch.setattr(remote, "ssh_command", execute)
-    remote.update_remote_repositories("suzhou-test")
-    remote.update_remote_repositories("suzhou-test")
-    assert (home / "ai-infra-dev/content").read_text() == "first"
+    status = update()
+    if setup_status:
+        assert status != 0
+        assert (home / "vimrc/.git").is_dir()
+        assert (home / "setup-runs").read_text().splitlines() == ["setup"]
+        assert not (home / repo_paths["vllm-ascend"]).exists()
+        return
+    assert status == 0
+    for name, path in repo_paths.items():
+        assert (home / path / "content").read_text() == "first\n"
+        assert git(home / path, "rev-parse", "HEAD") == git(origins / name, "rev-parse", "HEAD")
+        (origins / name / "content").write_text("second\n")
+        git(origins / name, "commit", "-qam", "advance upstream")
+        if not from_github:
+            git(local / path, "fetch", "origin")
+
+    assert update() == 0
+    for name, path in repo_paths.items():
+        assert (home / path / "content").read_text() == "second\n"
+        assert git(home / path, "rev-parse", "HEAD") == git(origins / name, "rev-parse", "HEAD")
     assert (home / "setup-runs").read_text().splitlines() == ["setup"]
 
 
@@ -87,7 +121,8 @@ def test_remote_debug_preserves_incoming_proxy(tmp_path, monkeypatch):
     home.mkdir()
     binary = tmp_path / "git"
     binary.write_text(
-        '#!/bin/sh\nprintf "%s\\n" "$GIT_SSH_COMMAND" >> "$HOME/ssh-command-log"\nexit 0\n'
+        '#!/bin/sh\nif [ "$1" = rev-parse ]; then pwd -P; fi\n'
+        'printf "%s\n" "$GIT_SSH_COMMAND" >> "$HOME/ssh-command-log"\n'
     )
     binary.chmod(0o755)
     for name in ("ai-infra-dev", "vimrc"):
@@ -103,7 +138,7 @@ def test_remote_debug_preserves_incoming_proxy(tmp_path, monkeypatch):
         return subprocess.run(["sh", "-c", command], env=env, check=True).returncode
 
     monkeypatch.setattr(remote, "ssh_command", execute)
-    remote.update_remote_repositories("suzhou-test", debug=True)
+    assert run_update("suzhou-test", "--pull-from-github", "--debug") == 0
     assert set((home / "ssh-command-log").read_text().splitlines()) == {proxy + " -vvv"}
 
 
@@ -117,7 +152,8 @@ def test_remote_git_failure_preserves_diagnostic_and_suggests_proxy(
         (home / "ai-infra-dev/.git").mkdir(parents=True)
     binary = tmp_path / "bin/git"
     binary.write_text(
-        '#!/bin/sh\n[ "$3" != rev-parse ] || exit 0\n'
+        '#!/bin/sh\nif [ "$1" = rev-parse ]; then pwd -P; exit; fi\n'
+        'if [ "${3:-}" = config ]; then exit 0; fi\n'
         + "printf '%s\\n' 'Ncat: Proxy returned status code 400.' >&2\nexit 128\n"
     )
     binary.chmod(0o755)
@@ -127,10 +163,10 @@ def test_remote_git_failure_preserves_diagnostic_and_suggests_proxy(
         return subprocess.run(["sh", "-c", command], check=False).returncode
 
     monkeypatch.setattr(remote, "ssh_command", execute)
-    assert remote.update_remote_repositories("lianqiuhu-test") == 128
+    assert run_update("lianqiuhu-test", "--pull-from-github") == 128
     output = capfd.readouterr()
-    assert action in output.out
-    assert "vimrc" not in output.out
+    assert action in output.err
+    assert "vimrc" not in output.err
     assert output.err.index("Ncat: Proxy returned status code 400.") < output.err.index(
         "DEVTOOLS_HTTP_PROXY"
     )
@@ -143,6 +179,7 @@ def test_missing_prerequisites_stop_before_repository_changes(
     binaries = tmp_path / "isolated-bin"
     binaries.mkdir()
     marker = tmp_path / "unexpected-git-run"
+    (binaries / "bash").symlink_to(shutil.which("bash"))
     for name in available:
         executable = binaries / name
         executable.write_text(f"#!/bin/sh\nprintf called > '{marker}'\n")
@@ -161,7 +198,7 @@ def test_missing_prerequisites_stop_before_repository_changes(
         return result.returncode
 
     monkeypatch.setattr(remote, "ssh_command", execute)
-    assert remote.update_remote_repositories("suzhou-test") == 127
+    assert run_update("suzhou-test", "--pull-from-github") == 127
     for name in set(("git", "ncat")) - set(available):
         assert name in results[0].stderr
     assert not marker.exists()

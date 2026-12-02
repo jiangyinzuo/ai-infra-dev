@@ -56,19 +56,3 @@ def test_commit_guard_matches_mismatch_and_missing(tmp_path, monkeypatch):
     assert result.returncode == 2 and "remote=missing" in result.stderr
 
 
-def test_bootstrap_uses_existing_checkout_without_guard(monkeypatch):
-    monkeypatch.setattr(
-        remote,
-        "local_commit",
-        lambda: (_ for _ in ()).throw(
-            AssertionError("bootstrap must not require matching commit")
-        ),
-    )
-    commands = []
-    monkeypatch.setattr(
-        remote, "ssh_command", lambda host, command: commands.append(command) or 0
-    )
-    assert remote.update_remote_repositories("suzhou-test") == 0
-    assert "pull --ff-only" in commands[0]
-    assert "git clone" in commands[0]
-    assert "reset --hard" not in commands[0]

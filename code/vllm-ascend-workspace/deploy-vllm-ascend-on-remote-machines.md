@@ -4,17 +4,17 @@
 
 ## 上传同步ai-infra-dev
 
-网络环境良好时，最好可以使用`./ssh/container-dev/devtools/cli.py`上传同步ai-infra-dev仓。
+用 `./ssh/container-dev/devtools/cli.py git-repo update --host HOST` 推送 `ai-infra-dev` 和 `vimrc` 的本机缓存主线。加 `--with-vllm-ascend` 可一并更新下文的源码仓库。
 
 ## 通过 Git SSH 更新远程 vLLM-Ascend
 
 在本地 `ai-infra-dev` 根目录运行，必填的 `--host` 取 `ssh2` 的 SSH 别名。
 
 ```bash
-python3 code/dev vllm-ascend git-push-remote --host suzhou-a3-130
+python3 code/dev repo-update vllm-ascend --host suzhou-a3-130
 ```
 
-远程须已有 `~/ai-infra-dev` Git 仓库。首次推送会在 `code/vllm-ascend-workspace/vllm-ascend` 初始化 checkout，并签出推送的分支。后续推送当前分支的已提交历史和可达的 annotated tag。若远程正在签出该分支，Git 会在工作树可安全更新时同步签出新提交。远程签出其他分支时，只更新推送分支的引用。
+远程须已有 `~/ai-infra-dev` Git 仓库。首次推送会初始化 `code/vllm-ascend-workspace/vllm-ascend` 并签出 `main`。推送的内容取自本机缓存的 `origin/main` 和它可达的 annotated tag。目标机能直接访问 GitHub 时，可加 `--pull-from-github` 让目标机拉取。
 
 ## 上传本地 worktree（无需依赖远程服务器ai-infra-dev）
 

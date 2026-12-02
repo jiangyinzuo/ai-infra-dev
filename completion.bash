@@ -127,7 +127,8 @@ _devtools_cli_complete() {
         options+=(--host)
     fi
     case $group:$action in
-        git-repo:update) options+=(--debug) ;;
+        git-repo:update) options+=(--debug --pull-from-github --with-vllm-ascend) ;;
+        sync-all:) options+=(--pull-from-github) ;;
         binaries:download) options+=(--lock --output --repos --jobs --prune) ;;
         binaries:extract) options+=(--output --jobs) ;;
         binaries:sync) options+=(--apply --dry-run --prune) ;;
@@ -174,16 +175,20 @@ _build_complete() {
     local resource=${COMP_WORDS[start]:-} previous=${COMP_WORDS[COMP_CWORD-1]}
     COMPREPLY=()
     if ((COMP_CWORD == start)); then
-        _complete_values -h --help vllm vllm-ascend vllm-dev repo
+        _complete_values -h --help vllm vllm-ascend vllm-dev repo-update
+    elif [[ $resource == repo-update ]]; then
+        if [[ $previous == --host ]]; then
+            _ssh_usg_complete "$HOME/.ssh/config"
+            [[ localhost != "$current"* ]] || COMPREPLY+=(localhost)
+        else
+            _complete_values -h --help all vllm-ascend --host --pull-from-github
+        fi
     elif ((COMP_CWORD == start + 1)); then
         case $resource in
             vllm) _complete_values -h --help install serve ;;
-            vllm-ascend) _complete_values -h --help install serve upload-worktree git-push-remote ;;
+            vllm-ascend) _complete_values -h --help install serve upload-worktree ;;
             vllm-dev) _complete_values -h --help install ;;
-            repo) _complete_values -h --help update ;;
         esac
-    elif ((COMP_CWORD == start + 2)) && [[ $resource == repo && ${COMP_WORDS[start+1]} == update ]]; then
-        _complete_values -h --help all vllm-ascend
     else
         case $previous in
             --host) _ssh_usg_complete "$HOME/.ssh/config" ;;
@@ -210,8 +215,6 @@ _build_complete() {
                     _complete_values -h --help --host --container --compile-ops --remove-csrc-build --worktree
                 elif [[ $resource == vllm-ascend && ${COMP_WORDS[start+1]:-} == upload-worktree ]]; then
                     _complete_values -h --help --host --worktree
-                elif [[ $resource == vllm-ascend && ${COMP_WORDS[start+1]:-} == git-push-remote ]]; then
-                    _complete_values -h --help --host
                 elif [[ $resource == vllm-dev && ${COMP_WORDS[start+1]:-} == install ]]; then
                     _complete_values -h --help --host --container
                 fi ;;

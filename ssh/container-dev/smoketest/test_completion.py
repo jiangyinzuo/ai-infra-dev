@@ -50,7 +50,7 @@ printf '%s\\n' "${{COMPREPLY[@]}}"
         ([""], {"git-repo", "binaries", "containers", "sync-all"}),
         (["--no-hints", ""], {"git-repo", "binaries", "containers", "sync-all"}),
         (["binaries", ""], {"download", "extract", "sync"}),
-        (["sync-all", "--"], {"--host", "--jobs", "--prune"}),
+        (["sync-all", "--"], {"--host", "--jobs", "--prune", "--pull-from-github"}),
         (
             ["binaries", "download", "--"],
             {"--host", "--lock", "--output", "--repos", "--jobs", "--prune"},
@@ -91,7 +91,7 @@ printf '%s\\n' "${{COMPREPLY[@]}}"
         ),
         (["containers", "ls", "--"], {"--host", "--json"}),
         (["git-repo", ""], {"update"}),
-        (["git-repo", "update", "--"], {"--host", "--debug"}),
+        (["git-repo", "update", "--"], {"--host", "--debug", "--pull-from-github", "--with-vllm-ascend"}),
     ],
 )
 def test_commands_and_options(tmp_path, prefix, args, expected):
@@ -231,16 +231,14 @@ def test_shared_dev_resource_completion(tmp_path, entrypoint):
     assert "serve" not in complete(tmp_path, [*prefix, "vllm-dev", ""])
 
 
-def test_repo_update_and_push_completion(tmp_path):
+def test_repo_update_completion(tmp_path):
     prefix = ["python3", str(SSH.parent / "code/dev")]
-    assert complete(tmp_path, [*prefix, "rep"]) == ["repo"]
-    assert complete(tmp_path, [*prefix, "repo", "up"]) == ["update"]
-    assert {"all", "vllm-ascend"} <= set(complete(tmp_path, [*prefix, "repo", "update", ""]))
-    ascend = [*prefix, "vllm-ascend"]
-    assert complete(tmp_path, [*ascend, "git-"]) == ["git-push-remote"]
-    push = [*ascend, "git-push-remote"]
-    assert "--host" in complete(tmp_path, [*push, "--"])
-    assert complete(tmp_path, [*push, "--host", "server-t"]) == ["server-two"]
+    assert complete(tmp_path, [*prefix, "rep"]) == ["repo-update"]
+    update = [*prefix, "repo-update"]
+    assert {"all", "vllm-ascend"} <= set(complete(tmp_path, [*update, ""]))
+    assert {"--host", "--pull-from-github"} <= set(complete(tmp_path, [*update, "all", "--"]))
+    assert complete(tmp_path, [*update, "--host", "server-t"]) == ["server-two"]
+    assert complete(tmp_path, [*prefix, "vllm-ascend", "git-"]) == [""]
 
 
 def test_upload_worktree_completion(tmp_path):

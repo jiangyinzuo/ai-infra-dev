@@ -46,7 +46,7 @@ python3 ssh/container-dev/devtools/cli.py models upload \
 
 在 `ssh/` 先运行 `./machine-info/machine-info.py` 更新机器信息。先运行 `git-repo update`，再同步资源；同步只传资源，不传管理脚本，目标为远端仓库的 `ssh/container-dev/devtools/`。
 
-WSL 一次完成拉取、下载至本地、同步和远程解压（任一步失败即停止）：`./devtools/cli.py sync-all --host suzhou-a3-130`。
+WSL 一次完成仓库更新、本地下载、同步和远程解压（任一步失败即停止）。运行 `./devtools/cli.py sync-all --host suzhou-a3-130`，也可加 `--pull-from-github` 切换仓库更新方式。
 
 首次构建 bindfs 时自动安装系统依赖；`sudo yum` 显式继承当前已设置的 HTTP/HTTPS/ALL 代理及 NO_PROXY（含大小写形式），不保留其他用户环境，不修改系统软件源或证书策略。
 
@@ -61,17 +61,19 @@ WSL 一次完成拉取、下载至本地、同步和远程解压（任一步失�
 
 ## 更新开发 Git 仓库
 
-先配置用户的 GitHub SSH。首次克隆 `~/ai-infra-dev` 和 `~/vimrc`，已有仓库仅快进更新；首次克隆 vimrc 后自动安装。连接失败可加 `--debug`。本地提交须先推送到远端可访问的上游，确保更新能取得相同提交；仅在本地 commit 不够。
+省略 `--host` 时，在本机从 GitHub 更新 `~/ai-infra-dev` 和 `~/vimrc`。指定远端时，默认通过 SSH 推送本机缓存的 `origin` 主线。指定远端并加 `--pull-from-github` 时，由目标机从 GitHub 拉取。首次初始化 `vimrc` 后执行 `install/setup.sh`。加 `--with-vllm-ascend` 可用同一模式更新 Ascend 源码。连接失败可加 `--debug`。
 
 ```bash
-# WSL：先更新远端仓库，再同步资源；首次无需远端已有脚本
+# 推送本机缓存的 origin 主线到目标机
 ./devtools/cli.py git-repo update --host suzhou-a3-130
 ./devtools/cli.py binaries sync --host suzhou-a3-130 --apply
-# 服务器本地（仓库已存在）
+# 让目标机从 GitHub 更新，包括 vLLM-Ascend
+./devtools/cli.py git-repo update --host suzhou-a3-130 --pull-from-github --with-vllm-ascend
+# 从 GitHub 更新本机
 python3 ~/ai-infra-dev/ssh/container-dev/devtools/cli.py git-repo update
 ```
 
-除 `git-repo update` 引导更新外，远程 CLI 在执行操作前会检查远端 `~/ai-infra-dev` 的 HEAD 是否与本地一致；不一致时拒绝执行。先推送本地提交，再重新运行 `./devtools/cli.py git-repo update --host HOST`，然后重试原命令。
+远程 CLI 在执行普通操作前会比较两端 `ai-infra-dev` 的 HEAD。若版本不一致，先把所需提交同步到本机的 `origin` 主线，再运行 `./devtools/cli.py git-repo update --host HOST`，然后重试原命令。
 
 ## 更新命令行工具和 Neovim 插件
 
