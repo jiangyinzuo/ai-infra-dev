@@ -20,6 +20,7 @@ P和D不仅要交换KVCache，还要交换关于KVCache布局的元数据。
     - 跨层连续性
 - DCP交错排布
 - TP, PP...
+- 不同的数据类型：即使Indexer Cache一个用int8，一个用fp8，也会因为关联的缩放因子（用于恢复精度）不同，导致KVCache布局不同。
 - 不同的block_size
 - 物理页和逻辑视图差异
 - ...
