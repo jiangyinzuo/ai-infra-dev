@@ -32,20 +32,27 @@ def make_model(path, weight="model.safetensors"):
     return str(path)
 
 
-def test_discovers_models_at_every_data_level(server, tmp_path):
+def test_discovers_models_at_default_roots(server, tmp_path, monkeypatch):
+    roots = json.loads(discovery._MODEL_ROOTS_PATH.read_text(encoding="utf-8"))
+    config = tmp_path / "model_roots.json"
+    config.write_text(
+        json.dumps([str(tmp_path / Path(root).relative_to("/")) for root in roots]),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(discovery, "_MODEL_ROOTS_PATH", config)
     expected = []
-    roots = []
     for suffix in ("", "1", "2", "3"):
         root = tmp_path / f"data{suffix}"
-        roots.append(root)
         expected.append(make_model(root))
         for name in ("weight", "weights", "model", "models"):
             child = root / name
-            roots.append(child)
             expected.append(make_model(child / "模型 with spaces"))
         make_model(root / "other" / "nested", "pytorch_model-00001.bin")
-    roots.append(tmp_path / "missing")
-    assert discovery.discover_models(roots=roots) == sorted(expected)
+    expected.append(make_model(tmp_path / "mnt/share/weights" / "shared"))
+    home = tmp_path / "home/jiangyinzuo"
+    expected.append(make_model(home / "direct"))
+    make_model(home / "nested" / "model")
+    assert discovery.discover_models() == sorted(expected)
 
 
 def test_ignores_incomplete_candidates(server, tmp_path):

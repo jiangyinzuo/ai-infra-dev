@@ -45,7 +45,15 @@ python3 ssh/container-dev/devtools/cli.py containers create \
 
 ## 查找模型
 
-常用的模型，modelscope下载速度比huggingface快。
+已知模型名时，可以直接探测目标机上的候选目录及其直接子目录。路径清单见 [model_roots.json](../../ssh/container-dev/devtools/model_roots.json)。加载前确认量化格式与硬件匹配，并按权重索引核对分片是否齐全。
+
+两端仓库提交一致时，也可以用脚本一次扫描清单中的目录。
+
+```bash
+python3 ssh/container-dev/devtools/cli.py models discovery --host hidevlab-2
+```
+
+缺少本地权重时，通常优先从 ModelScope 下载。
 
 ## pip install 本地源码安装vllm-ascend
 

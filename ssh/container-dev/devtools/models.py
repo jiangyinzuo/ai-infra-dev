@@ -22,11 +22,11 @@ from ssh_common.remote import (
     ssh_arguments,
 )
 
-DEFAULT_ROOTS = tuple(
-    f"/data{suffix}/{name}".rstrip("/")
-    for suffix in ("", "1", "2", "3")
-    for name in ("", "weight", "weights", "model", "models")
-) + ("/mnt/share/weights",)
+_MODEL_ROOTS_PATH = Path(__file__).with_name("model_roots.json")
+
+
+def _default_roots() -> list[str]:
+    return json.loads(_MODEL_ROOTS_PATH.read_text(encoding="utf-8"))
 
 
 def _raise_walk_error(error: OSError) -> None:
@@ -42,16 +42,14 @@ def discover_models(
 ) -> list[str]:
     """返回排序、去重的绝对路径；服务器默认扫描本机，WSL 必须指定远端 host。
 
-    roots 默认为 DEFAULT_ROOTS，空列表表示不扫描。只检查根目录自身及直接子目录，
+    roots 默认为 model_roots.json 的目录，空列表表示不扫描。只检查根目录自身及直接子目录，
     不跟随子目录符号链接；配置和权重文件允许是有效符号链接。不验证配置内容、分片
     完整性或推理框架兼容性。缺失或无权限的目录跳过，其他文件系统错误抛出。
     timeout 仅限制远端 SSH 调用；SSH 失败抛出 CalledProcessError。
     """
     if is_wsl() and not is_remote_host(host):
         raise ValueError("WSL 中必须指定 --host 为远端服务器别名，不能扫描 WSL 本机")
-    search_roots = [
-        os.fspath(root) for root in (DEFAULT_ROOTS if roots is None else roots)
-    ]
+    search_roots = _default_roots() if roots is None else [os.fspath(root) for root in roots]
     if is_remote_host(host):
         host_alias(host)
         command = 'python3 "$HOME"/ai-infra-dev/ssh/container-dev/devtools/cli.py --no-hints models discovery --json'
@@ -219,7 +217,7 @@ def upload_model(args) -> int:
         raise ValueError("本地模型目录不存在或无效")
     if not shutil.which("rsync"):
         raise ValueError("请先安装 rsync")
-    roots = args.root if args.root is not None else DEFAULT_ROOTS
+    roots = args.root if args.root is not None else _default_roots()
     if any(not Path(root).is_absolute() for root in roots):
         raise ValueError("--root 必须为远端绝对路径")
     command = (
