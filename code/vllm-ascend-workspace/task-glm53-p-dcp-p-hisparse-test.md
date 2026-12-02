@@ -134,6 +134,8 @@ python3 ssh/container-dev/devtools/cli.py  models discovery --host <机器>
 
 ## 其它事项
 
+正式使用NPU前，用wall广播消息。
+
 如果测试期间发生了意外，例如
 - 测试结果发生精度不一致：你可以尝试定位问题并临场修复后重新运行实验组的测试
 - 其它导致实验中断的原因：你可以尝试恢复实验
