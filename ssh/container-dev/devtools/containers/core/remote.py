@@ -5,6 +5,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 from ssh_common.config import NPU_PLATFORMS
+from ssh_common.images import select_image
 from ssh_common.inventory import read_machines, machine_record
 from ssh_common.remote import (
     add_host_argument,
@@ -56,6 +57,8 @@ def dispatch(args, script, options):
         raise ValueError(f"{args.host}: 不支持或未探测到 NPU 平台 {npu!r}")
     if args.npu_platform and args.npu_platform != npu:
         raise ValueError("指定平台与机器 CSV 不一致")
+    if script == "create":
+        options = ["--image", args.image or select_image(args.host), *options]
     return run_remote_cli(
         args.host,
         ["containers", script, "--npu-platform", npu, *options],

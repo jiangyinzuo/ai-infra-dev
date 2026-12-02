@@ -94,7 +94,7 @@ Tree-sitter CLI 固定使用官方 Linux ARM64 v0.25.10，以兼容服务器的 
 
 镜像仓库、内网归档地址和下载命令见[下载 vLLM Ascend 镜像](image-download.md)。
 
-`images ls --host HOST` 列出宿主机上已缓存的 vLLM-Ascend 镜像，支持 `vllm-ascend`、`quay.io/ascend/vllm-ascend`、`quay.nju.edu.cn/ascend/vllm-ascend` 和 `swr.cn-north-12.myhuaweicloud.com/atlas_inference/vllm-ascend`。
+`images ls --host HOST` 列出宿主机上已缓存的 vLLM-Ascend 镜像。支持的仓库见 [镜像仓库清单](../ssh_common/images.py)。
 `images upload` 从 WSL 上传并导入 Docker：远端已有精确镜像 tag 时跳过全部操作；已有归档则直接导入；否则上传到 `~/ai-infra-dev/ssh/container-dev/devtools/containers/` 后导入并核对 tag。文件名可用 `vllm-ascend:TAG.tar.gz`、`vllm-ascend_TAG.tar.gz` 或文档中的 Quay 归档名。传输中的部分文件单独保存在 `.rsync-partial/`，不会作为完整归档导入。
 
 ```bash
@@ -119,7 +119,7 @@ python3 ~/ai-infra-dev/ssh/container-dev/devtools/cli.py containers ls --json
 
 默认不共享宿主机 `/tmp`，保留容器原生临时目录，避免 bindfs 的 `.fuse_hidden*` 行为导致 Triton JIT 临时目录清理失败（#11）。已有容器需重建才能移除原 `/tmp` 挂载；不会自动卸载共享映射或修改服务的 TMPDIR。重建前备份容器可写层及匿名 volume 中需要保留的数据。显式 `--share /tmp` 会重新引入这一风险。
 
-默认交互选择镜像和容器名。`--image` 可直接指定宿主机已有的镜像，接受完整仓库名加 tag 或镜像 ID。交互镜像列表与 `images ls` 共用仓库筛选规则，按镜像创建时间从新到旧排列。
+默认交互选择镜像和容器名。`--image` 可直接指定宿主机已有的镜像，接受完整仓库名加 tag 或镜像 ID。交互镜像列表与 `images ls` 共用镜像查询，按创建时间从新到旧排列。使用 `--host` 时，由本地 CLI 查询目标机镜像并显示菜单，再把选中的镜像传给远端创建命令。
 
 新建或复用托管 bindfs 挂载时提高守护进程的 open-files 限制，防止并行编译受默认 1024 上限影响；不需要改变容器自身的限制。
 

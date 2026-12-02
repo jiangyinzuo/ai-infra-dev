@@ -72,7 +72,7 @@ def execute(args: argparse.Namespace):
         raise ValueError("请通过 --host 指定服务器执行容器管理")
     if is_remote_host(args.host):
         options = ["containers", args.container_action]
-        for key in ("image", "name", "test_home"):
+        for key in ("name", "test_home"):
             value = getattr(args, key, None)
             if value is not None:
                 options += ["--" + key.replace("_", "-"), value]

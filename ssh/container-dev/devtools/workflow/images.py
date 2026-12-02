@@ -19,9 +19,8 @@ from ssh_common.remote import (
     run_remote_cli,
     host_alias,
     ssh_arguments,
-    ssh_command,
 )
-from ssh_common.images import image_list_command
+from ssh_common.images import query_images
 from ssh_common.transfer import rsync_command
 from workflow import nightly_images
 from workflow.sync import remote_path
@@ -200,12 +199,6 @@ def upload(args):
 
 
 def list_images(args):
-    remote = is_remote_host(args.host)
-    if not remote and is_wsl():
+    if is_wsl() and not is_remote_host(args.host):
         raise ValueError("WSL 请通过 --host 指定服务器")
-    command = image_list_command()
-    shell_command = shlex.join(command)
-    print(shell_command, flush=True)
-    if remote:
-        return ssh_command(args.host, checked_command(args.host, shell_command))
-    return subprocess.run(command, check=False).returncode
+    return query_images(args.host, check=False).returncode

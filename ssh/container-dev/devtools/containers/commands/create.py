@@ -20,7 +20,7 @@ from ssh_common.npu_devices import discover_devices
 from ..core.process import run
 from ssh_common.terminal import green, yellow
 from ..core.host import require_host
-from ssh_common.images import image_list_command
+from ssh_common.images import select_image
 
 
 PIP_MIRROR_ENV = (
@@ -91,29 +91,6 @@ def verify_identity(name: str, home: str) -> None:
     )
     if actual != [0, 0, home, home, home]:
         raise ValueError(f"容器身份/HOME 校验失败：{actual!r}")
-
-
-def select_image() -> str:
-    rows = sorted(
-        run(
-            *image_list_command(),
-            "--format",
-            "{{.CreatedAt}}\t{{.Repository}}:{{.Tag}}",
-            capture_output=True,
-            text=True,
-        ).stdout.splitlines(),
-        reverse=True,
-    )
-    images = [row.split("\t", 1)[1] for row in rows if "\t" in row]
-    if not images:
-        raise ValueError("没有可用的 vllm-ascend 镜像")
-    for index, item in enumerate(images, 1):
-        print(f"{index}) {item}")
-    while True:
-        choice = input(green("选择镜像编号 [1，最新]: ")) or "1"
-        if choice.isdigit() and 1 <= int(choice) <= len(images):
-            return images[int(choice) - 1]
-        print(green("请输入有效编号"))
 
 
 def next_container_name(names: list[str], mapped: bool = True) -> str:

@@ -15,6 +15,7 @@ from containers import interface
 from containers.core import remote as common
 from cli import build_parser, main
 from ssh_common import remote as shared_remote
+from ssh_common.images import select_image
 
 
 def load(name):
@@ -28,23 +29,13 @@ def test_create_interactive_defaults_and_image_selection(monkeypatch, capsys):
         "2026-10-15 10:00:00 +0000 UTC\tvllm-ascend:older",
     )
 
-    def run(*command, **kwargs):
-        assert command[:8] == (
-            "docker",
-            "images",
-            "--filter",
-            "reference=vllm-ascend:*",
-            "--filter",
-            "reference=quay.io/ascend/vllm-ascend:*",
-            "--filter",
-            "reference=quay.nju.edu.cn/ascend/vllm-ascend:*",
-        )
+    def run(command, **kwargs):
         return subprocess.CompletedProcess(command, 0, "\n".join(rows))
 
-    monkeypatch.setattr(module, "run", run)
+    monkeypatch.setattr(subprocess, "run", run)
     answers = iter(("invalid", "2"))
     monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
-    assert module.select_image() == "vllm-ascend:older"
+    assert select_image() == "vllm-ascend:older"
     assert "1) vllm-ascend:newest" in capsys.readouterr().out
 
     assert (
@@ -61,18 +52,16 @@ def test_create_interactive_defaults_and_image_selection(monkeypatch, capsys):
 
 
 def test_create_image_selection_rejects_empty_image_list(monkeypatch):
-    module = load("create")
     monkeypatch.setattr(
-        module,
+        subprocess,
         "run",
-        lambda *args, **kwargs: subprocess.CompletedProcess(args, 0, ""),
+        lambda command, **kwargs: subprocess.CompletedProcess(command, 0, ""),
     )
     with pytest.raises(ValueError, match="没有可用的 vllm-ascend 镜像"):
-        module.select_image()
+        select_image()
 
 
 def test_create_selects_quay_image_with_real_subprocess(monkeypatch, tmp_path, capsys):
-    module = load("create")
     docker = tmp_path / "docker"
     docker.write_text(
         f"#!{sys.executable}\n"
@@ -93,7 +82,7 @@ for repo, created, tag in [
 
     monkeypatch.setenv("PATH", str(tmp_path) + ":" + os.environ["PATH"])
     monkeypatch.setattr("builtins.input", lambda prompt: "")
-    selected = module.select_image()
+    selected = select_image()
     assert selected == "quay.io/ascend/vllm-ascend:nightly-main-a3-openeuler-20261019"
     output = capsys.readouterr().out
     assert (
@@ -108,7 +97,8 @@ def test_create_prepare_uses_interactive_defaults(monkeypatch, tmp_path):
     monkeypatch.setattr(module, "require_host", lambda: None)
     calls = []
 
-    def run(*command, **kwargs):
+    def run(command, **kwargs):
+        command = tuple(command)
         calls.append(command)
         if command[:2] == ("docker", "images"):
             return subprocess.CompletedProcess(
@@ -120,7 +110,7 @@ def test_create_prepare_uses_interactive_defaults(monkeypatch, tmp_path):
             )
         return subprocess.CompletedProcess(command, 0, "")
 
-    monkeypatch.setattr(module, "run", run)
+    monkeypatch.setattr(subprocess, "run", run)
     monkeypatch.setattr(module.os, "getuid", lambda: 1000)
     monkeypatch.setattr(module.shutil, "which", lambda name: "/usr/bin/bindfs")
     monkeypatch.setattr(module.Path, "home", lambda: tmp_path)
@@ -345,63 +335,76 @@ def test_server_local_platform_uses_real_machine_probe(setup, monkeypatch, tmp_p
         common.dispatch(args(), "download", [])
 
 
-def test_remote_uses_inventory_platform_and_safe_arguments(setup, monkeypatch):
+@pytest.mark.parametrize(
+    "repository",
+    [
+        "swr.cn-north-12.myhuaweicloud.com/atlas_inference/vllm-ascend",
+        "harbor.computing.lab.rnd.huawei.com/hisecr/vllm-ascend",
+    ],
+)
+def test_remote_listing_and_create_find_cached_images(setup, monkeypatch, capsys, repository):
     directory = setup.parents[2] / "machine-info"
     directory.mkdir()
     with (directory / "machines-output.csv").open("w", newline="") as stream:
         writer = csv.writer(stream)
         writer.writerow(["Host", "OS", "Arch", "NPUPlatform", "HDKVersion"])
         writer.writerow(["suzhou-one", "openEuler", "aarch64", "a3", "26.1.0"])
-    calls = []
+    image = f"{repository}:nightly-a3"
 
     def run(command, **kwargs):
-        calls.append(command)
+        import shlex
+
+        remote_command = shlex.split(command[-1].rsplit("; fi; ", 1)[1])
+        if remote_command[:2] == ["docker", "images"]:
+            rows = ["2026-10-16\tvllm-ascend:old"]
+            if f"reference={repository}:*" in remote_command:
+                rows.append(f"2026-10-19\t{image}")
+            if kwargs.get("stdout") is None:
+                print(*(row.split("\t", 1)[1] for row in rows), sep="\n")
+            return subprocess.CompletedProcess(command, 0, "\n".join(rows))
+        parser = build_parser()
+        parsed = parser.parse_args(remote_command[2:])
+        assert parsed.image == image
+        assert parsed.npu_platform == "a3"
         return subprocess.CompletedProcess(command, 7)
 
     monkeypatch.setattr(subprocess, "run", run)
     monkeypatch.setattr(shared_remote, "local_commit", lambda: "a" * 40)
-    assert common.dispatch(args("suzhou-one"), "download", ["--date", "20261012"]) == 7
-    assert calls[0][0].endswith("ssh2")
-    assert "--npu-platform a3" in calls[0][2]
-    import shlex
-
-    remote_command = shlex.split(calls[0][2].rsplit("; fi; ", 1)[1])
-    entrypoint = next(
-        index for index, token in enumerate(remote_command) if token.endswith("/cli.py")
-    )
-    assert remote_command[entrypoint + 1 :] == [
-        "--no-hints",
-        "containers",
-        "download",
-        "--npu-platform",
-        "a3",
-        "--date",
-        "20261012",
-    ]
+    monkeypatch.setattr("builtins.input", lambda prompt: "")
+    parser = build_parser()
+    listing = parser.parse_args(["images", "ls", "--host", "suzhou-one"])
+    assert listing.handler(listing) == 0
+    assert image in capsys.readouterr().out.splitlines()
+    parsed = parser.parse_args(["containers", "create", "--host", "suzhou-one"])
+    assert interface.execute(parsed) == 7
+    assert f"1) {image}" in capsys.readouterr().out
+    parsed.host = "missing"
     with pytest.raises(ValueError, match="没有主机"):
-        common.dispatch(args("missing"), "download", [])
+        interface.execute(parsed)
 
 
 @pytest.mark.parametrize(
-    "subcommand, options, platform",
+    "subcommand, options, platform, image",
     [
         (
             "create",
-            ["--image", "image with spaces", "--name", "jiangyinzuo-dev1"],
+            ["--name", "jiangyinzuo-dev1"],
             "a3",
+            "image with spaces",
         ),
         (
             "create",
-            ["--image", "registry.example/vllm-ascend:a2", "--no-bindfs"],
+            ["--no-bindfs"],
             "a2",
+            "registry.example/vllm-ascend:a2",
         ),
-        ("delete", ["--name", "jiangyinzuo-dev1", "--yes"], "a3"),
-        ("download", ["--date", "20261012"], "a3"),
-        ("ls", ["--json"], "a3"),
+        ("delete", ["--name", "jiangyinzuo-dev1", "--yes"], "a3", None),
+        ("download", ["--date", "20261012"], "a3", None),
+        ("ls", ["--json"], "a3", None),
     ],
 )
 def test_remote_dispatch_places_subcommand_before_options(
-    setup, monkeypatch, subcommand, options, platform
+    setup, monkeypatch, subcommand, options, platform, image
 ):
     directory = setup.parents[2] / "machine-info"
     directory.mkdir()
@@ -416,10 +419,14 @@ def test_remote_dispatch_places_subcommand_before_options(
         return 7
 
     monkeypatch.setattr(common, "run_remote_cli", run_remote_cli)
-    assert common.dispatch(args("suzhou-one"), subcommand, options) == 7
+    monkeypatch.setattr(common, "select_image", lambda *_: pytest.fail("unexpected image picker"))
+    target = args("suzhou-one")
+    target.image = image
+    assert common.dispatch(target, subcommand, options) == 7
+    image_option = ["--image", image] if image is not None else []
     assert calls == [
         (
             "suzhou-one",
-            ["containers", subcommand, "--npu-platform", platform, *options],
+            ["containers", subcommand, "--npu-platform", platform, *image_option, *options],
         )
     ]
