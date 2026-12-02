@@ -15,8 +15,10 @@ import pytest
 def test_exit_pager_detaches_only_log_transport(monkeypatch, tmp_path, capsys):
     dev = Path(__file__).resolve().parents[1]
     monkeypatch.syspath_prepend(str(dev))
+    monkeypatch.syspath_prepend(str(dev.parents[1]))
     monkeypatch.syspath_prepend(str(dev.parents[1] / "ssh"))
     import log_view
+    from pyscript_common.dependency import DependencyWhenExecuteOnRemote
 
     ssh = tmp_path / "ssh2"
     ssh.write_text(
@@ -50,7 +52,10 @@ def test_exit_pager_detaches_only_log_transport(monkeypatch, tmp_path, capsys):
     monkeypatch.setenv("PATH", str(tmp_path) + ":" + os.environ["PATH"])
     monkeypatch.setenv("LESSCHARSET", "ascii")
     monkeypatch.setenv("PAGER_CAPTURE", str(tmp_path / "captured"))
-    log_view.attach(SimpleNamespace(resource="vllm-ascend", host="suzhou-one", container="dev1"))
+    log_view.attach(SimpleNamespace(
+        resource="vllm-ascend", host="suzhou-one", container="dev1",
+        remote_dependencies=DependencyWhenExecuteOnRemote.REMOTE_HAS_AI_INFRA_DEV,
+    ))
     assert (tmp_path / "captured").read_text() == "live service log"
 
 

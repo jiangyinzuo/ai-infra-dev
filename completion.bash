@@ -113,7 +113,7 @@ _devtools_cli_complete() {
                 case $group in
                     binaries) _complete_values -h --help download extract sync ;;
                     containers) _complete_values -h --help create recover delete ls ;;
-                    images) _complete_values -h --help upload ls ;;
+                    images) _complete_values -h --help download upload ls nightly ;;
                     git-repo) _complete_values -h --help update ;;
                     models) _complete_values -h --help discovery fetch upload ;;
                 esac
@@ -123,7 +123,9 @@ _devtools_cli_complete() {
         checkhealth) ;;
         *) return ;;
     esac
-    options+=(--host)
+    if [[ $group:$action != images:nightly ]]; then
+        options+=(--host)
+    fi
     case $group:$action in
         git-repo:update) options+=(--debug) ;;
         binaries:download) options+=(--lock --output --repos --jobs --prune) ;;

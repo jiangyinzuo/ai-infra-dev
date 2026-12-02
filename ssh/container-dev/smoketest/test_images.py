@@ -9,7 +9,7 @@ sys.path[:0] = [
     str(Path(__file__).resolve().parents[2]),
     str(Path(__file__).resolve().parents[1] / "devtools"),
 ]
-from workflow import images
+from workflow import images, nightly_images
 from cli import build_parser
 
 
@@ -75,6 +75,41 @@ def test_download_forwards_remote_platform_detection(monkeypatch):
     args = build_parser().parse_args(["images", "download", "--host", "hidevlab-2"])
     assert images.execute(args) == 0
     assert calls == [("hidevlab-2", ["images", "download"])]
+
+
+@pytest.mark.parametrize("failure", ["reset", "timeout", "forbidden"])
+def test_nightly_proxy_recovery(monkeypatch, failure):
+    monkeypatch.delenv("HTTPS_PROXY", raising=False)
+    monkeypatch.setenv("https_proxy", "http://127.0.0.1:7890")
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.setenv("no_proxy", "localhost,internal.example")
+    proxies = []
+
+    def run(command, *, env, timeout, **kwargs):
+        if env is None:
+            proxies.append(None)
+            if failure == "timeout":
+                raise subprocess.TimeoutExpired(command, timeout)
+            stderr = (
+                "gh: Resource not accessible by integration (HTTP 403)"
+                if failure == "forbidden"
+                else "Get https://api.github.com/: read tcp: connection reset by peer"
+            )
+            raise subprocess.CalledProcessError(1, command, stderr=stderr)
+        proxies.append(env["NO_PROXY"])
+        return subprocess.CompletedProcess(command, 0, stdout='{"jobs": []}')
+
+    monkeypatch.setattr(nightly_images.subprocess, "run", run)
+    github = nightly_images._GitHubActions()
+    if failure == "forbidden":
+        with pytest.raises(subprocess.CalledProcessError):
+            github.get("runs/1/jobs")
+        assert proxies == [None]
+        return
+
+    github.get("runs/1/jobs")
+    github.get("runs/2/jobs")
+    assert proxies == [None, "*", "*"]
 
 
 @pytest.mark.parametrize("platform", ["a2", "a3", "a5"])

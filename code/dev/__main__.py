@@ -10,11 +10,24 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "ssh"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from pyscript_common.dependency import DependencyWhenExecuteOnRemote as RemoteDependency
 from ssh_common.remote import add_host_argument, checked_command, host_alias, is_wsl, ssh_command
 from ssh_common.container import is_container
 from container_command import container_exec
+
+
+INSTALL_REMOTE_DEPENDENCIES = {
+    "vllm": RemoteDependency.CAN_NOT_EXECUTE_ON_REMOTE,
+    "vllm-ascend": RemoteDependency.REMOTE_HAS_AI_INFRA_DEV,
+    "vllm-dev": (
+        RemoteDependency.REMOTE_HAS_AI_INFRA_DEV
+        | RemoteDependency.REMOTE_HAS_INTERNET
+        | RemoteDependency.REMOTE_NEED_PIP_INSTALL_DEPENDENCIES
+    ),
+}
 
 
 def parse_args(argv=None):
@@ -32,11 +45,18 @@ def parse_args(argv=None):
             ),
         )
         actions = group.add_subparsers(dest="action", required=True)
-        install = actions.add_parser(
+        install_dependencies = INSTALL_REMOTE_DEPENDENCIES[resource]
+        install = install_dependencies.add_parser(
+            actions,
             "install",
-            help=(
+            summary=(
                 "查找已发布 CUDA wheel 并执行 uv pip install -e ."
                 if resource == "vllm" else "安装 " + resource
+            ),
+            epilog=(
+                "未指定 --worktree 且默认源码目录不存在时，会从指定 Git URL 克隆源码。"
+                "离线执行请指定已有源码。使用 --compile-ops 前请准备好编译依赖。"
+                if resource == "vllm-ascend" else None
             ),
         )
         if resource != "vllm-dev":
@@ -44,7 +64,7 @@ def parse_args(argv=None):
                 "--worktree", metavar="PATH",
                 help="已有源码工作目录，默认使用对应 workspace 的 checkout",
             )
-        if resource != "vllm":
+        if install_dependencies.can_execute_on_remote:
             install.add_argument(
                 "--host", type=host_alias, help="WSL 远程服务器 SSH Host 别名"
             )
@@ -60,12 +80,13 @@ def parse_args(argv=None):
                     help="安装前删除 csrc/build，清除跨 Python/镜像复用的构建配置",
                 )
         if resource == "vllm-ascend":
-            upload = actions.add_parser(
+            upload = RemoteDependency.NONE.add_parser(
+                actions,
                 "upload-worktree",
-                help="从 WSL 通过 SSH 上传 git bundle",
+                summary="从 WSL 通过 SSH 上传 git bundle",
                 description=(
                     "将本地 HEAD 的历史及可达 tag 打包为 git bundle，经 SSH 传到目标机，"
-                    "还原为独立的 Git checkout。目标机无需访问外网。"
+                    "还原为独立的 Git checkout。目标机需有 Bash 和 Git。"
                 ),
             )
             upload.add_argument(
@@ -74,7 +95,12 @@ def parse_args(argv=None):
             )
             add_host_argument(upload, required=True, multiple=True)
         if resource != "vllm-dev":
-            serve = actions.add_parser("serve", help="后台启动 GPU 服务" if resource == "vllm" else "后台启动 NPU 服务")
+            serve = RemoteDependency.REMOTE_HAS_AI_INFRA_DEV.add_parser(
+                actions,
+                "serve",
+                summary="后台启动 GPU 服务" if resource == "vllm" else "后台启动 NPU 服务",
+                epilog="启动使用未缓存的远程模型时，还需访问模型源。",
+            )
             serve.add_argument(
                 "serve_action", nargs="?", choices=["stop", "status", "show-log"],
                 help="show-log：tmux 多窗口跟随日志，每个窗口最多 2 个日志",
@@ -102,21 +128,23 @@ def parse_args(argv=None):
 
 
 def execute(args, parser):
-    match args.resource, args.action:
-        case "vllm", "install":
-            return install_gpu(args.worktree)
-        case "vllm-ascend", "upload-worktree":
-            if not is_wsl() or "localhost" in args.host:
+    validate_serve(args, parser)
+    dependencies = args.remote_dependencies
+    if dependencies.can_execute_on_remote:
+        wsl = is_wsl()
+        if args.action == "upload-worktree":
+            if not wsl or "localhost" in args.host:
                 parser.error("upload-worktree 只能从 WSL 上传到远程服务器")
             from upload_worktree import upload
 
-            return upload(args.worktree, args.host)
-    validate_serve(args, parser)
-    if is_wsl():
-        return execute_remote(args, parser)
-    if args.host or args.container:
-        parser.error("--host 和 --container 仅用于 WSL 远程调用")
+            return upload(args.worktree, args.host, dependencies)
+        if wsl:
+            return execute_remote(args, parser)
+        if args.host or args.container:
+            parser.error("--host 和 --container 仅用于 WSL 远程调用")
     match args.resource, args.action:
+        case "vllm", "install":
+            return install_gpu(args.worktree)
         case "vllm" | "vllm-ascend", "serve":
             import serve
 
@@ -171,9 +199,8 @@ def execute_remote(args, parser):
     remote = shlex.join(container_exec(
         args.container, ["bash", "-lc", remote_command(args)], interactive=interactive
     ))
-    result = ssh_command(
-        args.host, checked_command(args.host, remote), interactive=interactive
-    )
+    command = args.remote_dependencies.prepare_command(args.host, remote, checked_command)
+    result = ssh_command(args.host, command, interactive=interactive)
     if result == 0 and args.action == "serve" and args.serve_action is None:
         from log_view import attach
 

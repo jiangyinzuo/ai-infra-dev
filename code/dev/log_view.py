@@ -21,8 +21,9 @@ def attach(args):
         [args.resource, "serve", "--print-log", "--no-hints"]
     )
     command = shlex.join(container_exec(args.container, ["bash", "-lc", query]))
+    command = args.remote_dependencies.prepare_command(args.host, command, checked_command)
     result = subprocess.run(
-        ssh_args(args.host, checked_command(args.host, command)),
+        ssh_args(args.host, command),
         capture_output=True,
         text=True,
         check=True,

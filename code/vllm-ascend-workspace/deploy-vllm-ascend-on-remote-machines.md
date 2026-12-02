@@ -4,7 +4,9 @@
 
 ## 上传同步ai-infra-dev
 
-## 上传本地 worktree
+网络环境良好时，最好可以使用`./ssh/container-dev/devtools/cli.py`上传同步ai-infra-dev仓。
+
+## 上传本地 worktree（无需依赖远程服务器ai-infra-dev）
 
 用 [`git bundle`](https://git-scm.com/docs/git-bundle) 打包所选 worktree 的 `HEAD` 历史及可达 tag，经 `ssh2` 传输。不直接复制 linked worktree 的 `.git` 文件，因为它指向本机仓库；bundle 可以在远端还原为独立 checkout，并保留安装时生成版本号所需的 tag。
 
@@ -34,3 +36,7 @@ python3 ssh/container-dev/devtools/cli.py containers create \
 ## pip install 本地源码安装vllm-ascend
 
 python3 dev/ vllm-ascend install --worktree ...
+
+## 查询空余NPU
+
+~/ai-infra-dev/ssh/npu-top/cli.py 可以用于查询NPU使用情况。查询时最好指定--group缩小查询范围。

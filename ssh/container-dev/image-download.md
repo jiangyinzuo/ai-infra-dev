@@ -1,5 +1,35 @@
 # 下载 vLLM Ascend 镜像
 
+## GitHub CI
+
+安装 GitHub CLI（`gh`）并运行 `gh auth login` 后，查询 `main` 最新日构建。
+脚本读取成功运行的 `Create multi-arch manifest` 日志，为 a2、a3、a5、310p 各输出 Ubuntu 和 openEuler 的 `docker pull` 命令。
+
+```bash
+./devtools/cli.py images nightly
+```
+
+开启 VPN 时，若 HTTPS 代理连接被重置或超时，命令会对 GitHub API 和 Actions 日志请求尝试直连。
+
+在https://github.com/vllm-project/vllm-ascend/actions中，找到 Nightly Image Build (with base) #215
+
+https://github.com/vllm-project/vllm-ascend/actions/runs/46777452632
+
+找到自己想要的镜像，比如nightly-a5 (openeuler) 总共有a2/a3/310p/a5 ubuntu/openeuler
+
+Merge multi-arch nightly-a5
+
+Create multi-arch manifest
+
+找到其中的日志
+
+swr.cn-north-12.myhuaweicloud.com/atlas_ci/vllm-atlas-temp:nightly-ci-main-a5-openeuler-cann9.3.0_20261201230000-20261202-r215-amd64 to swr.cn-north-12.myhuaweicloud.com/atlas_inference/vllm-ascend
+
+最后得到：
+```
+docker pull swr.cn-north-12.myhuaweicloud.com/atlas_inference/vllm-ascend:nightly-ci-main-a5-openeuler-cann9.3.0_20261201230000-20261202-r215
+```
+
 ## Quay Registry
 
 ```bash

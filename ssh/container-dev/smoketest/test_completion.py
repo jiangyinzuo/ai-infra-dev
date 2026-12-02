@@ -58,7 +58,7 @@ printf '%s\\n' "${{COMPREPLY[@]}}"
         (["binaries", "extract", "--"], {"--host", "--output", "--jobs"}),
         (["binaries", "sync", "--"], {"--host", "--apply", "--dry-run", "--prune"}),
         (["containers", ""], {"create", "recover", "delete", "ls"}),
-        (["images", ""], {"download", "upload", "ls"}),
+        (["images", ""], {"download", "upload", "ls", "nightly"}),
         (["images", "download", "--"], {"--host"}),
         (
             ["containers", "create", "--"],

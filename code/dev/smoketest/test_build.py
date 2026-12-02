@@ -27,6 +27,33 @@ def builder(monkeypatch, tmp_path):
     return module
 
 
+@pytest.mark.parametrize(
+    "resource,action,expected",
+    [
+        ("vllm", "install", "can not execute on remote"),
+        ("vllm", "serve", "远端额外依赖：ai-infra-dev（与本地同一提交）"),
+        ("vllm-ascend", "install", "远端额外依赖：ai-infra-dev（与本地同一提交）"),
+        ("vllm-ascend", "serve", "远端额外依赖：ai-infra-dev（与本地同一提交）"),
+        ("vllm-ascend", "upload-worktree", "远端额外依赖：无"),
+        ("vllm-dev", "install", "远端额外依赖：ai-infra-dev（与本地同一提交）、外网、pip 从外网下载第三方依赖"),
+    ],
+)
+def test_remote_dependency_help(builder, capsys, resource, action, expected):
+    with pytest.raises(SystemExit) as error:
+        builder.main([resource, action, "--help"])
+    assert error.value.code == 0
+    help_text = " ".join(capsys.readouterr().out.split())
+    assert help_text.endswith(expected) or f"{expected}。" in help_text
+
+
+def test_local_gpu_install_refuses_host(builder, monkeypatch, capsys):
+    monkeypatch.setattr(builder, "is_wsl", lambda: True)
+    with pytest.raises(SystemExit) as error:
+        builder.main(["vllm", "install", "--host", "suzhou-one"])
+    assert error.value.code == 2
+    assert "unrecognized arguments: --host suzhou-one" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("compile_ops", [False, True])
 def test_editable_install_runs_in_project_and_preserves_failure(
     builder, monkeypatch, tmp_path, compile_ops
@@ -198,6 +225,24 @@ def test_interactive_remote_uses_managed_user(
     )
 
 
+@pytest.mark.parametrize(
+    "command", [["vllm", "serve", "status"], ["vllm-ascend", "install"], ["vllm-dev", "install"]]
+)
+def test_remote_requires_matching_repository(builder, monkeypatch, tmp_path, capfd, command):
+    from ssh_common import remote
+
+    ssh = tmp_path / "ssh2"
+    ssh.write_text('#!/bin/bash\nexec bash -c "docker() { return 81; }; ${!#}"\n')
+    ssh.chmod(0o755)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(remote, "SSH_DIR", tmp_path)
+    monkeypatch.setattr(remote, "local_commit", lambda: "0" * 40)
+    monkeypatch.setattr(builder, "is_wsl", lambda: True)
+
+    assert builder.main([*command, "--host", "suzhou-one", "--container", "dev1"]) == 2
+    assert "remote=missing" in capfd.readouterr().err
+
+
 @pytest.mark.parametrize("use_worktree", [False, True])
 @pytest.mark.parametrize("remove", [False, True])
 def test_csrc_build_cleanup_is_opt_in_and_precedes_pip(
@@ -303,6 +348,7 @@ def test_gpu_install_pins_wheel_or_skips_install(
     monkeypatch.setenv("VLLM_PRECOMPILED_WHEEL_COMMIT", "stale")
     monkeypatch.setenv("VIRTUAL_ENV", "/active-venv")
     monkeypatch.setattr(builder, "is_container", lambda: False)
+    monkeypatch.setattr(builder, "is_wsl", lambda: True)
 
     def discover():
         if discovery_fails:

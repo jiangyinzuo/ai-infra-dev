@@ -6,7 +6,8 @@ import subprocess
 import sys
 import tempfile
 
-from ssh_common.remote import ssh_arguments
+from pyscript_common.dependency import DependencyWhenExecuteOnRemote
+from ssh_common.remote import checked_command, ssh_arguments
 
 
 _RESTORE = """
@@ -61,7 +62,9 @@ def _git(worktree: Path, *args: str) -> str:
     ).rstrip("\n")
 
 
-def upload(path: Path, hosts: list[str]) -> int:
+def upload(
+    path: Path, hosts: list[str], remote_dependencies: DependencyWhenExecuteOnRemote
+) -> int:
     worktree = path.expanduser().resolve()
     if not (worktree / "vllm_ascend/__init__.py").is_file() or Path(
         _git(worktree, "rev-parse", "--show-toplevel")
@@ -85,9 +88,10 @@ def upload(path: Path, hosts: list[str]) -> int:
             check=True,
         )
         for host in dict.fromkeys(hosts):
+            remote = remote_dependencies.prepare_command(host, command, checked_command)
             print(f"上传 {commit} -> {host}:~/vllm-ascend-worktrees/{destination}", flush=True)
             bundle.seek(0)
-            result = subprocess.run(ssh_arguments(host, command, tty=False), stdin=bundle, check=False)
+            result = subprocess.run(ssh_arguments(host, remote, tty=False), stdin=bundle, check=False)
             if result.returncode:
                 return result.returncode
     return 0

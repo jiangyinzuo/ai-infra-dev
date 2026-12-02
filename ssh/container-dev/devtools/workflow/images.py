@@ -21,6 +21,7 @@ from ssh_common.remote import (
     ssh_arguments,
 )
 from ssh_common.transfer import rsync_command
+from workflow import nightly_images
 from workflow.sync import remote_path
 from ssh_common.machine_probe import npu_platform
 
@@ -50,6 +51,10 @@ def register(subparsers):
     )
     add_host_argument(listing)
     listing.set_defaults(handler=list_images)
+    nightly = actions.add_parser(
+        "nightly", help="输出 GitHub CI 最新日构建的 docker pull 命令"
+    )
+    nightly.set_defaults(handler=nightly_images.print_commands, no_hints=True)
 
 
 def detect_platform():
