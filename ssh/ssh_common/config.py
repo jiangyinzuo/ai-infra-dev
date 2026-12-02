@@ -1,9 +1,18 @@
-"""WSL 与服务器共用的配置；不存储密钥值。"""
+"""
+WSL 与远程服务器共用的配置，不得存储密钥值
+"""
 
 from dataclasses import dataclass
 import os
 from pathlib import Path
 
+"""
+hidevlab服务器：
+参数面通，ping不通也不影响，部署PD分离时需要配置UBoE，在脚本加上：
+export ASCEND_LOCAL_COMM_RES='{"version":"1.3"}'
+export ASCEND_GLOBAL_RESOURCE_CONFIG='{"comm_resource_config.protocol_desc":["uboe:device"]}
+参考链接：https://wiki.huawei.com/domains/181518/wiki/391688/WIKI2026070111687428
+"""
 HOST_GROUPS = {
     "suzhou": "windows",
     "xiaoqiaoling": "wsl",
