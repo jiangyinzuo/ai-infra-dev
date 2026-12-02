@@ -78,14 +78,6 @@ PROXY_ENV_KEYS = (
     "ALL_PROXY",
 )
 
-
-def proxy_env_for_host(host: str) -> str:
-    """选择直接从本地环境读取代理时使用的变量。"""
-    if host.startswith("lianqiuhu"):
-        return "LIANQIUHU_HTTP_PROXY"
-    return "DEVTOOLS_HTTP_PROXY"
-
-
 HOST_ENV_DEFAULTS = {"NODE_TLS_REJECT_UNAUTHORIZED": "0"}
 HOST_ENV_KEYS = (
     "USG_IP",

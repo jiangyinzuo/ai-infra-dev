@@ -10,14 +10,8 @@ import pytest
 SSH = Path(__file__).resolve().parents[2]
 
 
-@pytest.mark.parametrize(
-    ("host", "proxy"),
-    [
-        ("xiaoqiaoling-one", "http://session-proxy:3128"),
-        ("user@lianqiuhu-one", "http://lianqiuhu-proxy:3128"),
-    ],
-)
-def test_session_proxy_survives_system_override(monkeypatch, host, proxy):
+@pytest.mark.parametrize("host", ["xiaoqiaoling-one", "user@lianqiuhu-one"])
+def test_session_proxy_survives_system_override(monkeypatch, host):
     loader = importlib.machinery.SourceFileLoader(
         "session_proxy_ssh2", str(SSH / "ssh2")
     )
@@ -25,8 +19,8 @@ def test_session_proxy_survives_system_override(monkeypatch, host, proxy):
     module = importlib.util.module_from_spec(spec)
     loader.exec_module(module)
     monkeypatch.setenv("http_proxy", "http://other-proxy:8080")
-    monkeypatch.setenv("DEVTOOLS_HTTP_PROXY", "http://session-proxy:3128")
-    monkeypatch.setenv("LIANQIUHU_HTTP_PROXY", "http://lianqiuhu-proxy:3128")
+    proxy = "http://session-proxy:3128"
+    monkeypatch.setenv("DEVTOOLS_HTTP_PROXY", proxy)
     command = module.build_command([host, "true"])[-1]
     result = subprocess.run(
         [

@@ -10,14 +10,11 @@ import shlex
 import subprocess
 import sys
 
-from .config import REMOTE_USER, proxy_env_for_host
+from .config import REMOTE_USER
 
 SSH_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = SSH_DIR.parent
-
-
-def git_proxy_hint(proxy_env: str = "DEVTOOLS_HTTP_PROXY") -> str:
-    return f"若上方有 Ncat 或 HTTP CONNECT 代理报错，请检查 {proxy_env} 的地址、端口和认证配置。"
+GIT_PROXY_HINT = "若上方有 Ncat 或 HTTP CONNECT 代理报错，请检查 DEVTOOLS_HTTP_PROXY 的地址、端口和认证配置。"
 
 
 def local_commit() -> str:
@@ -92,10 +89,9 @@ def update_remote_repositories(host: str, debug: bool = False) -> int:
         commands.append(
             'export GIT_TRACE=1; export GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh} -vvv"'
         )
-    proxy_hint = shlex.quote(git_proxy_hint(proxy_env_for_host(host)))
     on_git_failure = (
         "|| { status=$?; "
-        + f"printf '%s\\n' {proxy_hint} >&2; "
+        + f"printf '%s\\n' {shlex.quote(GIT_PROXY_HINT)} >&2; "
         + 'exit "$status"; }'
     )
     # 面向程序员的工具优先展示实际命令，不用抽象流程标签代替。

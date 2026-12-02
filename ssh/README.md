@@ -66,11 +66,16 @@ Python 3.9+ 入口，按 Host 前缀选择客户端，配置维护在 `ssh_commo
 ./ssh2 hidevlab-1
 ```
 
-`suzhou*` 保留 `USG_IP`，并使用 `http://<USG_IP>:3128` 作为代理。`lianqiuhu*` 读取 WSL 上的 `LIANQIUHU_HTTP_PROXY`，`xiaoqiaoling*` 读取 `DEVTOOLS_HTTP_PROXY`。`ssh2` 将选中的值通过远端会话变量 `DEVTOOLS_HTTP_PROXY` 传入。代理非空时统一覆盖六个大小写 HTTP/HTTPS/ALL 代理变量，未设置时仍透传已有代理变量。`hidevlab*` 直连。已设置的 `SUDOCODE_API_KEY`、`OPENAI_API_KEY` 会传入远端，未设置的不覆盖远端值。SFTP、仅转发及配置查询不注入环境。
+`suzhou*` 保留 `USG_IP`，并使用 `http://<USG_IP>:3128` 作为代理。
+`lianqiuhu*` 和 `xiaoqiaoling*` 共用 WSL 上的 `DEVTOOLS_HTTP_PROXY`。
+`ssh2` 将选中的值通过同名会话变量传入远端。代理非空时统一覆盖六个大小写 HTTP/HTTPS/ALL 代理变量，未设置时仍透传已有代理变量。
+`hidevlab*` 直连。
+
+已设置的 `SUDOCODE_API_KEY`、`OPENAI_API_KEY` 会传入远端，未设置的不覆盖远端值。SFTP、仅转发及配置查询不注入环境。
 
 GitHub SSH 通过 createuser 部署的 `~/.ssh/config` 和 Python 代理读取 `DEVTOOLS_HTTP_PROXY`，支持 URL 编码的用户名和密码；远端需 ncat，首次克隆前需完成 createuser 配置。认证信息可能出现在进程参数中，请勿分享相关调试输出。
 
-密钥会进入 SSH 进程参数，勿分享包含远端命令的调试日志。
+> DEVTOOLS_HTTP_PROXY环境变量的端口可能会变，有时候是8888，有时候是8080
 
 ### 共享配置
 
