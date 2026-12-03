@@ -11,52 +11,7 @@
 
 参数配置gpqa, temperature=1, top_p=0.95, 输出64K
 
-AISBench命令示例
-```python
-ais_bench \
-  --models vllm_api_stream_chat \
-  --datasets gpqa_gen_0_shot_cot_chat_prompt \
-  --mode all --dump-eval-details \
-  --host-ip 127.0.0.1 --host-port 8000 \
-  --model-name glm --path "$GLM53_MODEL_DIR" \
-  --batch-size 4 \
-  --max-out-len 65536 \
-  --generation-kwargs '{"temperature":1,"top_p":0.95,"ignore_eos":false}' \
-  --work-dir ./outputs/glm53-gpqa
-```
-
 ### AISBench性能测试
-
-解释
-```
---tokenid-config-request-size 输入
---tokenid-config-prefix-len 0 把所有合成输入的公共前缀长度设为 0
---max-out-len 输出
---request-count 64 让 AISBench 生成 64 条合成样本
---batch-size 最多同时有多少条请求在途
---num-prompts 一轮正式测评跑多少条请求
---request-rate 0 时，有请求完成、空出位置，就继续发下一条。
-
-没有显式设置的参数
---num-warmups 预热请求
-```
-
-取值示例
-```python
-ais_bench --mode perf \
-  --models vllm_api_stream_chat \
-  --datasets synthetic_gen_tokenid \
-  --host-ip "$PD_HOST" --host-port "$PD_PORT" \
-  --model-name "$SERVED_MODEL" --path "$GLM53_MODEL_DIR" \
-  --tokenid-config-request-size 32768 \
-  --tokenid-config-prefix-len 0 \
-  --max-out-len 1024 \
-  --generation-kwargs '{"ignore_eos":true}' \
-  --request-count 64 \
-  --batch-size  1 8 16 32 48 64 \
-  --num-prompts 1 8 16 32 48 64 \
-  --request-rate 0
-```
 
 ## 时间
 
@@ -68,7 +23,7 @@ ais_bench --mode perf \
 
 ## 机器和Docker容器名
 
-2台机器：
+2台A5机器：
 机器, 容器
 lianqiuhu-a5-128, jiangyinzuo-bindfs-dev2
 lianqiuhu-a5-129, jiangyinzuo-bindfs-dev2
