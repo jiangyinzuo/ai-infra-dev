@@ -86,12 +86,12 @@ python3 ssh/container-dev/devtools/cli.py  images ls --host <机器>
 
 双机共16卡PD分离，示例脚本如下：
 
-实验组（最经典的PD分离）
+对照组（PD分离，P节点开启DCP，D节点开启HiSparse）
 ```python
 TODO
 ```
 
-对照组：P节点开启DCP，D节点开启HiSparse
+实验组：P节点开启DCP，D节点开启HiSparse
 ```python
 TODO具体怎么P节点开启DCP，D节点开启HiSparse？
 ```
