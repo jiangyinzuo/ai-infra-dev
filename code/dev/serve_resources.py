@@ -183,7 +183,7 @@ def _parse_mapping(text: str) -> dict[int, tuple[int, int]]:
     return mapping
 
 
-def _ids(value: str, label: str) -> list[int]:
+def parse_npu_ids(value: str, label: str) -> list[int]:
     parts = value.split(",")
     if not parts or any(not re.fullmatch(r"[0-9]+", part.strip()) for part in parts):
         raise ValueError(
@@ -234,7 +234,7 @@ def _choose_npu_devices(devices: str | None, count: int | None) -> str:
     visible = list(mapping)
     mask = os.environ.get("ASCEND_RT_VISIBLE_DEVICES")
     if mask is not None:
-        visible = _ids(mask, "ASCEND_RT_VISIBLE_DEVICES")
+        visible = parse_npu_ids(mask, "ASCEND_RT_VISIBLE_DEVICES")
         if any(device not in mapping for device in visible):
             raise RuntimeError(
                 "ASCEND_RT_VISIBLE_DEVICES cannot be mapped to npu-smi global IDs"
@@ -257,7 +257,7 @@ def _choose_npu_devices(devices: str | None, count: int | None) -> str:
         selected = _select(choices, prompt, multiple=True)
         chosen = [int(value.split(":", 1)[0]) for value in selected]
     else:
-        chosen = _ids(devices, "--devices")
+        chosen = parse_npu_ids(devices, "--devices")
     if any(device not in available for device in chosen):
         raise ValueError(
             "Selected devices are busy, unavailable, unknown, or outside ASCEND_RT_VISIBLE_DEVICES"
