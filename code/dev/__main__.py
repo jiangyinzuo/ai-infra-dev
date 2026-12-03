@@ -18,6 +18,7 @@ from ssh_common.git_repositories import add_update_arguments, update_host
 from ssh_common.remote import add_host_argument, checked_command, host_alias, is_wsl, ssh_command
 from ssh_common.container import is_container
 from container_command import container_exec
+from multi_machine_pd_experiment.orchestration import run as pd_experiment
 
 
 INSTALL_REMOTE_DEPENDENCIES = {
@@ -47,6 +48,9 @@ def parse_args(argv=None):
     update.add_argument("target", choices=("all", "vllm-ascend"))
     add_update_arguments(update)
     update.set_defaults(command_parser=update)
+    experiment = resources.add_parser("multi-machine-pd-experiment", help="按部署组执行双机 P/D 实验")
+    pd_experiment.add_arguments(experiment)
+    experiment.set_defaults(command_parser=experiment)
     for resource in ("vllm", "vllm-ascend", "vllm-dev"):
         group = resources.add_parser(
             resource,
@@ -144,6 +148,8 @@ def execute(args, parser):
         from repositories import update
 
         return update(Path(__file__).resolve().parents[1], args.target, host, args.pull_from_github)
+    if args.resource == "multi-machine-pd-experiment":
+        return pd_experiment.execute(args, args.command_parser)
     validate_serve(args, parser)
     dependencies = args.remote_dependencies
     if dependencies.can_execute_on_remote:

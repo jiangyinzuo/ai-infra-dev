@@ -175,7 +175,7 @@ _build_complete() {
     local resource=${COMP_WORDS[start]:-} previous=${COMP_WORDS[COMP_CWORD-1]}
     COMPREPLY=()
     if ((COMP_CWORD == start)); then
-        _complete_values -h --help vllm vllm-ascend vllm-dev repo-update
+        _complete_values -h --help vllm vllm-ascend vllm-dev repo-update multi-machine-pd-experiment
     elif [[ $resource == repo-update ]]; then
         if [[ $previous == --host ]]; then
             _ssh_usg_complete "$HOME/.ssh/config"
@@ -183,6 +183,15 @@ _build_complete() {
         else
             _complete_values -h --help all vllm-ascend --host --pull-from-github
         fi
+    elif [[ $resource == multi-machine-pd-experiment ]]; then
+        case $previous in
+            --config|--output|--coordinator-python)
+                mapfile -t COMPREPLY < <(compgen -f -- "$current")
+                compopt -o filenames 2>/dev/null || true
+                ;;
+            --step|--group|--window-start|--window-end) return ;;
+            *) _complete_values -h --help --config --step --group --window-start --window-end --output --coordinator-python --dry-run ;;
+        esac
     elif ((COMP_CWORD == start + 1)); then
         case $resource in
             vllm) _complete_values -h --help install serve ;;

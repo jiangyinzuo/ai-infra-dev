@@ -204,6 +204,7 @@ def test_shared_dev_resource_completion(tmp_path, entrypoint):
     assert "vllm" in resources
     assert "vllm-dev" in resources
     assert "vllm-ascend" in resources
+    assert "multi-machine-pd-experiment" in resources
     assert "serve" in complete(tmp_path, [*prefix, "vllm", ""])
     assert "install" in complete(tmp_path, [*prefix, "vllm", ""])
     assert "install" in complete(tmp_path, [*prefix, "vllm-ascend", ""])
@@ -253,3 +254,16 @@ def test_upload_worktree_completion(tmp_path):
     assert complete(
         tmp_path, [*upload, "--host", "server-one", "--host", "server-t"]
     ) == ["server-two"]
+
+
+def test_multi_machine_pd_experiment_completion(tmp_path):
+    prefix = ["python3", str(SSH.parent / "code/dev")]
+    assert complete(tmp_path, [*prefix, "multi-machine-pd"]) == ["multi-machine-pd-experiment"]
+    experiment = [*prefix, "multi-machine-pd-experiment"]
+    assert {
+        "--config", "--step", "--group", "--window-start", "--window-end",
+        "--output", "--coordinator-python", "--dry-run",
+    } <= set(complete(tmp_path, [*experiment, "--"]))
+    (tmp_path / "site deployment.yaml").touch()
+    assert complete(tmp_path, [*experiment, "--config", "site"]) == ["site deployment.yaml"]
+    assert complete(tmp_path, [*experiment, "--step", "2", "--d"]) == ["--dry-run"]

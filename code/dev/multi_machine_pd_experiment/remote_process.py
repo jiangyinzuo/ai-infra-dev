@@ -1,0 +1,235 @@
+"""脚本之间的就绪交接，以及 SSH 容器进程的启动与回收。"""
+
+import hashlib
+import os
+import select
+import shlex
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "ssh"))
+from container_command import container_exec
+from ssh_common.remote import REPO_ROOT, ssh_arguments
+
+CLEANUP_FAILED = 70
+
+
+def checkout_path(node) -> Path:
+    """目标容器中可访问的 ai-infra-dev checkout。"""
+    return Path(node["repo_dir"]) if "repo_dir" in node else Path(node["home"]) / "ai-infra-dev"
+
+
+def synced_path(path: Path, checkout: Path) -> Path:
+    if path.is_relative_to(REPO_ROOT):
+        return checkout / path.relative_to(REPO_ROOT)
+    return path
+
+
+def _run_in_container(address, port, stop_at, config_digest, temp_dirs, *command) -> int:
+    deadline = float(stop_at) if stop_at else None
+    if deadline is not None and time.time() >= deadline:
+        raise TimeoutError("Service deadline has elapsed")
+    if config_digest:
+        path = Path(command[-1])
+        with path.open("rb") as config:
+            if hashlib.file_digest(config, "sha256").hexdigest() != config_digest:
+                raise ValueError(f"{path} 与控制端的配置内容不同，请同步 ai-infra-dev")
+    if port:
+        with socket.socket() as listener:
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            listener.bind((address, int(port)))
+
+    # docker exec -i 转发 SSH 输入管道的 EOF，据此回收本次启动的进程组。
+    with tempfile.TemporaryDirectory(prefix="multi-machine-") as directory:
+        environment = dict(os.environ)
+        for key in temp_dirs.split():
+            path = Path(directory, key)
+            path.mkdir()
+            environment[key] = str(path)
+        process = subprocess.Popen(command, env=environment, stdin=subprocess.DEVNULL, start_new_session=True)
+
+        def signal_group(sig):
+            try:
+                os.killpg(process.pid, sig)
+            except ProcessLookupError:
+                return False
+            return True
+
+        try:
+            while process.poll() is None and (deadline is None or time.time() < deadline):
+                if select.select([0], [], [], 0.2)[0] and not os.read(0, 1):
+                    break
+            return process.returncode or 0
+        finally:
+            if signal_group(signal.SIGTERM):
+                stop = time.monotonic() + 8
+                while time.monotonic() < stop:
+                    process.poll()
+                    if not signal_group(0):
+                        break
+                    time.sleep(0.1)
+                else:
+                    signal_group(signal.SIGKILL)
+            process.wait(timeout=2)
+
+
+class CleanupError(RuntimeError):
+    """远端进程或资源的回收未获确认。"""
+
+
+def ssh_transport(host: str, command: list[str], *, use_alias_user: bool = False) -> list[str]:
+    transport = ssh_arguments(host, shlex.join(command), tty=False)
+    if use_alias_user:
+        transport[-2] = host
+    transport[1:1] = ["-oBatchMode=yes", "-oConnectTimeout=8", "-oServerAliveInterval=15", "-oServerAliveCountMax=3"]
+    return transport
+
+
+def in_container(host: str, container: str, *command: str, attach_stdin: bool = False) -> list[str]:
+    return ssh_transport(host, container_exec(container, command, attach_stdin=attach_stdin))
+
+
+def launch(
+    host: str,
+    container: str,
+    command: list[str],
+    log: Path,
+    *,
+    checkout: Path,
+    environment: dict[str, str],
+    config_file: Path | None = None,
+    bind: tuple[str, int] | None = None,
+    stop_at: float | None = None,
+    temp_dirs: tuple[str, ...] = (),
+) -> subprocess.Popen[bytes]:
+    """从同步的 checkout 启动命令，归档本次使用的场景配置。"""
+    config_digest = ""
+    if config_file is not None:
+        content = config_file.read_bytes()
+        log.with_suffix(config_file.suffix).write_bytes(content)
+        config_digest = hashlib.sha256(content).hexdigest()
+    address, port = bind or ("", "")
+    remote = [
+        "python3", str(synced_path(Path(__file__).resolve(), checkout)), address, str(port),
+        "" if stop_at is None else str(stop_at), config_digest, " ".join(temp_dirs),
+        "env", *(f"{name}={value}" for name, value in environment.items()), *command,
+    ]
+    transport = in_container(host, container, "bash", "-lc", "exec " + shlex.join(remote), attach_stdin=True)
+    with log.open("ab") as output:
+        return subprocess.Popen(
+            transport, stdin=subprocess.PIPE, stdout=output, stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+
+
+def close_process(process: subprocess.Popen[bytes], name: str, log: Path) -> None:
+    assert process.stdin is not None
+    process.stdin.close()
+    try:
+        process.wait(timeout=15)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+        raise CleanupError(f"{name} 的远端退出未确认，日志 {log}") from None
+    if process.returncode == 255:
+        raise CleanupError(f"{name} 的 SSH 连接中断，日志 {log}")
+
+
+def seconds_left(stop_at: float) -> int:
+    seconds = int(stop_at - time.time())
+    if seconds <= 0:
+        raise TimeoutError("The run has reached its stop time")
+    return seconds
+
+
+def hold_until_closed(ready_file: Path, check_active: Callable[[], None]) -> None:
+    check_active()
+    ready_file.touch()
+    while True:
+        if select.select([sys.stdin], [], [], 1)[0] and not os.read(sys.stdin.fileno(), 1):
+            return
+        check_active()
+
+
+def interrupt_on_signal(signum, frame):
+    raise KeyboardInterrupt
+
+
+def _check_scripts(active: Sequence[subprocess.Popen[bytes]]) -> None:
+    for process in active:
+        if (code := process.poll()) is not None:
+            raise RuntimeError(f"{process.args[1]} 已退出（{code}）")
+
+
+def _finish_script(process: subprocess.Popen[bytes]) -> None:
+    if process.stdin is not None:
+        process.stdin.close()
+    try:
+        code = process.wait(timeout=60)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+        raise CleanupError(f"{process.args[1]} 回收超时") from None
+    if code == CLEANUP_FAILED or code < 0:
+        raise CleanupError(f"{process.args[1]} 的远端回收未确认（{code}）")
+
+
+@contextmanager
+def hold_script(
+    command: list[str], *, stop_at: float, active: Sequence[subprocess.Popen[bytes]] = (),
+) -> Iterator[subprocess.Popen[bytes]]:
+    """等待子脚本创建就绪文件，关闭其 stdin 后等待回收。"""
+    _check_scripts(active)
+    seconds_left(stop_at)
+    with tempfile.TemporaryDirectory(prefix="multi-machine-") as directory:
+        ready = Path(directory, "ready")
+        process = subprocess.Popen([*command, "--ready-file", str(ready)],
+                                   stdin=subprocess.PIPE, start_new_session=True)
+        starting = (*active, process)
+        try:
+            while True:
+                _check_scripts(starting)
+                if ready.is_file():
+                    break
+                seconds_left(stop_at)
+                time.sleep(0.2)
+            yield process
+        finally:
+            if not ready.is_file() and process.poll() is None:
+                process.terminate()
+            _finish_script(process)
+        if process.returncode:
+            raise subprocess.CalledProcessError(process.returncode, command)
+
+
+def run_script(command: list[str], *, stop_at: float, active: Sequence[subprocess.Popen[bytes]]) -> int:
+    _check_scripts(active)
+    seconds_left(stop_at)
+    process = subprocess.Popen(command, stdin=subprocess.DEVNULL, start_new_session=True)
+    try:
+        while True:
+            _check_scripts(active)
+            try:
+                return process.wait(timeout=min(2, seconds_left(stop_at)))
+            except subprocess.TimeoutExpired:
+                continue
+    finally:
+        if process.poll() is None:
+            process.terminate()
+        _finish_script(process)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(_run_in_container(*sys.argv[1:]))
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        print(error, file=sys.stderr)
+        sys.exit(1)

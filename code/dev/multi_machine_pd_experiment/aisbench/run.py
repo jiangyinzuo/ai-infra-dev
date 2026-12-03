@@ -1,0 +1,173 @@
+"""构造并执行使用原生任务配置的 AISBench 命令。"""
+
+import argparse
+import json
+import shlex
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+import yaml
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from remote_process import (
+    CLEANUP_FAILED,
+    CleanupError,
+    checkout_path,
+    close_process,
+    in_container,
+    interrupt_on_signal,
+    launch,
+    seconds_left,
+    synced_path,
+)
+
+
+def _build_command(
+    config_file: Path,
+    *,
+    address: str,
+    port: int,
+    model_name: str,
+    tokenizer_path: str,
+    work_dir: Path,
+    concurrency: int | None,
+) -> list[str]:
+    """传入并发数运行一档性能测评，传入 None 运行精度测评。"""
+    command = [
+        "ais_bench", "--mode", "all" if concurrency is None else "perf",
+        "--host-ip", address, "--host-port", str(port),
+        "--model-name", model_name, "--path", tokenizer_path,
+        "--work-dir", str(work_dir),
+    ]
+    if concurrency is None:
+        command.append("--dump-eval-details")
+    else:
+        command += ["--batch-size", str(concurrency), "--num-prompts", str(concurrency), "--num-warmups", "1"]
+    return [*command, str(config_file)]
+
+
+def _run(
+    host: str,
+    container: str,
+    command: list[str],
+    log: Path,
+    *,
+    checkout: Path,
+    config_file: Path,
+    environment: dict[str, str],
+    stop_at: float,
+) -> int:
+    """执行一档测评，收到中断时回收容器内的进程。"""
+    seconds = seconds_left(stop_at)
+    wrapped = ["timeout", "--foreground", "--signal=TERM", "--kill-after=5s", str(seconds), *command]
+    log.write_text(shlex.join(command) + "\n", encoding="utf-8")
+    process = launch(
+        host, container, wrapped, log, checkout=checkout, environment=environment,
+        config_file=config_file, stop_at=stop_at,
+    )
+    try:
+        return process.wait(timeout=max(0, stop_at - time.time()))
+    finally:
+        close_process(process, "AISBench", log)
+
+
+def _commands(config, directory: Path, checkout: Path, address: str, results_dir: Path):
+    settings = config["benchmark"]
+    for concurrency in (*settings["perf_concurrency"], None):
+        if concurrency is None:
+            label, key = "accuracy", "accuracy_config"
+        else:
+            label, key = f"perf-c{concurrency:02}", "perf_config"
+        config_file = (directory / settings[key]).resolve()
+        yield label, config_file, _build_command(
+            synced_path(config_file, checkout), address=address, port=config["proxy"]["port"],
+            model_name=config["served_model"], tokenizer_path=settings["tokenizer_path"],
+            work_dir=results_dir / label, concurrency=concurrency,
+        )
+
+
+def _archive(host: str, container: str, results: Path, group_dir: Path, logs: Path) -> int:
+    if not any(logs.glob("perf-c*.log")) and not (logs / "accuracy.log").is_file():
+        return 0
+    command = in_container(host, container, "tar", "-C", str(results), "-czf", "-", "--", str(group_dir))
+    with tempfile.NamedTemporaryFile(prefix="aisbench-results-", dir=logs, delete=False) as archive:
+        partial = Path(archive.name)
+        try:
+            copy = subprocess.run(command, stdout=archive, timeout=240, check=False)
+            if copy.returncode:
+                print(f"AISBench archive incomplete. Originals: {results / group_dir}", file=sys.stderr)
+                return 1
+            partial.replace(logs / "aisbench-results.tar.gz")
+        finally:
+            partial.unlink(missing_ok=True)
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("config", type=Path, help="部署清单")
+    modes = parser.add_subparsers(dest="mode", required=True)
+    run = modes.add_parser("run", help="执行一组性能和精度测评")
+    run.add_argument("--group", required=True)
+    run.add_argument("--run-id")
+    run.add_argument("--output", type=Path, help="本地测评日志目录")
+    run.add_argument("--stop-at", type=float)
+    run.add_argument("--config-dir", type=Path, help="部署清单中相对配置路径的基准目录")
+    run.add_argument("--dry-run", action="store_true")
+    archive = modes.add_parser("archive", help="归档一组测评的原始结果")
+    archive.add_argument("--group", required=True)
+    archive.add_argument("--run-id", required=True)
+    archive.add_argument("--output", type=Path, required=True, help="本组的本地测评日志目录")
+    args = parser.parse_args()
+    config = yaml.safe_load(args.config.read_bytes())
+    decode = config["decode"]
+    artifacts = Path(decode["home"]) / config["benchmark"]["artifacts_dir"]
+    results = artifacts / "results"
+    group_dir = Path(args.run_id or "dry-run") / args.group
+    if args.mode == "archive":
+        return _archive(decode["host"], decode["container"], results, group_dir, args.output)
+
+    directory = args.config_dir or args.config.resolve().parent
+    checkout = checkout_path(decode)
+    commands = _commands(config, directory, checkout, decode["address"], results / group_dir)
+    if args.dry_run:
+        for label, _, command in commands:
+            print(args.group, label, shlex.join(command))
+        return 0
+    if not all((args.run_id, args.output, args.stop_at)):
+        parser.error("run requires --run-id, --output and --stop-at")
+    signal.signal(signal.SIGTERM, interrupt_on_signal)
+    args.output.mkdir(parents=True, exist_ok=True)
+    no_proxy = f"127.0.0.1,localhost,{decode['address']}"
+    environment = {
+        "NO_PROXY": no_proxy, "no_proxy": no_proxy, "ASCEND_RT_VISIBLE_DEVICES": "",
+        "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1",
+        "AIS_BENCH_DATASETS_CACHE": str(artifacts / "aisbench-inputs"),
+    }
+    status = {}
+    for label, config_file, command in commands:
+        print(f"{args.group} {label} started", flush=True)
+        status[label] = _run(
+            decode["host"], decode["container"], command, args.output / f"{label}.log",
+            checkout=checkout, config_file=config_file, environment=environment, stop_at=args.stop_at,
+        )
+        (args.output / "benchmark-exits.json").write_text(json.dumps(status, indent=2) + "\n", encoding="utf-8")
+        print(f"{args.group} {label} exit={status[label]}", flush=True)
+    return int(any(status.values()))
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(130)
+    except CleanupError as error:
+        print(error, file=sys.stderr)
+        sys.exit(CLEANUP_FAILED)
+    except (OSError, RuntimeError, subprocess.SubprocessError, yaml.YAMLError) as error:
+        print(error, file=sys.stderr)
+        sys.exit(1)

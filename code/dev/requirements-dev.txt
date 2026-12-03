@@ -3,3 +3,4 @@ pyrefly>=1.3.0
 pylint
 ruff
 ty
+PyYAML>=6.0
