@@ -23,6 +23,8 @@ from remote_process import (
     CleanupError,
     checkout_path,
     close_process,
+    container_home,
+    expand_home,
     hold_until_closed,
     in_container,
     interrupt_on_signal,
@@ -67,7 +69,7 @@ def _bind_kv_port(transfer, port):
         _bind_kv_port(child, port)
 
 
-def services(config, group, directory):
+def services(config, group, directory, *, dry_run=False):
     p, d = config["prefill"], config["decode"]
     p_ip, d_ip = (IPv4Address(node["address"]) for node in (p, d))
     if p["host"] == d["host"] or p_ip == d_ip or any(ip.is_loopback or ip.is_unspecified for ip in (p_ip, d_ip)):
@@ -75,8 +77,9 @@ def services(config, group, directory):
     direct = f"127.0.0.1,localhost,{p_ip},{d_ip}"
     no_proxy = {"NO_PROXY": direct, "no_proxy": direct}
     selected = config["groups"][group]
+    p_home, d_home = (container_home(node, dry_run=dry_run) for node in (p, d))
 
-    def vllm(role, node, ip):
+    def vllm(role, node, ip, home):
         address, port = str(ip), node["port"]
         environment = {
             "ASCEND_RT_VISIBLE_DEVICES": ",".join(map(str, node["devices"])),
@@ -88,13 +91,13 @@ def services(config, group, directory):
         }
         settings = selected[role]
         config_file = (directory / settings["config"]).resolve()
-        checkout = checkout_path(node)
+        checkout = checkout_path(node, home)
         with config_file.open(encoding="utf-8") as file:
             transfer = yaml.safe_load(file)["kv-transfer-config"]
         # 原生 CLI 不能按列表下标覆盖 MultiConnector 子端口；只绑定端口，不重建策略。
         _bind_kv_port(transfer, node["kv_port"])
         command = [
-            settings["executable"], "serve", node["model"],
+            expand_home(settings["executable"], home), "serve", expand_home(node["model"], home),
             "--served-model-name", config["served_model"], "--host", address, "--port", str(port),
             "--data-parallel-address", address, "--data-parallel-rpc-port", str(node["rpc_port"]),
             "--kv-transfer-config", json.dumps(transfer), "--config", str(synced_path(config_file, checkout)),
@@ -103,12 +106,14 @@ def services(config, group, directory):
             command = ["bash", "-c", setup + '\nexec "$@"', "vllm", *command]
         return Service(role, node["host"], node["container"], address, port, command, environment, checkout, config_file)
 
-    prefill, decode = vllm("prefill", p, p_ip), vllm("decode", d, d_ip)
+    prefill = vllm("prefill", p, p_ip, p_home)
+    decode = vllm("decode", d, d_ip, d_home)
     proxy = config["proxy"]
     if proxy["port"] == decode.port:
         raise ValueError("Proxy 与 D 共用容器，需要不同的 HTTP 端口")
     command = [
-        *selected["proxy"]["command"], "--host", decode.address, "--port", str(proxy["port"]),
+        *(expand_home(arg, d_home) for arg in selected["proxy"]["command"]),
+        "--host", decode.address, "--port", str(proxy["port"]),
         "--prefiller-hosts", prefill.address, "--prefiller-ports", str(prefill.port),
         "--decoder-hosts", decode.address, "--decoder-ports", str(decode.port),
     ]
@@ -210,10 +215,10 @@ def main():
     try:
         config = load_deployment(args.config)
         directory = args.config_dir or args.config.resolve().parent
-        plan = services(config, args.group, directory)
         timeout = config.get("startup_timeout", 600)
         if type(timeout) is not int or timeout <= 0:
             raise ValueError("startup_timeout 必须为正整数")
+        plan = services(config, args.group, directory, dry_run=args.dry_run)
         if args.dry_run:
             for service in plan:
                 print(f"{service.role}  {service.host}/{service.container}  {service.url}")
@@ -229,7 +234,7 @@ def main():
     except CleanupError as error:
         print(f"error: {error}", file=sys.stderr)
         return CLEANUP_FAILED
-    except (OSError, KeyError, TypeError, ValueError, RuntimeError, yaml.YAMLError) as error:
+    except (OSError, KeyError, TypeError, ValueError, RuntimeError, subprocess.SubprocessError, yaml.YAMLError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
     return 0

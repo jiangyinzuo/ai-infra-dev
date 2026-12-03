@@ -22,9 +22,15 @@ from ssh_common.remote import REPO_ROOT, ssh_arguments
 CLEANUP_FAILED = 70
 
 
-def checkout_path(node) -> Path:
+def checkout_path(node, home: Path) -> Path:
     """目标容器中可访问的 ai-infra-dev checkout。"""
-    return Path(node["repo_dir"]) if "repo_dir" in node else Path(node["home"]) / "ai-infra-dev"
+    return Path(expand_home(node.get("repo_dir", "~/ai-infra-dev"), home))
+
+
+def expand_home(value: str, home: Path) -> str:
+    if value == "~" or value.startswith("~/"):
+        return str(home) + value[1:]
+    return value
 
 
 def synced_path(path: Path, checkout: Path) -> Path:
@@ -95,6 +101,22 @@ def ssh_transport(host: str, command: list[str], *, use_alias_user: bool = False
 
 def in_container(host: str, container: str, *command: str, attach_stdin: bool = False) -> list[str]:
     return ssh_transport(host, container_exec(container, command, attach_stdin=attach_stdin))
+
+
+def container_home(node, *, dry_run: bool = False) -> Path:
+    if "home" in node:
+        return Path(node["home"])
+    if dry_run:
+        return Path("~")
+    # 与服务启动使用同一个容器用户和登录 shell，NUL 分隔符隔开登录输出。
+    command = in_container(node["host"], node["container"], "bash", "-lc", r'printf "\000%s\000" "$HOME"')
+    output = subprocess.check_output(command, stdin=subprocess.DEVNULL, text=True, timeout=12)
+    _, _, output = output.partition("\0")
+    home, end, _ = output.partition("\0")
+    path = Path(home)
+    if not end or not path.is_absolute():
+        raise ValueError(f"{node['host']}/{node['container']} 未返回绝对 HOME 路径")
+    return path
 
 
 def launch(

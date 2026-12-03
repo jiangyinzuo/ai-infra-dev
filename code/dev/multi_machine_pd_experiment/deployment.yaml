@@ -1,4 +1,4 @@
-# 容器内从 <role>.home/ai-infra-dev 读取同步后的脚本与场景配置，可用 <role>.repo_dir 覆盖。
+# 节点侧路径中的 ~/ 使用目标容器的 HOME，可用 home 覆盖。同步仓库默认在 ~/ai-infra-dev，可用 repo_dir 覆盖。
 # 预览续跑：python3 code/dev multi-machine-pd-experiment --step 2 --dry-run
 # 去掉 --dry-run 启动；Ctrl-C 回收本次 P、D 和 Proxy。运行前须预留双机设备。
 startup_timeout: 1000
@@ -11,8 +11,6 @@ setup: |
 env:
   VLLM_USE_V2_MODEL_RUNNER: "1"
   HF_HUB_OFFLINE: "1"
-  TRANSFORMERS_OFFLINE: "1"
-  PYTHONDONTWRITEBYTECODE: "1"
   PYTORCH_NPU_ALLOC_CONF: expandable_segments:True
   TASK_QUEUE_ENABLE: "1"
   HCCL_OP_EXPANSION_MODE: AIV
@@ -30,7 +28,6 @@ prefill:
   kv_port: 23600
   kv_port_count: 12 # 8 个 worker 握手端口 + 4 个 DP scheduler 端口
   model: /mnt/share/weights/GLM-5.3-w4a4c8-mxfp4
-  home: /home/jiangyinzuo
   devices: [0, 1, 2, 3, 4, 5, 6, 7]
 decode:
   host: lianqiuhu-a5-129
@@ -41,7 +38,6 @@ decode:
   kv_port: 23700
   kv_port_count: 12
   model: /mnt/share/weights/GLM-5.3-w4a4c8-mxfp4
-  home: /data/jiangyinzuo
   devices: [0, 1, 2, 3, 4, 5, 6, 7]
 proxy:
   port: 18000
@@ -49,35 +45,30 @@ groups:
   p-dcp-d:
     commit: b55f6b05f3313d2c5c54ab01df2d7e11632ceee7
     prefill:
-      executable: /home/jiangyinzuo/trace-python-log/glm53-hisparse-pd/runtime-b55f6b05f331/bin/vllm
+      executable: ~/trace-python-log/glm53-hisparse-pd/runtime-b55f6b05f331/bin/vllm
       config: vllm-ascend/pd-hisparse/p-dcp-d/prefill.yaml
     decode:
-      executable: /data/jiangyinzuo/trace-python-log/glm53-hisparse-pd/runtime-b55f6b05f331/bin/vllm
+      executable: ~/trace-python-log/glm53-hisparse-pd/runtime-b55f6b05f331/bin/vllm
       config: vllm-ascend/pd-hisparse/p-dcp-d/decode.yaml
     proxy:
       command:
         - python3
-        - /data/jiangyinzuo/vllm-ascend-worktrees/vllm-ascend-b55f6b05f331/examples/disaggregated_prefill_v1/load_balance_proxy_server_example.py
-        - --max-retries
-        - "1"
+        - ~/vllm-ascend-worktrees/vllm-ascend-b55f6b05f331/examples/disaggregated_prefill_v1/load_balance_proxy_server_example.py
   p-dcp-d-hisparse:
     commit: 7b441e700e45a682afa6b7cb0c51f24afac110e3
     prefill:
-      executable: /home/jiangyinzuo/trace-python-log/glm53-hisparse-pd/runtime-7b441e700e45/bin/vllm
+      executable: ~/trace-python-log/glm53-hisparse-pd/runtime-7b441e700e45/bin/vllm
       config: vllm-ascend/pd-hisparse/p-dcp-d-hisparse/prefill.yaml
     decode:
-      executable: /data/jiangyinzuo/trace-python-log/glm53-hisparse-pd/runtime-7b441e700e45/bin/vllm
+      executable: ~/trace-python-log/glm53-hisparse-pd/runtime-7b441e700e45/bin/vllm
       config: vllm-ascend/pd-hisparse/p-dcp-d-hisparse/decode.yaml
     proxy:
       command:
         - python3
-        - /data/jiangyinzuo/vllm-ascend-worktrees/vllm-ascend-p-dcp-d-hisparse-v2-7b441e700e45/examples/disaggregated_prefill_v1/load_balance_proxy_server_example.py
-        - --max-retries
-        - "1"
-# 两组共用同一套 AISBench 原生任务配置。
+        - ~/vllm-ascend-worktrees/vllm-ascend-p-dcp-d-hisparse-v2-7b441e700e45/examples/disaggregated_prefill_v1/load_balance_proxy_server_example.py
+# 两组共用 AISBench 任务配置，tokenizer_path 默认沿用 decode.model。结果目录相对于 D 容器的 HOME。
 benchmark:
   artifacts_dir: trace-python-log/glm53-hisparse-pd
   perf_config: aisbench/perf/config.py
   perf_concurrency: [1, 8, 16, 32, 48, 64]
   accuracy_config: aisbench/gpqa/config.py
-  tokenizer_path: /mnt/share/weights/GLM-5.3-w4a4c8-mxfp4

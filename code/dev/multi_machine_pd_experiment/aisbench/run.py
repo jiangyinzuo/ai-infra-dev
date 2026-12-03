@@ -18,6 +18,8 @@ from remote_process import (
     CleanupError,
     checkout_path,
     close_process,
+    container_home,
+    expand_home,
     in_container,
     interrupt_on_signal,
     launch,
@@ -46,7 +48,7 @@ def _build_command(
     if concurrency is None:
         command.append("--dump-eval-details")
     else:
-        command += ["--batch-size", str(concurrency), "--num-prompts", str(concurrency), "--num-warmups", "1"]
+        command += ["--batch-size", str(concurrency), "--num-prompts", str(concurrency)]
     return [*command, str(config_file)]
 
 
@@ -75,8 +77,10 @@ def _run(
         close_process(process, "AISBench", log)
 
 
-def _commands(config, directory: Path, checkout: Path, address: str, results_dir: Path):
+def _commands(config, directory: Path, checkout: Path, home: Path, results_dir: Path):
     settings = config["benchmark"]
+    decode = config["decode"]
+    tokenizer = settings["tokenizer_path"] if "tokenizer_path" in settings else decode["model"]
     for concurrency in (*settings["perf_concurrency"], None):
         if concurrency is None:
             label, key = "accuracy", "accuracy_config"
@@ -84,16 +88,17 @@ def _commands(config, directory: Path, checkout: Path, address: str, results_dir
             label, key = f"perf-c{concurrency:02}", "perf_config"
         config_file = (directory / settings[key]).resolve()
         yield label, config_file, _build_command(
-            synced_path(config_file, checkout), address=address, port=config["proxy"]["port"],
-            model_name=config["served_model"], tokenizer_path=settings["tokenizer_path"],
+            synced_path(config_file, checkout), address=decode["address"], port=config["proxy"]["port"],
+            model_name=config["served_model"], tokenizer_path=expand_home(tokenizer, home),
             work_dir=results_dir / label, concurrency=concurrency,
         )
 
 
-def _archive(host: str, container: str, results: Path, group_dir: Path, logs: Path) -> int:
+def _archive(decode, artifacts_dir: str, group_dir: Path, logs: Path) -> int:
     if not any(logs.glob("perf-c*.log")) and not (logs / "accuracy.log").is_file():
         return 0
-    command = in_container(host, container, "tar", "-C", str(results), "-czf", "-", "--", str(group_dir))
+    results = container_home(decode) / artifacts_dir.removeprefix("~/") / "results"
+    command = in_container(decode["host"], decode["container"], "tar", "-C", str(results), "-czf", "-", "--", str(group_dir))
     with tempfile.NamedTemporaryFile(prefix="aisbench-results-", dir=logs, delete=False) as archive:
         partial = Path(archive.name)
         try:
@@ -125,21 +130,22 @@ def main() -> int:
     args = parser.parse_args()
     config = yaml.safe_load(args.config.read_bytes())
     decode = config["decode"]
-    artifacts = Path(decode["home"]) / config["benchmark"]["artifacts_dir"]
-    results = artifacts / "results"
+    artifacts_dir = config["benchmark"]["artifacts_dir"]
     group_dir = Path(args.run_id or "dry-run") / args.group
     if args.mode == "archive":
-        return _archive(decode["host"], decode["container"], results, group_dir, args.output)
+        return _archive(decode, artifacts_dir, group_dir, args.output)
 
+    if not args.dry_run and not all((args.run_id, args.output, args.stop_at)):
+        parser.error("run requires --run-id, --output and --stop-at")
+    home = container_home(decode, dry_run=args.dry_run)
+    artifacts = home / artifacts_dir.removeprefix("~/")
     directory = args.config_dir or args.config.resolve().parent
-    checkout = checkout_path(decode)
-    commands = _commands(config, directory, checkout, decode["address"], results / group_dir)
+    checkout = checkout_path(decode, home)
+    commands = _commands(config, directory, checkout, home, artifacts / "results" / group_dir)
     if args.dry_run:
         for label, _, command in commands:
             print(args.group, label, shlex.join(command))
         return 0
-    if not all((args.run_id, args.output, args.stop_at)):
-        parser.error("run requires --run-id, --output and --stop-at")
     signal.signal(signal.SIGTERM, interrupt_on_signal)
     args.output.mkdir(parents=True, exist_ok=True)
     no_proxy = f"127.0.0.1,localhost,{decode['address']}"

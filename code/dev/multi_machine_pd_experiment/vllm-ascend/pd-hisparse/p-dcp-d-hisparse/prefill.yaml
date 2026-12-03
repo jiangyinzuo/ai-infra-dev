@@ -1,6 +1,4 @@
-dtype: bfloat16
 quantization: ascend
-trust-remote-code: true
 kv-cache-dtype: fp8
 no-enable-prefix-caching: true
 enable-expert-parallel: true
@@ -10,17 +8,10 @@ max-num-batched-tokens: 8192
 max-num-seqs: 20
 gpu-memory-utilization: 0.9
 reasoning-parser: glm47
-enable-request-id-headers: true
-seed: 1024
 model-loader-extra-config:
   enable_multithread_load: true
-  num_threads: 16
 tensor-parallel-size: 2
 data-parallel-size: 4
-data-parallel-size-local: 4
-data-parallel-backend: mp
-prefill-context-parallel-size: 1
-pipeline-parallel-size: 1
 block-size: 128
 cp-kv-cache-interleave-size: 128
 decode-context-parallel-size: 2
@@ -30,10 +21,5 @@ attention-config:
 kv-transfer-config:
   kv_connector: MooncakeConnectorV2
   kv_role: kv_producer
-  kv_load_failure_policy: fail
   kv_connector_extra_config:
     transfer_backend: memfabric
-    memfabric_transfer_protocol: device_urma
-    use_layerwise: false
-    prefill: {dp_size: 4, tp_size: 2}
-    decode: {dp_size: 4, tp_size: 2}
