@@ -27,7 +27,7 @@ def execute(args):
             update_git_repo.execute,
             Namespace(
                 host=args.host, debug=False, pull_from_github=args.pull_from_github,
-                with_vllm_ascend=False, command_parser=args.command_parser,
+                with_vllm_ascend=True, command_parser=args.command_parser,
             ),
         ),
     ]

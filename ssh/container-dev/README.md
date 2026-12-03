@@ -46,7 +46,7 @@ python3 ssh/container-dev/devtools/cli.py models upload \
 
 在 `ssh/` 先运行 `./machine-info/machine-info.py` 更新机器信息。先运行 `git-repo update`，再同步资源；同步只传资源，不传管理脚本，目标为远端仓库的 `ssh/container-dev/devtools/`。
 
-WSL 一次完成仓库更新、本地下载、同步和远程解压（任一步失败即停止）。运行 `./devtools/cli.py sync-all --host suzhou-a3-130`，也可加 `--pull-from-github` 切换仓库更新方式。
+运行 `./devtools/cli.py sync-all --host suzhou-a3-130`，依次更新 `ai-infra-dev`、`vimrc` 和 vLLM-Ascend 主线，再下载、同步和远程解压工具。任一步失败即停止。加 `--pull-from-github` 可让目标机从 GitHub 更新仓库。
 
 `bindfs` 使用 release `0.0.1` 中固定 SHA-256 的 ARM64 二进制。下载阶段复用本机资源目录中校验通过的 `openeuler24.03-lts-aarch64/bindfs`，同步阶段上传该文件，远程解压阶段安装到 `~/.local/bin/bindfs`，跳过旧源码归档。目标机需提供 `libfuse.so.2` 和 glibc 2.34 或更高版本。
 

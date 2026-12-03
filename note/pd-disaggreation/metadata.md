@@ -1,3 +1,46 @@
+```mermaid
+sequenceDiagram
+    participant PW as P Worker（多个 DCP rank）
+    participant PS as P Scheduler
+    participant PX as Proxy
+    participant DS as D Scheduler
+    participant DW as D Worker（Mooncake + HiSparse）
+
+    rect rgb(235, 241, 249)
+        Note over PW,PS: 启动时注册 KV Cache
+        PW->>PS: 每个 rank 上报 MooncakeTransferMetadata
+        PS->>PS: 汇总为 MooncakeTransferMetadataGroups<br/>PP → PCP → TP，保留各 rank 的基地址
+    end
+
+    PX->>PS: 经 API 提交 Prefill 请求
+    PS-->>PX: Prefill 完成，返回 kv_transfer_params
+    PX->>DS: 转发请求和 kv_transfer_params
+    DS->>DS: 分配 D 本地块，进入 WAITING_FOR_REMOTE_KVS
+
+    DS->>DW: MultiKVConnectorMetadata
+    Note right of DW: MooncakeConnectorMetadata 含 ReqMeta，用于远端拉取<br/>HiSparseConnectorMetadata 用于本地页迁移、镜像和驻留更新
+
+    opt 尚未缓存该 P engine 的布局
+        DW->>PS: GET_META_MSG
+        PS-->>DW: MooncakeTransferMetadataGroups
+    end
+
+    DW->>DW: ReqMeta + P 握手布局 + D 本地布局<br/>算出每个 READ 的 P rank、源地址、目标地址和长度
+    DW->>PW: 向对应 P rank 提交批量 READ
+    PW-->>DW: 主 KV → Host Source，Indexer KV → NPU Indexer
+    DW->>DW: 如 P 分开存 NoPE / RoPE，按 token 重排 Host 页
+    DW-->>DS: KVConnectorOutput 回报接收结果<br/>可附 HiSparseConnectorWorkerMetadata 回报本地页迁移
+
+    par D 本地恢复调度
+        DS->>DS: 接收成功，结束 HiSparse Host import
+        DS->>DW: 后续调度步继续 Decode
+    and 异步通知 P
+        DS->>PS: DONE_RECVING_MSG（P request ID）
+        PS-->>DS: ACK
+        PS->>PS: 释放延迟回收的源 KV 块
+    end
+```
+
 ## Request.kv_transfer_params: PD分离下KV传输的元数据
 
 ```vllmclass

@@ -22,7 +22,12 @@ def test_order_local_download_and_stop_on_failure(monkeypatch, fail, flags):
 
         return execute
 
-    monkeypatch.setattr(sync_all.update_git_repo, "execute", step(0))
+    def update(checkouts, host, *, pull_from_github, **_):
+        assert host == "suzhou-one"
+        assert pull_from_github == ("--pull-from-github" in flags)
+        return step(0)(checkouts)
+
+    monkeypatch.setattr(sync_all.update_git_repo, "update_repositories", update)
 
     def binary(args):
         return step(1 if args.binaries_action == "download" else 3)(args)
@@ -34,7 +39,11 @@ def test_order_local_download_and_stop_on_failure(monkeypatch, fail, flags):
     )
     assert sync_all.execute(args) == (0 if fail is None else 23)
     assert [i for i, _ in calls] == list(range(4 if fail is None else fail + 1))
-    assert calls[0][1].pull_from_github == ("--pull-from-github" in flags)
+    assert [repo.path.as_posix() for repo in calls[0][1]] == [
+        "ai-infra-dev",
+        "vimrc",
+        "ai-infra-dev/code/vllm-ascend-workspace/vllm-ascend",
+    ]
     if len(calls) > 1:
         assert calls[1][1].host is None
         assert calls[1][1].jobs == 3
