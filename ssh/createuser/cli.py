@@ -22,10 +22,9 @@ from ssh_common.config import (
 )
 
 
-def build_plan(targets):
+def _managed_user(public_key: Path) -> dict:
     """固定管理 jiangyinzuo；私钥仅记录路径，不读取内容。"""
-    private_key = Path.home() / ".ssh/id_ed25519"
-    public_key = private_key.with_suffix(".pub")
+    private_key = public_key.with_suffix("")
     for path in (private_key, public_key):
         if not path.is_file():
             raise ValueError(f"SSH key file not found: {path}")
@@ -36,7 +35,7 @@ def build_plan(targets):
         or not key.startswith("ssh-ed25519 ")
     ):
         raise ValueError(f"Expected a single Ed25519 public key in {public_key}")
-    user = {
+    return {
         "name": "jiangyinzuo",
         "authorized_keys": key,
         "ssh_key_files": [
@@ -44,32 +43,44 @@ def build_plan(targets):
             {"src": str(public_key), "name": "id_ed25519.pub", "mode": "0644"},
         ],
     }
-    return [
-        {
-            **target,
-            "users": [
-                {
-                    **user,
-                    "github_proxy": target["group"] not in INTERNET_ACCESS_GROUPS,
-                }
-            ],
+
+
+def build_plan(targets):
+    users_by_key = {}
+    plan = []
+    for target in targets:
+        public_key = Path(target["public_key"])
+        if public_key not in users_by_key:
+            users_by_key[public_key] = _managed_user(public_key)
+        user = {
+            **users_by_key[public_key],
+            "github_proxy": target["group"] not in INTERNET_ACCESS_GROUPS,
         }
-        for target in targets
-    ]
+        plan.append({**target, "users": [user]})
+    return plan
 
 
 def describe_plan(plan, mode):
     """输出账号及密钥源路径，不输出密钥内容。"""
+    users_by_key = {}
+    for target in plan:
+        user = target["users"][0]
+        public_key = target["public_key"]
+        if public_key not in users_by_key:
+            users_by_key[public_key] = {
+                "name": user["name"],
+                "ssh_key_files": user["ssh_key_files"],
+                "groups": [],
+            }
+        groups = users_by_key[public_key]["groups"]
+        if target["group"] not in groups:
+            groups.append(target["group"])
+    users = list(users_by_key.values())
+    if len(users) == 1:
+        del users[0]["groups"]
     return {
         "mode": mode,
-        "users": [
-            {
-                k: v
-                for k, v in user.items()
-                if k not in ("authorized_keys", "github_proxy")
-            }
-            for user in (plan[0]["users"] if plan else [])
-        ],
+        "users": users,
         "hosts": [
             {
                 "host": target["host"],
