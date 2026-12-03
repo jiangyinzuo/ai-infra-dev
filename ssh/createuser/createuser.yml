@@ -277,6 +277,27 @@
       loop_control:
         label: "{{ item.name }}"
 
+    # /data 等非标准 home 可能使用 default_t，即使权限正确，sshd 也读不到公钥。
+    - name: 确保 SELinux 允许 sshd 读取登录公钥
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_python_interpreter }}"
+          - -c
+          - "{{ lookup('ansible.builtin.file', 'ssh_selinux.py') }}"
+          - "{{ ansible_check_mode | ternary('--check', '--apply') }}"
+        stdin: >-
+          {{ (home_plans.results[user_index].stdout | from_json).home if ansible_check_mode
+             else ansible_facts.getent_passwd[item.name][4] }}
+        stdin_add_newline: false
+      when: item.authorized_keys | length > 0
+      loop: "{{ managed_users }}"
+      loop_control:
+        label: "{{ item.name }}"
+        index_var: user_index
+      register: ssh_selinux
+      changed_when: ssh_selinux.stdout == 'changed'
+      check_mode: false
+
     - name: 校验并安装各用户的免密 sudo 规则
       ansible.builtin.copy:
         dest: "/etc/sudoers.d/99-createuser-{{ item.name }}"
