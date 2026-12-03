@@ -34,7 +34,7 @@ def builder(monkeypatch, tmp_path):
         ("vllm", "serve", "远端额外依赖：ai-infra-dev（与本地同一提交）"),
         ("vllm-ascend", "install", "远端额外依赖：ai-infra-dev（与本地同一提交）"),
         ("vllm-ascend", "serve", "远端额外依赖：ai-infra-dev（与本地同一提交）"),
-        ("vllm-ascend", "upload-worktree", "远端额外依赖：无"),
+        ("repo-update", "vllm-ascend-worktree", "远端额外依赖：vLLM-Ascend 主仓"),
         ("vllm-dev", "install", "远端额外依赖：ai-infra-dev（与本地同一提交）、外网、pip 从外网下载第三方依赖"),
     ],
 )
@@ -384,82 +384,134 @@ def workspace_git(monkeypatch, tmp_path):
 
 
 @pytest.fixture
-def worktree_upload(builder, monkeypatch, tmp_path, workspace_git):
+def worktree_sync(builder, monkeypatch, tmp_path, workspace_git):
     from ssh_common import remote
 
     git = workspace_git
-    origin = tmp_path / "main"
-    git(tmp_path, "init", "-q", "--initial-branch=main", str(origin))
-    (origin / "vllm_ascend").mkdir()
-    (origin / "vllm_ascend/__init__.py").write_text("# main\n")
-    git(origin, "add", ".")
-    git(origin, "commit", "-qm", "main")
-    git(origin, "tag", "-am", "release", "v1.0.0")
-    worktree = tmp_path / "Ascend's feature"
-    git(origin, "worktree", "add", "-q", "--detach", str(worktree))
-    (worktree / "vllm_ascend/__init__.py").write_text("# linked worktree\n")
-    git(worktree, "commit", "-qam", "local-only commit")
-    commit = git(worktree, "rev-parse", "HEAD")
+    local = tmp_path / "local home"
+    relative = Path("ai-infra-dev/code/vllm-ascend-workspace")
+    workspace = local / relative
+    workspace.mkdir(parents=True)
+    monkeypatch.setattr(builder, "__file__", str(workspace.parent / "dev/__main__.py"))
+    main = workspace / "vllm-ascend"
+    git(workspace, "init", "-q", "--initial-branch=main", str(main))
+    (main / "tracked").write_text("main\n")
+    (main / "deleted").touch()
+    (main / ".gitignore").write_text("cache/\n")
+    git(main, "add", ".")
+    git(main, "commit", "-qm", "main")
+    git(main, "tag", "-am", "release", "v1.0.0")
 
-    # Execute the real receiving command with a separate HOME per SSH target.
+    homes = tmp_path / "remote homes"
+    for host in ("suzhou-one", "suzhou-two"):
+        destination = homes / host / relative
+        destination.mkdir(parents=True)
+        git(destination, "clone", "-q", "--depth=1", main.as_uri(), "vllm-ascend")
+    worktree = workspace / "Ascend's feature"
+    git(main, "worktree", "add", "-q", "-b", "feature/sync", str(worktree))
+    (worktree / "tracked").write_text("local commit\n")
+    git(worktree, "commit", "-qam", "local-only commit")
+    git(worktree, "tag", "-am", "local release", "v1.1.0")
+
     ssh = tmp_path / "ssh2"
     ssh.write_text(
-        '#!/bin/sh\n'
-        'test "$1" = -T || exit 81\n'
-        'export HOME="$TEST_HOMES/${2#*@}"\n'
-        'if [ "${TEST_TRUNCATED:-}" ]; then exec bash -c "$3" </dev/null; fi\n'
-        'exec bash -c "$3"\n'
+        '#!/bin/bash\n'
+        'target=${@: -2:1}\n'
+        '[[ $target == jiangyinzuo@suzhou-* ]] || exit 81\n'
+        'export HOME="$TEST_HOMES/${target#*@}"\n'
+        'if [[ ${TEST_TRUNCATED:-} && ${!#} == *"tar -xf -"* ]]; then exec bash -c "${!#}" </dev/null; fi\n'
+        'exec bash -c "${!#}"\n'
     )
     ssh.chmod(0o755)
-    homes = tmp_path / "remote homes"
     monkeypatch.setenv("TEST_HOMES", str(homes))
+    monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "ssh")
     monkeypatch.setattr(remote, "SSH_DIR", tmp_path)
-    monkeypatch.setattr(builder, "is_wsl", lambda: True)
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
-    command = ["vllm-ascend", "upload-worktree", "--worktree", str(worktree)]
-    return command, worktree, commit, homes, git
+    command = ["repo-update", "vllm-ascend-worktree", "--worktree", worktree.name]
+    return command, worktree, homes, relative
 
 
-def test_upload_restores_linked_worktree_on_both_hosts(builder, worktree_upload):
-    command, worktree, commit, homes, git = worktree_upload
+def test_worktree_sync_preserves_layout_and_uncommitted_state(builder, worktree_sync, workspace_git):
+    git = workspace_git
+    command, source, homes, relative = worktree_sync
+    (source / "tracked").write_text("staged version\n")
+    (source / "staged added").write_bytes(b"\x00binary")
+    git(source, "add", "tracked", "staged added")
+    (source / "tracked").write_text("working version\n")
+    (source / "deleted").unlink()
+    (source / "cache").mkdir()
+    (source / "cache/debug.log").write_text("ignored output\n")
+    (source / "local.sh").write_text("#!/bin/sh\n")
+    (source / "local.sh").chmod(0o755)
+    (source / "symlink").symlink_to("local.sh")
+    git(source, "update-index", "--split-index")
+    source_status = git(source, "status", "--short", "--ignored")
+
     hosts = ["suzhou-one", "suzhou-two"]
     assert builder.main([*command, "--host", hosts[0], "--host", hosts[1]]) == 0
     for host in hosts:
-        destination = homes / host / "vllm-ascend-worktrees" / f"{worktree.name}-{commit[:12]}"
-        assert git(destination, "rev-parse", "HEAD") == commit
-        assert git(destination, "describe", "--tags") == git(worktree, "describe", "--tags")
-        assert (destination / ".git").is_dir()
-        assert (destination / "vllm_ascend/__init__.py").read_text() == "# linked worktree\n"
-        assert not (homes / host / "ai-infra-dev").exists()
+        workspace = homes / host / relative
+        main = workspace / "vllm-ascend"
+        destination = workspace / source.name
+        assert git(destination, "rev-parse", "HEAD") == git(source, "rev-parse", "HEAD")
+        assert git(destination, "branch", "--show-current") == "feature/sync"
+        assert git(destination, "rev-parse", "--path-format=absolute", "--git-common-dir") == str(main / ".git")
+        assert f"worktree {destination}" in git(main, "worktree", "list", "--porcelain")
+        assert git(destination, "describe", "--tags") == "v1.1.0"
+        assert git(destination, "status", "--short", "--ignored") == source_status
+        assert git(destination, "show", ":tracked") == "staged version"
+        assert (destination / "tracked").read_text() == "working version\n"
+        assert (destination / "staged added").read_bytes() == b"\x00binary"
+        assert (destination / "cache/debug.log").read_text() == "ignored output\n"
+        assert (destination / "local.sh").stat().st_mode & 0o777 == 0o755
+        assert (destination / "symlink").readlink() == Path("local.sh")
+        assert (main / "tracked").read_text() == "main\n"
 
 
-@pytest.mark.parametrize("tracked", [False, True])
-def test_upload_rejects_uncommitted_worktree(builder, worktree_upload, tracked):
-    command, worktree, _, homes, _ = worktree_upload
-    path = "vllm_ascend/__init__.py" if tracked else "not committed.py"
-    (worktree / path).write_text("# do not omit\n")
-    with pytest.raises(ValueError, match="未提交或未跟踪"):
-        builder.main([*command, "--host", "suzhou-one"])
-    assert not homes.exists()
+def test_worktree_sync_preserves_detached_head(builder, worktree_sync, workspace_git):
+    git = workspace_git
+    command, source, homes, relative = worktree_sync
+    git(source, "switch", "--detach")
+    assert builder.main([*command, "--host", "suzhou-one"]) == 0
+    destination = homes / "suzhou-one" / relative / source.name
+    assert git(destination, "rev-parse", "HEAD") == git(source, "rev-parse", "HEAD")
+    assert git(destination, "branch", "--show-current") == ""
 
 
-def test_truncated_upload_leaves_no_checkout(builder, worktree_upload, monkeypatch):
-    command, _, _, homes, _ = worktree_upload
+def test_interrupted_worktree_sync_leaves_no_checkout(builder, worktree_sync, workspace_git, monkeypatch):
+    command, _, homes, relative = worktree_sync
+    workspace = homes / "suzhou-one" / relative
     monkeypatch.setenv("TEST_TRUNCATED", "1")
     assert builder.main([*command, "--host", "suzhou-one"]) != 0
-    assert not list((homes / "suzhou-one/vllm-ascend-worktrees").iterdir())
+    assert list(workspace.iterdir()) == [workspace / "vllm-ascend"]
+    assert workspace_git(workspace / "vllm-ascend", "branch", "--list", "feature/sync") == ""
 
 
-def test_upload_preserves_existing_destination(builder, worktree_upload):
-    command, worktree, commit, homes, _ = worktree_upload
-    parent = homes / "suzhou-one/vllm-ascend-worktrees"
-    destination = parent / f"{worktree.name}-{commit[:12]}"
-    destination.mkdir(parents=True)
+def test_worktree_sync_preserves_existing_destination(builder, worktree_sync):
+    command, source, homes, relative = worktree_sync
+    destination = homes / "suzhou-one" / relative / source.name
+    destination.mkdir()
     marker = destination / "already here"
     marker.write_text("existing checkout")
     assert builder.main([*command, "--host", "suzhou-one"]) != 0
     assert marker.read_text() == "existing checkout"
-    assert list(parent.iterdir()) == [destination]
+    assert list(destination.iterdir()) == [marker]
+
+
+@pytest.mark.parametrize(
+    "options, error_text",
+    [
+        (["--worktree", "feature"], "--host"),
+        (["--host", "suzhou-one"], "--worktree"),
+        (["--host", "localhost", "--worktree", "feature"], "远程 SSH Host"),
+        (["--host", "suzhou-one", "--worktree", "../feature"], "工作树目录名"),
+    ],
+)
+def test_worktree_sync_requires_remote_host_and_directory_name(builder, options, error_text, capsys):
+    with pytest.raises(SystemExit) as error:
+        builder.main(["repo-update", "vllm-ascend-worktree", *options])
+    assert error.value.code == 2
+    assert error_text in capsys.readouterr().err
 
 
 @pytest.fixture

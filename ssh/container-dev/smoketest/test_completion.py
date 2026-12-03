@@ -236,24 +236,30 @@ def test_repo_update_completion(tmp_path):
     prefix = ["python3", str(SSH.parent / "code/dev")]
     assert complete(tmp_path, [*prefix, "rep"]) == ["repo-update"]
     update = [*prefix, "repo-update"]
-    assert {"all", "vllm-ascend"} <= set(complete(tmp_path, [*update, ""]))
+    assert {"all", "vllm-ascend", "vllm-ascend-worktree"} <= set(complete(tmp_path, [*update, ""]))
     assert {"--host", "--pull-from-github"} <= set(complete(tmp_path, [*update, "all", "--"]))
-    assert complete(tmp_path, [*update, "--host", "server-t"]) == ["server-two"]
+    assert complete(tmp_path, [*update, "all", "--host", "server-t"]) == ["server-two"]
     assert complete(tmp_path, [*prefix, "vllm-ascend", "git-"]) == [""]
 
 
-def test_upload_worktree_completion(tmp_path):
-    prefix = ["python3", str(SSH.parent / "code/dev"), "vllm-ascend"]
-    assert "upload-worktree" in complete(tmp_path, [*prefix, "upload"])
-    upload = [*prefix, "upload-worktree"]
-    assert {"--host", "--worktree"} <= set(complete(tmp_path, [*upload, "--"]))
-    (tmp_path / "feature checkout").mkdir()
-    assert complete(tmp_path, [*upload, "--worktree", "feature"]) == [
-        "feature checkout"
-    ]
-    assert complete(
-        tmp_path, [*upload, "--host", "server-one", "--host", "server-t"]
-    ) == ["server-two"]
+def test_sync_worktree_completion(tmp_path):
+    dev = tmp_path / "code/dev"
+    dev.mkdir(parents=True)
+    workspace = dev.with_name("vllm-ascend-workspace")
+    workspace.mkdir()
+    main = workspace / "vllm-ascend"
+    git = ["git", "-c", "user.name=Smoke", "-c", "user.email=smoke@example.test"]
+    subprocess.run([*git, "init", "-q", str(main)], check=True)
+    subprocess.run([*git, "-C", str(main), "commit", "--allow-empty", "-qm", "main"], check=True)
+    subprocess.run([*git, "-C", str(main), "worktree", "add", "-q", "--detach", str(workspace / "feature checkout")], check=True)
+    (workspace / "feature plain").mkdir()
+    (tmp_path / "feature outside workspace").mkdir()
+
+    prefix = ["python3", str(dev), "repo-update", "vllm-ascend-worktree"]
+    assert set(complete(tmp_path, [*prefix, "--"])) == {"--help", "--host", "--worktree"}
+    assert complete(tmp_path, [*prefix, "--worktree", "feature"]) == ["feature checkout"]
+    assert complete(tmp_path, [*prefix, "--host", "server-one", "--host", "server-t"]) == ["server-two"]
+    assert "localhost" not in complete(tmp_path, [*prefix, "--host", ""])
 
 
 def test_multi_machine_pd_experiment_completion(tmp_path):

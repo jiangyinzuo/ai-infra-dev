@@ -16,22 +16,19 @@ python3 code/dev repo-update vllm-ascend --host suzhou-a3-130
 
 远程须已有 `~/ai-infra-dev` Git 仓库。首次推送会初始化 `code/vllm-ascend-workspace/vllm-ascend` 并签出 `main`。推送的内容取自本机缓存的 `origin/main` 和它可达的 annotated tag。目标机能直接访问 GitHub 时，可加 `--pull-from-github` 让目标机拉取。
 
-## 上传本地 worktree（无需依赖远程服务器ai-infra-dev）
+## 离线同步本地 vLLM-Ascend 工作树
 
-用 [`git bundle`](https://git-scm.com/docs/git-bundle) 打包所选 worktree 的 `HEAD` 历史及可达 tag，经 `ssh2` 传输。不直接复制 linked worktree 的 `.git` 文件，因为它指向本机仓库；bundle 可以在远端还原为独立 checkout，并保留安装时生成版本号所需的 tag。
-
-在 WSL 的 `ai-infra-dev` 根目录执行。`--worktree` 填本地 Git 工作树根目录；`--host` 填 `ssh2` 使用的 SSH 别名，可重复指定。
+在本地 `ai-infra-dev` 根目录执行。`--worktree` 填 `code/vllm-ascend-workspace/` 下的工作树目录名。`--host` 填 `ssh2` 的远程 SSH 别名，可重复指定。
 
 ```bash
-python3 code/dev vllm-ascend upload-worktree \
-  --worktree code/vllm-ascend-workspace/vllm-ascend-hisparse-dcp \
+python3 code/dev repo-update vllm-ascend-worktree \
+  --worktree vllm-ascend-hisparse-dcp \
   --host suzhou-a3-130 --host suzhou-a3-131
 ```
 
-目标服务器需要能通过 `ssh2` 登录，有 Git 和 Bash；无需外网、`sync-all`、远端 `ai-infra-dev` 或向 GitHub 推送提交。
-每台服务器会在 `~/vllm-ascend-worktrees/<工作树目录名>-<提交号前12位>` 签出该提交，命令会打印实际路径。已有目录不覆盖；若其中一台失败，修复后只重跑失败和未上传的主机。
+两端主仓均位于 `~/ai-infra-dev/code/vllm-ascend-workspace/vllm-ascend`，工作树位于旁边的同名目录。远端须已有主仓，并提供 Git、Bash 和 tar。Git 对象和工作树文件都通过 SSH 从本地传输，目标机无需访问外网。
 
-本地工作树须有完整 Git 历史，且没有未提交改动或未被忽略的未跟踪文件。本地已提交但未推送的代码可以上传。命令不会传子模块内容（如 Catlass）、忽略的构建产物、模型或镜像。创建容器时挂载命令打印的源码目录；离线编译自定义算子还需单独准备相应依赖。
+同步保留分支或 detached HEAD、暂存区、未暂存修改、未跟踪及忽略的文件。子模块目录中的文件也会复制，子模块的 Git 元数据须独立管理。同名目标目录已存在，或远端同名分支指向不同提交时，命令会报错。
 
 ## 查询可用镜像，创建容器
 

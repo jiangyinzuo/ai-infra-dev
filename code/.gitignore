@@ -1,3 +1,8 @@
 vllm-workspace/vllm/
 torch-npu/
 flashinfer/
+mindie-agent-omp/
+mindie-agent/
+mindie-bench/
+harness/
+.worktrees/

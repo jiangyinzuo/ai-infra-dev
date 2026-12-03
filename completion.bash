@@ -177,11 +177,30 @@ _build_complete() {
     if ((COMP_CWORD == start)); then
         _complete_values -h --help vllm vllm-ascend vllm-dev repo-update multi-machine-pd-experiment
     elif [[ $resource == repo-update ]]; then
-        if [[ $previous == --host ]]; then
+        local target=${COMP_WORDS[start+1]:-}
+        if ((COMP_CWORD == start + 1)); then
+            _complete_values -h --help all vllm-ascend vllm-ascend-worktree
+        elif [[ $previous == --host ]]; then
             _ssh_usg_complete "$HOME/.ssh/config"
-            [[ localhost != "$current"* ]] || COMPREPLY+=(localhost)
+            [[ $target == vllm-ascend-worktree || localhost != "$current"* ]] || COMPREPLY+=(localhost)
+        elif [[ $target == vllm-ascend-worktree ]]; then
+            if [[ $previous == --worktree ]]; then
+                local base=${_cli_completion_command:-${COMP_WORDS[0]}} workspace entry name
+                base=${base%/}
+                [[ $base != '~/'* ]] || base=$HOME/${base:2}
+                base=${base%/__main__.py}
+                workspace=$(CDPATH= cd -- "$base/../vllm-ascend-workspace" 2>/dev/null && pwd -P) || return
+                while IFS= read -r -d '' entry; do
+                    [[ $entry == "worktree $workspace/"* ]] || continue
+                    name=${entry#"worktree $workspace/"}
+                    [[ $name == "$current"* && $name != */* && -f $workspace/$name/.git ]] && COMPREPLY+=("$name")
+                done < <(git -C "$workspace/vllm-ascend" worktree list --porcelain -z 2>/dev/null)
+                compopt -o filenames 2>/dev/null || true
+            else
+                _complete_values -h --help --host --worktree
+            fi
         else
-            _complete_values -h --help all vllm-ascend --host --pull-from-github
+            _complete_values -h --help --host --pull-from-github
         fi
     elif [[ $resource == multi-machine-pd-experiment ]]; then
         case $previous in
@@ -195,7 +214,7 @@ _build_complete() {
     elif ((COMP_CWORD == start + 1)); then
         case $resource in
             vllm) _complete_values -h --help install serve ;;
-            vllm-ascend) _complete_values -h --help install serve upload-worktree ;;
+            vllm-ascend) _complete_values -h --help install serve ;;
             vllm-dev) _complete_values -h --help install ;;
         esac
     else
@@ -222,8 +241,6 @@ _build_complete() {
                     _complete_values -h --help --worktree
                 elif [[ $resource == vllm-ascend && ${COMP_WORDS[start+1]:-} == install ]]; then
                     _complete_values -h --help --host --container --compile-ops --remove-csrc-build --worktree
-                elif [[ $resource == vllm-ascend && ${COMP_WORDS[start+1]:-} == upload-worktree ]]; then
-                    _complete_values -h --help --host --worktree
                 elif [[ $resource == vllm-dev && ${COMP_WORDS[start+1]:-} == install ]]; then
                     _complete_values -h --help --host --container
                 fi ;;

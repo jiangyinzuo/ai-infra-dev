@@ -12,6 +12,7 @@ class DependencyWhenExecuteOnRemote(Flag):
     REMOTE_HAS_INTERNET = auto()
     REMOTE_NEED_YUM = auto()
     REMOTE_NEED_PIP_INSTALL_DEPENDENCIES = auto()  # pip --no-deps 不算
+    REMOTE_HAS_VLLM_ASCEND = auto()
 
     @property
     def can_execute_on_remote(self) -> bool:
@@ -42,6 +43,7 @@ class DependencyWhenExecuteOnRemote(Flag):
 
 _LABELS = (
     (DependencyWhenExecuteOnRemote.REMOTE_HAS_AI_INFRA_DEV, "ai-infra-dev（与本地同一提交）"),
+    (DependencyWhenExecuteOnRemote.REMOTE_HAS_VLLM_ASCEND, "vLLM-Ascend 主仓"),
     (DependencyWhenExecuteOnRemote.REMOTE_HAS_INTERNET, "外网"),
     (DependencyWhenExecuteOnRemote.REMOTE_NEED_YUM, "yum"),
     (DependencyWhenExecuteOnRemote.REMOTE_NEED_PIP_INSTALL_DEPENDENCIES, "pip 从外网下载第三方依赖"),

@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT / "ssh"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from pyscript_common.dependency import DependencyWhenExecuteOnRemote as RemoteDependency
 from ssh_common.git_repositories import add_update_arguments, update_host
-from ssh_common.remote import add_host_argument, checked_command, host_alias, is_wsl, ssh_command
+from ssh_common.remote import add_host_argument, checked_command, host_alias, is_remote_host, is_wsl, ssh_command
 from ssh_common.container import is_container
 from container_command import container_exec
 from multi_machine_pd_experiment.orchestration import run as pd_experiment
@@ -32,22 +32,41 @@ INSTALL_REMOTE_DEPENDENCIES = {
 }
 
 
+def _worktree_name(value: str) -> str:
+    if value in ("", ".", "..", ".git") or "/" in value or "\\" in value:
+        raise argparse.ArgumentTypeError("--worktree 只接受 workspace 下的工作树目录名")
+    return value
+
+
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(
         description=__doc__,
-        epilog="离线上传：vllm-ascend upload-worktree（通过 SSH 传输 git bundle）。",
+        epilog="离线同步工作树：repo-update vllm-ascend-worktree --host HOST --worktree NAME",
     )
     resources = parser.add_subparsers(dest="resource", required=True)
     update = resources.add_parser(
         "repo-update", help="更新 vLLM 开发仓库",
-        description=(
-            "省略 --host 时在本机从 GitHub 更新 main。指定远端时默认推送本机缓存的 origin/main。"
-            "all 同时对齐 vLLM-Ascend 所需的 vLLM worktree。"
-        ),
+        description="更新主线，或从本机同步 vLLM-Ascend 工作树。",
     )
-    update.add_argument("target", choices=("all", "vllm-ascend"))
-    add_update_arguments(update)
-    update.set_defaults(command_parser=update)
+    targets = update.add_subparsers(dest="target", required=True)
+    for name, summary in (
+        ("all", "更新主线并对齐 Ascend 所需的 vLLM worktree"),
+        ("vllm-ascend", "更新 vLLM-Ascend 主线"),
+    ):
+        target = targets.add_parser(name, help=summary, description=summary)
+        add_update_arguments(target)
+        target.set_defaults(command_parser=target)
+    worktree = RemoteDependency.REMOTE_HAS_VLLM_ASCEND.add_parser(
+        targets, "vllm-ascend-worktree",
+        summary="离线同步本地 vLLM-Ascend 工作树到远端同名目录",
+        description="通过 SSH 同步工作树文件、暂存区和 Git 提交。目标同名目录须不存在。",
+    )
+    add_host_argument(worktree, required=True, multiple=True)
+    worktree.add_argument(
+        "--worktree", required=True, type=_worktree_name, metavar="NAME",
+        help="code/vllm-ascend-workspace/ 下的本地工作树目录名",
+    )
+    worktree.set_defaults(command_parser=worktree)
     experiment = resources.add_parser("multi-machine-pd-experiment", help="按部署组执行双机 P/D 实验")
     pd_experiment.add_arguments(experiment)
     experiment.set_defaults(command_parser=experiment)
@@ -94,21 +113,6 @@ def parse_args(argv=None):
                     action="store_true",
                     help="安装前删除 csrc/build，清除跨 Python/镜像复用的构建配置",
                 )
-        if resource == "vllm-ascend":
-            upload = RemoteDependency.NONE.add_parser(
-                actions,
-                "upload-worktree",
-                summary="从 WSL 通过 SSH 上传 git bundle",
-                description=(
-                    "将本地 HEAD 的历史及可达 tag 打包为 git bundle，经 SSH 传到目标机，"
-                    "还原为独立的 Git checkout。目标机需有 Bash 和 Git。"
-                ),
-            )
-            upload.add_argument(
-                "--worktree", required=True, type=Path, metavar="PATH",
-                help="本地 vllm-ascend Git 工作树根目录（须有完整 Git 历史且工作树干净）",
-            )
-            add_host_argument(upload, required=True, multiple=True)
         if resource != "vllm-dev":
             serve = RemoteDependency.REMOTE_HAS_AI_INFRA_DEV.add_parser(
                 actions,
@@ -144,22 +148,23 @@ def parse_args(argv=None):
 
 def execute(args, parser):
     if args.resource == "repo-update":
+        code_dir = Path(__file__).resolve().parents[1]
+        if args.target == "vllm-ascend-worktree":
+            if not all(map(is_remote_host, args.host)):
+                args.command_parser.error("--host 必须指定远程 SSH Host")
+            from worktree_sync import sync_worktree
+
+            return sync_worktree(code_dir, args.worktree, args.host, args.remote_dependencies)
         host = update_host(args, args.command_parser)
         from repositories import update
 
-        return update(Path(__file__).resolve().parents[1], args.target, host, args.pull_from_github)
+        return update(code_dir, args.target, host, args.pull_from_github)
     if args.resource == "multi-machine-pd-experiment":
         return pd_experiment.execute(args, args.command_parser)
     validate_serve(args, parser)
     dependencies = args.remote_dependencies
     if dependencies.can_execute_on_remote:
         wsl = is_wsl()
-        if args.action == "upload-worktree":
-            if not wsl or "localhost" in args.host:
-                parser.error("upload-worktree 只能从 WSL 上传到远程服务器")
-            from upload_worktree import upload
-
-            return upload(args.worktree, args.host, dependencies)
         if wsl:
             return execute_remote(args, parser)
         if args.host or args.container:
