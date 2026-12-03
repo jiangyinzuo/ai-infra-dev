@@ -3,7 +3,8 @@
 ## sync ai-infra-dev, vllm-ascend（主仓和worktree）
 
 ```bash
-python3 ssh/container-dev/devtools/cli.py sync-all --host lianqiuhu-a5-128 --host lianqiuhu-a5-129
+python3 ssh/container-dev/devtools/cli.py sync-all --host lianqiuhu-a5-128
+python3 ssh/container-dev/devtools/cli.py sync-all --host lianqiuhu-a5-129
 ```
 
 ## 创建容器
@@ -14,7 +15,67 @@ python3 ssh/container-dev/devtools/cli.py  images ls --host <机器>
 ```
 
 ```bash
-./ssh/container-dev/devtools/cli.py containers
+./ssh/container-dev/devtools/cli.py containers ls --host lianqiuhu-a5-128
+./ssh/container-dev/devtools/cli.py containers ls --host lianqiuhu-a5-129
 ```
 
-## 上传commit
+## 上传commit的worktree
+
+```bash
+python3 code/dev/ repo-update vllm-ascend-worktree --host lianqiuhu-a5-128 --worktree vllm-ascend-p-dcp-d-hisparse-v2
+python3 code/dev/ repo-update vllm-ascend-worktree --host lianqiuhu-a5-129 --worktree vllm-ascend-p-dcp-d-hisparse-v2
+python3 code/dev/ repo-update vllm-ascend-worktree --host lianqiuhu-a5-128 --worktree vllm-ascend-pd-baseline
+python3 code/dev/ repo-update vllm-ascend-worktree --host lianqiuhu-a5-129 --worktree vllm-ascend-pd-baseline
+```
+
+## 从 workspace 工作树重建 runtime
+
+`runtime-*` 是 editable 安装，切换工作树后必须重建指向，否则仍导入旧的 `~/vllm-ascend-worktrees`。
+
+```bash
+for host in lianqiuhu-a5-128 lianqiuhu-a5-129; do
+  ./ssh/ssh2 -T "jiangyinzuo@$host" 'docker exec -i jiangyinzuo-bindfs-dev2 bash -s' <<'REMOTE'
+set -e
+ws="$HOME/ai-infra-dev/code/vllm-ascend-workspace"
+export VLLM_TARGET_DEVICE=empty COMPILE_CUSTOM_KERNELS=0
+for pair in "runtime-b55f6b05f331 vllm-ascend-pd-baseline" "runtime-7b441e700e45 vllm-ascend-p-dcp-d-hisparse-v2"; do
+  set -- $pair
+  rt="$HOME/trace-python-log/glm53-hisparse-pd/$1"
+  "$rt/bin/python" -m pip install -e "$ws/$2" --no-deps --no-build-isolation
+  "$rt/bin/python" -m pip install -e "$ws/vllm" --no-deps --no-build-isolation
+  "$rt/bin/python" -c "import importlib.util as u; print('$2 ->', u.find_spec('vllm_ascend').origin)"
+done
+REMOTE
+done
+```
+
+## 准备 AISBench 数据
+
+在 D 容器内生成合成性能样本和 GPQA CSV。输出到两组测评共用的 AISBench 数据缓存。
+
+```bash
+./ssh/ssh2 -T jiangyinzuo@lianqiuhu-a5-129 'docker exec -i jiangyinzuo-bindfs-dev2 bash -s' <<'REMOTE'
+set -e
+dataset_cache="$HOME/trace-python-log/glm53-hisparse-pd/aisbench-inputs"
+cd "$HOME/ai-infra-dev/code/dev/multi_machine_pd_experiment/aisbench"
+python3 prepare.py perf/config.py \
+  --model /mnt/share/weights/GLM-5.3-w4a4c8-mxfp4 \
+  --output "$dataset_cache/synthetic.jsonl"
+python3 prepare.py gpqa/config.py \
+  --source /mnt/share/datasets/gpqa_diamond/train.jsonl \
+  --output "$dataset_cache/ais_bench/datasets/gpqa/gpqa_diamond.csv"
+REMOTE
+```
+
+# 正式运行
+
+由 agent 通过 MindIE 工具为两台机器申请 NPU 租约并在窗口内持有；脚本只负责部署、测评和到点回收。
+
+```bash
+python3 code/dev/ multi-machine-pd-experiment \
+  --window-start '2026-12-04T05:00:00+08:00' \
+  --window-end   '2026-12-04T07:00:00+08:00' \
+  --output "$HOME/trace-python-log/glm53-hisparse-pd/20261204-0200"
+```
+
+默认顺序执行 `p-dcp-d` 和 `p-dcp-d-hisparse`。单独重跑实验组加 `--group p-dcp-d-hisparse`。

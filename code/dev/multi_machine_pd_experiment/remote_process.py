@@ -91,16 +91,11 @@ class CleanupError(RuntimeError):
     """远端进程或资源的回收未获确认。"""
 
 
-def ssh_transport(host: str, command: list[str], *, use_alias_user: bool = False) -> list[str]:
-    transport = ssh_arguments(host, shlex.join(command), tty=False)
-    if use_alias_user:
-        transport[-2] = host
+def in_container(host: str, container: str, *command: str, attach_stdin: bool = False) -> list[str]:
+    remote = container_exec(container, command, attach_stdin=attach_stdin)
+    transport = ssh_arguments(host, shlex.join(remote), tty=False)
     transport[1:1] = ["-oBatchMode=yes", "-oConnectTimeout=8", "-oServerAliveInterval=15", "-oServerAliveCountMax=3"]
     return transport
-
-
-def in_container(host: str, container: str, *command: str, attach_stdin: bool = False) -> list[str]:
-    return ssh_transport(host, container_exec(container, command, attach_stdin=attach_stdin))
 
 
 def container_home(node, *, dry_run: bool = False) -> Path:

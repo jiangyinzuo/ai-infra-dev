@@ -204,12 +204,12 @@ _build_complete() {
         fi
     elif [[ $resource == multi-machine-pd-experiment ]]; then
         case $previous in
-            --config|--output|--coordinator-python)
+            --config|--output)
                 mapfile -t COMPREPLY < <(compgen -f -- "$current")
                 compopt -o filenames 2>/dev/null || true
                 ;;
             --step|--group|--window-start|--window-end) return ;;
-            *) _complete_values -h --help --config --step --group --window-start --window-end --output --coordinator-python --dry-run ;;
+            *) _complete_values -h --help --config --step --group --window-start --window-end --output --dry-run ;;
         esac
     elif ((COMP_CWORD == start + 1)); then
         case $resource in

@@ -266,10 +266,10 @@ def test_multi_machine_pd_experiment_completion(tmp_path):
     prefix = ["python3", str(SSH.parent / "code/dev")]
     assert complete(tmp_path, [*prefix, "multi-machine-pd"]) == ["multi-machine-pd-experiment"]
     experiment = [*prefix, "multi-machine-pd-experiment"]
-    assert {
-        "--config", "--step", "--group", "--window-start", "--window-end",
-        "--output", "--coordinator-python", "--dry-run",
-    } <= set(complete(tmp_path, [*experiment, "--"]))
+    assert set(complete(tmp_path, [*experiment, "--"])) == {
+        "--help", "--config", "--step", "--group", "--window-start", "--window-end",
+        "--output", "--dry-run",
+    }
     (tmp_path / "site deployment.yaml").touch()
     assert complete(tmp_path, [*experiment, "--config", "site"]) == ["site deployment.yaml"]
     assert complete(tmp_path, [*experiment, "--step", "2", "--d"]) == ["--dry-run"]

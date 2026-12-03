@@ -118,3 +118,25 @@ print(json.dumps({
     assert observed["generation"] == {"temperature": 0.5}
     assert observed["tokenizer"] == str(source)
     assert not Path(observed["model"]).exists()
+
+
+def test_experiment_preview_uses_workspace_worktrees():
+    result = subprocess.run(
+        [sys.executable, "-B", str(DEV / "__main__.py"), "multi-machine-pd-experiment", "--dry-run"],
+        capture_output=True, text=True, timeout=20,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "1. p-dcp-d" in result.stdout and "2. p-dcp-d-hisparse" in result.stdout
+    assert "vllm-ascend-workspace/vllm-ascend-pd-baseline/" in result.stdout
+    assert "vllm-ascend-workspace/vllm-ascend-p-dcp-d-hisparse-v2/" in result.stdout
+    assert "vllm-ascend-worktrees" not in result.stdout
+
+
+def test_experiment_help_has_no_coordinator_option():
+    result = subprocess.run(
+        [sys.executable, "-B", str(DEV / "__main__.py"), "multi-machine-pd-experiment", "--help"],
+        capture_output=True, text=True, timeout=20,
+    )
+    assert result.returncode == 0
+    assert "--window-start" in result.stdout and "--window-end" in result.stdout
+    assert "coordinator" not in result.stdout

@@ -23,11 +23,10 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--step", type=int, default=1, help="从清单中第 N 个部署组开始执行，默认从 1 开始")
     selection.add_argument("--group", help="仅执行指定的部署组")
-    parser.add_argument("--window-start", type=datetime.fromisoformat)
-    parser.add_argument("--window-end", type=datetime.fromisoformat)
-    parser.add_argument("--output", type=Path)
-    parser.add_argument("--coordinator-python")
-    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--window-start", type=datetime.fromisoformat, help="已预约的开始时间（ISO 8601）")
+    parser.add_argument("--window-end", type=datetime.fromisoformat, help="已预约的结束时间（ISO 8601）")
+    parser.add_argument("--output", type=Path, help="新建的本地日志目录")
+    parser.add_argument("--dry-run", action="store_true", help="打印部署与测评命令")
 
 
 def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
@@ -63,8 +62,8 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             subprocess.run(_script("vllm-ascend/deploy.py", manifest, "--group", group, "--dry-run"), check=True)
             subprocess.run(_script("aisbench/run.py", manifest, "run", "--group", group, "--dry-run"), check=True)
         return 0
-    if not all((args.window_start, args.window_end, args.output, args.coordinator_python)):
-        parser.error("Provide the reservation start/end, output directory and coordinator Python")
+    if not all((args.window_start, args.window_end, args.output)):
+        parser.error("实跑需要指定 --window-start、--window-end 和 --output")
     start, end = args.window_start.timestamp(), args.window_end.timestamp()
     deadline = end - 90
     if not start <= time.time() < deadline:
@@ -76,41 +75,36 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     snapshot = logs / "deployment.yaml"
     snapshot.write_bytes(content)
     (logs / "run-id").write_text(run_id + "\n", encoding="utf-8")
-    reserve = _script(
-        "orchestration/coordinator.py", snapshot, "--run-id", run_id, "--output", logs,
-        "--window-end", str(end), "--coordinator-python", args.coordinator_python,
-    )
     signal.signal(signal.SIGTERM, interrupt_on_signal)
     failed = False
     try:
-        with hold_script(reserve, stop_at=deadline) as lease:
-            for index, group in enumerate(groups):
-                now = time.time()
-                group_end = now + (deadline - now) / (len(groups) - index)
-                group_logs = logs / group
-                group_logs.mkdir()
-                options = [
-                    "--group", group, "--output", group_logs, "--stop-at", str(group_end),
-                    "--config-dir", manifest.parent,
-                ]
-                print(f"{first + index}. {group}", flush=True)
-                try:
-                    with hold_script(_script("vllm-ascend/deploy.py", snapshot, *options),
-                                     stop_at=group_end, active=(lease,)) as deployment:
-                        benchmark = _script("aisbench/run.py", snapshot, "run", *options, "--run-id", run_id)
-                        failed |= run_script(benchmark, stop_at=group_end, active=(lease, deployment)) != 0
-                except CleanupError:
-                    raise
-                except (OSError, RuntimeError, subprocess.SubprocessError) as error:
-                    failed = True
-                    (group_logs / "error.txt").write_text(str(error) + "\n", encoding="utf-8")
-                    print(f"{group} {error}", file=sys.stderr, flush=True)
-                finally:
-                    archive = _script(
-                        "aisbench/run.py", snapshot, "archive", "--group", group,
-                        "--run-id", run_id, "--output", group_logs,
-                    )
-                    failed |= subprocess.run(archive, check=False).returncode != 0
+        for index, group in enumerate(groups):
+            now = time.time()
+            group_end = now + (deadline - now) / (len(groups) - index)
+            group_logs = logs / group
+            group_logs.mkdir()
+            options = [
+                "--group", group, "--output", group_logs, "--stop-at", str(group_end),
+                "--config-dir", manifest.parent,
+            ]
+            print(f"{first + index}. {group}", flush=True)
+            try:
+                with hold_script(_script("vllm-ascend/deploy.py", snapshot, *options),
+                                 stop_at=group_end) as deployment:
+                    benchmark = _script("aisbench/run.py", snapshot, "run", *options, "--run-id", run_id)
+                    failed |= run_script(benchmark, stop_at=group_end, active=(deployment,)) != 0
+            except CleanupError:
+                raise
+            except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+                failed = True
+                (group_logs / "error.txt").write_text(str(error) + "\n", encoding="utf-8")
+                print(f"{group} {error}", file=sys.stderr, flush=True)
+            finally:
+                archive = _script(
+                    "aisbench/run.py", snapshot, "archive", "--group", group,
+                    "--run-id", run_id, "--output", group_logs,
+                )
+                failed |= subprocess.run(archive, check=False).returncode != 0
     except KeyboardInterrupt:
         return 130
     return int(failed)

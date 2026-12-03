@@ -7,19 +7,25 @@
 
 ## 任务列表
 
-### AISBench精度测试
+### AISBench精度测试(A3, A5)
 
 参数配置gpqa, temperature=1, top_p=0.95, 输出64K
 
-### AISBench性能测试
+### AISBench性能测试(A5 only)
 
 ## 时间
 
-由于机器是公共服务器，我们预约的使用时间为凌晨2点-4点 （以WSL上的当地时间为准）。
+### A5
+
+由于机器是公共服务器，我们预约的使用时间为凌晨5点-7点 （以WSL上的当地时间为准）。
 这个时间段内，如果有正在使用昇腾NPU卡的进程，你可以Kill掉。正式使用NPU，启动进程运行测试的时间段为
-凌晨2点-4点。
+凌晨5点-7点。
 
 在此之前，我们可以仅使用CPU，或者快速轻度使用空闲的NPU来做预先准备。
+
+### A3
+
+A3机器可以立即使用
 
 ## 机器和Docker容器名
 
@@ -28,27 +34,28 @@
 lianqiuhu-a5-128, jiangyinzuo-bindfs-dev2
 lianqiuhu-a5-129, jiangyinzuo-bindfs-dev2
 
+2台A3机器：
+机器，容器
+xiaoqiaoling-a3-24,
+xiaoqiaoling-a3-28,
+
+A3的PD分离配置 记得用sdma，用rdma有问题
+
 容器都用这个镜像：harbor.computing.lab.rnd.huawei.com/hisecr/vllm-ascend   nightly-ci-main-a5-openeuler-cann9.3.0_20261128161700-20261130-r210
 
 **无需占用NPU的预检项**：容器是否已经创建、容器内是否包含ais_bench命令行工具
 
 ## vLLM-Ascend部署方式（实验组 vs. 对照组）
 
-双机共16卡PD分离，示例脚本如下：
+双机共16卡PD分离，
 
 对照组（PD分离，P节点开启DCP，D节点开启HiSparse）
-```python
-TODO
-```
 
 实验组：P节点开启DCP，D节点开启HiSparse
-```python
-TODO具体怎么P节点开启DCP，D节点开启HiSparse？
-```
 
 - 代码commit
-    - vllm-ascend-pd-baseline worktree commit: b55f6b05f
-    - 实验组commit: 7b441e700 Yinzuo Jiang 2026-12-02 09:30:54 (HEAD -> vllm-ascend-p-dcp-d-hisparse-v2, jyz/vllm-ascend-p-dcp-d-hisparse-v2)，文件夹路径/home/j00958433/ai-infra-dev/code/vllm-ascend-workspace/vllm-ascend-p-dcp-d-hisparse-v2
+    - worktree: vllm-ascend-pd-baseline, commit: b55f6b05f
+    - worktree: vllm-ascend-p-dcp-d-hisparse-v2, commit: 7b441e700 
 
 运行实验前记得安装vllm-ascend，安装方式：
 ```bash

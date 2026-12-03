@@ -1,6 +1,6 @@
 # 节点侧路径中的 ~/ 使用目标容器的 HOME，可用 home 覆盖。同步仓库默认在 ~/ai-infra-dev，可用 repo_dir 覆盖。
 # 预览续跑：python3 code/dev multi-machine-pd-experiment --step 2 --dry-run
-# 去掉 --dry-run 启动；Ctrl-C 回收本次 P、D 和 Proxy。运行前须预留双机设备。
+# 实跑须传预约起止时间和新输出目录。运行方负责双机设备预约。
 startup_timeout: 1000
 served_model: glm
 setup: |
@@ -26,7 +26,6 @@ prefill:
   port: 18100
   rpc_port: 19550
   kv_port: 23600
-  kv_port_count: 12 # 8 个 worker 握手端口 + 4 个 DP scheduler 端口
   model: /mnt/share/weights/GLM-5.3-w4a4c8-mxfp4
   devices: [0, 1, 2, 3, 4, 5, 6, 7]
 decode:
@@ -36,7 +35,6 @@ decode:
   port: 18200
   rpc_port: 19551
   kv_port: 23700
-  kv_port_count: 12
   model: /mnt/share/weights/GLM-5.3-w4a4c8-mxfp4
   devices: [0, 1, 2, 3, 4, 5, 6, 7]
 proxy:
@@ -53,7 +51,7 @@ groups:
     proxy:
       command:
         - python3
-        - ~/vllm-ascend-worktrees/vllm-ascend-b55f6b05f331/examples/disaggregated_prefill_v1/load_balance_proxy_server_example.py
+        - ~/ai-infra-dev/code/vllm-ascend-workspace/vllm-ascend-pd-baseline/examples/disaggregated_prefill_v1/load_balance_proxy_server_example.py
   p-dcp-d-hisparse:
     commit: 7b441e700e45a682afa6b7cb0c51f24afac110e3
     prefill:
@@ -65,7 +63,7 @@ groups:
     proxy:
       command:
         - python3
-        - ~/vllm-ascend-worktrees/vllm-ascend-p-dcp-d-hisparse-v2-7b441e700e45/examples/disaggregated_prefill_v1/load_balance_proxy_server_example.py
+        - ~/ai-infra-dev/code/vllm-ascend-workspace/vllm-ascend-p-dcp-d-hisparse-v2/examples/disaggregated_prefill_v1/load_balance_proxy_server_example.py
 # 两组共用 AISBench 任务配置，tokenizer_path 默认沿用 decode.model。结果目录相对于 D 容器的 HOME。
 benchmark:
   artifacts_dir: trace-python-log/glm53-hisparse-pd
