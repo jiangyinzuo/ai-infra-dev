@@ -84,91 +84,27 @@ def extract(workspace):
     )
 
 
-def bindfs_archive(tools):
-    with tarfile.open(tools / "bindfs-1.17.7.tar.gz", "w:gz") as archive:
-        entry = tarfile.TarInfo("bindfs-1.17.7/configure")
-        entry.size = 0
-        archive.addfile(entry, io.BytesIO())
-
-
-@pytest.mark.parametrize("location", ["path", "local"])
-def test_bindfs_build_runs_only_when_bindfs_is_missing(workspace, location):
-    home, tools, env = workspace
-    bindfs_archive(tools)
-    builder = home / "vimrc/install/build_bindfs.sh"
-    builder.parent.mkdir(parents=True)
-    builder.write_text(
-        'set -eu\ntest -f "$1/configure"\nprintf built > "$HOME/bindfs-build"\n'
-    )
-    sudo = Path(env["PATH"]) / "sudo"
-    sudo.write_text('#!/bin/sh\nprintf installed > "$HOME/packages-installed"\n')
-    sudo.chmod(0o755)
+@pytest.mark.parametrize("supplied, existing", [(True, False), (True, True), (False, False)])
+def test_bindfs_installs_only_the_synced_binary(workspace, supplied, existing):
+    home, tools, _ = workspace
+    # 即使残留源码归档已损坏，也不应被当作安装输入。
+    (tools / "bindfs-1.18.4.tar.gz").write_bytes(b"invalid source archive")
+    installed = home / ".local/bin/bindfs"
+    if existing:
+        installed.parent.mkdir(parents=True)
+        installed.write_bytes(b"old bindfs")
+        installed.chmod(0o755)
+    if supplied:
+        (tools / "bindfs").write_bytes(b"synced executable")
 
     result = extract(workspace)
+
     assert result.returncode == 0, result.stderr
-    assert (home / "bindfs-build").read_text() == "built"
-    assert (home / "packages-installed").read_text() == "installed"
-
-    (home / "bindfs-build").unlink()
-    (home / "packages-installed").unlink()
-    builder.unlink()
-    directory = Path(env["PATH"]) if location == "path" else home / ".local/bin"
-    directory.mkdir(parents=True, exist_ok=True)
-    installed = directory / "bindfs"
-    installed.write_text("#!/bin/sh\nexit 0\n")
-    installed.chmod(0o755)
-
-    result = extract(workspace)
-    assert result.returncode == 0, result.stderr
-    assert not (home / "bindfs-build").exists()
-    assert not (home / "packages-installed").exists()
-
-
-def test_bindfs_yum_receives_proxy_after_sudo_clears_environment(workspace):
-    home, tools, env = workspace
-    bindfs_archive(tools)
-    builder = home / "vimrc/install/build_bindfs.sh"
-    builder.parent.mkdir(parents=True)
-    builder.write_text('printf built > "$HOME/build-completed"\n')
-    binaries = Path(env["PATH"])
-    sudo = binaries / "sudo"
-    sudo.write_text('#!/bin/sh\nexec /usr/bin/env -i PATH="$PATH" "$@"\n')
-    sudo.chmod(0o755)
-    yum = binaries / "yum"
-    yum.write_text(
-        "#!/bin/sh\n"
-        + 'test "$http_proxy" = "http://proxy:3128" || exit 81\n'
-        + 'test "$https_proxy" = "http://proxy:3128" || exit 82\n'
-        + 'test "$NO_PROXY" = "localhost,.internal" || exit 83\n'
-        + 'test -z "${UNRELATED_SECRET+x}" || exit 84\n'
-        + 'test "$*" = "install -y gcc make pkgconf-pkg-config fuse-devel" || exit 85\n'
-    )
-    yum.chmod(0o755)
-    env.update(
-        http_proxy="http://proxy:3128",
-        https_proxy="http://proxy:3128",
-        NO_PROXY="localhost,.internal",
-        UNRELATED_SECRET="not-forwarded",
-    )
-    result = extract(workspace)
-    assert result.returncode == 0, result.stderr
-    assert (home / "build-completed").read_text() == "built"
-
-
-def test_bindfs_package_failure_prevents_build(workspace):
-    home, tools, env = workspace
-    bindfs_archive(tools)
-    builder = home / "vimrc/install/build_bindfs.sh"
-    builder.parent.mkdir(parents=True)
-    builder.write_text('touch "$HOME/unexpected-build"\n')
-    sudo = Path(env["PATH"]) / "sudo"
-    sudo.write_text("#!/bin/sh\nexit 42\n")
-    sudo.chmod(0o755)
-    result = extract(workspace)
-    assert result.returncode != 0
-    assert "platform tools failed (exit 42)" in result.stderr
-    assert not (home / "unexpected-build").exists()
-    assert not (home / ".bashrc").exists()
+    if supplied:
+        assert installed.read_bytes() == b"synced executable"
+        assert installed.stat().st_mode & 0o777 == 0o755
+    else:
+        assert not installed.exists()
 
 
 def test_fzf_installs_all_three_tools_in_plugin_bin(workspace):

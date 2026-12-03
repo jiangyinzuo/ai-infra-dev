@@ -48,7 +48,7 @@ python3 ssh/container-dev/devtools/cli.py models upload \
 
 WSL 一次完成仓库更新、本地下载、同步和远程解压（任一步失败即停止）。运行 `./devtools/cli.py sync-all --host suzhou-a3-130`，也可加 `--pull-from-github` 切换仓库更新方式。
 
-首次构建 bindfs 时自动安装系统依赖；`sudo yum` 显式继承当前已设置的 HTTP/HTTPS/ALL 代理及 NO_PROXY（含大小写形式），不保留其他用户环境，不修改系统软件源或证书策略。
+`bindfs` 使用 release `0.0.1` 中固定 SHA-256 的 ARM64 二进制。下载阶段复用本机资源目录中校验通过的 `openeuler24.03-lts-aarch64/bindfs`，同步阶段上传该文件，远程解压阶段安装到 `~/.local/bin/bindfs`，跳过旧源码归档。目标机需提供 `libfuse.so.2` 和 glibc 2.34 或更高版本。
 
 默认只预览，`--apply` 才执行；多个目标重复指定 `--host`：
 

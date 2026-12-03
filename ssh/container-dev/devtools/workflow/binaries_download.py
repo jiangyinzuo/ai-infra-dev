@@ -15,10 +15,11 @@ import sys
 import tempfile
 import threading
 import time
-import tarfile
 
 # Newer ARM64 releases require GLIBC_2.39; the target servers provide GLIBC_2.38.
 TREE_SITTER_TAG = "v0.25.10"
+_BINDFS_URL = "https://github.com/jiangyinzuo/ai-infra-dev/releases/download/0.0.1/bindfs"
+_BINDFS_SHA256 = "f74c4127450ab32629759cf56d61cddd900795032f73b951b7db59aa24e49f9c"
 _GITHUB_API = "https://api.github.com/"
 _METADATA_TIMEOUT = 60
 
@@ -327,85 +328,10 @@ class Downloader:
             )
         return filename
 
-    def bindfs(self):
-        # Official releases are hosted here, not in GitHub release assets.
-        base = "https://bindfs.org/downloads/"
-        listing = self.metadata("bindfs", base, as_json=False)
-        versions = re.findall(r"bindfs-([0-9]+\.[0-9]+\.[0-9]+)\.tar\.gz", listing)
-        if not versions:
-            raise ValueError("bindfs: no source releases found")
-        version = max(versions, key=lambda value: tuple(map(int, value.split("."))))
-        directory = "bindfs-" + version
-        archive = self.directory / (directory + ".tar.gz")
-        archive.parent.mkdir(parents=True, exist_ok=True)
-        checksum = archive.with_name(archive.name + ".sha256")
-        # Locally recorded digest detects cache changes, not upstream authenticity.
-        if archive.is_file() and checksum.is_file():
-            expected = checksum.read_text().strip()
-            if (
-                re.fullmatch(r"[0-9a-f]{64}", expected)
-                and self.digest(archive) == expected
-            ):
-                size = archive.stat().st_size
-                self.display.update(
-                    "bindfs",
-                    "skip (local sha256 matches)",
-                    completed=size,
-                    total=size,
-                    reset=True,
-                )
-                return archive.name
-        fd, temporary = tempfile.mkstemp(
-            prefix=archive.name + ".tmp.", dir=archive.parent
-        )
-        os.close(fd)
-        temporary = Path(temporary)
-        try:
-            # No upstream digest: validate the archive before recording its local hash.
-            self.transfer("bindfs", base + archive.name, temporary)
-            with tarfile.open(temporary, "r:gz") as source:
-                members = source.getmembers()
-                if directory + "/configure" not in [member.name for member in members]:
-                    raise ValueError("bindfs: source archive lacks configure")
-                # TarInfo strips the trailing slash from directory entries.
-                if any(
-                    not (
-                        member.name.startswith(directory + "/")
-                        or (member.name == directory and member.isdir())
-                    )
-                    or ".." in Path(member.name).parts
-                    for member in members
-                ):
-                    raise ValueError("bindfs: unexpected archive paths")
-            digest = self.digest(temporary)
-            self.check_cancel()
-            temporary.replace(archive)
-            # Atomic sidecar publication; an interrupted/mismatched pair is downloaded again.
-            with tempfile.NamedTemporaryFile(
-                mode="w",
-                dir=archive.parent,
-                prefix=checksum.name + ".tmp.",
-                delete=False,
-            ) as stream:
-                checksum_temp = Path(stream.name)
-                try:
-                    stream.write(digest + "\n")
-                    stream.flush()
-                    self.check_cancel()
-                    checksum_temp.replace(checksum)
-                finally:
-                    checksum_temp.unlink(missing_ok=True)
-            size = archive.stat().st_size
-            self.display.update(
-                "bindfs",
-                "saved (local sha256 recorded)",
-                completed=size,
-                total=size,
-                reset=True,
-            )
-        finally:
-            temporary.unlink(missing_ok=True)
-        return archive.name
+    def _bindfs(self):
+        filename = self.download("bindfs", "bindfs", _BINDFS_URL, _BINDFS_SHA256)
+        (self.directory / filename).chmod(0o755)
+        return filename
 
     def tasks(self):
         specs = [
@@ -464,7 +390,7 @@ class Downloader:
         tasks = {spec[0]: (lambda spec=spec: self.github(*spec)) for spec in specs}
         tasks["node"] = self.node
         tasks["fzf"] = self.fzf
-        tasks["bindfs"] = self.bindfs
+        tasks["bindfs"] = self._bindfs
         tasks["socat"] = self._socat
         return tasks
 

@@ -1,14 +1,13 @@
 import hashlib
-import io
 import json
 from pathlib import Path
 import sys
-import tarfile
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "devtools"))
+from workflow import binaries_download
 from workflow.binaries_download import Downloader, Display, download
 
 
@@ -30,58 +29,25 @@ def test_tree_sitter_uses_glibc_238_compatible_release(tmp_path, monkeypatch):
     ]
 
 
-@pytest.mark.parametrize(
-    "extra", [None, "bindfs-1.18.4/../escape", "/absolute", "other/file"]
-)
-def test_bindfs_root_directory_and_unsafe_paths(tmp_path, monkeypatch, extra):
-    archive = tmp_path / "bindfs-1.18.4.tar.gz"
-    archive.write_bytes(b"previous archive")
+@pytest.mark.parametrize("cached", [False, True])
+def test_bindfs_download_reuses_verified_binary(tmp_path, monkeypatch, cached):
+    binary = tmp_path / "bindfs"
+    payload = b"release binary"
+    if cached:
+        binary.write_bytes(payload)
+    monkeypatch.setattr(binaries_download, "_BINDFS_SHA256", hashlib.sha256(payload).hexdigest())
+
+    def transfer(name, url, output, size=None):
+        assert not cached
+        assert url == "https://github.com/jiangyinzuo/ai-infra-dev/releases/download/0.0.1/bindfs"
+        output.write_bytes(payload)
+
     downloader = Downloader(tmp_path, Display(["bindfs"]))
-    monkeypatch.setattr(downloader, "metadata", lambda *a, **kw: "bindfs-1.18.4.tar.gz")
-
-    def transfer(name, url, output):
-        with tarfile.open(output, "w:gz") as tar:
-            root = tarfile.TarInfo("bindfs-1.18.4/")
-            root.type = tarfile.DIRTYPE
-            tar.addfile(root)
-            configure = tarfile.TarInfo("bindfs-1.18.4/configure")
-            configure.size = 2
-            tar.addfile(configure, io.BytesIO(b"#!"))
-            if extra:
-                tar.addfile(tarfile.TarInfo(extra))
-
     monkeypatch.setattr(downloader, "transfer", transfer)
-    if extra:
-        with pytest.raises(ValueError, match="unexpected archive paths"):
-            downloader.bindfs()
-        assert archive.read_bytes() == b"previous archive"
-    else:
-        downloader.bindfs()
-        with tarfile.open(archive) as tar:
-            assert tar.extractfile("bindfs-1.18.4/configure").read() == b"#!"
-        import hashlib
+    downloader.tasks()["bindfs"]()
 
-        checksum = archive.with_name(archive.name + ".sha256")
-        assert (
-            checksum.read_text().strip()
-            == hashlib.sha256(archive.read_bytes()).hexdigest()
-        )
-        monkeypatch.setattr(
-            downloader,
-            "transfer",
-            lambda *a, **kw: pytest.fail("cache downloaded again"),
-        )
-        downloader.bindfs()
-        archive.write_bytes(b"corrupted")
-        monkeypatch.setattr(downloader, "transfer", transfer)
-        downloader.bindfs()
-        with tarfile.open(archive) as tar:
-            assert tar.extractfile("bindfs-1.18.4/configure").read() == b"#!"
-        assert (
-            checksum.read_text().strip()
-            == hashlib.sha256(archive.read_bytes()).hexdigest()
-        )
-    assert not list(tmp_path.glob("*.tmp.*"))
+    assert binary.read_bytes() == payload
+    assert binary.stat().st_mode & 0o777 == 0o755
 
 
 @pytest.mark.parametrize("gh_mode", ["success", "missing", "failed", "invalid"])

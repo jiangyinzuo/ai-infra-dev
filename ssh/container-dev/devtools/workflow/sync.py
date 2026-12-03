@@ -81,6 +81,7 @@ def synchronize(plans, args):
         if not args.apply:
             command.append("--dry-run")
         command += [f"--exclude=/{source.name}/{name}" for name in older]
+        command.append(f"--exclude=/{source.name}/bindfs-*.tar.gz")
         command += [
             f"--exclude=/nvim-plugins/{name}.tar.gz"
             for name in sorted(NVIM_PLUGIN_EXCLUDES)
@@ -88,6 +89,7 @@ def synchronize(plans, args):
         # 仅传输工具、归档、插件元数据和 fzf 辅助脚本。
         command += [
             f"--include=/{source.name}/",
+            f"--include=/{source.name}/bindfs",
             f"--include=/{source.name}/omp",
             f"--include=/{source.name}/socat",
             f"--include=/{source.name}/{support}/",

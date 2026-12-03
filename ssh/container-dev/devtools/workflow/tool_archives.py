@@ -9,7 +9,6 @@ import subprocess
 
 _VERSION = r"([0-9]+(?:\.[0-9]+)+)([a-z]*)"
 _ARCHIVES = {
-    "bindfs": re.compile(rf"bindfs-{_VERSION}\.tar\.gz"),
     "delta": re.compile(rf"delta-{_VERSION}-aarch64-unknown-linux-gnu\.tar\.gz"),
     "fd": re.compile(rf"fd-v?{_VERSION}-aarch64-unknown-linux-musl\.tar\.gz"),
     "fzf": re.compile(rf"fzf-{_VERSION}-linux_arm64\.tar\.gz"),
@@ -86,11 +85,7 @@ def _prune(directory: Path, active: dict[str, str], apply: bool) -> None:
                     path / name for name in _FZF_SCRIPTS if _regular_file(path / name)
                 )
             continue
-        name = (
-            path.name.removesuffix(".sha256")
-            if path.name.startswith("bindfs-")
-            else path.name
-        )
+        name = path.name
         tool = name.split("-", 1)[0]
         if tool in active and name != active[tool] and _ARCHIVES[tool].fullmatch(name):
             if _regular_file(path):

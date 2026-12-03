@@ -176,12 +176,14 @@ def test_prune_syncs_one_version_and_limits_remote_deletions(
     tracked = "fzf-0.9.0-support/fzf-preview.sh"
     stale_helper = "fzf-0.9.0-support/fzf-tmux"
     unrelated = ("manual.tar.gz", "bindfs-1.18.4.tar.gz", "fzf-0.9.0-support/local.sh")
+    source_bindfs_archive = "bindfs-1.18.5.tar.gz"
     for root, names in (
         (
             source,
             (
                 new,
                 stale_source,
+                source_bindfs_archive,
                 "fzf-0.10.0-support/fzf-tmux",
                 "fzf-0.10.0-support/fzf-preview.sh",
             ),
@@ -192,9 +194,10 @@ def test_prune_syncs_one_version_and_limits_remote_deletions(
             path = root / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(name)
-    socat = source / "socat"
-    socat.write_bytes(b"test executable")
-    socat.chmod(0o755)
+    for name in ("bindfs", "socat"):
+        binary = source / name
+        binary.write_bytes(name.encode())
+        binary.chmod(0o755)
     subprocess.run(["git", "init", "-q", str(target.parent)], check=True)
     subprocess.run(["git", "-C", str(target), "add", "-f", "--", tracked], check=True)
 
@@ -222,15 +225,17 @@ def test_prune_syncs_one_version_and_limits_remote_deletions(
         assert f"would prune {target / stale_target}" in output
         assert f"would prune {target / stale_helper}" in output
     assert (target / new).exists() == (mode == "apply")
-    if mode == "apply":
-        synced_socat = target / "socat"
-        assert synced_socat.read_bytes() == socat.read_bytes()
-        assert synced_socat.stat().st_mode & 0o777 == 0o755
-    else:
-        assert not (target / "socat").exists()
+    for name in ("bindfs", "socat"):
+        binary = target / name
+        if mode == "apply":
+            assert binary.read_bytes() == (source / name).read_bytes()
+            assert binary.stat().st_mode & 0o777 == 0o755
+        else:
+            assert not binary.exists()
     assert (target / stale_target).exists() == (mode != "apply")
     assert (target / stale_helper).exists() == (mode != "apply")
     assert not (target / stale_source).exists()
+    assert not (target / source_bindfs_archive).exists()
     for name in (tracked, *unrelated):
         assert (target / name).read_text() == name
     assert (source / stale_source).is_file()
