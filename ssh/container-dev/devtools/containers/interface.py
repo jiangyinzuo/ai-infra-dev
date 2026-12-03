@@ -58,7 +58,7 @@ def register(subparsers) -> None:
     add_host_argument(remover)
     remover.set_defaults(handler=execute, container_handler=delete.execute)
     listing = commands.add_parser(
-        "ls", help=f"列出 {REMOTE_USER} 容器及 bindfs 映射，不作修改"
+        "ls", help=f"列出 {REMOTE_USER} 容器、镜像及 bindfs 映射，不作修改"
     )
     listing.add_argument(
         "--json", action="store_true", help="JSON 输出；命令日志写 stderr"

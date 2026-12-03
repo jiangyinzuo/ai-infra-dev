@@ -32,11 +32,6 @@ lianqiuhu-a5-129, jiangyinzuo-bindfs-dev2
 
 **无需占用NPU的预检项**：容器是否已经创建、容器内是否包含ais_bench命令行工具
 
-备注：可以提前通过以下命令查看镜像，创建容器
-```bash
-python3 ssh/container-dev/devtools/cli.py  images ls --host <机器>
-```
-
 ## vLLM-Ascend部署方式（实验组 vs. 对照组）
 
 双机共16卡PD分离，示例脚本如下：
@@ -52,7 +47,7 @@ TODO具体怎么P节点开启DCP，D节点开启HiSparse？
 ```
 
 - 代码commit
-    - 对照组commit: b55f6b05f Rui Wang (王瑞) 2026-12-02 22:54:59 (HEAD -> main, origin/main, origin/HEAD)，文件夹路径/home/j00958433/ai-infra-dev/code/vllm-ascend-workspace/vllm-ascend
+    - vllm-ascend-pd-baseline worktree commit: b55f6b05f
     - 实验组commit: 7b441e700 Yinzuo Jiang 2026-12-02 09:30:54 (HEAD -> vllm-ascend-p-dcp-d-hisparse-v2, jyz/vllm-ascend-p-dcp-d-hisparse-v2)，文件夹路径/home/j00958433/ai-infra-dev/code/vllm-ascend-workspace/vllm-ascend-p-dcp-d-hisparse-v2
 
 运行实验前记得安装vllm-ascend，安装方式：

@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 from types import SimpleNamespace
 
@@ -8,7 +9,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "devtools"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from cli import build_parser
+from cli import build_parser, main
+from containers import interface
 from containers.commands import ls
 from containers.core import mappings, process, residuals
 
@@ -106,3 +108,45 @@ def test_ls_json_empty_registry_is_read_only(tmp_path, monkeypatch, capsys):
 
     assert json.loads(capsys.readouterr().out) == {"containers": [], "mappings": []}
     assert not root.exists()
+
+
+@pytest.mark.parametrize("options", [[], ["--json"]])
+def test_ls_displays_tags_for_the_actual_image(options, monkeypatch, capsys):
+    tagged, missing = ("sha256:" + digit * 64 for digit in ("a", "b"))
+    ascend = "registry.example/vllm-ascend:nightly"
+    alias = "vllm-ascend:test"
+    images = {
+        "jiangyinzuo-dev1": (tagged, tagged, ascend),
+        "jiangyinzuo-dev2": (tagged, alias, alias),
+        "jiangyinzuo-dev3": (missing, alias, missing),
+    }
+    snapshot = [
+        {"Name": "/" + name, "Image": image_id, "Config": {"Image": reference},
+         "State": {"Status": "exited"}}
+        for name, (image_id, reference, _) in images.items()
+    ]
+
+    def docker(command, **_):
+        if command == ["docker", "ps", "-aq"]:
+            return subprocess.CompletedProcess(command, 0, "a\nb\nc\n")
+        if command == ["docker", "inspect", "a", "b", "c"]:
+            return subprocess.CompletedProcess(command, 0, json.dumps(snapshot))
+        if command[:3] == ["docker", "image", "inspect"]:
+            return subprocess.CompletedProcess(
+                command, 1, json.dumps({"id": tagged, "tags": [alias, ascend]}) + "\n"
+            )
+        pytest.fail(f"unexpected command {command}")
+
+    monkeypatch.setattr(subprocess, "run", docker)
+    monkeypatch.setattr(interface, "is_wsl", lambda: False)
+    monkeypatch.setattr(ls, "scan", lambda *_: [])
+    monkeypatch.setattr(sys, "argv", ["cli.py", "--no-hints", "containers", "ls", *options])
+
+    assert main() == 0
+    output = capsys.readouterr().out
+    expected = {name: image for name, (_, _, image) in images.items()}
+    if options:
+        assert {row["name"]: row["image"] for row in json.loads(output)["containers"]} == expected
+    else:
+        for name, image in expected.items():
+            assert f"  {name} [exited] {image}" in output.splitlines()

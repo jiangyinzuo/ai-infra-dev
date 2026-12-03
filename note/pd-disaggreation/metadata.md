@@ -8,36 +8,39 @@ sequenceDiagram
 
     rect rgb(235, 241, 249)
         Note over PW,PS: 启动时注册 KV Cache
-        PW->>PS: 每个 rank 上报 MooncakeTransferMetadata
-        PS->>PS: 汇总为 MooncakeTransferMetadataGroups<br/>PP → PCP → TP，保留各 rank 的基地址
+        PW->>PW: MooncakeBaseConnectorWorker.register_kv_caches()
+        PW->>PS: MooncakeBaseConnectorWorker.get_handshake_metadata()<br/>每个 rank 上报 MooncakeTransferMetadata
+        PS->>PS: MooncakeMetadataThread._merge_metadata_by_pp_rank()<br/>汇总为 MooncakeTransferMetadataGroups（PP → PCP → TP）
+        DW->>DW: _HiSparseDestinationCaches.register_kv_caches()<br/>注册 Host Source 和 NPU Indexer
     end
 
-    PX->>PS: 经 API 提交 Prefill 请求
-    PS-->>PX: Prefill 完成，返回 kv_transfer_params
-    PX->>DS: 转发请求和 kv_transfer_params
-    DS->>DS: 分配 D 本地块，进入 WAITING_FOR_REMOTE_KVS
+    PX->>PS: send_request_to_service() 经 API 提交 Prefill 请求
+    PS-->>PX: MooncakePullConnectorScheduler.request_finished()<br/>生成 API 响应中的 kv_transfer_params
+    PX->>DS: assign_instances() 写入 kv_transfer_params<br/>stream_service_response() 经 API 发往 D
+    DS->>DS: KVCacheManager.allocate_slots()<br/>MooncakePullConnectorScheduler.update_state_after_alloc()<br/>分配目标块，进入 WAITING_FOR_REMOTE_KVS
 
-    DS->>DW: MultiKVConnectorMetadata
-    Note right of DW: MooncakeConnectorMetadata 含 ReqMeta，用于远端拉取<br/>HiSparseConnectorMetadata 用于本地页迁移、镜像和驻留更新
+    DS->>DW: MultiConnector.build_connector_meta()<br/>下发 MultiKVConnectorMetadata
+    DW->>DW: HiSparseConnector.start_load_kv()<br/>应用 HiSparseConnectorMetadata 中的页迁移和驻留更新
+    DW->>DW: MooncakePullConnectorWorker.start_load_kv()<br/>从 MooncakeConnectorMetadata 取出 ReqMeta 并入队
 
     opt 尚未缓存该 P engine 的布局
-        DW->>PS: GET_META_MSG
-        PS-->>DW: MooncakeTransferMetadataGroups
+        DW->>PS: MooncakePullRecvingThread._get_remote_metadata()<br/>发送 GET_META_MSG
+        PS-->>DW: MooncakeSchedulerSendingThread._run_busy_loop()<br/>返回 MooncakeTransferMetadataGroups
     end
 
-    DW->>DW: ReqMeta + P 握手布局 + D 本地布局<br/>算出每个 READ 的 P rank、源地址、目标地址和长度
-    DW->>PW: 向对应 P rank 提交批量 READ
+    DW->>DW: MooncakePullRecvingThread._compute_group_block_ids()<br/>按请求块表和握手布局选择 P rank、配对 P/D 块 ID<br/>_HiSparsePullThread._append_spec_transfer_addresses() 生成 READ 地址
+    DW->>PW: MooncakePullRecvingThread._execute_tp_transfer_bucket()<br/>调用 batch_transfer_sync_read()
     PW-->>DW: 主 KV → Host Source，Indexer KV → NPU Indexer
-    DW->>DW: 如 P 分开存 NoPE / RoPE，按 token 重排 Host 页
-    DW-->>DS: KVConnectorOutput 回报接收结果<br/>可附 HiSparseConnectorWorkerMetadata 回报本地页迁移
+    DW->>DW: _HiSparsePullThread._reorder_host_pages()<br/>如 P 分开存 NoPE / RoPE，按 token 重排 Host 页
+    DW-->>DS: MooncakePullConnectorWorker.get_transfer_results()<br/>经 KVConnectorOutput 回报接收结果，可附 HiSparseConnectorWorkerMetadata
 
     par D 本地恢复调度
-        DS->>DS: 接收成功，结束 HiSparse Host import
-        DS->>DW: 后续调度步继续 Decode
+        DS->>DS: HiSparseCoordinator.finish_host_import()<br/>结束本地 Host 导入
+        DS->>DW: Scheduler._handle_blocked_waiting_request()<br/>解除等待后，后续调度步继续 Decode
     and 异步通知 P
-        DS->>PS: DONE_RECVING_MSG（P request ID）
-        PS-->>DS: ACK
-        PS->>PS: 释放延迟回收的源 KV 块
+        DS->>PS: MooncakeSchedulerRecvingThread._send_done_recving()<br/>发送 DONE_RECVING_MSG（P request ID）
+        PS-->>DS: MooncakeSchedulerSendingThread._run_busy_loop() 返回 ACK
+        PS->>PS: Scheduler._update_from_kv_xfer_finished()<br/>通过 Scheduler._free_blocks() 回收源块
     end
 ```
 
