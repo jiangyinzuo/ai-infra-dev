@@ -10,11 +10,12 @@ import pytest
 DEV = Path(__file__).resolve().parents[1]
 EXPERIMENT = DEV / "multi_machine_pd_experiment"
 ASCEND = EXPERIMENT / "vllm-ascend"
+A5_MANIFEST = EXPERIMENT / "deployment-a5-128-129.yaml"
 
 
 def _preview(*options):
     return subprocess.run(
-        [sys.executable, "-B", str(ASCEND / "deploy.py"), str(EXPERIMENT / "deployment.yaml"),
+        [sys.executable, "-B", str(ASCEND / "deploy.py"), str(A5_MANIFEST),
          "--group", "p-dcp-d-hisparse", "--dry-run", *options],
         capture_output=True, text=True, timeout=5,
     )
@@ -96,7 +97,7 @@ print(json.dumps({
 }))
 ''')
     cli.chmod(0o755)
-    config = load_deployment(EXPERIMENT / "deployment.yaml")
+    config = load_deployment(A5_MANIFEST)
     del config["setup"]
     config["prefill"]["model"] = str(source)
     group = "p-dcp-d-hisparse"
@@ -124,7 +125,7 @@ print(json.dumps({
     assert not Path(observed["model"]).exists()
 
 
-@pytest.mark.parametrize("manifest", ["deployment.yaml", "deployment-126-127.yaml"])
+@pytest.mark.parametrize("manifest", [A5_MANIFEST.name, "deployment-126-127.yaml"])
 def test_experiment_preview_uses_workspace_worktrees(manifest):
     result = subprocess.run(
         [sys.executable, "-B", str(DEV), "multi-machine-pd-experiment", "--dry-run",
@@ -148,7 +149,7 @@ def test_deployment_resolves_nested_parents_and_applies_overrides(tmp_path, monk
     from multi_machine_pd_experiment.deployment import load_deployment
 
     common = tmp_path / "common.yaml"
-    config = load_deployment(EXPERIMENT / "deployment.yaml")
+    config = load_deployment(A5_MANIFEST)
     config["env"].update(common="1", overridden="root")
     config["prefill"].update(port=8000, devices=[1, 2])
     common.write_text(yaml.safe_dump(config))
@@ -201,7 +202,7 @@ def test_deployment_rejects_nonleaf_worktree_paths(tmp_path, monkeypatch, name):
 
     manifest = tmp_path / "deployment.yaml"
     manifest.write_text(yaml.safe_dump({
-        "inherited-from": str(EXPERIMENT / "deployment.yaml"),
+        "inherited-from": str(A5_MANIFEST),
         "groups": {"p-dcp-d": {"vllm_ascend_worktree": name}},
     }))
     with pytest.raises(ValueError, match=r"groups\.p-dcp-d\.vllm_ascend_worktree[\s\S]*单层目录名"):
@@ -222,7 +223,7 @@ def test_invalid_manifest_is_rejected_before_remote_setup(tmp_path, overrides, f
     import yaml
 
     manifest = tmp_path / "deployment.yaml"
-    manifest.write_text(yaml.safe_dump({"inherited-from": str(EXPERIMENT / "deployment.yaml"), **overrides}))
+    manifest.write_text(yaml.safe_dump({"inherited-from": str(A5_MANIFEST), **overrides}))
     output = tmp_path / "logs"
     result = subprocess.run(
         [sys.executable, "-B", str(DEV), "multi-machine-pd-experiment", "--config", str(manifest),
@@ -238,7 +239,7 @@ def test_worktree_head_selects_runtime_and_detects_drift(monkeypatch):
     monkeypatch.syspath_prepend(str(ASCEND))
     import deploy
 
-    config = deploy.load_deployment(EXPERIMENT / "deployment.yaml")
+    config = deploy.load_deployment(A5_MANIFEST)
     p, d = config["prefill"], config["decode"]
     p["home"], d["home"] = "/home/p", "/data/d"
     p["address"], d["address"] = "192.0.2.10", "192.0.2.11"
@@ -264,7 +265,7 @@ def test_runtime_preflight_failure_preserves_diagnostic_and_blocks_launch(tmp_pa
     monkeypatch.syspath_prepend(str(ASCEND))
     import deploy
 
-    config = deploy.load_deployment(EXPERIMENT / "deployment.yaml")
+    config = deploy.load_deployment(A5_MANIFEST)
     plan = deploy.services(config, "p-dcp-d", EXPERIMENT, dry_run=True)
     commit = "a" * 40
     plan = (
@@ -401,7 +402,7 @@ def test_deployment_reuses_matching_roles_and_refuses_unknown_listener(tmp_path,
     monkeypatch.syspath_prepend(str(ASCEND))
     import deploy
 
-    config = deploy.load_deployment(EXPERIMENT / "deployment.yaml")
+    config = deploy.load_deployment(A5_MANIFEST)
     plan = deploy.services(config, "p-dcp-d", EXPERIMENT, dry_run=True)
     events = []
     occupied = {"prefill": deploy._service_id(plan[0]), "decode": "occupied"}
@@ -517,8 +518,7 @@ def test_gpqa_reuses_successes_and_checks_native_artifacts(tmp_path, monkeypatch
     from multi_machine_pd_experiment.deployment import load_deployment
     from multi_machine_pd_experiment.orchestration import benchmark
 
-    manifest = EXPERIMENT / "deployment.yaml"
-    config = load_deployment(manifest)
+    config = load_deployment(A5_MANIFEST)
     config["decode"]["address"] = "192.0.2.11"
     manifest = tmp_path / "deployment.yaml"
     manifest.write_text(yaml.safe_dump(config, sort_keys=False))
@@ -604,7 +604,7 @@ def test_a3_deployment_uses_sdma_with_matched_int8_scenarios(monkeypatch):
     import deploy
 
     config = deploy.load_deployment(EXPERIMENT / "deployment-suzhou-a3-team1-133-135.yaml")
-    a5 = deploy.load_deployment(EXPERIMENT / "deployment.yaml")
+    a5 = deploy.load_deployment(A5_MANIFEST)
     launches = []
     for group, a5_group in (("p-dcp1-d-hisparse", "p-dcp-d"), ("p-dcp16-d-hisparse", "p-dcp-d-hisparse")):
         prefill, decode, proxy = deploy.services(config, group, EXPERIMENT, dry_run=True)

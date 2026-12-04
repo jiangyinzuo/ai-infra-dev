@@ -31,7 +31,7 @@ def _run_source() -> dict:
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--config", type=Path, default=ROOT / "deployment.yaml", help="全局部署清单")
+    parser.add_argument("--config", type=Path, default=ROOT / "deployment-a5-128-129.yaml", help="全局部署清单")
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--step", type=int, help="从第 N 条 AISBench 测评开始，编号见 --dry-run")
     selection.add_argument("--stage", help="只跑指定测评，如 accuracy 或 perf-c64；编号见 --dry-run")

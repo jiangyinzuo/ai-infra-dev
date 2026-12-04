@@ -43,7 +43,7 @@ A3容器的镜像：harbor.computing.lab.rnd.huawei.com/hisecr/vllm-ascend   nig
 
 实验组：P节点开启DCP，D节点开启HiSparse
 
-- 代码commit
+- 代码commit（A3和A5都一样）
     - worktree: vllm-ascend-pd-baseline, commit: b55f6b05f
     - worktree: vllm-ascend-p-dcp-d-hisparse-v2, commit: 7b441e700
 
