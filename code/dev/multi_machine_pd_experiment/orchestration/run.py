@@ -55,11 +55,13 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 def _prepare(args: argparse.Namespace, parser: argparse.ArgumentParser, manifest: Path, config: dict) -> int:
     from tempfile import mkdtemp
 
+    from ..deployment import ascend_worktree
+
     groups = [args.group] if args.group is not None else list(config["groups"])
     worktrees = {}
     for group in groups:
-        if not (worktree := config["groups"][group].get("worktree")):
-            parser.error(f"prepare 需要在 {group} 配置 worktree")
+        if not (worktree := ascend_worktree(config, group)):
+            parser.error(f"prepare 需要在 {group} 配置 vllm_ascend_worktree")
         worktrees.setdefault(worktree, group)
     if not worktrees:
         parser.error("prepare 需要至少一个部署组")
@@ -90,6 +92,7 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
 
     from .benchmark import group_steps
     from ..deployment import load_deployment
+    from ..network import deployment_addresses
 
     from ..remote_process import (
         CleanupError,
@@ -139,6 +142,13 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     if args.output is None:
         parser.error("实跑需要指定 --output")
     source = _run_source()
+    try:
+        prefill_ip, decode_ip = deployment_addresses(config)
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
+    config["prefill"]["address"] = prefill_ip
+    config["decode"]["address"] = decode_ip
+    print(f"部署地址 P={prefill_ip} D={decode_ip}", flush=True)
 
     logs = args.output.resolve()
     logs.mkdir(parents=True)

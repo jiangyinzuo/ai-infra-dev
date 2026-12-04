@@ -10,8 +10,10 @@ from pathlib import Path
 
 
 def _check_model(model: Path) -> None:
+    print(f"检查模型目录 {model}", flush=True)
     with (model / "config.json").open("rb"):
         pass
+    print("模型 config.json 可读", flush=True)
     for name in ("quant_model_weights.safetensors.index.json", "model.safetensors.index.json"):
         index = model / name
         try:
@@ -23,6 +25,7 @@ def _check_model(model: Path) -> None:
             with (model / name).open("rb") as file:
                 if not os.fstat(file.fileno()).st_size:
                     raise ValueError(f"模型分片为空：{model / name}")
+        print(f"{index.name} 引用的 {len(shards)} 个权重分片均可读且非空", flush=True)
 
 
 def _prepare(model: Path, python: str, check: str, worktree: str, revision: str, *symbols: str) -> None:
@@ -37,6 +40,7 @@ def _prepare(model: Path, python: str, check: str, worktree: str, revision: str,
         subprocess.run(probe, check=True)
         return
     try:
+        print(f"创建 runtime {runtime}", flush=True)
         subprocess.run([sys.executable, "-m", "venv", "--system-site-packages", str(runtime)], check=True)
         # setuptools-scm 会过滤 GIT_*。用安装子进程专用的 XDG 配置，不修改用户 Git 配置。
         with TemporaryDirectory(prefix="pd-runtime-git-") as directory:
@@ -47,6 +51,7 @@ def _prepare(model: Path, python: str, check: str, worktree: str, revision: str,
                                 str(Path(checkout).resolve())], check=True)
             env = dict(os.environ, XDG_CONFIG_HOME=directory, PIP_NO_INDEX="1",
                        VLLM_TARGET_DEVICE="empty", COMPILE_CUSTOM_KERNELS="0")
+            print("离线安装 vLLM Core 和 vLLM-Ascend", flush=True)
             subprocess.run([python, "-m", "pip", "install", "--no-deps", "--no-build-isolation",
                             "-e", worktree, "-e", core], env=env, check=True)
         subprocess.run(probe, check=True)

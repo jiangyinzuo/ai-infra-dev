@@ -16,6 +16,7 @@ def _check_revision(checkout: Path, expected: str) -> None:
     ).strip()
     if actual != expected:
         raise ValueError(f"{checkout}: HEAD {actual} 与预期提交 {expected} 不一致")
+    print(f"工作树提交校验通过 {checkout} {actual}", flush=True)
 
 
 def _check_import(name: str, checkout: Path) -> Path:
@@ -41,6 +42,7 @@ def main() -> int:
     _check_import("vllm", core)
     package = _check_import("vllm_ascend", checkout)
     if args.symbols:
+        print(f"检查原生算子 {', '.join(args.symbols)}", flush=True)
         library_path = package / "_cann_ops_custom/vendors/custom_transformer/op_api/lib/libcust_opapi.so"
         if not library_path.is_file():
             raise FileNotFoundError(f"缺少当前工作树的原生算子库 {library_path}，请安装对应提交的算子产物")

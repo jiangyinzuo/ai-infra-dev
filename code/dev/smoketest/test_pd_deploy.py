@@ -101,7 +101,7 @@ print(json.dumps({
     config["prefill"]["model"] = str(source)
     group = "p-dcp-d-hisparse"
     selected = config["groups"][group]
-    del selected["worktree"]
+    del config["vllm_ascend_worktree"]
     selected["proxy"] = {"command": ["proxy"]}
     monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
     prefill, _, _ = services(
@@ -124,17 +124,79 @@ print(json.dumps({
     assert not Path(observed["model"]).exists()
 
 
-def test_experiment_preview_uses_workspace_worktrees():
+@pytest.mark.parametrize("manifest", ["deployment.yaml", "deployment-126-127.yaml"])
+def test_experiment_preview_uses_workspace_worktrees(manifest):
     result = subprocess.run(
-        [sys.executable, "-B", str(DEV / "__main__.py"), "multi-machine-pd-experiment", "--dry-run"],
+        [sys.executable, "-B", str(DEV), "multi-machine-pd-experiment", "--dry-run",
+         "--config", str(EXPERIMENT / manifest)],
         capture_output=True, text=True, timeout=20,
     )
     assert result.returncode == 0, result.stderr
     assert "1. p-dcp-d" in result.stdout and "2. p-dcp-d-hisparse" in result.stdout
-    assert "vllm-ascend-workspace/vllm-ascend-pd-baseline/" in result.stdout
-    assert "vllm-ascend-workspace/vllm-ascend-p-dcp-d-hisparse-v2/" in result.stdout
-    assert "vllm-ascend-worktrees" not in result.stdout
+    workspace = "~/ai-infra-dev/code/vllm-ascend-workspace"
+    assert f"{workspace}/vllm-ascend-pd-baseline/" in result.stdout
+    assert f"{workspace}/vllm-ascend-p-dcp-d-hisparse-v2/" in result.stdout
     assert result.stdout.count("runtime-<HEAD前12位>/bin/python") == 4
+    assert "--prefiller-hosts '<prefill IPv4 on data0.3001>'" in result.stdout
+    assert "--host-ip '<decode IPv4 on data0.3001>'" in result.stdout
+
+
+def test_deployment_resolves_nested_parents_and_applies_overrides(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(DEV))
+    from multi_machine_pd_experiment.deployment import load_deployment
+
+    common = tmp_path / "common.yaml"
+    common.write_text('env: {common: "1", overridden: root}\nprefill: {port: 8000, devices: [1, 2]}\n')
+    intermediate = tmp_path / "site" / "a5.yaml"
+    intermediate.parent.mkdir()
+    intermediate.write_text("inherited-from: ../common.yaml\nenv: {overridden: site}\nprefill: {devices: [3]}\n")
+    leaf = tmp_path / "experiment.yaml"
+    leaf.write_text(
+        "inherited-from: site/a5.yaml\nenv: {overridden: leaf}\n"
+        "prefill: {port: 9000, model: /p/weights}\ndecode: {model: /d/weights}\n"
+    )
+
+    assert load_deployment(leaf) == {
+        "env": {"common": "1", "overridden": "leaf"},
+        "prefill": {"port": 9000, "devices": [3], "model": "/p/weights"},
+        "decode": {"model": "/d/weights"},
+    }
+
+
+def test_deployment_rejects_an_inheritance_cycle_through_an_alias(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(DEV))
+    from multi_machine_pd_experiment.deployment import load_deployment
+
+    leaf = tmp_path / "deployment.yaml"
+    leaf.write_text("inherited-from: base.yaml\n")
+    (tmp_path / "base.yaml").write_text("inherited-from: alias.yaml\n")
+    (tmp_path / "alias.yaml").symlink_to(leaf)
+
+    with pytest.raises(ValueError, match=r"inherited-from 循环.*deployment\.yaml.*base\.yaml.*deployment\.yaml"):
+        load_deployment(leaf)
+
+
+@pytest.mark.parametrize("reference", ["null", "''", "[base.yaml]"])
+def test_deployment_requires_one_parent_yaml_path(tmp_path, monkeypatch, reference):
+    monkeypatch.syspath_prepend(str(DEV))
+    from multi_machine_pd_experiment.deployment import load_deployment
+
+    leaf = tmp_path / "deployment.yaml"
+    leaf.write_text(f"inherited-from: {reference}\n")
+    with pytest.raises(ValueError, match="inherited-from 必须是单个 YAML 文件路径"):
+        load_deployment(leaf)
+
+
+@pytest.mark.parametrize("name", ["../other", "/tmp/worktree", "nested/worktree", ".git"])
+def test_deployment_rejects_nonleaf_worktree_paths(monkeypatch, name):
+    monkeypatch.syspath_prepend(str(ASCEND))
+    import deploy
+
+    config = deploy.load_deployment(EXPERIMENT / "deployment.yaml")
+    group = "p-dcp-d"
+    config["groups"][group]["vllm_ascend_worktree"] = name
+    with pytest.raises(ValueError, match="vllm_ascend_worktree 只接受工作区下的单层目录名"):
+        deploy.services(config, group, EXPERIMENT, dry_run=True)
 
 
 def test_worktree_head_selects_runtime_and_detects_drift(monkeypatch):
@@ -144,6 +206,7 @@ def test_worktree_head_selects_runtime_and_detects_drift(monkeypatch):
     config = deploy.load_deployment(EXPERIMENT / "deployment.yaml")
     p, d = config["prefill"], config["decode"]
     p["home"], d["home"] = "/home/p", "/data/d"
+    p["address"], d["address"] = "192.0.2.10", "192.0.2.11"
     heads = dict.fromkeys((p["host"], d["host"]), "a" * 40)
     monkeypatch.setattr(deploy, "_remote_revision", lambda node, _: heads[node["host"]])
     group = "p-dcp-d"
@@ -225,14 +288,25 @@ def test_resume_checks_each_group_before_running_its_measurements(tmp_path, monk
     from contextlib import contextmanager
 
     monkeypatch.syspath_prepend(str(DEV))
-    from multi_machine_pd_experiment import remote_process
+    from multi_machine_pd_experiment import network, remote_process
+    from multi_machine_pd_experiment.deployment import load_deployment
     from multi_machine_pd_experiment.orchestration import benchmark, run
 
     events = []
+    discovered = {"lianqiuhu-a5-128": "192.0.2.10", "lianqiuhu-a5-129": "192.0.2.11"}
+    remaining = discovered.copy()
+
+    def discover(host, _container, interface):
+        assert interface == "data0.3001"
+        return remaining.pop(host)
+
+    monkeypatch.setattr(network, "_interface_address", discover)
 
     @contextmanager
     def hold(command):
         group = command[command.index("--group") + 1]
+        snapshot = load_deployment(Path(command[2]))
+        assert [snapshot[role]["address"] for role in ("prefill", "decode")] == list(discovered.values())
         events.append(("check", group))
         yield group
         events.append(("release", group))
@@ -246,6 +320,7 @@ def test_resume_checks_each_group_before_running_its_measurements(tmp_path, monk
         return benchmark.main()
 
     def run_measurement(_host, _container, command, log, **_kwargs):
+        assert command[command.index("--host-ip") + 1] == discovered["lianqiuhu-a5-129"]
         events.append((log.parent.name, log.stem))
         return 0
 
@@ -268,12 +343,13 @@ def test_resume_checks_each_group_before_running_its_measurements(tmp_path, monk
     run.add_arguments(parser)
     args = parser.parse_args(["--step", "6", "--output", str(tmp_path / "logs")])
     assert run.execute(args, parser) == 0
+    assert not remaining
     import yaml
 
     snapshot = yaml.safe_load((tmp_path / "logs/deployment.yaml").read_bytes())
     assert snapshot["prefill"]["port"] == 18100
     assert snapshot["env"]["VLLM_USE_V2_MODEL_RUNNER"] == "1"
-    assert "defaults" not in snapshot
+    assert "inherited-from" not in snapshot
     source = json.loads((tmp_path / "logs/run-source.json").read_bytes())
     assert source["ai_infra_dev_commit"] == subprocess.check_output(
         ["git", "-C", str(DEV.parents[1]), "rev-parse", "HEAD"], text=True,
@@ -400,6 +476,7 @@ def test_experiment_rejects_invalid_stage_selection(options):
 def test_gpqa_reuses_successes_and_checks_native_artifacts(tmp_path, monkeypatch, mode, successes, score, complete):
     import csv
     import tarfile
+    import yaml
 
     monkeypatch.syspath_prepend(str(DEV))
     from multi_machine_pd_experiment.deployment import load_deployment
@@ -407,6 +484,9 @@ def test_gpqa_reuses_successes_and_checks_native_artifacts(tmp_path, monkeypatch
 
     manifest = EXPERIMENT / "deployment.yaml"
     config = load_deployment(manifest)
+    config["decode"]["address"] = "192.0.2.11"
+    manifest = tmp_path / "deployment.yaml"
+    manifest.write_text(yaml.safe_dump(config, sort_keys=False))
     settings = config["benchmark"]
     group = "p-dcp-d-hisparse"
     artifacts = tmp_path / settings["artifacts_dir"]
@@ -463,6 +543,7 @@ def test_gpqa_reuses_successes_and_checks_native_artifacts(tmp_path, monkeypatch
     monkeypatch.setattr(benchmark, "_run", run)
     invocation = ["benchmark.py", str(manifest), "run", "--group", group, "--stage", "accuracy",
                   "--run-id", "next", "--output", str(logs)]
+    invocation += ["--config-dir", str(EXPERIMENT)]
     if successes:
         invocation += ["--reuse", str(previous)]
     monkeypatch.setattr(sys, "argv", invocation)
@@ -486,9 +567,13 @@ def test_a3_deployment_uses_sdma_with_matched_int8_scenarios(monkeypatch):
     import deploy
 
     config = deploy.load_deployment(EXPERIMENT / "deployment-suzhou-a3-team1-133-135.yaml")
-    launches = [service.command for group in config["groups"]
-                for service in deploy.services(config, group, EXPERIMENT, dry_run=True)[:2]]
-    assert len(launches) == 4
+    a5 = deploy.load_deployment(EXPERIMENT / "deployment.yaml")
+    launches = []
+    for group, a5_group in (("p-dcp1-d-hisparse", "p-dcp-d"), ("p-dcp16-d-hisparse", "p-dcp-d-hisparse")):
+        prefill, decode, proxy = deploy.services(config, group, EXPERIMENT, dry_run=True)
+        a5_proxy = deploy.services(a5, a5_group, EXPERIMENT, dry_run=True)[2]
+        assert Path(proxy.command[1]).parts[-4:] == Path(a5_proxy.command[1]).parts[-4:]
+        launches.extend((prefill.command, decode.command))
     for index, argv in enumerate(launches):
         def value(flag):
             assert argv.count(flag) == 1

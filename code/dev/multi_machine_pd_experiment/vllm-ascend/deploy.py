@@ -15,14 +15,14 @@ from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
 from copy import deepcopy
 from dataclasses import dataclass
-from ipaddress import IPv4Address
 from math import prod
 from pathlib import Path
 
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from multi_machine_pd_experiment.deployment import load_deployment
+from multi_machine_pd_experiment.deployment import ascend_worktree, load_deployment
+from multi_machine_pd_experiment.network import deployment_addresses
 from multi_machine_pd_experiment.remote_process import (
     CLEANUP_FAILED,
     CleanupError,
@@ -139,21 +139,17 @@ def _remote_revision(node, worktree: Path) -> str:
 
 def services(config, group, directory, *, tiny_random=None, devices=None, dry_run=False, prepare=False):
     p, d = config["prefill"], config["decode"]
-    p_ip, d_ip = (IPv4Address(node["address"]) for node in (p, d))
-    if p["host"] == d["host"] or p_ip == d_ip or any(ip.is_loopback or ip.is_unspecified for ip in (p_ip, d_ip)):
-        raise ValueError("P 和 D 需要不同的 SSH 别名及两台机器可互访的 IPv4 地址")
-    direct = f"127.0.0.1,localhost,{p_ip},{d_ip}"
+    p_ip, d_ip = deployment_addresses(config, preview=dry_run or prepare)
+    direct = "127.0.0.1,localhost" if prepare else f"127.0.0.1,localhost,{p_ip},{d_ip}"
     no_proxy = {"NO_PROXY": direct, "no_proxy": direct}
     selected = config["groups"][group]
-    worktree = selected.get("worktree")
+    worktree = ascend_worktree(config, group)
     runtime_dir = config.get("runtime_dir")
     symbols = config.get("required_op_symbols", [])
     if "commit" in selected:
         raise ValueError(f"{group} 请删除 commit，部署时读取工作树 HEAD")
     if "executable" in selected or any("executable" in selected[role] for role in ("prefill", "decode")):
-        raise ValueError(f"{group} 请改用 runtime_dir 和 worktree 配置 vLLM 环境")
-    if worktree and (not runtime_dir or worktree == ".." or Path(worktree).name != worktree):
-        raise ValueError(f"{group} 需要 runtime_dir 和工作树目录名")
+        raise ValueError(f"{group} 请改用 runtime_dir 和 vllm_ascend_worktree 配置 vLLM 环境")
     setup = config.get("setup") or ""
     installer = Path(__file__).with_name("runtime_prepare.py").read_text(encoding="utf-8") if prepare and not dry_run else ""
     check = Path(__file__).with_name("runtime_check.py").read_text(encoding="utf-8") if worktree and not dry_run else ""
@@ -175,13 +171,12 @@ def services(config, group, directory, *, tiny_random=None, devices=None, dry_ru
     runtime_suffix = commit[:12] if commit else "<HEAD前12位>"
 
     def vllm(role, node, ip, home):
-        address, port = str(ip), node["port"]
+        address, port = ip, node["port"]
         environment = {
             **no_proxy,
             **config.get("env", {}),
             **node.get("env", {}),
-            "VLLM_HOST_IP": address,
-            "HCCL_IF_IP": address,
+            **({} if prepare else {"VLLM_HOST_IP": address, "HCCL_IF_IP": address}),
         }
         settings = selected[role]
         config_file = (directory / settings["config"]).resolve()
@@ -259,7 +254,7 @@ exec {shlex.join(entrypoint)} serve "$VLLM_TINY_MODEL_DIR" --tokenizer "$1" "${{
     elif worktree:
         proxy_command = ["python3", str(decode.checkout / _WORKSPACE / worktree / _PROXY_SCRIPT)]
     else:
-        raise ValueError(f"{group} 请指定 proxy.command 或 worktree")
+        raise ValueError(f"{group} 请指定 proxy.command 或 vllm_ascend_worktree")
     command = [
         *proxy_command,
         "--host", decode.address, "--port", str(proxy["port"]),
@@ -316,13 +311,25 @@ def _preflight(plan, logs: Path, *, stop_at: float | None = None, prepare: bool 
         if remaining is not None and remaining <= 0:
             raise TimeoutError(f"{service.role} 预检已到截止时间")
         with log.open("wb") as output:
-            try:
-                result = subprocess.run(transport, stdin=subprocess.DEVNULL, stdout=output,
-                                        stderr=subprocess.STDOUT, timeout=remaining, check=False)
-            except subprocess.TimeoutExpired as error:
-                raise TimeoutError(f"{service.role} runtime {label}超时，日志 {log}") from error
-        if result.returncode:
-            raise RuntimeError(f"{service.role} runtime {label}失败（{result.returncode}），日志 {log}")
+            if prepare:
+                print(f"{service.role} {service.host}/{service.container} 开始准备 runtime，日志 {log}", flush=True)
+                with subprocess.Popen(transport, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                      stderr=subprocess.STDOUT) as process:
+                    assert process.stdout is not None
+                    while chunk := process.stdout.read1(65536):
+                        output.write(chunk)
+                        output.flush()
+                        sys.stdout.buffer.write(chunk)
+                        sys.stdout.flush()
+                    status = process.wait()
+            else:
+                try:
+                    status = subprocess.run(transport, stdin=subprocess.DEVNULL, stdout=output,
+                                            stderr=subprocess.STDOUT, timeout=remaining, check=False).returncode
+                except subprocess.TimeoutExpired as error:
+                    raise TimeoutError(f"{service.role} runtime {label}超时，日志 {log}") from error
+        if status:
+            raise RuntimeError(f"{service.role} runtime {label}失败（{status}），日志 {log}")
         print(f"{service.role} runtime {label}通过，日志 {log}", flush=True)
 
 
@@ -439,15 +446,17 @@ def main() -> int:
     try:
         config = load_deployment(args.config)
         directory = args.config_dir or args.config.resolve().parent
-        worktree = config["groups"][args.group].get("worktree")
+        worktree = ascend_worktree(config, args.group)
         if args.prepare and not worktree:
-            raise ValueError(f"prepare 需要在 {args.group} 配置 worktree")
+            raise ValueError(f"prepare 需要在 {args.group} 配置 vllm_ascend_worktree")
         timeout = config.get("startup_timeout", 600)
         if type(timeout) is not int or timeout <= 0:
             raise ValueError("startup_timeout 必须为正整数")
         parallel_start = config.get("parallel_start", False)
         if type(parallel_start) is not bool:
             raise ValueError("parallel_start 必须为布尔值")
+        if args.prepare and not args.dry_run:
+            print(f"{args.group} 检查 P/D 容器和工作树 {worktree} 的 HEAD", flush=True)
         plan = services(
             config, args.group, directory, tiny_random=args.tiny_random, devices=args.devices,
             dry_run=args.dry_run, prepare=args.prepare,
@@ -457,6 +466,7 @@ def main() -> int:
                 print(f"{args.group}：校验模型并准备工作树 {worktree} 的 runtime")
                 for service in plan[:2]:
                     print(f"{service.role}  {service.host}/{service.container}  {config['runtime_dir']}/runtime-<HEAD前12位>")
+                print("检查 P/D 工作树提交、模型配置与分片、Python 导入路径及清单要求的原生算子")
                 return 0
             if parallel_start:
                 print("P/D 并行启动，两端就绪后启动 Proxy")

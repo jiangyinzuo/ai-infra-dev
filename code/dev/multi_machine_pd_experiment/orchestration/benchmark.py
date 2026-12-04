@@ -17,6 +17,7 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from aisbench.run import build_command
 from multi_machine_pd_experiment.deployment import load_deployment
+from multi_machine_pd_experiment.network import service_address
 from multi_machine_pd_experiment.orchestration.results import (
     Accuracy,
     gpqa_questions,
@@ -67,14 +68,14 @@ def group_steps(config, group: str) -> dict[int, tuple[str, str, int | None]]:
     return dict(enumerate(stages, start=first))
 
 
-def _commands(config, directory: Path, checkout: Path, home: Path, results_dir: Path, steps):
+def _commands(config, directory: Path, checkout: Path, home: Path, results_dir: Path, steps, address: str):
     settings = config["benchmark"]
     decode = config["decode"]
     tokenizer = settings["tokenizer_path"] if "tokenizer_path" in settings else decode["model"]
     for step, (label, key, concurrency) in steps.items():
         config_file = (directory / settings[key]).resolve()
         yield step, label, config_file, build_command(
-            synced_path(config_file, checkout), address=decode["address"], port=config["proxy"]["port"],
+            synced_path(config_file, checkout), address=address, port=config["proxy"]["port"],
             model_name=config["served_model"], tokenizer_path=expand_home(tokenizer, home),
             work_dir=results_dir / label, concurrency=concurrency,
         )
@@ -205,7 +206,8 @@ def main() -> int:
     if args.reuse is not None and (args.stage != "accuracy" or not dataset):
         parser.error("--reuse 需要选择 accuracy 并在清单中配置 gpqa_dataset")
     results_dir = results / group_dir
-    commands = _commands(config, directory, checkout, home, results_dir, steps)
+    address = service_address(config, "decode", preview=dry_run)
+    commands = _commands(config, directory, checkout, home, results_dir, steps, address)
     if args.dry_run:
         for step, label, _, command in commands:
             if args.reuse is not None:
@@ -214,7 +216,7 @@ def main() -> int:
         return 0
     signal.signal(signal.SIGTERM, interrupt_on_signal)
     args.output.mkdir(parents=True, exist_ok=True)
-    no_proxy = f"127.0.0.1,localhost,{decode['address']}"
+    no_proxy = f"127.0.0.1,localhost,{address}"
     environment = {
         "NO_PROXY": no_proxy, "no_proxy": no_proxy, "ASCEND_RT_VISIBLE_DEVICES": "",
         "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1",

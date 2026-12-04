@@ -1,42 +1,14 @@
 # 节点侧路径中的 ~/ 使用目标容器的 HOME，可用 home 覆盖。同步仓库默认在 ~/ai-infra-dev，可用 repo_dir 覆盖。
 # 查看单条 AISBench 测评的编号：python3 code/dev multi-machine-pd-experiment --dry-run
 # 实跑须传新输出目录，运行方负责设备协调。
-defaults: deployment-common.yaml
+# 部署时从各节点 HCCL_SOCKET_IFNAME 对应网卡读取 IPv4。
+inherited-from: deployment-a5.yaml
 startup_timeout: 1000
-# 根据各组工作树的 HEAD 选择 runtime-<提交前12位>，P/D 提交必须一致。
-runtime_dir: ~/trace-python-log/glm53-hisparse-pd
-env:
-  HCCL_BUFFSIZE: "400"
-  HCCL_SOCKET_IFNAME: data0.3001
-  GLOO_SOCKET_IFNAME: data0.3001
-  TP_SOCKET_IFNAME: data0.3001
-  ASCEND_LOCAL_COMM_RES: '{"version":"1.3"}'
 prefill:
   host: lianqiuhu-a5-128
   container: jiangyinzuo-bindfs-dev2
-  address: 172.27.18.128
   model: /mnt/share/weights/GLM-5.3-w4a4c8-mxfp4
-  devices: [0, 1, 2, 3, 4, 5, 6, 7]
 decode:
   host: lianqiuhu-a5-129
   container: jiangyinzuo-bindfs-dev2
-  address: 172.27.7.191
   model: /mnt/share/weights/GLM-5.3-w4a4c8-mxfp4
-  devices: [0, 1, 2, 3, 4, 5, 6, 7]
-groups:
-  p-dcp-d:
-    worktree: vllm-ascend-pd-baseline
-    prefill:
-      config: vllm-ascend/pd-hisparse/p-dcp-d/prefill.yaml
-    decode:
-      config: vllm-ascend/pd-hisparse/p-dcp-d/decode.yaml
-  p-dcp-d-hisparse:
-    worktree: vllm-ascend-p-dcp-d-hisparse-v2
-    prefill:
-      config: vllm-ascend/pd-hisparse/p-dcp-d-hisparse/prefill.yaml
-    decode:
-      config: vllm-ascend/pd-hisparse/p-dcp-d-hisparse/decode.yaml
-# 两组共用 AISBench 任务配置，tokenizer_path 默认沿用 decode.model。结果目录相对于 D 容器的 HOME。
-benchmark:
-  artifacts_dir: trace-python-log/glm53-hisparse-pd
-  gpqa_dataset: ais_bench/datasets/gpqa/gpqa_diamond.csv

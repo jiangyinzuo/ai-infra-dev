@@ -1,0 +1,29 @@
+# GLM-5.3 A5 双机实验公共配置。登录别名、容器、模型路径和启动策略由子清单指定。
+inherited-from: deployment-common.yaml
+runtime_dir: ~/trace-python-log/glm53-hisparse-pd
+env:
+  HCCL_BUFFSIZE: "400"
+  HCCL_SOCKET_IFNAME: data0.3001
+  GLOO_SOCKET_IFNAME: data0.3001
+  TP_SOCKET_IFNAME: data0.3001
+  ASCEND_LOCAL_COMM_RES: '{"version":"1.3"}'
+prefill:
+  devices: &devices [0, 1, 2, 3, 4, 5, 6, 7]
+decode:
+  devices: *devices
+groups:
+  p-dcp-d:
+    vllm_ascend_worktree: vllm-ascend-pd-baseline
+    prefill:
+      config: vllm-ascend/pd-hisparse/p-dcp-d/prefill.yaml
+    decode:
+      config: vllm-ascend/pd-hisparse/p-dcp-d/decode.yaml
+  p-dcp-d-hisparse:
+    prefill:
+      config: vllm-ascend/pd-hisparse/p-dcp-d-hisparse/prefill.yaml
+    decode:
+      config: vllm-ascend/pd-hisparse/p-dcp-d-hisparse/decode.yaml
+# tokenizer_path 默认沿用 decode.model。结果目录相对于 D 容器的 HOME。
+benchmark:
+  artifacts_dir: trace-python-log/glm53-hisparse-pd
+  gpqa_dataset: ais_bench/datasets/gpqa/gpqa_diamond.csv
