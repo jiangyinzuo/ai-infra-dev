@@ -217,13 +217,22 @@ _build_complete() {
             esac
         fi
     elif [[ $resource == multi-machine-pd-experiment ]]; then
+        local action=${COMP_WORDS[start+1]:-}
         case $previous in
-            --config|--output)
+            --config|--output|--reuse)
                 mapfile -t COMPREPLY < <(compgen -f -- "$current")
                 compopt -o filenames 2>/dev/null || true
                 ;;
-            --step|--group|--window-start|--window-end) return ;;
-            *) _complete_values -h --help --config --step --group --window-start --window-end --output --dry-run ;;
+            --step|--group|--stage) return ;;
+            *)
+                if [[ $action == prepare ]] && ((COMP_CWORD > start + 1)); then
+                    _complete_values -h --help --config --group --output --dry-run
+                elif ((COMP_CWORD == start + 1)); then
+                    _complete_values -h --help --config --step --group --stage --reuse --output --dry-run prepare
+                else
+                    _complete_values -h --help --config --step --group --stage --reuse --output --dry-run
+                fi
+                ;;
         esac
     elif ((COMP_CWORD == start + 1)); then
         case $resource in

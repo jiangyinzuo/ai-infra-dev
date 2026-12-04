@@ -1,13 +1,14 @@
 """构造并执行使用原生任务配置的 AISBench 命令。"""
 
 import argparse
+import hashlib
 import json
 import shlex
 import signal
 import subprocess
 import sys
 import tempfile
-import time
+import tarfile
 from pathlib import Path
 
 import yaml
@@ -15,6 +16,13 @@ import yaml
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from aisbench.run import build_command
+from multi_machine_pd_experiment.deployment import load_deployment
+from multi_machine_pd_experiment.orchestration.results import (
+    Accuracy,
+    gpqa_questions,
+    read_artifacts,
+    resume_predictions,
+)
 from multi_machine_pd_experiment.remote_process import (
     CLEANUP_FAILED,
     CleanupError,
@@ -25,7 +33,6 @@ from multi_machine_pd_experiment.remote_process import (
     in_container,
     interrupt_on_signal,
     launch,
-    seconds_left,
     synced_path,
 )
 
@@ -39,25 +46,21 @@ def _run(
     checkout: Path,
     config_file: Path,
     environment: dict[str, str],
-    stop_at: float,
 ) -> int:
     """执行一档测评，收到中断时回收容器内的进程。"""
-    seconds = seconds_left(stop_at)
-    wrapped = ["timeout", "--foreground", "--signal=TERM", "--kill-after=5s", str(seconds), *command]
     log.write_text(shlex.join(command) + "\n", encoding="utf-8")
     process = launch(
-        host, container, wrapped, log, checkout=checkout, environment=environment,
-        config_file=config_file, stop_at=stop_at,
+        host, container, command, log, checkout=checkout, environment=environment, config_file=config_file,
     )
     try:
-        return process.wait(timeout=max(0, stop_at - time.time()))
+        return process.wait()
     finally:
         close_process(process, "AISBench", log)
 
 
 def group_steps(config, group: str) -> dict[int, tuple[str, str, int | None]]:
     settings = config["benchmark"]
-    stages = [(f"perf-c{n:02}", "perf_config", n) for n in settings["perf_concurrency"]]
+    stages = [(f"perf-c{n:02}", "perf_config", n) for n in settings.get("perf_concurrency", [])]
     if settings.get("accuracy_config"):
         stages.append(("accuracy", "accuracy_config", None))
     first = list(config["groups"]).index(group) * len(stages) + 1
@@ -77,10 +80,7 @@ def _commands(config, directory: Path, checkout: Path, home: Path, results_dir: 
         )
 
 
-def _archive(decode, artifacts_dir: str, group_dir: Path, logs: Path) -> int:
-    if not any(logs.glob("perf-c*.log")) and not (logs / "accuracy.log").is_file():
-        return 0
-    results = container_home(decode) / artifacts_dir.removeprefix("~/") / "results"
+def _archive(decode, results: Path, group_dir: Path, logs: Path) -> int:
     command = in_container(decode["host"], decode["container"], "tar", "-C", str(results), "-czf", "-", "--", str(group_dir))
     with tempfile.NamedTemporaryFile(prefix="aisbench-results-", dir=logs, delete=False) as archive:
         partial = Path(archive.name)
@@ -95,6 +95,74 @@ def _archive(decode, artifacts_dir: str, group_dir: Path, logs: Path) -> int:
     return 0
 
 
+def _archive_and_check(config, results: Path, group_dir: Path, logs: Path) -> int:
+    steps = group_steps(config, group_dir.name).values()
+    attempted = [(label, count) for label, _, count in steps if (logs / f"{label}.log").is_file()]
+    if not attempted:
+        return 0
+    if _archive(config["decode"], results, group_dir, logs):
+        return 1
+    accuracy, performance = read_artifacts(logs / "aisbench-results.tar.gz")
+    report = {}
+    for label, count in attempted:
+        if count is not None:
+            native = performance.get(label, {})
+            total, success, failed = (native.get(key, {}).get("total") for key in
+                                      ("Total Requests", "Success Requests", "Failed Requests"))
+            report[label] = {"expected": count, "successful": success, "failed": failed,
+                             "complete": total == success == count and failed == 0}
+        elif config["benchmark"].get("gpqa_dataset"):
+            expected = json.loads((logs / "gpqa-input.json").read_bytes())["expected"]
+            report[label] = (accuracy or Accuracy("")).report(expected)
+    (logs / "benchmark-results.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    for label, result in report.items():
+        if not result["complete"]:
+            print(f"{label} 测评产物未达到完成条件，详情见 {logs / 'benchmark-results.json'}", file=sys.stderr)
+            if label == "accuracy" and result["successful"]:
+                options = shlex.join(["--group", group_dir.name, "--stage", label, "--reuse", str(logs.parent)])
+                print(f"可从已保存的 GPQA 预测续跑：{options}", file=sys.stderr)
+    return int(any(not result["complete"] for result in report.values()))
+
+
+def _prepare_accuracy(config, environment, config_file, logs, command, reuse):
+    decode = config["decode"]
+    dataset = Path(environment["AIS_BENCH_DATASETS_CACHE"]) / config["benchmark"]["gpqa_dataset"]
+    host, container = decode["host"], decode["container"]
+    read_data = in_container(host, container, "cat", "--", str(dataset))
+    content = subprocess.check_output(read_data, stdin=subprocess.DEVNULL, timeout=20)
+    questions = gpqa_questions(content)
+    model = {"served": config["served_model"], "tokenizer": command[command.index("--path") + 1]}
+    for role, entry in zip(("prefill", "decode"), json.loads((logs / "launch.json").read_bytes())):
+        launch_command = entry["command"]
+        model[role] = launch_command[launch_command.index("serve") + 1]
+    metadata = {"expected": len(questions), "dataset_sha256": hashlib.sha256(content).hexdigest(), "model": model}
+    if reuse is not None:
+        previous = resume_predictions(reuse, logs, config_file, model, content, questions)
+        # Only successful predictions are copied. AISBench owns cache reuse and evaluation.
+        work_dir = Path(command[command.index("--work-dir") + 1])
+        target = work_dir / "reused" / "predictions" / previous.model / "GPQA_diamond.jsonl"
+        script = """\
+import shutil
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+path.parent.mkdir(parents=True, exist_ok=False)
+with path.open('xb') as file:
+    shutil.copyfileobj(sys.stdin.buffer, file)
+"""
+        remote = in_container(host, container, "python3", "-c", script, str(target), attach_stdin=True)
+        with tempfile.TemporaryFile() as predictions:
+            for row in previous.predictions.values():
+                predictions.write((json.dumps(row) + "\n").encode())
+            predictions.seek(0)
+            subprocess.run(remote, stdin=predictions, check=True, timeout=30)
+        metadata["reused"] = len(previous.predictions)
+        metadata["reused_from"] = str(reuse)
+    (logs / "gpqa-input.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
+    return metadata
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("config", type=Path, help="部署清单")
@@ -104,7 +172,8 @@ def main() -> int:
     run.add_argument("--step", type=int, default=1, help="从全局 AISBench 步骤编号开始")
     run.add_argument("--run-id")
     run.add_argument("--output", type=Path, help="本地测评日志目录")
-    run.add_argument("--stop-at", type=float)
+    run.add_argument("--stage", help="只运行指定测评")
+    run.add_argument("--reuse", type=Path, help="包含先前 GPQA 归档的部署组目录")
     run.add_argument("--config-dir", type=Path, help="部署清单中相对配置路径的基准目录")
     run.add_argument("--dry-run", action="store_true")
     archive = modes.add_parser("archive", help="归档一组测评的原始结果")
@@ -112,23 +181,35 @@ def main() -> int:
     archive.add_argument("--run-id", required=True)
     archive.add_argument("--output", type=Path, required=True, help="本组的本地测评日志目录")
     args = parser.parse_args()
-    config = yaml.safe_load(args.config.read_bytes())
+    config = load_deployment(args.config)
     decode = config["decode"]
-    artifacts_dir = config["benchmark"]["artifacts_dir"]
+    settings = config["benchmark"]
     group_dir = Path(args.run_id or "dry-run") / args.group
+    if args.mode == "run" and not args.dry_run and not (args.run_id and args.output):
+        parser.error("run requires --run-id and --output")
+    dry_run = args.mode == "run" and args.dry_run
+    if args.mode == "archive" and not any(args.output.glob("perf-c*.log")) and not (args.output / "accuracy.log").is_file():
+        return 0
+    home = container_home(decode, dry_run=dry_run)
+    artifacts = home / settings["artifacts_dir"].removeprefix("~/")
+    results = artifacts / "results"
     if args.mode == "archive":
-        return _archive(decode, artifacts_dir, group_dir, args.output)
-
-    if not args.dry_run and not all((args.run_id, args.output, args.stop_at)):
-        parser.error("run requires --run-id, --output and --stop-at")
-    home = container_home(decode, dry_run=args.dry_run)
-    artifacts = home / artifacts_dir.removeprefix("~/")
+        return _archive_and_check(config, results, group_dir, args.output)
     directory = args.config_dir or args.config.resolve().parent
     checkout = checkout_path(decode, home)
-    steps = {step: stage for step, stage in group_steps(config, args.group).items() if step >= args.step}
-    commands = _commands(config, directory, checkout, home, artifacts / "results" / group_dir, steps)
+    steps = {step: stage for step, stage in group_steps(config, args.group).items()
+             if step >= args.step and (args.stage is None or stage[0] == args.stage)}
+    if not steps:
+        parser.error("没有匹配的测评")
+    dataset = settings.get("gpqa_dataset")
+    if args.reuse is not None and (args.stage != "accuracy" or not dataset):
+        parser.error("--reuse 需要选择 accuracy 并在清单中配置 gpqa_dataset")
+    results_dir = results / group_dir
+    commands = _commands(config, directory, checkout, home, results_dir, steps)
     if args.dry_run:
         for step, label, _, command in commands:
+            if args.reuse is not None:
+                command[-1:-1] = ["--reuse", "reused"]
             print(f"  Step {step} [{label}]  {shlex.join(command)}")
         return 0
     signal.signal(signal.SIGTERM, interrupt_on_signal)
@@ -137,15 +218,23 @@ def main() -> int:
     environment = {
         "NO_PROXY": no_proxy, "no_proxy": no_proxy, "ASCEND_RT_VISIBLE_DEVICES": "",
         "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1",
-        "AIS_BENCH_DATASETS_CACHE": str(artifacts / "aisbench-inputs"),
+        "AIS_BENCH_DATASETS_CACHE": expand_home(settings["dataset_cache"], home)
+        if "dataset_cache" in settings else str(artifacts / "aisbench-inputs"),
     }
     status = {}
     for step, label, config_file, command in commands:
+        if label == "accuracy" and dataset:
+            metadata = _prepare_accuracy(config, environment, config_file, args.output, command, args.reuse)
+            if args.reuse is not None:
+                command[-1:-1] = ["--reuse", "reused"]
+                print(f"GPQA 复用 {metadata['reused']}/{metadata['expected']} 条成功预测", flush=True)
+                if metadata["reused"] == metadata["expected"]:
+                    command[command.index("--mode") + 1] = "eval"
         print(f"Step {step} {args.group}/{label} started", flush=True)
         try:
             status[label] = _run(
                 decode["host"], decode["container"], command, args.output / f"{label}.log",
-                checkout=checkout, config_file=config_file, environment=environment, stop_at=args.stop_at,
+                checkout=checkout, config_file=config_file, environment=environment,
             )
         except (KeyboardInterrupt, OSError, RuntimeError, subprocess.SubprocessError):
             print(f"测评中断，可用 --step {step} 续跑", file=sys.stderr, flush=True)
@@ -166,6 +255,6 @@ if __name__ == "__main__":
     except CleanupError as error:
         print(error, file=sys.stderr)
         sys.exit(CLEANUP_FAILED)
-    except (OSError, RuntimeError, subprocess.SubprocessError, yaml.YAMLError) as error:
+    except (OSError, KeyError, ValueError, RuntimeError, subprocess.SubprocessError, tarfile.TarError, yaml.YAMLError) as error:
         print(error, file=sys.stderr)
         sys.exit(1)

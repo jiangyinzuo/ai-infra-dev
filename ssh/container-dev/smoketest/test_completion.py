@@ -274,12 +274,18 @@ def test_multi_machine_pd_experiment_completion(tmp_path):
     assert complete(tmp_path, [*prefix, "multi-machine-pd"]) == ["multi-machine-pd-experiment"]
     experiment = [*prefix, "multi-machine-pd-experiment"]
     assert set(complete(tmp_path, [*experiment, "--"])) == {
-        "--help", "--config", "--step", "--group", "--window-start", "--window-end",
+        "--help", "--config", "--step", "--group", "--stage", "--reuse",
         "--output", "--dry-run",
     }
     (tmp_path / "site deployment.yaml").touch()
     assert complete(tmp_path, [*experiment, "--config", "site"]) == ["site deployment.yaml"]
+    (tmp_path / "previous results").mkdir()
+    assert complete(tmp_path, [*experiment, "--reuse", "prev"]) == ["previous results"]
     assert complete(tmp_path, [*experiment, "--step", "2", "--d"]) == ["--dry-run"]
+    assert complete(tmp_path, [*experiment, "pre"]) == ["prepare"]
+    assert set(complete(tmp_path, [*experiment, "prepare", "--"])) == {
+        "--help", "--config", "--group", "--output", "--dry-run",
+    }
 
 
 def test_aisbench_cli_completion(tmp_path):

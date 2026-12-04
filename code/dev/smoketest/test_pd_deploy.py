@@ -187,13 +187,14 @@ def test_runtime_preflight_failure_preserves_diagnostic_and_blocks_launch(tmp_pa
     assert [launch["commit"] for launch in launches[:2]] == [commit, commit]
 
 
-def test_experiment_help_has_no_coordinator_option():
+def test_experiment_help_exposes_selection_and_reuse():
     result = subprocess.run(
         [sys.executable, "-B", str(DEV / "__main__.py"), "multi-machine-pd-experiment", "--help"],
         capture_output=True, text=True, timeout=20,
     )
     assert result.returncode == 0
-    assert "--window-start" in result.stdout and "--window-end" in result.stdout
+    assert "--stage" in result.stdout and "--reuse" in result.stdout
+    assert "--window-start" not in result.stdout and "--window-end" not in result.stdout
     assert "coordinator" not in result.stdout
 
 
@@ -222,7 +223,6 @@ def test_experiment_rejects_step_outside_measurement_plan(step):
 
 def test_resume_checks_each_group_before_running_its_measurements(tmp_path, monkeypatch):
     from contextlib import contextmanager
-    from datetime import datetime, timedelta
 
     monkeypatch.syspath_prepend(str(DEV))
     from multi_machine_pd_experiment import remote_process
@@ -231,13 +231,13 @@ def test_resume_checks_each_group_before_running_its_measurements(tmp_path, monk
     events = []
 
     @contextmanager
-    def hold(command, *, stop_at):
+    def hold(command):
         group = command[command.index("--group") + 1]
         events.append(("check", group))
         yield group
         events.append(("release", group))
 
-    def run_group(command, *, stop_at, active):
+    def run_group(command, *, active):
         group, = active
         step = int(command[command.index("--step") + 1])
         monkeypatch.setattr(sys, "argv", command[1:])
@@ -252,18 +252,32 @@ def test_resume_checks_each_group_before_running_its_measurements(tmp_path, monk
     monkeypatch.setattr(remote_process, "hold_script", hold)
     monkeypatch.setattr(remote_process, "run_script", run_group)
     monkeypatch.setattr(benchmark, "_run", run_measurement)
-    monkeypatch.setattr(run.subprocess, "run", lambda command, **_: subprocess.CompletedProcess(command, 0))
+    monkeypatch.setattr(benchmark, "_prepare_accuracy", lambda *args: None)
+    actual_run = subprocess.run
+
+    def run_archive(command, **kwargs):
+        if command[0] == "git":
+            return actual_run(command, **kwargs)
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(run.subprocess, "run", run_archive)
     monkeypatch.setattr(run.signal, "signal", lambda *_: None)
     import argparse
 
     parser = argparse.ArgumentParser()
     run.add_arguments(parser)
-    now = datetime.now().astimezone()
-    args = parser.parse_args([
-        "--step", "6", "--window-start", now.isoformat(),
-        "--window-end", (now + timedelta(minutes=5)).isoformat(), "--output", str(tmp_path / "logs"),
-    ])
+    args = parser.parse_args(["--step", "6", "--output", str(tmp_path / "logs")])
     assert run.execute(args, parser) == 0
+    import yaml
+
+    snapshot = yaml.safe_load((tmp_path / "logs/deployment.yaml").read_bytes())
+    assert snapshot["prefill"]["port"] == 18100
+    assert snapshot["env"]["VLLM_USE_V2_MODEL_RUNNER"] == "1"
+    assert "defaults" not in snapshot
+    source = json.loads((tmp_path / "logs/run-source.json").read_bytes())
+    assert source["ai_infra_dev_commit"] == subprocess.check_output(
+        ["git", "-C", str(DEV.parents[1]), "rev-parse", "HEAD"], text=True,
+    ).strip()
     base, experiment = "p-dcp-d", "p-dcp-d-hisparse"
     assert events == [
         ("check", base), (base, "perf-c64"), (base, "accuracy"), ("release", base),
@@ -306,3 +320,206 @@ def test_deployment_reuses_matching_roles_and_refuses_unknown_listener(tmp_path,
             ("launch", "proxy"), ("health", "proxy"),
         ]
     assert events[-3:] == [("stop", "proxy"), ("stop", "decode"), ("stop", "prefill")]
+
+
+@pytest.mark.parametrize("fail_role", [None, "prefill", "decode"])
+def test_parallel_deployment_launches_both_backends_before_probing(tmp_path, monkeypatch, fail_role):
+    monkeypatch.syspath_prepend(str(ASCEND))
+    import deploy
+
+    class Process:
+        def __init__(self, role):
+            self.role = role
+
+        def poll(self):
+            return 1 if self.role == fail_role else None
+
+    config = deploy.load_deployment(EXPERIMENT / "deployment-126-127.yaml")
+    plan = deploy.services(config, "p-dcp-d-hisparse", EXPERIMENT, dry_run=True)
+    events = []
+
+    def launch(_host, _container, _command, log, **_kwargs):
+        events.append(("launch", log.stem))
+        return Process(log.stem)
+
+    def probe(command, **_kwargs):
+        url = command[-1]
+        events.append(("health", url))
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(deploy, "_service_control", lambda *_: "free")
+    monkeypatch.setattr(deploy, "launch", launch)
+    monkeypatch.setattr(deploy, "in_container", lambda _host, _container, *command: command)
+    monkeypatch.setattr(deploy.subprocess, "run", probe)
+    monkeypatch.setattr(deploy, "close_process", lambda _, role, _log: events.append(("stop", role)))
+    if fail_role is not None:
+        with pytest.raises(RuntimeError, match=rf"{fail_role} 已退出"):
+            with deploy.running_services(plan, 5, tmp_path, parallel_start=True):
+                pytest.fail("服务退出后不能开始测评")
+        assert events == [("launch", "prefill"), ("launch", "decode"), ("stop", "decode"), ("stop", "prefill")]
+    else:
+        with deploy.running_services(plan, 5, tmp_path, parallel_start=True):
+            assert events == [
+                ("launch", "prefill"), ("launch", "decode"),
+                ("health", f"{plan[0].url}/health"), ("health", f"{plan[1].url}/health"),
+                ("launch", "proxy"), ("health", f"{plan[2].url}/healthcheck"),
+            ]
+
+
+@pytest.mark.parametrize(("stage", "step", "group"), [
+    ("accuracy", 14, "p-dcp-d-hisparse"), ("perf-c64", 6, "p-dcp-d"),
+])
+def test_experiment_preview_selects_one_named_measurement(stage, step, group):
+    result = subprocess.run(
+        [sys.executable, "-B", str(DEV), "multi-machine-pd-experiment", "--dry-run",
+         "--group", group, "--stage", stage],
+        capture_output=True, text=True, timeout=8,
+    )
+    assert result.returncode == 0, result.stderr
+    rows = [line for line in result.stdout.splitlines() if line.startswith("  Step ")]
+    assert len(rows) == 1 and rows[0].startswith(f"  Step {step} [{stage}]")
+
+
+@pytest.mark.parametrize("options", [
+    ["--stage", "unknown"], ["--stage", "accuracy", "--step", "1"],
+    ["--stage", "accuracy", "--reuse", "previous"],
+])
+def test_experiment_rejects_invalid_stage_selection(options):
+    result = subprocess.run(
+        [sys.executable, "-B", str(DEV), "multi-machine-pd-experiment", "--dry-run", *options],
+        capture_output=True, text=True, timeout=8,
+    )
+    assert result.returncode == 2
+    assert "Step " not in result.stdout
+
+
+@pytest.mark.parametrize(("mode", "successes", "score", "complete"), [
+    ("all", 0, False, False), ("all", 1, True, False), ("all", 2, False, False),
+    ("all", 2, True, True), ("eval", 2, True, True),
+])
+def test_gpqa_reuses_successes_and_checks_native_artifacts(tmp_path, monkeypatch, mode, successes, score, complete):
+    import csv
+    import tarfile
+
+    monkeypatch.syspath_prepend(str(DEV))
+    from multi_machine_pd_experiment.deployment import load_deployment
+    from multi_machine_pd_experiment.orchestration import benchmark
+
+    manifest = EXPERIMENT / "deployment.yaml"
+    config = load_deployment(manifest)
+    settings = config["benchmark"]
+    group = "p-dcp-d-hisparse"
+    artifacts = tmp_path / settings["artifacts_dir"]
+    dataset = artifacts / "aisbench-inputs" / settings["gpqa_dataset"]
+    dataset.parent.mkdir(parents=True)
+    with dataset.open("w", newline="") as file:
+        csv.writer(file).writerows([[""] * 7 + [f"Question {i}", "right", "wrong1", "wrong2", "wrong3"] for i in range(2)])
+    questions = benchmark.gpqa_questions(dataset.read_bytes())
+    rows = [{"id": index, "data_abbr": "GPQA_diamond", "uuid": str(index), "success": True,
+             "origin_prompt": [{"prompt": question}], "prediction": f"Answer: {gold}", "gold": gold}
+            for index, (question, gold) in enumerate(questions)]
+    previous, logs = tmp_path / "old group", tmp_path / "new group"
+    for output in (previous, logs):
+        output.mkdir()
+        launch = [{"command": ["vllm", "serve", config[role]["model"]], "commit": "a" * 40}
+                  for role in ("prefill", "decode")]
+        (output / "launch.json").write_text(json.dumps(launch))
+        for name in ("prefill.yaml", "decode.yaml"):
+            (output / name).write_text("same config")
+    (previous / "accuracy.py").write_bytes((EXPERIMENT / settings["accuracy_config"]).read_bytes())
+    (previous / "accuracy.log").write_text(f"ais_bench --model-name glm --path {config['decode']['model']}\n")
+    old_data = tmp_path / "old.jsonl"
+    if successes:
+        old_rows = rows if mode == "eval" else [rows[0], {**rows[1], "success": False}]
+        old_data.write_text("".join(json.dumps(row) + "\n" for row in old_rows))
+        with tarfile.open(previous / "aisbench-results.tar.gz", "w:gz") as archive:
+            archive.add(old_data, arcname=f"earlier/{group}/accuracy/time/predictions/test-model/tmp/tmp_old.jsonl")
+    monkeypatch.setattr(benchmark, "in_container", lambda _host, _container, *command, **kw: command)
+    monkeypatch.setattr(benchmark, "container_home", lambda *_args, **_kwargs: tmp_path)
+    work = artifacts / "results" / "next" / group / "accuracy"
+
+    def run(_host, _container, command, log, **kwargs):
+        log.touch()
+        if successes:
+            assert command[command.index("--reuse") + 1] == "reused"
+            native = work / "reused"
+        else:
+            assert "--reuse" not in command
+            native = work / "timestamp"
+        assert command[command.index("--mode") + 1] == mode
+        predictions = native / "predictions/test-model/GPQA_diamond.jsonl"
+        if successes:
+            assert [json.loads(line)["id"] for line in predictions.read_text().splitlines()] == (
+                [0, 1] if mode == "eval" else [0]
+            )
+        predictions.parent.mkdir(parents=True, exist_ok=True)
+        predictions.write_text("".join(json.dumps({**row, "success": row["id"] < successes}) + "\n" for row in rows))
+        if score:
+            result = native / "results/test-model/GPQA_diamond.json"
+            result.parent.mkdir(parents=True)
+            result.write_text(json.dumps({"accuracy": 100.0, "details": [{"correct": True}] * 2}))
+        return 0
+
+    monkeypatch.setattr(benchmark, "_run", run)
+    invocation = ["benchmark.py", str(manifest), "run", "--group", group, "--stage", "accuracy",
+                  "--run-id", "next", "--output", str(logs)]
+    if successes:
+        invocation += ["--reuse", str(previous)]
+    monkeypatch.setattr(sys, "argv", invocation)
+    assert benchmark.main() == 0
+    assert benchmark._archive_and_check(config, artifacts / "results", Path("next") / group, logs) == int(not complete)
+    report = json.loads((logs / "benchmark-results.json").read_bytes())["accuracy"]
+    assert (report["expected"], report["successful"], report["failed"], report["complete"]) == (
+        2, successes, 2 - successes, complete,
+    )
+    assert report["scored"] is score
+    assert report["accuracy_percent"] == (100.0 if complete else None)
+    if successes:
+        # A changed question must be rejected before it is copied into another run.
+        dataset.write_bytes(dataset.read_bytes().replace(b"Question 0", b"Different question"))
+        with pytest.raises(ValueError, match="题目 0 无法与当前数据匹配"):
+            benchmark.main()
+
+
+def test_a3_deployment_uses_sdma_with_matched_int8_scenarios(monkeypatch):
+    monkeypatch.syspath_prepend(str(ASCEND))
+    import deploy
+
+    config = deploy.load_deployment(EXPERIMENT / "deployment-suzhou-a3-team1-133-135.yaml")
+    launches = [service.command for group in config["groups"]
+                for service in deploy.services(config, group, EXPERIMENT, dry_run=True)[:2]]
+    assert len(launches) == 4
+    for index, argv in enumerate(launches):
+        def value(flag):
+            assert argv.count(flag) == 1
+            return argv[argv.index(flag) + 1]
+
+        assert value("--tensor-parallel-size") == "16"
+        assert value("--data-parallel-size") == "1"
+        assert value("--kv-cache-dtype") == "int8"
+        assert json.loads(value("--attention-config"))["indexer_kv_dtype"] == "int8"
+        assert value("--decode-context-parallel-size") == ("2" if index == 2 else "1")
+        transfer = json.loads(value("--kv-transfer-config"))
+        if index % 2:
+            assert json.loads(value("--compilation-config"))["cudagraph_mode"] == "NONE"
+            assert transfer["kv_load_failure_policy"] == "fail"
+            children = transfer["kv_connector_extra_config"]["connectors"]
+            assert [child["kv_connector"] for child in children] == ["HiSparseConnector", "MooncakeConnectorV2"]
+            assert all(child["kv_port"] == 23700 for child in children)
+            transfer = children[1]
+        else:
+            assert transfer["kv_port"] == 23600
+        assert transfer["kv_connector_extra_config"] == {
+            "transfer_backend": "memfabric", "memfabric_transfer_protocol": "sdma",
+        }
+
+
+def test_a3_device_override_requires_cards_for_effective_tp():
+    result = subprocess.run(
+        [sys.executable, "-B", str(ASCEND / "deploy.py"),
+         str(EXPERIMENT / "deployment-suzhou-a3-team1-133-135.yaml"),
+         "--group", "p-dcp2-d-hisparse", "--devices", "0,1", "--dry-run"],
+        capture_output=True, text=True, timeout=5,
+    )
+    assert result.returncode == 1
+    assert "TP×PP×PCP（16）的整数倍" in result.stderr

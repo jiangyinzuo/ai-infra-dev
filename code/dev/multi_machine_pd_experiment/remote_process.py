@@ -175,13 +175,6 @@ def close_process(process: subprocess.Popen[bytes], name: str, log: Path) -> Non
         raise CleanupError(f"{name} 的 SSH 连接中断，日志 {log}")
 
 
-def seconds_left(stop_at: float) -> int:
-    seconds = int(stop_at - time.time())
-    if seconds <= 0:
-        raise TimeoutError("The run has reached its stop time")
-    return seconds
-
-
 def hold_until_closed(ready_file: Path, check_active: Callable[[], None]) -> None:
     check_active()
     ready_file.touch()
@@ -216,11 +209,10 @@ def _finish_script(process: subprocess.Popen[bytes]) -> None:
 
 @contextmanager
 def hold_script(
-    command: list[str], *, stop_at: float, active: Sequence[subprocess.Popen[bytes]] = (),
+    command: list[str], *, active: Sequence[subprocess.Popen[bytes]] = (),
 ) -> Iterator[subprocess.Popen[bytes]]:
     """等待子脚本创建就绪文件，关闭其 stdin 后等待回收。"""
     _check_scripts(active)
-    seconds_left(stop_at)
     with tempfile.TemporaryDirectory(prefix="multi-machine-") as directory:
         ready = Path(directory, "ready")
         process = subprocess.Popen([*command, "--ready-file", str(ready)],
@@ -231,7 +223,6 @@ def hold_script(
                 _check_scripts(starting)
                 if ready.is_file():
                     break
-                seconds_left(stop_at)
                 time.sleep(0.2)
             yield process
         finally:
@@ -242,15 +233,14 @@ def hold_script(
             raise subprocess.CalledProcessError(process.returncode, command)
 
 
-def run_script(command: list[str], *, stop_at: float, active: Sequence[subprocess.Popen[bytes]]) -> int:
+def run_script(command: list[str], *, active: Sequence[subprocess.Popen[bytes]]) -> int:
     _check_scripts(active)
-    seconds_left(stop_at)
     process = subprocess.Popen(command, stdin=subprocess.DEVNULL, start_new_session=True)
     try:
         while True:
             _check_scripts(active)
             try:
-                return process.wait(timeout=min(2, seconds_left(stop_at)))
+                return process.wait(timeout=2)
             except subprocess.TimeoutExpired:
                 continue
     finally:

@@ -1,0 +1,29 @@
+# 被部署清单的 defaults 引用。映射按键合并；列表和标量以部署清单为准。
+# 场景和任务文件路径相对于引用本文件的部署清单。
+served_model: glm
+required_op_symbols: [aclnnAddRmsNormBias, aclnnAddRmsNormBiasGetWorkspaceSize]
+setup: |
+  set -e
+  source /usr/local/Ascend/ascend-toolkit/set_env.sh
+  source "/usr/local/Ascend/cann-${CANN_VERSION}/share/info/ascendnpu-ir/bin/set_env.sh"
+  source /usr/local/Ascend/nnal/atb/set_env.sh --cxx_abi="${ATB_CXX_ABI:-1}"
+env:
+  VLLM_USE_V2_MODEL_RUNNER: "1"
+  HF_HUB_OFFLINE: "1"
+  PYTORCH_NPU_ALLOC_CONF: expandable_segments:True
+  TASK_QUEUE_ENABLE: "1"
+  HCCL_OP_EXPANSION_MODE: AIV
+prefill:
+  port: 18100
+  rpc_port: 19550
+  kv_port: 23600
+decode:
+  port: 18200
+  rpc_port: 19551
+  kv_port: 23700
+proxy:
+  port: 18000
+benchmark:
+  perf_config: ../aisbench/perf/config.py
+  perf_concurrency: [1, 8, 16, 32, 48, 64]
+  accuracy_config: ../aisbench/gpqa/config.py

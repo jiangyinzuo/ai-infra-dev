@@ -11,7 +11,9 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
+from copy import deepcopy
 from dataclasses import dataclass
 from ipaddress import IPv4Address
 from math import prod
@@ -19,8 +21,9 @@ from pathlib import Path
 
 import yaml
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from remote_process import (
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from multi_machine_pd_experiment.deployment import load_deployment
+from multi_machine_pd_experiment.remote_process import (
     CLEANUP_FAILED,
     CleanupError,
     checkout_path,
@@ -68,11 +71,6 @@ class Service:
         return f"http://{self.address}:{self.port}"
 
 
-def load_deployment(path):
-    with path.open(encoding="utf-8") as file:
-        return yaml.safe_load(file)
-
-
 def _tiny_arguments(path: Path) -> list[str]:
     path = path.expanduser()
     preset = json.loads(path.read_text(encoding="utf-8"))
@@ -100,6 +98,24 @@ def _bind_kv_transfer(transfer, port: int, *, tiny: bool) -> None:
         _bind_kv_transfer(child, port, tiny=tiny)
 
 
+def _serve_override_args(overrides: dict[str, object]) -> Iterator[str]:
+    for key, value in overrides.items():
+        if key == "kv-transfer-config":
+            continue
+        if not isinstance(key, str) or key == "config" or not re.fullmatch(r"[a-z][a-z0-9-]*", key):
+            raise ValueError(f"无效的 serve_overrides 参数名：{key!r}")
+        if isinstance(value, bool):
+            yield f"--{key}" if value else f"--no-{key}"
+        elif isinstance(value, dict):
+            yield f"--{key}"
+            yield json.dumps(value)
+        elif isinstance(value, (str, int, float)):
+            yield f"--{key}"
+            yield str(value)
+        else:
+            raise ValueError(f"serve_overrides.{key} 必须是标量或映射")
+
+
 def _parse_devices(value: str) -> dict[str, list[int]]:
     prefill, separator, decode = value.partition(":")
     try:
@@ -121,7 +137,7 @@ def _remote_revision(node, worktree: Path) -> str:
         raise RuntimeError(f"{node['host']}/{node['container']} 无法读取 {worktree} 的 HEAD：{error}") from error
 
 
-def services(config, group, directory, *, tiny_random=None, devices=None, dry_run=False):
+def services(config, group, directory, *, tiny_random=None, devices=None, dry_run=False, prepare=False):
     p, d = config["prefill"], config["decode"]
     p_ip, d_ip = (IPv4Address(node["address"]) for node in (p, d))
     if p["host"] == d["host"] or p_ip == d_ip or any(ip.is_loopback or ip.is_unspecified for ip in (p_ip, d_ip)):
@@ -139,6 +155,7 @@ def services(config, group, directory, *, tiny_random=None, devices=None, dry_ru
     if worktree and (not runtime_dir or worktree == ".." or Path(worktree).name != worktree):
         raise ValueError(f"{group} 需要 runtime_dir 和工作树目录名")
     setup = config.get("setup") or ""
+    installer = Path(__file__).with_name("runtime_prepare.py").read_text(encoding="utf-8") if prepare and not dry_run else ""
     check = Path(__file__).with_name("runtime_check.py").read_text(encoding="utf-8") if worktree and not dry_run else ""
     model_args = (
         ["--served-model-name", config["served_model"]]
@@ -171,18 +188,27 @@ def services(config, group, directory, *, tiny_random=None, devices=None, dry_ru
         checkout = checkout_path(node, home)
         with config_file.open(encoding="utf-8") as file:
             scenario = yaml.safe_load(file)
+        overrides = settings.get("serve_overrides", {})
+        if not isinstance(overrides, dict):
+            raise ValueError(f"{group}.{role}.serve_overrides 必须是映射")
+        # 仍由 vLLM 读取原场景，让平台差异沿用原生 CLI > YAML 的优先级。
+        scenario.update(overrides)
         transfer = scenario["kv-transfer-config"]
+        if "kv-transfer-config" in overrides:
+            transfer = deepcopy(transfer)
         # CLI 覆盖完整连接器配置，使 MultiConnector 的子端口随部署变化。
         _bind_kv_transfer(transfer, node["kv_port"], tiny=tiny_random is not None)
         entrypoint = ["vllm"]
+        model = expand_home(node["model"], home)
         probe = ["command", "-v", "vllm"]
         if worktree:
             python = Path(expand_home(runtime_dir, home)) / f"runtime-{runtime_suffix}/bin/python"
             entrypoint = [str(python), "-m", "vllm.entrypoints.cli.main"]
             if commit is not None:
                 probe = [str(python), "-c", check, str(checkout / _WORKSPACE / worktree), commit, *symbols]
+                if prepare:
+                    probe = ["python3", "-c", installer, model, probe[0], *probe[2:]]
         preflight = ("bash", "-ec", setup + "\n" + shlex.join(probe))
-        model = expand_home(node["model"], home)
         shell_exec = 'exec "$@"'
         prefix = [*entrypoint, "serve", model]
         temp_dirs = _CACHE_DIRS
@@ -198,7 +224,7 @@ fi
 exec {shlex.join(entrypoint)} serve "$VLLM_TINY_MODEL_DIR" --tokenizer "$1" "${{@:2}}"
 '''
         command = [
-            *prefix, *model_args, "--host", address, "--port", str(port),
+            *prefix, *_serve_override_args(overrides), *model_args, "--host", address, "--port", str(port),
             "--data-parallel-address", address, "--data-parallel-rpc-port", str(node["rpc_port"]),
         ]
         if devices is None:
@@ -277,25 +303,27 @@ def wait_ready(service, decode, processes, logs, timeout):
     raise RuntimeError(f"从 D 容器访问 {url} 超时，日志 {logs / (service.role + '.log')}")
 
 
-def _preflight(plan, logs: Path, *, stop_at: float | None = None) -> None:
+def _preflight(plan, logs: Path, *, stop_at: float | None = None, prepare: bool = False) -> None:
     logs.mkdir(parents=True, exist_ok=True)
+    phase = "prepare" if prepare else "preflight"
+    label = "准备" if prepare else "预检"
     for service in plan[:2]:
-        log = logs / f"{service.role}-preflight.log"
+        log = logs / f"{service.role}-{phase}.log"
         environment = {**service.environment, "ASCEND_RT_VISIBLE_DEVICES": ""}
         command = ["env", *(f"{key}={value}" for key, value in environment.items()), *service.preflight]
         transport = in_container(service.host, service.container, "bash", "-lc", shlex.join(command))
-        remaining = 30 if stop_at is None else min(30, stop_at - time.time())
-        if remaining <= 0:
+        remaining = None if prepare else (30 if stop_at is None else min(30, stop_at - time.time()))
+        if remaining is not None and remaining <= 0:
             raise TimeoutError(f"{service.role} 预检已到截止时间")
         with log.open("wb") as output:
             try:
                 result = subprocess.run(transport, stdin=subprocess.DEVNULL, stdout=output,
                                         stderr=subprocess.STDOUT, timeout=remaining, check=False)
             except subprocess.TimeoutExpired as error:
-                raise TimeoutError(f"{service.role} runtime 预检超时，日志 {log}") from error
+                raise TimeoutError(f"{service.role} runtime {label}超时，日志 {log}") from error
         if result.returncode:
-            raise RuntimeError(f"{service.role} runtime 预检失败（{result.returncode}），日志 {log}")
-        print(f"{service.role} runtime 预检通过，日志 {log}", flush=True)
+            raise RuntimeError(f"{service.role} runtime {label}失败（{result.returncode}），日志 {log}")
+        print(f"{service.role} runtime {label}通过，日志 {log}", flush=True)
 
 
 def _service_id(service: Service) -> str:
@@ -320,7 +348,7 @@ def _service_control(service: Service, action: str, identity: str) -> str:
 
 
 @contextmanager
-def running_services(plan, timeout, logs, *, stop_at=None):
+def running_services(plan, timeout, logs, *, stop_at=None, parallel_start=False):
     logs.mkdir(parents=True, exist_ok=True)
     print(f"本次部署日志在 {logs}", flush=True)
     processes = []
@@ -331,25 +359,30 @@ def running_services(plan, timeout, logs, *, stop_at=None):
         if status not in {"free", identity}:
             raise RuntimeError(f"{service.role} {service.url} 已占用，无法确认是当前组的服务")
         states.append((service, identity, status == identity))
-    # ExitStack closes the proxy and decode connections before the producer.
+    # P 和 D 的本地初始化互不依赖。Proxy 必须等两端就绪后才接收流量。
+    batches = (states[:2], states[2:]) if parallel_start else ((state,) for state in states)
     with ExitStack() as cleanup:
-        # 接管的服务也在换组或退出时回收，避免旧组占用下一组的端口。
-        for service, identity, reuse in states:
-            if reuse:
-                cleanup.callback(_service_control, service, "stop", identity)
-                print(f"{service.role} 复用身份匹配的服务 {service.url}", flush=True)
-            else:
-                log = logs / (service.role + ".log")
-                process = launch(
-                    service.host, service.container, service.command, log,
-                    checkout=service.checkout, environment=service.environment, config_file=service.config_file,
-                    bind=(service.address, service.port), stop_at=stop_at,
-                    temp_dirs=service.temp_dirs, service_id=identity,
-                )
-                cleanup.callback(close_process, process, service.role, log)
-                processes.append((service.role, process))
-            remaining = timeout if stop_at is None else min(timeout, stop_at - time.time())
-            wait_ready(service, plan[1], processes, logs, remaining)
+        for batch in batches:
+            deadline = time.time() + timeout
+            if stop_at is not None:
+                deadline = min(deadline, stop_at)
+            for service, identity, reuse in batch:
+                if reuse:
+                    # 换组前回收本次接管的服务，腾出下一组所需端口。
+                    cleanup.callback(_service_control, service, "stop", identity)
+                    print(f"{service.role} 复用身份匹配的服务 {service.url}", flush=True)
+                else:
+                    log = logs / (service.role + ".log")
+                    process = launch(
+                        service.host, service.container, service.command, log,
+                        checkout=service.checkout, environment=service.environment, config_file=service.config_file,
+                        bind=(service.address, service.port), stop_at=stop_at,
+                        temp_dirs=service.temp_dirs, service_id=identity,
+                    )
+                    cleanup.callback(close_process, process, service.role, log)
+                    processes.append((service.role, process))
+            for service, _, _ in batch:
+                wait_ready(service, plan[1], processes, logs, deadline - time.time())
         yield processes, [(service, identity) for service, identity, reuse in states if reuse]
 
 
@@ -364,14 +397,14 @@ def collect_metrics(plan, logs):
             subprocess.run(command, stdout=output, timeout=12, check=False)
 
 
-def deploy(plan, timeout, logs, *, ready_file=None, stop_at=None):
+def deploy(plan, timeout, logs, *, ready_file=None, stop_at=None, parallel_start=False):
     logs.mkdir(parents=True, exist_ok=True)
     (logs / "launch.json").write_text(json.dumps([
         {"host": s.host, "container": s.container, "command": s.command, "env": s.environment, "commit": s.commit}
         for s in plan
     ], indent=2) + "\n", encoding="utf-8")
     _preflight(plan, logs, stop_at=stop_at)
-    with running_services(plan, timeout, logs, stop_at=stop_at) as (processes, reused):
+    with running_services(plan, timeout, logs, stop_at=stop_at, parallel_start=parallel_start) as (processes, reused):
         print(f"请求入口 {plan[2].url}/v1", flush=True)
         if ready_file is not None:
             hold_until_closed(ready_file, lambda: check_running(processes, logs))
@@ -395,8 +428,9 @@ def main() -> int:
         help="逗号分隔的 NPU 全局 ID，可用冒号分别指定 P/D。保持 TP 等规模并按选卡数调整 DP",
     )
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--dry-run", action="store_true", help="打印启动顺序和命令")
+    parser.add_argument("--dry-run", action="store_true", help="打印命令或准备计划")
     mode.add_argument("--preflight", action="store_true", help="只检查两端 runtime，不启动模型服务")
+    mode.add_argument("--prepare", action="store_true", help="校验模型和准备缺失的隔离 runtime")
     parser.add_argument("--output", type=Path, help="本地服务日志目录")
     parser.add_argument("--ready-file", type=Path, help="部署就绪时创建此文件，收到 stdin EOF 时回收服务")
     parser.add_argument("--config-dir", type=Path, help="部署清单中相对配置路径的基准目录")
@@ -405,13 +439,27 @@ def main() -> int:
     try:
         config = load_deployment(args.config)
         directory = args.config_dir or args.config.resolve().parent
+        worktree = config["groups"][args.group].get("worktree")
+        if args.prepare and not worktree:
+            raise ValueError(f"prepare 需要在 {args.group} 配置 worktree")
         timeout = config.get("startup_timeout", 600)
         if type(timeout) is not int or timeout <= 0:
             raise ValueError("startup_timeout 必须为正整数")
+        parallel_start = config.get("parallel_start", False)
+        if type(parallel_start) is not bool:
+            raise ValueError("parallel_start 必须为布尔值")
         plan = services(
-            config, args.group, directory, tiny_random=args.tiny_random, devices=args.devices, dry_run=args.dry_run,
+            config, args.group, directory, tiny_random=args.tiny_random, devices=args.devices,
+            dry_run=args.dry_run, prepare=args.prepare,
         )
         if args.dry_run:
+            if args.prepare:
+                print(f"{args.group}：校验模型并准备工作树 {worktree} 的 runtime")
+                for service in plan[:2]:
+                    print(f"{service.role}  {service.host}/{service.container}  {config['runtime_dir']}/runtime-<HEAD前12位>")
+                return 0
+            if parallel_start:
+                print("P/D 并行启动，两端就绪后启动 Proxy")
             for service in plan:
                 print(f"{service.role}  {service.host}/{service.container}  {service.url}")
                 command = service.command
@@ -420,13 +468,13 @@ def main() -> int:
                 print("  " + shlex.join(command))
             return 0
         logs = args.output or Path(tempfile.mkdtemp(prefix="vllm-pd-"))
-        if args.preflight:
-            _preflight(plan, logs, stop_at=args.stop_at)
+        if args.preflight or args.prepare:
+            _preflight(plan, logs, stop_at=args.stop_at, prepare=args.prepare)
             return 0
         if args.ready_file is None:
             print("Ctrl-C 停止本次部署", flush=True)
         signal.signal(signal.SIGTERM, interrupt_on_signal)
-        deploy(plan, timeout, logs, ready_file=args.ready_file, stop_at=args.stop_at)
+        deploy(plan, timeout, logs, ready_file=args.ready_file, stop_at=args.stop_at, parallel_start=parallel_start)
     except KeyboardInterrupt:
         return 130
     except CleanupError as error:

@@ -1,22 +1,11 @@
 # 节点侧路径中的 ~/ 使用目标容器的 HOME，可用 home 覆盖。同步仓库默认在 ~/ai-infra-dev，可用 repo_dir 覆盖。
 # 查看单条 AISBench 测评的编号：python3 code/dev multi-machine-pd-experiment --dry-run
-# 实跑须传预约起止时间和新输出目录。运行方负责双机设备预约。
+# 实跑须传新输出目录，运行方负责设备协调。
+defaults: deployment-common.yaml
 startup_timeout: 1000
-served_model: glm
 # 根据各组工作树的 HEAD 选择 runtime-<提交前12位>，P/D 提交必须一致。
 runtime_dir: ~/trace-python-log/glm53-hisparse-pd
-required_op_symbols: [aclnnAddRmsNormBias, aclnnAddRmsNormBiasGetWorkspaceSize]
-setup: |
-  set -e
-  source /usr/local/Ascend/ascend-toolkit/set_env.sh
-  source "/usr/local/Ascend/cann-${CANN_VERSION}/share/info/ascendnpu-ir/bin/set_env.sh"
-  source /usr/local/Ascend/nnal/atb/set_env.sh --cxx_abi="${ATB_CXX_ABI:-1}"
 env:
-  VLLM_USE_V2_MODEL_RUNNER: "1"
-  HF_HUB_OFFLINE: "1"
-  PYTORCH_NPU_ALLOC_CONF: expandable_segments:True
-  TASK_QUEUE_ENABLE: "1"
-  HCCL_OP_EXPANSION_MODE: AIV
   HCCL_BUFFSIZE: "400"
   HCCL_SOCKET_IFNAME: data0.3001
   GLOO_SOCKET_IFNAME: data0.3001
@@ -26,22 +15,14 @@ prefill:
   host: lianqiuhu-a5-128
   container: jiangyinzuo-bindfs-dev2
   address: 172.27.18.128
-  port: 18100
-  rpc_port: 19550
-  kv_port: 23600
   model: /mnt/share/weights/GLM-5.3-w4a4c8-mxfp4
   devices: [0, 1, 2, 3, 4, 5, 6, 7]
 decode:
   host: lianqiuhu-a5-129
   container: jiangyinzuo-bindfs-dev2
   address: 172.27.7.191
-  port: 18200
-  rpc_port: 19551
-  kv_port: 23700
   model: /mnt/share/weights/GLM-5.3-w4a4c8-mxfp4
   devices: [0, 1, 2, 3, 4, 5, 6, 7]
-proxy:
-  port: 18000
 groups:
   p-dcp-d:
     worktree: vllm-ascend-pd-baseline
@@ -58,6 +39,4 @@ groups:
 # 两组共用 AISBench 任务配置，tokenizer_path 默认沿用 decode.model。结果目录相对于 D 容器的 HOME。
 benchmark:
   artifacts_dir: trace-python-log/glm53-hisparse-pd
-  perf_config: ../aisbench/perf/config.py
-  perf_concurrency: [1, 8, 16, 32, 48, 64]
-  accuracy_config: ../aisbench/gpqa/config.py
+  gpqa_dataset: ais_bench/datasets/gpqa/gpqa_diamond.csv
