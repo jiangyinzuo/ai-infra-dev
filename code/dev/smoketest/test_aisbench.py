@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import sys
+import tarfile
 from pathlib import Path
 
 DEV = Path(__file__).resolve().parents[1]
@@ -65,3 +66,139 @@ perf.mkdir(parents=True)
     result = _cli("summary", output, "--output", regenerated, cwd=tmp_path)
     assert result.returncode == 0, result.stderr
     assert regenerated.read_bytes() == (output / SUMMARY).read_bytes()
+
+
+def _prediction(question, prediction="Answer: A", *, success=True):
+    return json.dumps({"data_abbr": "GPQA_diamond", "id": question, "success": success,
+                       "prediction": prediction, "gold": "A"}) + "\n"
+
+
+def test_progress_uses_snapshot_bounds_and_counts_distinct_questions(tmp_path):
+    earlier = tmp_path / "earlier checkpoint.jsonl"
+    first = _prediction(0, "Answer: C, on reconsideration Answer: $A$")
+    earlier.write_text(first + _prediction(1, success=False))
+    results = tmp_path / "custom results" / "predictions" / "custom model"
+    (results / "tmp").mkdir(parents=True)
+    (results / "GPQA_diamond.jsonl").write_text(first + _prediction(1))
+    (results / "tmp" / "tmp_shard.jsonl").write_text(
+        first + _prediction(1, success=False) + _prediction(2, "Answer: B") + '{"id":3'
+    )
+    result = _cli("progress", results.parent.parent, "--previous", earlier,
+                  "--target-correct", 2, "--start", "2026-01-01T12:00:00+08:00",
+                  "--previous-at", "2026-01-01T04:01:00Z", "--at", "2026-01-01T04:03:00Z")
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout)
+    assert (report["completed"], report["successful"], report["failed"], report["correct"]) == (3, 3, 0, 2)
+    assert report["target"] == {"correct": 2, "reached": True,
+                                "lower_bound_seconds": 60.0, "upper_bound_seconds": 180.0}
+
+
+def test_native_arguments_are_forwarded_verbatim_with_native_exit_code(tmp_path):
+    executable = tmp_path / "ais_bench"
+    executable.write_text(f"#!{sys.executable}\nimport json,sys\nprint(json.dumps(sys.argv[1:]))\nsys.exit(17)\n")
+    executable.chmod(0o755)
+    env = {**os.environ, "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"]}
+    arguments = ["--help", "--native-new-option=some value", "--", "some config.py"]
+    run = _cli("--", *arguments, env=env, cwd=tmp_path)
+    assert run.returncode == 17, run.stderr
+    assert json.loads(run.stdout) == arguments
+
+
+def test_progress_auto_discovers_running_local_service_and_resolves_ambiguity(tmp_path):
+    results = tmp_path / "arbitrary path" / "predictions" / "model"
+    results.mkdir(parents=True)
+    (results / "GPQA_diamond.jsonl").write_text(_prediction(0))
+    systemctl = tmp_path / "systemctl"
+    systemctl.write_text(f"#!{sys.executable}\n" + '''
+import os, sys
+if 'list-units' in sys.argv:
+    print('unrelated.service loaded active running')
+    print('custom.service loaded active running')
+    if os.environ.get('TEST_MULTIPLE'):
+        print('another.service loaded active running')
+else:
+    print('SubState=running')
+    print('InvocationID=' + sys.argv[-1])
+    print('WorkingDirectory=' + os.getcwd())
+''')
+    journal = tmp_path / "journalctl"
+    journal.write_text(f"#!{sys.executable}\n" + '''
+import sys
+if sys.argv[-1].endswith('unrelated.service'):
+    sys.exit(1)
+print('[ais_bench] Current exp folder: arbitrary path')
+''')
+    for executable in (systemctl, journal):
+        executable.chmod(0o755)
+    env = {**os.environ, "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"]}
+    found = _cli("progress", env=env, cwd=tmp_path)
+    assert found.returncode == 0, found.stderr
+    report = json.loads(found.stdout)
+    assert (report["unit"], report["source"], report["correct"]) == (
+        "custom.service", str(results.parent.parent), 1,
+    )
+    env["TEST_MULTIPLE"] = "1"
+    ambiguous = _cli("progress", env=env, cwd=tmp_path)
+    assert ambiguous.returncode == 2
+    assert "custom.service, another.service" in ambiguous.stderr
+    selected = _cli("progress", "--unit", "another.service", env=env, cwd=tmp_path)
+    assert selected.returncode == 0, selected.stderr
+    assert json.loads(selected.stdout)["unit"] == "another.service"
+
+
+def test_pd_progress_reads_output_from_run_snapshot(tmp_path, monkeypatch, capsys):
+    import argparse
+
+    monkeypatch.syspath_prepend(str(DEV))
+    from aisbench.gpqa import progress, systemd_source
+    from multi_machine_pd_experiment import remote_process
+
+    directory = tmp_path / "remote results" / "native timestamp"
+    predictions = directory / "predictions" / "model" / "tmp"
+    predictions.mkdir(parents=True)
+    (predictions / "tmp_native.jsonl").write_text(_prediction(5))
+    output = tmp_path / "local output"
+    group = output / "test-group"
+    group.mkdir(parents=True)
+    (output / "deployment.yaml").write_text("decode: {host: custom-decode, container: local-test}\n")
+    (group / "accuracy.log").write_text(f"[ais_bench] Current exp folder: {directory}\n")
+    real_run = subprocess.run
+    stopped = False
+
+    def run(command, **kwargs):
+        if command[0] == "journalctl":
+            if stopped:
+                assert command[-3:] == ["-u", "custom-pair.service", "-I"]
+                messages = f'python3 /custom/dev multi-machine-pd-experiment --output "{output}"\n'
+                return subprocess.CompletedProcess(command, 0, messages + "Step 3 test-group/accuracy exit=0\n", "")
+            messages = "python3 /custom/dev multi-machine-pd-experiment --output 'local output'\n"
+            return subprocess.CompletedProcess(command, 0, messages + "Step 3 test-group/accuracy started\n", "")
+        return real_run(command, **kwargs)
+
+    def show(command, **kwargs):
+        assert command[-1] == "custom-pair.service"
+        if stopped:
+            return "SubState=dead\nInvocationID=\nWorkingDirectory=\n"
+        return f"SubState=running\nInvocationID=abc\nWorkingDirectory={tmp_path}\n"
+
+    def transport(host, container, *command):
+        assert not stopped, "已结束服务应直接读取本地归档"
+        assert (host, container) == ("custom-decode", "local-test")
+        return command
+
+    monkeypatch.setattr(systemd_source.subprocess, "check_output", show)
+    monkeypatch.setattr(systemd_source.subprocess, "run", run)
+    monkeypatch.setattr(remote_process, "in_container", transport)
+    parser = argparse.ArgumentParser()
+    progress.add_arguments(parser)
+    assert progress.execute(parser.parse_args(["--unit", "custom-pair.service"]), parser) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert (report["unit"], report["source"], report["correct"]) == ("custom-pair.service", str(directory), 1)
+
+    stopped = True
+    archive_path = group / "aisbench-results.tar.gz"
+    with tarfile.open(archive_path, "w:gz") as archive:
+        archive.add(directory, arcname="run/test-group/accuracy/native timestamp")
+    assert progress.execute(parser.parse_args(["--unit", "custom-pair.service"]), parser) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert (report["unit"], report["source"], report["correct"]) == ("custom-pair.service", str(archive_path), 1)

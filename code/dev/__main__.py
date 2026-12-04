@@ -18,6 +18,7 @@ from ssh_common.git_repositories import add_update_arguments, update_host
 from ssh_common.remote import add_host_argument, checked_command, host_alias, is_remote_host, is_wsl, ssh_command
 from ssh_common.container import is_container
 from aisbench import prepare as aisbench_prepare, run as aisbench_run, summary as aisbench_summary
+from aisbench.gpqa import progress as gpqa_progress
 from container_command import container_exec
 from multi_machine_pd_experiment.orchestration import run as pd_experiment
 
@@ -71,12 +72,16 @@ def parse_args(argv=None):
     experiment = resources.add_parser("multi-machine-pd-experiment", help="按部署组执行双机 P/D 实验")
     pd_experiment.add_arguments(experiment)
     experiment.set_defaults(command_parser=experiment)
-    aisbench_parser = resources.add_parser("aisbench", help="准备、运行或汇总独立的 AISBench 测评")
+    aisbench_parser = resources.add_parser(
+        "aisbench", help="调用 AISBench 或处理测评结果",
+        epilog="原生参数直接透传：aisbench -- <AISBench 参数>，例如 aisbench -- --help",
+    )
     actions = aisbench_parser.add_subparsers(dest="action", required=True)
     for name, helper, help_text in (
         ("prepare", aisbench_prepare, "按 AISBench 任务配置准备数据"),
         ("run", aisbench_run, "测评现有推理端点并生成性能汇总"),
         ("summary", aisbench_summary, "从本地原始结果生成性能汇总"),
+        ("progress", gpqa_progress, "只读查看 GPQA 进度和阶段准确率"),
     ):
         action = actions.add_parser(name, help=help_text, description=help_text)
         helper.add_arguments(action)
@@ -341,6 +346,9 @@ def install_ascend(args):
 
 
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv[:2] == ["aisbench", "--"]:
+        os.execvp("ais_bench", ["ais_bench", *argv[2:]])
     args, parser = parse_args(argv)
     if args.resource == "repo-update":
         if sys.version_info < (3, 9):

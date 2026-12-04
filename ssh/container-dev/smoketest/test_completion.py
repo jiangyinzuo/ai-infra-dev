@@ -294,3 +294,7 @@ def test_aisbench_cli_completion(tmp_path):
     (tmp_path / "results directory").mkdir()
     assert complete(tmp_path, [*prefix, "summary", "res"]) == ["results directory"]
     assert complete(tmp_path, [*prefix, "run", "--perf"]) == ["--perf-config"]
+    assert complete(tmp_path, [*prefix, "pr"]) == ["prepare", "progress"]
+    assert complete(tmp_path, [*prefix, "progress", "--target"]) == ["--target-correct"]
+    assert "--" in complete(tmp_path, [*prefix, "--"])
+    assert complete(tmp_path, [*prefix, "--", "res"]) == ["results directory"]

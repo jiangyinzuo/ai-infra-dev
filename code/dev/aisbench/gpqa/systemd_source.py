@@ -1,0 +1,135 @@
+"""Locate AISBench results from a systemd service invocation."""
+
+import re
+import shlex
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+
+
+@dataclass(frozen=True)
+class RunSource:
+    unit: str
+    directory: Path
+    decode: tuple[str, str] | None = None
+
+
+def _output_directory(argv: list[str], cwd: Path | None) -> Path | None:
+    if "multi-machine-pd-experiment" not in argv:
+        return None
+    args = iter(argv[argv.index("multi-machine-pd-experiment") + 1:])
+    for arg in args:
+        if arg.startswith("--output="):
+            return _resolve_path(arg.split("=", 1)[1], cwd)
+        if arg == "--output":
+            return _resolve_path(next(args, ""), cwd)
+    return None
+
+
+def _resolve_path(value: str, cwd: Path | None) -> Path | None:
+    if not value:
+        return None
+    path = Path(value)
+    if path.is_absolute():
+        return path
+    return cwd / path if cwd is not None else None
+
+
+def _experiment_directory(text: str) -> str | None:
+    entries = re.findall(r"Current exp folder: (.+)$", text, re.MULTILINE)
+    return entries[-1].strip() if entries else None
+
+
+def _pd_source(unit: str, output: Path, group: str) -> RunSource | None:
+    group_dir = output / group
+    archive = group_dir / "aisbench-results.tar.gz"
+    if archive.is_file():
+        return RunSource(unit, archive)
+    log = group_dir / "accuracy.log"
+    try:
+        directory = _experiment_directory(log.read_text(encoding="utf-8", errors="replace"))
+    except FileNotFoundError:
+        return None
+    if directory is None:
+        return None
+    import yaml
+
+    node = yaml.safe_load((output / "deployment.yaml").read_bytes())["decode"]
+    return RunSource(unit, Path(directory), (node["host"], node["container"]))
+
+
+def _unit_source(systemctl: list[str], journalctl: list[str], unit: str, *, explicit: bool) -> RunSource | None:
+    details = subprocess.check_output([
+        *systemctl, "show", "-p", "SubState", "-p", "InvocationID", "-p", "MainPID", "-p", "WorkingDirectory",
+        "--", unit,
+    ], text=True, timeout=5)
+    props = dict(line.split("=", 1) for line in details.splitlines() if "=" in line)
+    invocation = props.get("InvocationID")
+    running = props.get("SubState") == "running" and bool(invocation)
+    if not running and not explicit:
+        return None
+    # Transient units can disappear from systemctl after exit. The journal
+    # can still identify their latest invocation without mixing older runs.
+    selector = [f"_SYSTEMD_INVOCATION_ID={invocation}"] if running else ["-u", unit, "-I"]
+    journal = subprocess.run([
+        *journalctl, "--no-pager", "-o", "cat", "--grep",
+        r"Current exp folder: |multi-machine-pd-experiment |^Step [0-9]+ .*/accuracy (started|exit=)",
+        *selector,
+    ], capture_output=True, text=True, timeout=5)
+    # journalctl --grep returns 1 with no matching messages.
+    if journal.returncode == 1 and not journal.stdout and (
+        not journal.stderr or journal.stderr.startswith("No journal entry found for the invocation")
+    ):
+        return None
+    journal.check_returncode()
+    cwd = Path(workdir) if (workdir := props.get("WorkingDirectory")) else (Path("/") if running else None)
+    if directory := _experiment_directory(journal.stdout):
+        if (path := _resolve_path(directory, cwd)) is not None:
+            return RunSource(unit, path)
+        if not running:
+            raise ValueError(f"{unit} 的历史日志使用相对路径，但未找到工作目录，请直接指定结果路径")
+    steps = re.findall(r"^Step \d+ ([^/]+)/accuracy (started|exit=\d+)$", journal.stdout, re.MULTILINE)
+    if not steps or (running and steps[-1][1] != "started"):
+        return None
+    group = steps[-1][0]
+    if group in {".", ".."}:
+        return None
+    for line in reversed(journal.stdout.splitlines()):
+        if "multi-machine-pd-experiment " not in line:
+            continue
+        try:
+            argv = shlex.split(line)
+        except ValueError:
+            continue
+        if output := _output_directory(argv, cwd):
+            return _pd_source(unit, output, group)
+    if not running:
+        return None
+    try:
+        cmdline = Path(f"/proc/{int(props['MainPID'])}/cmdline").read_bytes()
+    except (OSError, KeyError, ValueError):
+        return None
+    argv = cmdline.decode(errors="surrogateescape").split("\0")
+    return _pd_source(unit, output, group) if (output := _output_directory(argv, cwd)) else None
+
+
+def discover(unit: str | None, *, system: bool) -> RunSource:
+    scope = [] if system else ["--user"]
+    systemctl = ["systemctl", *scope]
+    journalctl = ["journalctl", *scope] if not system else ["journalctl", "--system"]
+    if unit:
+        units = [unit]
+    else:
+        running = subprocess.check_output([
+            *systemctl, "list-units", "--type=service", "--state=running", "--plain", "--no-legend", "--no-pager",
+        ], text=True, timeout=5)
+        units = [line.split()[0] for line in running.splitlines() if line.strip()]
+    sources = [source for name in units
+               if (source := _unit_source(systemctl, journalctl, name, explicit=unit is not None)) is not None]
+    if not sources:
+        if unit:
+            raise ValueError(f"未从 {unit} 最后一次运行定位到 AISBench 结果，请指定预测文件、目录或归档")
+        raise ValueError("当前 systemd 实例中未定位到 AISBench 结果，请指定预测文件、目录或归档")
+    if len(sources) > 1:
+        raise ValueError("找到多个 AISBench 服务，请用 --unit 选择：" + ", ".join(source.unit for source in sources))
+    return sources[0]

@@ -1,7 +1,10 @@
-# 预先准备
+# 预先准备vLLM-Ascend服务部署和AISBench运行的环境
+
+我们的机器资源有限，通常需要提前预约，且预约时长有限。为了充分利用宝贵的NPU使用时间，我们可以在正式测试前提前把环境准备好。
 
 ## sync ai-infra-dev, vllm-ascend（主仓和worktree）
 
+同步ai-infra-dev仓和vllm-ascend仓
 ```bash
 python3 ssh/container-dev/devtools/cli.py sync-all --host lianqiuhu-a5-128
 python3 ssh/container-dev/devtools/cli.py sync-all --host lianqiuhu-a5-129

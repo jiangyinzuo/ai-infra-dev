@@ -50,6 +50,8 @@ ais_bench \
 
 ### 性能测评
 
+PD分离下，D节点可能运行时捕获图模式。正式 benchmark 应等待图模式捕获完成，再把请求耗时计入结果。
+
 解释
 ```
 --tokenid-config-request-size 输入

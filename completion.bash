@@ -205,8 +205,8 @@ _build_complete() {
     elif [[ $resource == aisbench ]]; then
         local action=${COMP_WORDS[start+1]:-}
         if ((COMP_CWORD == start + 1)); then
-            _complete_values -h --help prepare run summary
-        elif [[ $previous == --output || $previous == --dataset-cache || $previous == --path || $previous == --source || $previous == --*-config || ( $previous == "$action" && $action != run && $current != -* ) ]]; then
+            _complete_values -h --help -- prepare run summary progress
+        elif [[ $action == -- || $previous == --output || $previous == --dataset-cache || $previous == --path || $previous == --source || $previous == --previous || $previous == --*-config || ( $previous == "$action" && $action != run && $current != -* ) ]]; then
             mapfile -t COMPREPLY < <(compgen -f -- "$current")
             compopt -o filenames 2>/dev/null || true
         elif [[ $previous != --host-ip && $previous != --host-port && $previous != --model-name && $previous != --group ]]; then
@@ -214,6 +214,7 @@ _build_complete() {
                 prepare) _complete_values -h --help --output --source --model --input-tokens --requests --prefix-tokens --seed --trust-remote-code ;;
                 run) _complete_values -h --help --perf-config --accuracy-config --concurrency --host-ip --host-port --model-name --path --dataset-cache --output --group --dry-run ;;
                 summary) _complete_values -h --help --output --recover ;;
+                progress) _complete_values -h --help --unit --system --total --target-correct --start --at --previous --previous-at ;;
             esac
         fi
     elif [[ $resource == multi-machine-pd-experiment ]]; then
