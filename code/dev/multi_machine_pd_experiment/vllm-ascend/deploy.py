@@ -4,16 +4,13 @@
 import argparse
 import hashlib
 import json
-import re
 import shlex
 import signal
 import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
-from copy import deepcopy
 from dataclasses import dataclass
 from math import prod
 from pathlib import Path
@@ -37,7 +34,6 @@ from multi_machine_pd_experiment.remote_process import (
     synced_path,
 )
 from serve_resources import parse_npu_ids
-from ssh_common.remote import host_alias
 
 _CACHE_DIRS = ("TRITON_CACHE_DIR", "PROMETHEUS_MULTIPROC_DIR")
 _WORKSPACE = Path("code/vllm-ascend-workspace")
@@ -58,13 +54,6 @@ class Service:
     temp_dirs: tuple[str, ...] = _CACHE_DIRS
     preflight: tuple[str, ...] = ()
     commit: str | None = None
-
-    def __post_init__(self):
-        host_alias(self.host)
-        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", self.container):
-            raise ValueError(f"{self.role}.container 必须为容器名称或 ID")
-        if type(self.port) is not int or not 1 <= self.port <= 65535:
-            raise ValueError(f"{self.role}.port 必须在 1 到 65535 之间")
 
     @property
     def url(self):
@@ -98,24 +87,6 @@ def _bind_kv_transfer(transfer, port: int, *, tiny: bool) -> None:
         _bind_kv_transfer(child, port, tiny=tiny)
 
 
-def _serve_override_args(overrides: dict[str, object]) -> Iterator[str]:
-    for key, value in overrides.items():
-        if key == "kv-transfer-config":
-            continue
-        if not isinstance(key, str) or key == "config" or not re.fullmatch(r"[a-z][a-z0-9-]*", key):
-            raise ValueError(f"无效的 serve_overrides 参数名：{key!r}")
-        if isinstance(value, bool):
-            yield f"--{key}" if value else f"--no-{key}"
-        elif isinstance(value, dict):
-            yield f"--{key}"
-            yield json.dumps(value)
-        elif isinstance(value, (str, int, float)):
-            yield f"--{key}"
-            yield str(value)
-        else:
-            raise ValueError(f"serve_overrides.{key} 必须是标量或映射")
-
-
 def _parse_devices(value: str) -> dict[str, list[int]]:
     prefill, separator, decode = value.partition(":")
     try:
@@ -146,10 +117,6 @@ def services(config, group, directory, *, tiny_random=None, devices=None, dry_ru
     worktree = ascend_worktree(config, group)
     runtime_dir = config.get("runtime_dir")
     symbols = config.get("required_op_symbols", [])
-    if "commit" in selected:
-        raise ValueError(f"{group} 请删除 commit，部署时读取工作树 HEAD")
-    if "executable" in selected or any("executable" in selected[role] for role in ("prefill", "decode")):
-        raise ValueError(f"{group} 请改用 runtime_dir 和 vllm_ascend_worktree 配置 vLLM 环境")
     setup = config.get("setup") or ""
     installer = Path(__file__).with_name("runtime_prepare.py").read_text(encoding="utf-8") if prepare and not dry_run else ""
     check = Path(__file__).with_name("runtime_check.py").read_text(encoding="utf-8") if worktree and not dry_run else ""
@@ -183,14 +150,7 @@ def services(config, group, directory, *, tiny_random=None, devices=None, dry_ru
         checkout = checkout_path(node, home)
         with config_file.open(encoding="utf-8") as file:
             scenario = yaml.safe_load(file)
-        overrides = settings.get("serve_overrides", {})
-        if not isinstance(overrides, dict):
-            raise ValueError(f"{group}.{role}.serve_overrides 必须是映射")
-        # 仍由 vLLM 读取原场景，让平台差异沿用原生 CLI > YAML 的优先级。
-        scenario.update(overrides)
         transfer = scenario["kv-transfer-config"]
-        if "kv-transfer-config" in overrides:
-            transfer = deepcopy(transfer)
         # CLI 覆盖完整连接器配置，使 MultiConnector 的子端口随部署变化。
         _bind_kv_transfer(transfer, node["kv_port"], tiny=tiny_random is not None)
         entrypoint = ["vllm"]
@@ -219,7 +179,7 @@ fi
 exec {shlex.join(entrypoint)} serve "$VLLM_TINY_MODEL_DIR" --tokenizer "$1" "${{@:2}}"
 '''
         command = [
-            *prefix, *_serve_override_args(overrides), *model_args, "--host", address, "--port", str(port),
+            *prefix, *model_args, "--host", address, "--port", str(port),
             "--data-parallel-address", address, "--data-parallel-rpc-port", str(node["rpc_port"]),
         ]
         if devices is None:
@@ -247,14 +207,10 @@ exec {shlex.join(entrypoint)} serve "$VLLM_TINY_MODEL_DIR" --tokenizer "$1" "${{
     prefill = vllm("prefill", p, p_ip, p_home)
     decode = vllm("decode", d, d_ip, d_home)
     proxy = config["proxy"]
-    if proxy["port"] == decode.port:
-        raise ValueError("Proxy 与 D 共用容器，需要不同的 HTTP 端口")
     if "proxy" in selected:
         proxy_command = [expand_home(arg, d_home) for arg in selected["proxy"]["command"]]
-    elif worktree:
-        proxy_command = ["python3", str(decode.checkout / _WORKSPACE / worktree / _PROXY_SCRIPT)]
     else:
-        raise ValueError(f"{group} 请指定 proxy.command 或 vllm_ascend_worktree")
+        proxy_command = ["python3", str(decode.checkout / _WORKSPACE / worktree / _PROXY_SCRIPT)]
     command = [
         *proxy_command,
         "--host", decode.address, "--port", str(proxy["port"]),
@@ -450,11 +406,7 @@ def main() -> int:
         if args.prepare and not worktree:
             raise ValueError(f"prepare 需要在 {args.group} 配置 vllm_ascend_worktree")
         timeout = config.get("startup_timeout", 600)
-        if type(timeout) is not int or timeout <= 0:
-            raise ValueError("startup_timeout 必须为正整数")
         parallel_start = config.get("parallel_start", False)
-        if type(parallel_start) is not bool:
-            raise ValueError("parallel_start 必须为布尔值")
         if args.prepare and not args.dry_run:
             print(f"{args.group} 检查 P/D 容器和工作树 {worktree} 的 HEAD", flush=True)
         plan = services(

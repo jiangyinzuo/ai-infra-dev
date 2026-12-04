@@ -1,0 +1,41 @@
+quantization: ascend
+kv-cache-dtype: int8
+no-enable-prefix-caching: true
+enable-expert-parallel: true
+api-server-count: 1
+max-model-len: 73728
+max-num-batched-tokens: 8192
+max-num-seqs: 12
+gpu-memory-utilization: 0.9
+reasoning-parser: glm47
+model-loader-extra-config:
+  enable_multithread_load: true
+tensor-parallel-size: 16
+data-parallel-size: 1
+block-size: 128
+cp-kv-cache-interleave-size: 128
+decode-context-parallel-size: 1
+enforce-eager: true
+compilation-config:
+  cudagraph_mode: NONE
+attention-config:
+  indexer_kv_dtype: int8
+  hisparse_config:
+    device_buffer_size: 2048
+    eager_host_mirror: true
+kv-transfer-config:
+  kv_connector: MultiConnector
+  kv_role: kv_consumer
+  kv_load_failure_policy: fail
+  kv_connector_extra_config:
+    connectors:
+      - kv_connector: HiSparseConnector
+        kv_role: kv_consumer
+        kv_connector_extra_config:
+          host_pool_gib: 64
+          transfer_backend: memfabric
+      - kv_connector: MooncakeConnectorV2
+        kv_role: kv_consumer
+        kv_connector_extra_config:
+          transfer_backend: memfabric
+          memfabric_transfer_protocol: sdma

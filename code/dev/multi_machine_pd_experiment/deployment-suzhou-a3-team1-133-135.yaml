@@ -28,56 +28,14 @@ decode:
 groups:
   p-dcp1-d-hisparse:
     vllm_ascend_worktree: vllm-ascend-pd-baseline
-    prefill: &prefill
-      config: vllm-ascend/pd-hisparse/p-dcp-d/prefill.yaml
-      serve_overrides: &prefill_overrides
-        tensor-parallel-size: 16
-        data-parallel-size: 1
-        kv-cache-dtype: int8
-        max-num-seqs: 12
-        enforce-eager: true
-        attention-config: &attention
-          indexer_kv_dtype: int8
-        decode-context-parallel-size: 1
-        kv-transfer-config:
-          kv_connector: MooncakeConnectorV2
-          kv_role: kv_producer
-          kv_connector_extra_config: &sdma
-            transfer_backend: memfabric
-            memfabric_transfer_protocol: sdma
-    decode: &decode
-      config: vllm-ascend/pd-hisparse/p-dcp-d-hisparse/decode.yaml
-      serve_overrides:
-        <<: *prefill_overrides
-        # A3 首轮功能验证沿用 eager，显式盖掉 A5 D 的图模式。
-        compilation-config:
-          cudagraph_mode: NONE
-        attention-config:
-          <<: *attention
-          hisparse_config:
-            device_buffer_size: 2048
-            eager_host_mirror: true
-        kv-transfer-config:
-          kv_connector: MultiConnector
-          kv_role: kv_consumer
-          kv_load_failure_policy: fail
-          kv_connector_extra_config:
-            connectors:
-              - kv_connector: HiSparseConnector
-                kv_role: kv_consumer
-                kv_connector_extra_config:
-                  host_pool_gib: 64
-                  transfer_backend: memfabric
-              - kv_connector: MooncakeConnectorV2
-                kv_role: kv_consumer
-                kv_connector_extra_config: *sdma
+    prefill:
+      config: vllm-ascend/pd-hisparse/a3/prefill-dcp1.yaml
+    decode: &decode_scenario
+      config: vllm-ascend/pd-hisparse/a3/decode.yaml
   p-dcp16-d-hisparse:
     prefill:
-      <<: *prefill
-      serve_overrides:
-        <<: *prefill_overrides
-        decode-context-parallel-size: 16
-    decode: *decode
+      config: vllm-ascend/pd-hisparse/a3/prefill-dcp16.yaml
+    decode: *decode_scenario
 benchmark:
   artifacts_dir: ai-infra-dev-runtime-data/glm53-a3-hisparse-pd
   gpqa_dataset: ais_bench/datasets/gpqa/gpqa_diamond.csv

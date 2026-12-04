@@ -143,10 +143,15 @@ def test_experiment_preview_uses_workspace_worktrees(manifest):
 
 def test_deployment_resolves_nested_parents_and_applies_overrides(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(DEV))
+    import yaml
+
     from multi_machine_pd_experiment.deployment import load_deployment
 
     common = tmp_path / "common.yaml"
-    common.write_text('env: {common: "1", overridden: root}\nprefill: {port: 8000, devices: [1, 2]}\n')
+    config = load_deployment(EXPERIMENT / "deployment.yaml")
+    config["env"].update(common="1", overridden="root")
+    config["prefill"].update(port=8000, devices=[1, 2])
+    common.write_text(yaml.safe_dump(config))
     intermediate = tmp_path / "site" / "a5.yaml"
     intermediate.parent.mkdir()
     intermediate.write_text("inherited-from: ../common.yaml\nenv: {overridden: site}\nprefill: {devices: [3]}\n")
@@ -156,11 +161,11 @@ def test_deployment_resolves_nested_parents_and_applies_overrides(tmp_path, monk
         "prefill: {port: 9000, model: /p/weights}\ndecode: {model: /d/weights}\n"
     )
 
-    assert load_deployment(leaf) == {
-        "env": {"common": "1", "overridden": "leaf"},
-        "prefill": {"port": 9000, "devices": [3], "model": "/p/weights"},
-        "decode": {"model": "/d/weights"},
-    }
+    config = load_deployment(leaf)
+    assert config["env"]["common"] == "1"
+    assert config["env"]["overridden"] == "leaf"
+    assert config["prefill"] | {"port": 9000, "devices": [3], "model": "/p/weights"} == config["prefill"]
+    assert config["decode"]["model"] == "/d/weights"
 
 
 def test_deployment_rejects_an_inheritance_cycle_through_an_alias(tmp_path, monkeypatch):
@@ -188,15 +193,45 @@ def test_deployment_requires_one_parent_yaml_path(tmp_path, monkeypatch, referen
 
 
 @pytest.mark.parametrize("name", ["../other", "/tmp/worktree", "nested/worktree", ".git"])
-def test_deployment_rejects_nonleaf_worktree_paths(monkeypatch, name):
-    monkeypatch.syspath_prepend(str(ASCEND))
-    import deploy
+def test_deployment_rejects_nonleaf_worktree_paths(tmp_path, monkeypatch, name):
+    import yaml
 
-    config = deploy.load_deployment(EXPERIMENT / "deployment.yaml")
-    group = "p-dcp-d"
-    config["groups"][group]["vllm_ascend_worktree"] = name
-    with pytest.raises(ValueError, match="vllm_ascend_worktree 只接受工作区下的单层目录名"):
-        deploy.services(config, group, EXPERIMENT, dry_run=True)
+    monkeypatch.syspath_prepend(str(DEV))
+    from multi_machine_pd_experiment.deployment import load_deployment
+
+    manifest = tmp_path / "deployment.yaml"
+    manifest.write_text(yaml.safe_dump({
+        "inherited-from": str(EXPERIMENT / "deployment.yaml"),
+        "groups": {"p-dcp-d": {"vllm_ascend_worktree": name}},
+    }))
+    with pytest.raises(ValueError, match=r"groups\.p-dcp-d\.vllm_ascend_worktree[\s\S]*单层目录名"):
+        load_deployment(manifest)
+
+
+@pytest.mark.parametrize(("overrides", "field"), [
+    ({"decode": {"port": "18200"}}, "decode.port"),
+    ({"decode": {"port": 65536}}, "decode.port"),
+    ({"prefill": {"devices": [0, 0]}}, "prefill.devices"),
+    ({"parallel_start": "false"}, "parallel_start"),
+    ({"prefill": {"address": "127.0.0.1"}}, "prefill.address"),
+    ({"proxy": {"port": 18200}}, "Proxy 与 D 共用容器"),
+    ({"prefill": {"env": {"HCCL_SOCKET_IFNAME": ""}}}, "prefill 请设置单一网卡名"),
+    ({"groups": {"p-dcp-d": {"prefill": {"serve_overrides": {}}}}}, "groups.p-dcp-d.prefill.serve_overrides"),
+])
+def test_invalid_manifest_is_rejected_before_remote_setup(tmp_path, overrides, field):
+    import yaml
+
+    manifest = tmp_path / "deployment.yaml"
+    manifest.write_text(yaml.safe_dump({"inherited-from": str(EXPERIMENT / "deployment.yaml"), **overrides}))
+    output = tmp_path / "logs"
+    result = subprocess.run(
+        [sys.executable, "-B", str(DEV), "multi-machine-pd-experiment", "--config", str(manifest),
+         "--output", str(output)],
+        capture_output=True, text=True, timeout=5,
+    )
+    assert result.returncode == 2, result.stderr
+    assert str(manifest) in result.stderr and field in result.stderr
+    assert not output.exists()
 
 
 def test_worktree_head_selects_runtime_and_detects_drift(monkeypatch):
@@ -563,6 +598,8 @@ def test_gpqa_reuses_successes_and_checks_native_artifacts(tmp_path, monkeypatch
 
 
 def test_a3_deployment_uses_sdma_with_matched_int8_scenarios(monkeypatch):
+    import yaml
+
     monkeypatch.syspath_prepend(str(ASCEND))
     import deploy
 
@@ -573,20 +610,21 @@ def test_a3_deployment_uses_sdma_with_matched_int8_scenarios(monkeypatch):
         prefill, decode, proxy = deploy.services(config, group, EXPERIMENT, dry_run=True)
         a5_proxy = deploy.services(a5, a5_group, EXPERIMENT, dry_run=True)[2]
         assert Path(proxy.command[1]).parts[-4:] == Path(a5_proxy.command[1]).parts[-4:]
-        launches.extend((prefill.command, decode.command))
-    for index, argv in enumerate(launches):
-        def value(flag):
-            assert argv.count(flag) == 1
-            return argv[argv.index(flag) + 1]
-
-        assert value("--tensor-parallel-size") == "16"
-        assert value("--data-parallel-size") == "1"
-        assert value("--kv-cache-dtype") == "int8"
-        assert json.loads(value("--attention-config"))["indexer_kv_dtype"] == "int8"
-        assert value("--decode-context-parallel-size") == ("16" if index == 2 else "1")
-        transfer = json.loads(value("--kv-transfer-config"))
+        launches.extend((prefill, decode))
+    for index, service in enumerate(launches):
+        argv = service.command
+        assert service.config_file.parent == ASCEND / "pd-hisparse" / "a3"
+        assert argv[argv.index("--config") + 1].endswith(f"/pd-hisparse/a3/{service.config_file.name}")
+        scenario = yaml.safe_load(service.config_file.read_bytes())
+        assert scenario["tensor-parallel-size"] == 16
+        assert scenario["data-parallel-size"] == 1
+        assert scenario["kv-cache-dtype"] == "int8"
+        assert scenario["attention-config"]["indexer_kv_dtype"] == "int8"
+        assert scenario["decode-context-parallel-size"] == (16 if index == 2 else 1)
+        transfer = json.loads(argv[argv.index("--kv-transfer-config") + 1])
         if index % 2:
-            assert json.loads(value("--compilation-config"))["cudagraph_mode"] == "NONE"
+            assert scenario["compilation-config"]["cudagraph_mode"] == "NONE"
+            assert scenario["attention-config"]["hisparse_config"]["eager_host_mirror"] is True
             assert transfer["kv_load_failure_policy"] == "fail"
             children = transfer["kv_connector_extra_config"]["connectors"]
             assert [child["kv_connector"] for child in children] == ["HiSparseConnector", "MooncakeConnectorV2"]

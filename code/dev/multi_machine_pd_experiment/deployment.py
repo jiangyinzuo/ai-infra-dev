@@ -21,7 +21,8 @@ def _overlay(base: dict, overrides: dict) -> dict:
 
 
 def load_deployment(path: Path) -> dict:
-    """Merge ancestor mappings, keeping scenario paths relative to the leaf manifest."""
+    """Merge ancestors and validate the resulting deployment at the leaf."""
+    manifest = path.resolve()
     layers: dict[Path, dict] = {}
     while True:
         path = path.resolve()
@@ -43,20 +44,19 @@ def load_deployment(path: Path) -> dict:
     merged = next(configs)
     for config in configs:
         merged = _overlay(merged, config)
+    try:
+        from .deployment_schema import Deployment
+    except ImportError as error:
+        if error.name != "pydantic":
+            raise
+        raise ValueError("部署清单校验需要 Pydantic v2，请安装 code/dev/requirements-dev.txt") from error
+    try:
+        Deployment.model_validate(merged)
+    except ValueError as error:
+        raise ValueError(f"{manifest}\n{error}") from error
     return merged
 
 
 def ascend_worktree(config: dict, group: str) -> str | None:
     """Read the group's worktree override, or its deployment default."""
-    settings = config["groups"][group]
-    if "worktree" in settings:
-        raise ValueError(f"{group} 请将 worktree 改为 vllm_ascend_worktree")
-    worktree = settings.get("vllm_ascend_worktree", config.get("vllm_ascend_worktree"))
-    if worktree is None:
-        return None
-    if (not isinstance(worktree, str) or not worktree.strip() or worktree in (".", "..", ".git")
-            or "/" in worktree or "\\" in worktree):
-        raise ValueError(f"{group} 的 vllm_ascend_worktree 只接受工作区下的单层目录名")
-    if not config.get("runtime_dir"):
-        raise ValueError(f"{group} 配置 vllm_ascend_worktree 时需要 runtime_dir")
-    return worktree
+    return config["groups"][group].get("vllm_ascend_worktree", config.get("vllm_ascend_worktree"))
