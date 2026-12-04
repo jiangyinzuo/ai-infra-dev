@@ -7,11 +7,13 @@
 
 ## 任务列表
 
-### AISBench精度测试(A3, A5)
+### AISBench精度测试(A5)
 
 参数配置gpqa, temperature=1, top_p=0.95, 输出64K
 
-### AISBench性能测试(A5 only)
+### AISBench性能测试(A5)
+
+详见 ./code/dev/multi_machine_pd_experiment/ 
 
 ## 时间
 
@@ -23,10 +25,6 @@
 
 在此之前，我们可以仅使用CPU，或者快速轻度使用空闲的NPU来做预先准备。
 
-### A3
-
-A3机器可以立即使用
-
 ## 机器和Docker容器名
 
 2台A5机器：
@@ -34,14 +32,7 @@ A3机器可以立即使用
 lianqiuhu-a5-128, jiangyinzuo-bindfs-dev2
 lianqiuhu-a5-129, jiangyinzuo-bindfs-dev2
 
-2台A3机器：
-机器，容器
-xiaoqiaoling-a3-24,
-xiaoqiaoling-a3-28,
-
-A3的PD分离配置 记得用sdma，用rdma有问题
-
-容器都用这个镜像：harbor.computing.lab.rnd.huawei.com/hisecr/vllm-ascend   nightly-ci-main-a5-openeuler-cann9.3.0_20261128161700-20261130-r210
+A5容器都用这个镜像：harbor.computing.lab.rnd.huawei.com/hisecr/vllm-ascend   nightly-ci-main-a5-openeuler-cann9.3.0_20261128161700-20261130-r210
 
 **无需占用NPU的预检项**：容器是否已经创建、容器内是否包含ais_bench命令行工具
 

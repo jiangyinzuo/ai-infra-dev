@@ -9,14 +9,13 @@ import json
 import shlex
 import shutil
 import sys
-from ssh_common.config import REMOTE_USER, REMOTE_DIR
+from ssh_common.config import NPU_PLATFORMS, REMOTE_USER, REMOTE_DIR
 from ssh_common.remote import (
     SSH_DIR,
     add_host_argument,
     checked_command,
     is_wsl,
     is_remote_host,
-    run_remote_cli,
     host_alias,
     ssh_arguments,
 )
@@ -27,16 +26,11 @@ from workflow.sync import remote_path
 from ssh_common.machine_probe import npu_platform
 
 
-SUPPORTED_PLATFORMS = frozenset({"a2", "a3", "a5"})
-NJU_IMAGE = "quay.nju.edu.cn/ascend/vllm-ascend"
-QUAY_IMAGE = "quay.io/ascend/vllm-ascend"
-
-
 def register(subparsers):
     parser = subparsers.add_parser("images", help="下载、列出镜像与归档上传")
     actions = parser.add_subparsers(dest="images_action", required=True)
     fetcher = actions.add_parser(
-        "download", help="检测当前服务器平台并从南京大学 Quay 镜像站下载日构建"
+        "download", help="探测目标 NPU 平台并拉取最新 openEuler 日构建镜像"
     )
     add_host_argument(fetcher)
     fetcher.set_defaults(handler=execute)
@@ -58,10 +52,28 @@ def register(subparsers):
     nightly.set_defaults(handler=nightly_images.print_commands, no_hints=True)
 
 
-def detect_platform():
-    report = npu_platform()
+def detect_platform(host=None):
+    if is_remote_host(host):
+        probe = shlex.join(
+            [
+                "python3",
+                "-c",
+                "import json; from ssh_common.machine_probe import npu_platform; "
+                "print(json.dumps(npu_platform()))",
+            ]
+        )
+        command = 'cd "$HOME/ai-infra-dev/ssh" && ' + probe
+        result = subprocess.run(
+            ssh_arguments(host, checked_command(host, command), tty=False),
+            stdout=subprocess.PIPE,
+            text=True,
+            check=True,
+        )
+        report = json.loads(result.stdout)
+    else:
+        report = npu_platform()
     platform = report.get("platform")
-    if platform in SUPPORTED_PLATFORMS:
+    if platform in NPU_PLATFORMS:
         return platform
     details = "; ".join(report.get("errors", []))
     message = "无法识别服务器 NPU 平台，支持的平台为 a2、a3、a5"
@@ -70,28 +82,22 @@ def detect_platform():
     raise RuntimeError(message)
 
 
-def download(args):
-    platform = detect_platform()
-    print(f"检测到 NPU 平台：{platform}", flush=True)
-    tag = f"nightly-main-{platform}-openeuler"
-    source = f"{NJU_IMAGE}:{tag}"
-    target = f"{QUAY_IMAGE}:{tag}"
-    pull = ["docker", "pull", source]
-    print(shlex.join(pull), flush=True)
-    subprocess.run(pull, check=True)
-    tag_command = ["docker", "tag", source, target]
-    print(shlex.join(tag_command), flush=True)
-    subprocess.run(tag_command, check=True)
-    print("镜像已就绪：" + target, flush=True)
-    return 0
-
-
 def execute(args):
     if is_wsl() and not args.host:
         raise ValueError("WSL 必须指定 --host（本地使用 localhost）")
+    platform = detect_platform(args.host)
+    print(f"检测到 NPU 平台：{platform}", flush=True)
+    variant = (platform, "openeuler")
+    image = nightly_images.latest_images((variant,))[variant]
+    source = nightly_images.image_for_host(image, args.host or "localhost")
+    pull = ["docker", "pull", source]
+    command = shlex.join(pull)
+    print(command, flush=True)
     if is_remote_host(args.host):
-        return run_remote_cli(args.host, ["images", "download"])
-    return download(args)
+        pull = ssh_arguments(args.host, checked_command(args.host, command), tty=False)
+    subprocess.run(pull, check=True)
+    print("镜像已就绪：" + source, flush=True)
+    return 0
 
 
 def image_from_archive(filename):

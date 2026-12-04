@@ -1,4 +1,5 @@
 import json
+import os
 import shlex
 import subprocess
 import sys
@@ -99,7 +100,10 @@ print(json.dumps({
     del config["setup"]
     config["prefill"]["model"] = str(source)
     group = "p-dcp-d-hisparse"
-    config["groups"][group]["prefill"]["executable"] = str(cli)
+    selected = config["groups"][group]
+    del selected["worktree"]
+    selected["proxy"] = {"command": ["proxy"]}
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
     prefill, _, _ = services(
         config, group, EXPERIMENT, tiny_random=DEV / "tinyrandom_model/glm-5.3.json", dry_run=True,
     )
@@ -130,6 +134,57 @@ def test_experiment_preview_uses_workspace_worktrees():
     assert "vllm-ascend-workspace/vllm-ascend-pd-baseline/" in result.stdout
     assert "vllm-ascend-workspace/vllm-ascend-p-dcp-d-hisparse-v2/" in result.stdout
     assert "vllm-ascend-worktrees" not in result.stdout
+    assert result.stdout.count("runtime-<HEAD前12位>/bin/python") == 4
+
+
+def test_worktree_head_selects_runtime_and_detects_drift(monkeypatch):
+    monkeypatch.syspath_prepend(str(ASCEND))
+    import deploy
+
+    config = deploy.load_deployment(EXPERIMENT / "deployment.yaml")
+    p, d = config["prefill"], config["decode"]
+    p["home"], d["home"] = "/home/p", "/data/d"
+    heads = dict.fromkeys((p["host"], d["host"]), "a" * 40)
+    monkeypatch.setattr(deploy, "_remote_revision", lambda node, _: heads[node["host"]])
+    group = "p-dcp-d"
+
+    def runtime_commands():
+        return [service.command[4] for service in deploy.services(config, group, EXPERIMENT)[:2]]
+
+    assert runtime_commands() == [f"{node['home']}/trace-python-log/glm53-hisparse-pd/runtime-{'a' * 12}/bin/python"
+                                  for node in (p, d)]
+    heads[p["host"]] = "b" * 40
+    with pytest.raises(ValueError, match="P/D 提交不一致"):
+        runtime_commands()
+    heads[d["host"]] = "b" * 40
+    assert all(path.endswith(f"/runtime-{'b' * 12}/bin/python") for path in runtime_commands())
+
+
+def test_runtime_preflight_failure_preserves_diagnostic_and_blocks_launch(tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    monkeypatch.syspath_prepend(str(ASCEND))
+    import deploy
+
+    config = deploy.load_deployment(EXPERIMENT / "deployment.yaml")
+    plan = deploy.services(config, "p-dcp-d", EXPERIMENT, dry_run=True)
+    commit = "a" * 40
+    plan = (
+        replace(plan[0], commit=commit, preflight=("true",)),
+        replace(plan[1], commit=commit, preflight=("bash", "-c", "echo 'missing libcust_opapi.so'; exit 1")),
+        plan[2],
+    )
+    monkeypatch.setattr(deploy, "in_container", lambda _host, _container, *command: command)
+
+    def unexpected_launch(*args, **kwargs):
+        pytest.fail("服务在 runtime 预检失败后仍然启动")
+
+    monkeypatch.setattr(deploy, "launch", unexpected_launch)
+    with pytest.raises(RuntimeError, match="decode runtime 预检失败"):
+        deploy.deploy(plan, 10, tmp_path)
+    assert "missing libcust_opapi.so" in (tmp_path / "decode-preflight.log").read_text()
+    launches = json.loads((tmp_path / "launch.json").read_text())
+    assert [launch["commit"] for launch in launches[:2]] == [commit, commit]
 
 
 def test_experiment_help_has_no_coordinator_option():
@@ -140,3 +195,114 @@ def test_experiment_help_has_no_coordinator_option():
     assert result.returncode == 0
     assert "--window-start" in result.stdout and "--window-end" in result.stdout
     assert "coordinator" not in result.stdout
+
+
+@pytest.mark.parametrize(("step", "expected"), [(1, range(1, 15)), (6, range(6, 15)), (8, range(8, 15)), (14, [14])])
+def test_experiment_preview_starts_at_requested_measurement(step, expected):
+    result = subprocess.run(
+        [sys.executable, "-B", str(DEV), "multi-machine-pd-experiment", "--dry-run", "--step", str(step)],
+        capture_output=True, text=True, timeout=8,
+    )
+    assert result.returncode == 0, result.stderr
+    rows = [line.split(maxsplit=3) for line in result.stdout.splitlines() if line.startswith("  Step ")]
+    assert [int(row[1]) for row in rows] == list(expected)
+    labels = ["perf-c01", "perf-c08", "perf-c16", "perf-c32", "perf-c48", "perf-c64", "accuracy"]
+    assert [row[2] for row in rows] == [f"[{labels[(n - 1) % len(labels)]}]" for n in expected]
+
+
+@pytest.mark.parametrize("step", [0, 15])
+def test_experiment_rejects_step_outside_measurement_plan(step):
+    result = subprocess.run(
+        [sys.executable, "-B", str(DEV), "multi-machine-pd-experiment", "--dry-run", "--step", str(step)],
+        capture_output=True, text=True, timeout=5,
+    )
+    assert result.returncode == 2
+    assert "--step 必须在 1 到 14 之间" in result.stderr
+
+
+def test_resume_checks_each_group_before_running_its_measurements(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+    from datetime import datetime, timedelta
+
+    monkeypatch.syspath_prepend(str(DEV))
+    from multi_machine_pd_experiment import remote_process
+    from multi_machine_pd_experiment.orchestration import benchmark, run
+
+    events = []
+
+    @contextmanager
+    def hold(command, *, stop_at):
+        group = command[command.index("--group") + 1]
+        events.append(("check", group))
+        yield group
+        events.append(("release", group))
+
+    def run_group(command, *, stop_at, active):
+        group, = active
+        step = int(command[command.index("--step") + 1])
+        monkeypatch.setattr(sys, "argv", command[1:])
+        monkeypatch.setattr(benchmark, "container_home", lambda *_a, **_kw: tmp_path)
+        assert step == 6
+        return benchmark.main()
+
+    def run_measurement(_host, _container, command, log, **_kwargs):
+        events.append((log.parent.name, log.stem))
+        return 0
+
+    monkeypatch.setattr(remote_process, "hold_script", hold)
+    monkeypatch.setattr(remote_process, "run_script", run_group)
+    monkeypatch.setattr(benchmark, "_run", run_measurement)
+    monkeypatch.setattr(run.subprocess, "run", lambda command, **_: subprocess.CompletedProcess(command, 0))
+    monkeypatch.setattr(run.signal, "signal", lambda *_: None)
+    import argparse
+
+    parser = argparse.ArgumentParser()
+    run.add_arguments(parser)
+    now = datetime.now().astimezone()
+    args = parser.parse_args([
+        "--step", "6", "--window-start", now.isoformat(),
+        "--window-end", (now + timedelta(minutes=5)).isoformat(), "--output", str(tmp_path / "logs"),
+    ])
+    assert run.execute(args, parser) == 0
+    base, experiment = "p-dcp-d", "p-dcp-d-hisparse"
+    assert events == [
+        ("check", base), (base, "perf-c64"), (base, "accuracy"), ("release", base),
+        ("check", experiment), *[(experiment, f"perf-c{n:02}") for n in (1, 8, 16, 32, 48, 64)],
+        (experiment, "accuracy"), ("release", experiment),
+    ]
+
+
+def test_deployment_reuses_matching_roles_and_refuses_unknown_listener(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(ASCEND))
+    import deploy
+
+    config = deploy.load_deployment(EXPERIMENT / "deployment.yaml")
+    plan = deploy.services(config, "p-dcp-d", EXPERIMENT, dry_run=True)
+    events = []
+    occupied = {"prefill": deploy._service_id(plan[0]), "decode": "occupied"}
+
+    def control(service, action, identity):
+        events.append((action, service.role))
+        return occupied.get(service.role, "free")
+
+    def launch(_host, _container, _command, log, **_kwargs):
+        events.append(("launch", log.stem))
+        return object()
+
+    monkeypatch.setattr(deploy, "_service_control", control)
+    monkeypatch.setattr(deploy, "launch", launch)
+    monkeypatch.setattr(deploy, "wait_ready", lambda service, *_: events.append(("health", service.role)))
+    monkeypatch.setattr(deploy, "close_process", lambda _, role, _log: events.append(("stop", role)))
+    with pytest.raises(RuntimeError, match="decode.*已占用"):
+        with deploy.running_services(plan, 1, tmp_path):
+            pytest.fail("已有未知身份的服务时不能开始测试")
+    assert events == [("inspect", "prefill"), ("inspect", "decode")]
+    del occupied["decode"]
+    events.clear()
+    with deploy.running_services(plan, 1, tmp_path):
+        assert events == [
+            ("inspect", "prefill"), ("inspect", "decode"), ("inspect", "proxy"),
+            ("health", "prefill"), ("launch", "decode"), ("health", "decode"),
+            ("launch", "proxy"), ("health", "proxy"),
+        ]
+    assert events[-3:] == [("stop", "proxy"), ("stop", "decode"), ("stop", "prefill")]

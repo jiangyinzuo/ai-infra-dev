@@ -17,6 +17,7 @@ from pyscript_common.dependency import DependencyWhenExecuteOnRemote as RemoteDe
 from ssh_common.git_repositories import add_update_arguments, update_host
 from ssh_common.remote import add_host_argument, checked_command, host_alias, is_remote_host, is_wsl, ssh_command
 from ssh_common.container import is_container
+from aisbench import prepare as aisbench_prepare, run as aisbench_run, summary as aisbench_summary
 from container_command import container_exec
 from multi_machine_pd_experiment.orchestration import run as pd_experiment
 
@@ -70,6 +71,16 @@ def parse_args(argv=None):
     experiment = resources.add_parser("multi-machine-pd-experiment", help="按部署组执行双机 P/D 实验")
     pd_experiment.add_arguments(experiment)
     experiment.set_defaults(command_parser=experiment)
+    aisbench_parser = resources.add_parser("aisbench", help="准备、运行或汇总独立的 AISBench 测评")
+    actions = aisbench_parser.add_subparsers(dest="action", required=True)
+    for name, helper, help_text in (
+        ("prepare", aisbench_prepare, "按 AISBench 任务配置准备数据"),
+        ("run", aisbench_run, "测评现有推理端点并生成性能汇总"),
+        ("summary", aisbench_summary, "从本地原始结果生成性能汇总"),
+    ):
+        action = actions.add_parser(name, help=help_text, description=help_text)
+        helper.add_arguments(action)
+        action.set_defaults(command_parser=action, aisbench_execute=helper.execute)
     for resource in ("vllm", "vllm-ascend", "vllm-dev"):
         group = resources.add_parser(
             resource,
@@ -161,6 +172,8 @@ def execute(args, parser):
         return update(code_dir, args.target, host, args.pull_from_github)
     if args.resource == "multi-machine-pd-experiment":
         return pd_experiment.execute(args, args.command_parser)
+    if args.resource == "aisbench":
+        return args.aisbench_execute(args, args.command_parser)
     validate_serve(args, parser)
     dependencies = args.remote_dependencies
     if dependencies.can_execute_on_remote:

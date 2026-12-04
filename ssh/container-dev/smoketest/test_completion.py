@@ -42,7 +42,7 @@ printf '%s\\n' "${{COMPREPLY[@]}}"
 
 @pytest.mark.parametrize(
     "prefix",
-    [["devtools/cli.py"], ["python3", "/some directory/devtools/cli.py"]],
+    [["./ssh/container-dev/devtools/cli.py"], ["python3", "/some directory/devtools/cli.py"]],
 )
 @pytest.mark.parametrize(
     "args,expected",
@@ -60,6 +60,8 @@ printf '%s\\n' "${{COMPREPLY[@]}}"
         (["containers", ""], {"create", "recover", "delete", "ls"}),
         (["images", ""], {"download", "upload", "ls", "nightly"}),
         (["images", "download", "--"], {"--host"}),
+        (["images", "ls", "--"], {"--host", "--help"}),
+        (["images", "nightly", "--"], {"--help"}),
         (
             ["containers", "create", "--"],
             {
@@ -97,6 +99,8 @@ printf '%s\\n' "${{COMPREPLY[@]}}"
 def test_commands_and_options(tmp_path, prefix, args, expected):
     replies = set(complete(tmp_path, prefix + args))
     assert expected <= replies
+    if args in (["images", "ls", "--"], ["images", "nightly", "--"]):
+        assert replies == expected
     if args in ([""], ["--no-hints", ""]):
         assert "sync" not in replies
         assert "nvim-plugins" not in replies
@@ -112,6 +116,8 @@ def test_commands_and_options(tmp_path, prefix, args, expected):
         ["containers", "create"],
         ["containers", "recover"],
         ["containers", "delete"],
+        ["images", "download"],
+        ["images", "ls"],
         ["images", "upload"],
         ["containers", "ls"],
     ],
@@ -205,6 +211,7 @@ def test_shared_dev_resource_completion(tmp_path, entrypoint):
     assert "vllm-dev" in resources
     assert "vllm-ascend" in resources
     assert "multi-machine-pd-experiment" in resources
+    assert "aisbench" in resources
     assert "serve" in complete(tmp_path, [*prefix, "vllm", ""])
     assert "install" in complete(tmp_path, [*prefix, "vllm", ""])
     assert "install" in complete(tmp_path, [*prefix, "vllm-ascend", ""])
@@ -273,3 +280,11 @@ def test_multi_machine_pd_experiment_completion(tmp_path):
     (tmp_path / "site deployment.yaml").touch()
     assert complete(tmp_path, [*experiment, "--config", "site"]) == ["site deployment.yaml"]
     assert complete(tmp_path, [*experiment, "--step", "2", "--d"]) == ["--dry-run"]
+
+
+def test_aisbench_cli_completion(tmp_path):
+    prefix = ["python3", str(SSH.parent / "code/dev"), "aisbench"]
+    assert complete(tmp_path, [*prefix, "su"]) == ["summary"]
+    (tmp_path / "results directory").mkdir()
+    assert complete(tmp_path, [*prefix, "summary", "res"]) == ["results directory"]
+    assert complete(tmp_path, [*prefix, "run", "--perf"]) == ["--perf-config"]

@@ -11,7 +11,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -54,7 +54,19 @@ def _run_in_container(address, port, stop_at, config_digest, temp_dirs, *command
             listener.bind((address, int(port)))
 
     # docker exec -i 转发 SSH 输入管道的 EOF，据此回收本次启动的进程组。
-    with tempfile.TemporaryDirectory(prefix="multi-machine-") as directory:
+    identity = os.environ.pop("AI_INFRA_PD_SERVICE_ID", "")
+    state = nullcontext()
+    stopping = False
+    if identity:
+        from service_state import record
+
+        def stop(_signum, _frame):
+            nonlocal stopping
+            stopping = True
+
+        signal.signal(signal.SIGTERM, stop)
+        state = record(int(port), identity)
+    with state, tempfile.TemporaryDirectory(prefix="multi-machine-") as directory:
         environment = dict(os.environ)
         for key in temp_dirs.split():
             path = Path(directory, key)
@@ -70,7 +82,7 @@ def _run_in_container(address, port, stop_at, config_digest, temp_dirs, *command
             return True
 
         try:
-            while process.poll() is None and (deadline is None or time.time() < deadline):
+            while not stopping and process.poll() is None and (deadline is None or time.time() < deadline):
                 if select.select([0], [], [], 0.2)[0] and not os.read(0, 1):
                     break
             return process.returncode or 0
@@ -126,6 +138,7 @@ def launch(
     bind: tuple[str, int] | None = None,
     stop_at: float | None = None,
     temp_dirs: tuple[str, ...] = (),
+    service_id: str | None = None,
 ) -> subprocess.Popen[bytes]:
     """从同步的 checkout 启动命令，归档本次使用的场景配置。"""
     config_digest = ""
@@ -134,7 +147,9 @@ def launch(
         log.with_suffix(config_file.suffix).write_bytes(content)
         config_digest = hashlib.sha256(content).hexdigest()
     address, port = bind or ("", "")
+    identity = ["env", f"AI_INFRA_PD_SERVICE_ID={service_id}"] if service_id else []
     remote = [
+        *identity,
         "python3", str(synced_path(Path(__file__).resolve(), checkout)), address, str(port),
         "" if stop_at is None else str(stop_at), config_digest, " ".join(temp_dirs),
         "env", *(f"{name}={value}" for name, value in environment.items()), *command,

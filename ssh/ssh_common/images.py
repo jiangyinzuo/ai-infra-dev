@@ -8,13 +8,14 @@ from .remote import checked_command, is_remote_host, ssh_arguments
 from .terminal import green
 
 SWR_IMAGE = "swr.cn-north-12.myhuaweicloud.com/atlas_inference/vllm-ascend"
+HARBOR_IMAGE = "harbor.computing.lab.rnd.huawei.com/hisecr/vllm-ascend"
 
 IMAGE_REPOSITORIES = (
     "vllm-ascend",
     "quay.io/ascend/vllm-ascend",
     "quay.nju.edu.cn/ascend/vllm-ascend",
     SWR_IMAGE,
-    "harbor.computing.lab.rnd.huawei.com/hisecr/vllm-ascend",
+    HARBOR_IMAGE,
 )
 
 

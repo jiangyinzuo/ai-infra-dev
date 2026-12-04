@@ -12,8 +12,10 @@ from pathlib import Path
 
 import yaml
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from remote_process import (
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from aisbench.run import build_command
+from multi_machine_pd_experiment.remote_process import (
     CLEANUP_FAILED,
     CleanupError,
     checkout_path,
@@ -26,30 +28,6 @@ from remote_process import (
     seconds_left,
     synced_path,
 )
-
-
-def _build_command(
-    config_file: Path,
-    *,
-    address: str,
-    port: int,
-    model_name: str,
-    tokenizer_path: str,
-    work_dir: Path,
-    concurrency: int | None,
-) -> list[str]:
-    """传入并发数运行一档性能测评，传入 None 运行精度测评。"""
-    command = [
-        "ais_bench", "--mode", "all" if concurrency is None else "perf",
-        "--host-ip", address, "--host-port", str(port),
-        "--model-name", model_name, "--path", tokenizer_path,
-        "--work-dir", str(work_dir),
-    ]
-    if concurrency is None:
-        command.append("--dump-eval-details")
-    else:
-        command += ["--batch-size", str(concurrency), "--num-prompts", str(concurrency)]
-    return [*command, str(config_file)]
 
 
 def _run(
@@ -77,17 +55,22 @@ def _run(
         close_process(process, "AISBench", log)
 
 
-def _commands(config, directory: Path, checkout: Path, home: Path, results_dir: Path):
+def group_steps(config, group: str) -> dict[int, tuple[str, str, int | None]]:
+    settings = config["benchmark"]
+    stages = [(f"perf-c{n:02}", "perf_config", n) for n in settings["perf_concurrency"]]
+    if settings.get("accuracy_config"):
+        stages.append(("accuracy", "accuracy_config", None))
+    first = list(config["groups"]).index(group) * len(stages) + 1
+    return dict(enumerate(stages, start=first))
+
+
+def _commands(config, directory: Path, checkout: Path, home: Path, results_dir: Path, steps):
     settings = config["benchmark"]
     decode = config["decode"]
     tokenizer = settings["tokenizer_path"] if "tokenizer_path" in settings else decode["model"]
-    for concurrency in (*settings["perf_concurrency"], None):
-        if concurrency is None:
-            label, key = "accuracy", "accuracy_config"
-        else:
-            label, key = f"perf-c{concurrency:02}", "perf_config"
+    for step, (label, key, concurrency) in steps.items():
         config_file = (directory / settings[key]).resolve()
-        yield label, config_file, _build_command(
+        yield step, label, config_file, build_command(
             synced_path(config_file, checkout), address=decode["address"], port=config["proxy"]["port"],
             model_name=config["served_model"], tokenizer_path=expand_home(tokenizer, home),
             work_dir=results_dir / label, concurrency=concurrency,
@@ -118,6 +101,7 @@ def main() -> int:
     modes = parser.add_subparsers(dest="mode", required=True)
     run = modes.add_parser("run", help="执行一组性能和精度测评")
     run.add_argument("--group", required=True)
+    run.add_argument("--step", type=int, default=1, help="从全局 AISBench 步骤编号开始")
     run.add_argument("--run-id")
     run.add_argument("--output", type=Path, help="本地测评日志目录")
     run.add_argument("--stop-at", type=float)
@@ -141,10 +125,11 @@ def main() -> int:
     artifacts = home / artifacts_dir.removeprefix("~/")
     directory = args.config_dir or args.config.resolve().parent
     checkout = checkout_path(decode, home)
-    commands = _commands(config, directory, checkout, home, artifacts / "results" / group_dir)
+    steps = {step: stage for step, stage in group_steps(config, args.group).items() if step >= args.step}
+    commands = _commands(config, directory, checkout, home, artifacts / "results" / group_dir, steps)
     if args.dry_run:
-        for label, _, command in commands:
-            print(args.group, label, shlex.join(command))
+        for step, label, _, command in commands:
+            print(f"  Step {step} [{label}]  {shlex.join(command)}")
         return 0
     signal.signal(signal.SIGTERM, interrupt_on_signal)
     args.output.mkdir(parents=True, exist_ok=True)
@@ -155,15 +140,22 @@ def main() -> int:
         "AIS_BENCH_DATASETS_CACHE": str(artifacts / "aisbench-inputs"),
     }
     status = {}
-    for label, config_file, command in commands:
-        print(f"{args.group} {label} started", flush=True)
-        status[label] = _run(
-            decode["host"], decode["container"], command, args.output / f"{label}.log",
-            checkout=checkout, config_file=config_file, environment=environment, stop_at=args.stop_at,
-        )
+    for step, label, config_file, command in commands:
+        print(f"Step {step} {args.group}/{label} started", flush=True)
+        try:
+            status[label] = _run(
+                decode["host"], decode["container"], command, args.output / f"{label}.log",
+                checkout=checkout, config_file=config_file, environment=environment, stop_at=args.stop_at,
+            )
+        except (KeyboardInterrupt, OSError, RuntimeError, subprocess.SubprocessError):
+            print(f"测评中断，可用 --step {step} 续跑", file=sys.stderr, flush=True)
+            raise
         (args.output / "benchmark-exits.json").write_text(json.dumps(status, indent=2) + "\n", encoding="utf-8")
-        print(f"{args.group} {label} exit={status[label]}", flush=True)
-    return int(any(status.values()))
+        print(f"Step {step} {args.group}/{label} exit={status[label]}", flush=True)
+        if status[label]:
+            print(f"测评失败，可用 --step {step} 续跑", file=sys.stderr, flush=True)
+            return 1
+    return 0
 
 
 if __name__ == "__main__":

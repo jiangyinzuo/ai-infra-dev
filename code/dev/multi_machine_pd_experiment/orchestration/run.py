@@ -21,7 +21,7 @@ def _script(path: str, *args: str | Path) -> list[str]:
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--config", type=Path, default=ROOT / "deployment.yaml", help="全局部署清单")
     selection = parser.add_mutually_exclusive_group()
-    selection.add_argument("--step", type=int, default=1, help="从清单中第 N 个部署组开始执行，默认从 1 开始")
+    selection.add_argument("--step", type=int, default=1, help="从第 N 条 AISBench 测评开始，编号见 --dry-run")
     selection.add_argument("--group", help="仅执行指定的部署组")
     parser.add_argument("--window-start", type=datetime.fromisoformat, help="已预约的开始时间（ISO 8601）")
     parser.add_argument("--window-end", type=datetime.fromisoformat, help="已预约的结束时间（ISO 8601）")
@@ -31,6 +31,10 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 
 def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     import yaml
+    from aisbench.summary import SUMMARY_NAME, write_summary
+    from ssh_common.terminal import color
+
+    from .benchmark import group_steps
 
     from ..remote_process import (
         CleanupError,
@@ -46,21 +50,20 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     except yaml.YAMLError as error:
         parser.error(str(error))
     groups = list(config["groups"])
-    if args.group is not None:
-        if args.group not in groups:
-            parser.error(f"Unknown deployment group: {args.group}")
-        first = groups.index(args.group) + 1
-        groups = [args.group]
-    else:
-        first = args.step
-        if not 1 <= first <= len(groups):
-            parser.error(f"--step 必须在 1 到 {len(groups)} 之间")
-        groups = groups[first - 1:]
+    steps = {group: group_steps(config, group) for group in groups}
+    if args.group is not None and args.group not in steps:
+        parser.error(f"未知部署组：{args.group}")
+    total = sum(map(len, steps.values()))
+    if not 1 <= args.step <= total:
+        parser.error(f"--step 必须在 1 到 {total} 之间")
+    selected = [(index, group) for index, group in enumerate(groups, start=1)
+                if (args.group is None or args.group == group) and any(n >= args.step for n in steps[group])]
     if args.dry_run:
-        for step, group in enumerate(groups, start=first):
-            print(f"{step}. {group}", flush=True)
+        for index, group in selected:
+            print(color(f"{index}. {group}", "1;94"), flush=True)
             subprocess.run(_script("vllm-ascend/deploy.py", manifest, "--group", group, "--dry-run"), check=True)
-            subprocess.run(_script("aisbench/run.py", manifest, "run", "--group", group, "--dry-run"), check=True)
+            subprocess.run(_script("orchestration/benchmark.py", manifest, "run", "--group", group,
+                                   "--step", str(args.step), "--dry-run"), check=True)
         return 0
     if not all((args.window_start, args.window_end, args.output)):
         parser.error("实跑需要指定 --window-start、--window-end 和 --output")
@@ -78,33 +81,43 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     signal.signal(signal.SIGTERM, interrupt_on_signal)
     failed = False
     try:
-        for index, group in enumerate(groups):
+        for offset, (index, group) in enumerate(selected):
             now = time.time()
-            group_end = now + (deadline - now) / (len(groups) - index)
+            group_end = now + (deadline - now) / (len(selected) - offset)
             group_logs = logs / group
             group_logs.mkdir()
             options = [
                 "--group", group, "--output", group_logs, "--stop-at", str(group_end),
                 "--config-dir", manifest.parent,
             ]
-            print(f"{first + index}. {group}", flush=True)
+            print(f"{index}. {group}", flush=True)
             try:
+                # 断点续跑进入首组、或切换实验组时检查部署依赖；同组测评共用这次检查。
                 with hold_script(_script("vllm-ascend/deploy.py", snapshot, *options),
                                  stop_at=group_end) as deployment:
-                    benchmark = _script("aisbench/run.py", snapshot, "run", *options, "--run-id", run_id)
-                    failed |= run_script(benchmark, stop_at=group_end, active=(deployment,)) != 0
+                    benchmark = _script("orchestration/benchmark.py", snapshot, "run", *options,
+                                        "--run-id", run_id, "--step", str(args.step))
+                    if run_script(benchmark, stop_at=group_end, active=(deployment,)):
+                        failed = True
+                        break
             except CleanupError:
                 raise
-            except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+            except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
                 failed = True
                 (group_logs / "error.txt").write_text(str(error) + "\n", encoding="utf-8")
                 print(f"{group} {error}", file=sys.stderr, flush=True)
+                if time.time() < group_end:
+                    break
             finally:
                 archive = _script(
-                    "aisbench/run.py", snapshot, "archive", "--group", group,
+                    "orchestration/benchmark.py", snapshot, "archive", "--group", group,
                     "--run-id", run_id, "--output", group_logs,
                 )
                 failed |= subprocess.run(archive, check=False).returncode != 0
     except KeyboardInterrupt:
         return 130
+    finally:
+        summary = logs / SUMMARY_NAME
+        if write_summary(logs, summary):
+            print(summary, flush=True)
     return int(failed)

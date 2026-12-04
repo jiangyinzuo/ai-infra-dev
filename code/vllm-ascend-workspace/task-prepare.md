@@ -7,6 +7,10 @@ python3 ssh/container-dev/devtools/cli.py sync-all --host lianqiuhu-a5-128
 python3 ssh/container-dev/devtools/cli.py sync-all --host lianqiuhu-a5-129
 ```
 
+## 准备模型和镜像
+
+通常模型都保存在共享存储盘，无需额外下载。下载镜像时，需要小心系统盘满了。
+
 ## 创建容器
 
 备注：可以提前通过以下命令查看镜像，创建容器
@@ -57,11 +61,11 @@ done
 ./ssh/ssh2 -T jiangyinzuo@lianqiuhu-a5-129 'docker exec -i jiangyinzuo-bindfs-dev2 bash -s' <<'REMOTE'
 set -e
 dataset_cache="$HOME/trace-python-log/glm53-hisparse-pd/aisbench-inputs"
-cd "$HOME/ai-infra-dev/code/dev/multi_machine_pd_experiment/aisbench"
-python3 prepare.py perf/config.py \
+cd "$HOME/ai-infra-dev"
+python3 code/dev aisbench prepare code/dev/aisbench/perf/config.py \
   --model /mnt/share/weights/GLM-5.3-w4a4c8-mxfp4 \
   --output "$dataset_cache/synthetic.jsonl"
-python3 prepare.py gpqa/config.py \
+python3 code/dev aisbench prepare code/dev/aisbench/gpqa/config.py \
   --source /mnt/share/datasets/gpqa_diamond/train.jsonl \
   --output "$dataset_cache/ais_bench/datasets/gpqa/gpqa_diamond.csv"
 REMOTE

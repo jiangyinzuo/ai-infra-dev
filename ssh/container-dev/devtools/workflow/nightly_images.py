@@ -8,7 +8,8 @@ from concurrent.futures import ThreadPoolExecutor
 from itertools import count
 from urllib.parse import urlencode
 
-from ssh_common.images import SWR_IMAGE
+from ssh_common.config import is_internet_access_host
+from ssh_common.images import HARBOR_IMAGE, SWR_IMAGE
 
 _ACTIONS = "repos/vllm-project/vllm-ascend/actions"
 _WORKFLOW = "schedule_nightly_image_build_with_base.yaml"
@@ -123,7 +124,14 @@ def _published_image(api, variant, endpoint, run_number):
     return match[1] if match else None
 
 
-def print_commands(_args):
+def image_for_host(image, host):
+    if is_internet_access_host(host):
+        return image
+    return image.replace(SWR_IMAGE, HARBOR_IMAGE, 1)
+
+
+def latest_images(variants=_VARIANTS):
+    """Find the latest published image reference for each requested variant."""
     api = _GitHubActions().get
     runs = _list_actions(
         api,
@@ -134,6 +142,7 @@ def print_commands(_args):
         status="success",
     )
     latest = {}
+    requested = set(variants)
     with ThreadPoolExecutor(max_workers=4) as pool:
         for run in runs:
             pending = {
@@ -141,21 +150,23 @@ def print_commands(_args):
                     _published_image, api, variant, endpoint, run["run_number"]
                 )
                 for variant, endpoint in _manifest_steps(api, run["id"])
-                if variant not in latest
+                if variant in requested and variant not in latest
             }
             for variant, future in pending.items():
                 image = future.result()
                 if image:
                     latest[variant] = image
-            if len(latest) == len(_VARIANTS):
-                print(
-                    "\n".join(f"docker pull {latest[variant]}" for variant in _VARIANTS)
-                )
-                return
+            if len(latest) == len(requested):
+                return latest
 
     missing = ", ".join(
         f"{chip}/{os_name}"
-        for chip, os_name in _VARIANTS
+        for chip, os_name in variants
         if (chip, os_name) not in latest
     )
     raise RuntimeError(f"GitHub Actions 日构建日志缺少已发布镜像（{missing}）")
+
+
+def print_commands(_args):
+    latest = latest_images()
+    print("\n".join(f"docker pull {latest[variant]}" for variant in _VARIANTS))

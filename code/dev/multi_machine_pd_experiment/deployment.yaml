@@ -1,8 +1,11 @@
 # 节点侧路径中的 ~/ 使用目标容器的 HOME，可用 home 覆盖。同步仓库默认在 ~/ai-infra-dev，可用 repo_dir 覆盖。
-# 预览续跑：python3 code/dev multi-machine-pd-experiment --step 2 --dry-run
+# 查看单条 AISBench 测评的编号：python3 code/dev multi-machine-pd-experiment --dry-run
 # 实跑须传预约起止时间和新输出目录。运行方负责双机设备预约。
 startup_timeout: 1000
 served_model: glm
+# 根据各组工作树的 HEAD 选择 runtime-<提交前12位>，P/D 提交必须一致。
+runtime_dir: ~/trace-python-log/glm53-hisparse-pd
+required_op_symbols: [aclnnAddRmsNormBias, aclnnAddRmsNormBiasGetWorkspaceSize]
 setup: |
   set -e
   source /usr/local/Ascend/ascend-toolkit/set_env.sh
@@ -41,32 +44,20 @@ proxy:
   port: 18000
 groups:
   p-dcp-d:
-    commit: b55f6b05f3313d2c5c54ab01df2d7e11632ceee7
+    worktree: vllm-ascend-pd-baseline
     prefill:
-      executable: ~/trace-python-log/glm53-hisparse-pd/runtime-b55f6b05f331/bin/vllm
       config: vllm-ascend/pd-hisparse/p-dcp-d/prefill.yaml
     decode:
-      executable: ~/trace-python-log/glm53-hisparse-pd/runtime-b55f6b05f331/bin/vllm
       config: vllm-ascend/pd-hisparse/p-dcp-d/decode.yaml
-    proxy:
-      command:
-        - python3
-        - ~/ai-infra-dev/code/vllm-ascend-workspace/vllm-ascend-pd-baseline/examples/disaggregated_prefill_v1/load_balance_proxy_server_example.py
   p-dcp-d-hisparse:
-    commit: 7b441e700e45a682afa6b7cb0c51f24afac110e3
+    worktree: vllm-ascend-p-dcp-d-hisparse-v2
     prefill:
-      executable: ~/trace-python-log/glm53-hisparse-pd/runtime-7b441e700e45/bin/vllm
       config: vllm-ascend/pd-hisparse/p-dcp-d-hisparse/prefill.yaml
     decode:
-      executable: ~/trace-python-log/glm53-hisparse-pd/runtime-7b441e700e45/bin/vllm
       config: vllm-ascend/pd-hisparse/p-dcp-d-hisparse/decode.yaml
-    proxy:
-      command:
-        - python3
-        - ~/ai-infra-dev/code/vllm-ascend-workspace/vllm-ascend-p-dcp-d-hisparse-v2/examples/disaggregated_prefill_v1/load_balance_proxy_server_example.py
 # 两组共用 AISBench 任务配置，tokenizer_path 默认沿用 decode.model。结果目录相对于 D 容器的 HOME。
 benchmark:
   artifacts_dir: trace-python-log/glm53-hisparse-pd
-  perf_config: aisbench/perf/config.py
+  perf_config: ../aisbench/perf/config.py
   perf_concurrency: [1, 8, 16, 32, 48, 64]
-  accuracy_config: aisbench/gpqa/config.py
+  accuracy_config: ../aisbench/gpqa/config.py

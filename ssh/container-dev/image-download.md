@@ -30,6 +30,8 @@ swr.cn-north-12.myhuaweicloud.com/atlas_ci/vllm-atlas-temp:nightly-ci-main-a5-op
 docker pull swr.cn-north-12.myhuaweicloud.com/atlas_inference/vllm-ascend:nightly-ci-main-a5-openeuler-cann9.3.0_20261201230000-20261202-r215
 ```
 
+swr.cn-north-12.myhuaweicloud.com/atlas_inference/vllm-ascend -> harbor.computing.lab.rnd.huawei.com/hisecr/vllm-ascend
+
 ## Quay Registry
 
 ```bash

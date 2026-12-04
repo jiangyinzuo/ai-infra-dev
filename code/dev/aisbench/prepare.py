@@ -18,11 +18,12 @@ def _load_config(path: Path) -> ModuleType:
     return module
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("config", type=Path, help="定义 prepare() 的 AISBench Python 配置")
     parser.add_argument("arguments", nargs=argparse.REMAINDER, help="传给配置内 prepare() 的参数")
-    args = parser.parse_args()
+
+
+def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     try:
         config = _load_config(args.config)
     except (OSError, ImportError, ValueError) as error:
@@ -35,7 +36,4 @@ def main() -> None:
     output = prepare(task_parser, args.arguments)
     with output.open("rb") as file:
         print(hashlib.file_digest(file, "sha256").hexdigest(), output)
-
-
-if __name__ == "__main__":
-    main()
+    return 0

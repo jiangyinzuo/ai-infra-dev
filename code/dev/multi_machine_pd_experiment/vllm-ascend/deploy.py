@@ -2,6 +2,7 @@
 """从 WSL 启动两台已有容器中的 vLLM-Ascend PD 服务，Ctrl-C 停止本次部署。"""
 
 import argparse
+import hashlib
 import json
 import re
 import shlex
@@ -36,6 +37,8 @@ from serve_resources import parse_npu_ids
 from ssh_common.remote import host_alias
 
 _CACHE_DIRS = ("TRITON_CACHE_DIR", "PROMETHEUS_MULTIPROC_DIR")
+_WORKSPACE = Path("code/vllm-ascend-workspace")
+_PROXY_SCRIPT = "examples/disaggregated_prefill_v1/load_balance_proxy_server_example.py"
 
 
 @dataclass(frozen=True)
@@ -50,6 +53,8 @@ class Service:
     checkout: Path
     config_file: Path | None = None
     temp_dirs: tuple[str, ...] = _CACHE_DIRS
+    preflight: tuple[str, ...] = ()
+    commit: str | None = None
 
     def __post_init__(self):
         host_alias(self.host)
@@ -105,6 +110,17 @@ def _parse_devices(value: str) -> dict[str, list[int]]:
     return {"prefill": p, "decode": d}
 
 
+def _remote_revision(node, worktree: Path) -> str:
+    command = in_container(
+        node["host"], node["container"], "git", "-c", f"safe.directory={worktree}",
+        "-C", str(worktree), "rev-parse", "HEAD",
+    )
+    try:
+        return subprocess.check_output(command, stdin=subprocess.DEVNULL, text=True, timeout=12).strip()
+    except subprocess.SubprocessError as error:
+        raise RuntimeError(f"{node['host']}/{node['container']} 无法读取 {worktree} 的 HEAD：{error}") from error
+
+
 def services(config, group, directory, *, tiny_random=None, devices=None, dry_run=False):
     p, d = config["prefill"], config["decode"]
     p_ip, d_ip = (IPv4Address(node["address"]) for node in (p, d))
@@ -113,11 +129,33 @@ def services(config, group, directory, *, tiny_random=None, devices=None, dry_ru
     direct = f"127.0.0.1,localhost,{p_ip},{d_ip}"
     no_proxy = {"NO_PROXY": direct, "no_proxy": direct}
     selected = config["groups"][group]
+    worktree = selected.get("worktree")
+    runtime_dir = config.get("runtime_dir")
+    symbols = config.get("required_op_symbols", [])
+    if "commit" in selected:
+        raise ValueError(f"{group} 请删除 commit，部署时读取工作树 HEAD")
+    if "executable" in selected or any("executable" in selected[role] for role in ("prefill", "decode")):
+        raise ValueError(f"{group} 请改用 runtime_dir 和 worktree 配置 vLLM 环境")
+    if worktree and (not runtime_dir or worktree == ".." or Path(worktree).name != worktree):
+        raise ValueError(f"{group} 需要 runtime_dir 和工作树目录名")
+    setup = config.get("setup") or ""
+    check = Path(__file__).with_name("runtime_check.py").read_text(encoding="utf-8") if worktree and not dry_run else ""
     model_args = (
         ["--served-model-name", config["served_model"]]
         if tiny_random is None else _tiny_arguments(tiny_random)
     )
     p_home, d_home = (container_home(node, dry_run=dry_run) for node in (p, d))
+    commit = None
+    # 我们根据worktree确定需要测试的代码，而非commit，是因为代码可能会临时测出bug，此时我们允许agent定位问题，提交修复后继续在该worktree下测试
+    if worktree and not dry_run:
+        p_commit, d_commit = (
+            _remote_revision(node, checkout_path(node, home) / _WORKSPACE / worktree)
+            for node, home in ((p, p_home), (d, d_home))
+        )
+        if p_commit != d_commit:
+            raise ValueError(f"{worktree} 的 P/D 提交不一致：P={p_commit}，D={d_commit}")
+        commit = p_commit
+    runtime_suffix = commit[:12] if commit else "<HEAD前12位>"
 
     def vllm(role, node, ip, home):
         address, port = str(ip), node["port"]
@@ -136,22 +174,28 @@ def services(config, group, directory, *, tiny_random=None, devices=None, dry_ru
         transfer = scenario["kv-transfer-config"]
         # CLI 覆盖完整连接器配置，使 MultiConnector 的子端口随部署变化。
         _bind_kv_transfer(transfer, node["kv_port"], tiny=tiny_random is not None)
-        executable = expand_home(settings["executable"], home)
+        entrypoint = ["vllm"]
+        probe = ["command", "-v", "vllm"]
+        if worktree:
+            python = Path(expand_home(runtime_dir, home)) / f"runtime-{runtime_suffix}/bin/python"
+            entrypoint = [str(python), "-m", "vllm.entrypoints.cli.main"]
+            if commit is not None:
+                probe = [str(python), "-c", check, str(checkout / _WORKSPACE / worktree), commit, *symbols]
+        preflight = ("bash", "-ec", setup + "\n" + shlex.join(probe))
         model = expand_home(node["model"], home)
-        setup = config.get("setup") or ""
         shell_exec = 'exec "$@"'
-        prefix = [executable, "serve", model]
+        prefix = [*entrypoint, "serve", model]
         temp_dirs = _CACHE_DIRS
         if tiny_random is not None:
             # vLLM 从模型目录读配置，Ascend 也从这里自动探测 ModelSlim。只复制启动所需的元数据。
-            prefix = [executable, model]
+            prefix = [model]
             temp_dirs += ("VLLM_TINY_MODEL_DIR",)
-            shell_exec = '''
-cp -- "$2/config.json" "${VLLM_TINY_MODEL_DIR:?}/config.json" || exit
-if [[ -f "$2/generation_config.json" ]]; then
-    cp -- "$2/generation_config.json" "$VLLM_TINY_MODEL_DIR/generation_config.json" || exit
+            shell_exec = f'''\
+cp -- "$1/config.json" "${{VLLM_TINY_MODEL_DIR:?}}/config.json" || exit
+if [[ -f "$1/generation_config.json" ]]; then
+    cp -- "$1/generation_config.json" "$VLLM_TINY_MODEL_DIR/generation_config.json" || exit
 fi
-exec "$1" serve "$VLLM_TINY_MODEL_DIR" --tokenizer "$2" "${@:3}"
+exec {shlex.join(entrypoint)} serve "$VLLM_TINY_MODEL_DIR" --tokenizer "$1" "${{@:2}}"
 '''
         command = [
             *prefix, *model_args, "--host", address, "--port", str(port),
@@ -176,7 +220,7 @@ exec "$1" serve "$VLLM_TINY_MODEL_DIR" --tokenizer "$2" "${@:3}"
             command = ["bash", "-c", setup + "\n" + shell_exec, "vllm", *command]
         return Service(
             role, node["host"], node["container"], address, port, command, environment, checkout,
-            config_file=config_file, temp_dirs=temp_dirs,
+            config_file=config_file, temp_dirs=temp_dirs, preflight=preflight, commit=commit,
         )
 
     prefill = vllm("prefill", p, p_ip, p_home)
@@ -184,8 +228,14 @@ exec "$1" serve "$VLLM_TINY_MODEL_DIR" --tokenizer "$2" "${@:3}"
     proxy = config["proxy"]
     if proxy["port"] == decode.port:
         raise ValueError("Proxy 与 D 共用容器，需要不同的 HTTP 端口")
+    if "proxy" in selected:
+        proxy_command = [expand_home(arg, d_home) for arg in selected["proxy"]["command"]]
+    elif worktree:
+        proxy_command = ["python3", str(decode.checkout / _WORKSPACE / worktree / _PROXY_SCRIPT)]
+    else:
+        raise ValueError(f"{group} 请指定 proxy.command 或 worktree")
     command = [
-        *(expand_home(arg, d_home) for arg in selected["proxy"]["command"]),
+        *proxy_command,
         "--host", decode.address, "--port", str(proxy["port"]),
         "--prefiller-hosts", prefill.address, "--prefiller-ports", str(prefill.port),
         "--decoder-hosts", decode.address, "--decoder-ports", str(decode.port),
@@ -194,6 +244,7 @@ exec "$1" serve "$VLLM_TINY_MODEL_DIR" --tokenizer "$2" "${@:3}"
         "proxy", decode.host, decode.container, decode.address, proxy["port"], command,
         {**no_proxy, "ASCEND_RT_VISIBLE_DEVICES": ""},
         decode.checkout,
+        commit=commit,
     )
 
 
@@ -226,26 +277,80 @@ def wait_ready(service, decode, processes, logs, timeout):
     raise RuntimeError(f"从 D 容器访问 {url} 超时，日志 {logs / (service.role + '.log')}")
 
 
+def _preflight(plan, logs: Path, *, stop_at: float | None = None) -> None:
+    logs.mkdir(parents=True, exist_ok=True)
+    for service in plan[:2]:
+        log = logs / f"{service.role}-preflight.log"
+        environment = {**service.environment, "ASCEND_RT_VISIBLE_DEVICES": ""}
+        command = ["env", *(f"{key}={value}" for key, value in environment.items()), *service.preflight]
+        transport = in_container(service.host, service.container, "bash", "-lc", shlex.join(command))
+        remaining = 30 if stop_at is None else min(30, stop_at - time.time())
+        if remaining <= 0:
+            raise TimeoutError(f"{service.role} 预检已到截止时间")
+        with log.open("wb") as output:
+            try:
+                result = subprocess.run(transport, stdin=subprocess.DEVNULL, stdout=output,
+                                        stderr=subprocess.STDOUT, timeout=remaining, check=False)
+            except subprocess.TimeoutExpired as error:
+                raise TimeoutError(f"{service.role} runtime 预检超时，日志 {log}") from error
+        if result.returncode:
+            raise RuntimeError(f"{service.role} runtime 预检失败（{result.returncode}），日志 {log}")
+        print(f"{service.role} runtime 预检通过，日志 {log}", flush=True)
+
+
+def _service_id(service: Service) -> str:
+    digest = hashlib.sha256(json.dumps(
+        [service.role, service.address, service.port, service.commit, service.command, service.environment],
+        sort_keys=True,
+    ).encode())
+    if service.config_file is not None:
+        digest.update(service.config_file.read_bytes())
+    return digest.hexdigest()
+
+
+def _service_control(service: Service, action: str, identity: str) -> str:
+    helper = synced_path(Path(__file__).resolve().parents[1] / "service_state.py", service.checkout)
+    command = ["python3", str(helper), action, service.address, str(service.port), identity]
+    transport = in_container(service.host, service.container, "bash", "-lc", shlex.join(command))
+    try:
+        return subprocess.check_output(transport, stdin=subprocess.DEVNULL, text=True, timeout=22).strip()
+    except subprocess.SubprocessError as error:
+        error_type = CleanupError if action == "stop" else RuntimeError
+        raise error_type(f"{service.role} {service.url} 无法{('确认回收' if action == 'stop' else '确认运行状态')}") from error
+
+
 @contextmanager
 def running_services(plan, timeout, logs, *, stop_at=None):
     logs.mkdir(parents=True, exist_ok=True)
     print(f"本次部署日志在 {logs}", flush=True)
     processes = []
+    states = []
+    for service in plan:
+        identity = _service_id(service)
+        status = _service_control(service, "inspect", identity)
+        if status not in {"free", identity}:
+            raise RuntimeError(f"{service.role} {service.url} 已占用，无法确认是当前组的服务")
+        states.append((service, identity, status == identity))
     # ExitStack closes the proxy and decode connections before the producer.
     with ExitStack() as cleanup:
-        for service in plan:
-            log = logs / (service.role + ".log")
-            process = launch(
-                service.host, service.container, service.command, log,
-                checkout=service.checkout, environment=service.environment, config_file=service.config_file,
-                bind=(service.address, service.port), stop_at=stop_at,
-                temp_dirs=service.temp_dirs,
-            )
-            cleanup.callback(close_process, process, service.role, log)
-            processes.append((service.role, process))
+        # 接管的服务也在换组或退出时回收，避免旧组占用下一组的端口。
+        for service, identity, reuse in states:
+            if reuse:
+                cleanup.callback(_service_control, service, "stop", identity)
+                print(f"{service.role} 复用身份匹配的服务 {service.url}", flush=True)
+            else:
+                log = logs / (service.role + ".log")
+                process = launch(
+                    service.host, service.container, service.command, log,
+                    checkout=service.checkout, environment=service.environment, config_file=service.config_file,
+                    bind=(service.address, service.port), stop_at=stop_at,
+                    temp_dirs=service.temp_dirs, service_id=identity,
+                )
+                cleanup.callback(close_process, process, service.role, log)
+                processes.append((service.role, process))
             remaining = timeout if stop_at is None else min(timeout, stop_at - time.time())
             wait_ready(service, plan[1], processes, logs, remaining)
-        yield processes
+        yield processes, [(service, identity) for service, identity, reuse in states if reuse]
 
 
 def collect_metrics(plan, logs):
@@ -262,17 +367,22 @@ def collect_metrics(plan, logs):
 def deploy(plan, timeout, logs, *, ready_file=None, stop_at=None):
     logs.mkdir(parents=True, exist_ok=True)
     (logs / "launch.json").write_text(json.dumps([
-        {"host": s.host, "container": s.container, "command": s.command, "env": s.environment} for s in plan
+        {"host": s.host, "container": s.container, "command": s.command, "env": s.environment, "commit": s.commit}
+        for s in plan
     ], indent=2) + "\n", encoding="utf-8")
-    with running_services(plan, timeout, logs, stop_at=stop_at) as processes:
+    _preflight(plan, logs, stop_at=stop_at)
+    with running_services(plan, timeout, logs, stop_at=stop_at) as (processes, reused):
         print(f"请求入口 {plan[2].url}/v1", flush=True)
         if ready_file is not None:
             hold_until_closed(ready_file, lambda: check_running(processes, logs))
             collect_metrics(plan, logs)
         else:
-            while all(process.poll() is None for _, process in processes):
-                time.sleep(1)
-            check_running(processes, logs)
+            while True:
+                check_running(processes, logs)
+                for service, identity in reused:
+                    if _service_control(service, "inspect", identity) != identity:
+                        raise RuntimeError(f"{service.role} {service.url} 已退出或身份变化")
+                time.sleep(2)
 
 
 def main() -> int:
@@ -284,7 +394,9 @@ def main() -> int:
         "--devices", type=_parse_devices, metavar="P_IDS[:D_IDS]",
         help="逗号分隔的 NPU 全局 ID，可用冒号分别指定 P/D。保持 TP 等规模并按选卡数调整 DP",
     )
-    parser.add_argument("--dry-run", action="store_true", help="打印启动顺序和命令")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--dry-run", action="store_true", help="打印启动顺序和命令")
+    mode.add_argument("--preflight", action="store_true", help="只检查两端 runtime，不启动模型服务")
     parser.add_argument("--output", type=Path, help="本地服务日志目录")
     parser.add_argument("--ready-file", type=Path, help="部署就绪时创建此文件，收到 stdin EOF 时回收服务")
     parser.add_argument("--config-dir", type=Path, help="部署清单中相对配置路径的基准目录")
@@ -308,6 +420,9 @@ def main() -> int:
                 print("  " + shlex.join(command))
             return 0
         logs = args.output or Path(tempfile.mkdtemp(prefix="vllm-pd-"))
+        if args.preflight:
+            _preflight(plan, logs, stop_at=args.stop_at)
+            return 0
         if args.ready_file is None:
             print("Ctrl-C 停止本次部署", flush=True)
         signal.signal(signal.SIGTERM, interrupt_on_signal)

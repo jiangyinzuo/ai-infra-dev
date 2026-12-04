@@ -175,7 +175,7 @@ _build_complete() {
     local resource=${COMP_WORDS[start]:-} previous=${COMP_WORDS[COMP_CWORD-1]}
     COMPREPLY=()
     if ((COMP_CWORD == start)); then
-        _complete_values -h --help vllm vllm-ascend vllm-dev repo-update multi-machine-pd-experiment
+        _complete_values -h --help vllm vllm-ascend vllm-dev repo-update multi-machine-pd-experiment aisbench
     elif [[ $resource == repo-update ]]; then
         local target=${COMP_WORDS[start+1]:-}
         if ((COMP_CWORD == start + 1)); then
@@ -201,6 +201,20 @@ _build_complete() {
             fi
         else
             _complete_values -h --help --host --pull-from-github
+        fi
+    elif [[ $resource == aisbench ]]; then
+        local action=${COMP_WORDS[start+1]:-}
+        if ((COMP_CWORD == start + 1)); then
+            _complete_values -h --help prepare run summary
+        elif [[ $previous == --output || $previous == --dataset-cache || $previous == --path || $previous == --source || $previous == --*-config || ( $previous == "$action" && $action != run && $current != -* ) ]]; then
+            mapfile -t COMPREPLY < <(compgen -f -- "$current")
+            compopt -o filenames 2>/dev/null || true
+        elif [[ $previous != --host-ip && $previous != --host-port && $previous != --model-name && $previous != --group ]]; then
+            case $action in
+                prepare) _complete_values -h --help --output --source --model --input-tokens --requests --prefix-tokens --seed --trust-remote-code ;;
+                run) _complete_values -h --help --perf-config --accuracy-config --concurrency --host-ip --host-port --model-name --path --dataset-cache --output --group --dry-run ;;
+                summary) _complete_values -h --help --output --recover ;;
+            esac
         fi
     elif [[ $resource == multi-machine-pd-experiment ]]; then
         case $previous in
@@ -291,6 +305,7 @@ for _completion_cli in npu-top createuser container-dev/devtools; do
     complete -F _cli_complete "./$_completion_cli/cli.py" "$_completion_cli/cli.py" "$_ssh_completion_dir/$_completion_cli/cli.py"
 done
 complete -F _cli_complete ./devtools/cli.py devtools/cli.py "$HOME/ai-infra-dev/ssh/container-dev/devtools/cli.py"
+complete -F _cli_complete ./ssh/container-dev/devtools/cli.py ssh/container-dev/devtools/cli.py
 # 保留已加载的 Python 补全函数及其选项；其他脚本仍交给原补全处理。
 _cli_python_spec=$(complete -p python3 2>/dev/null) || _cli_python_spec=
 if [[ $_cli_python_spec != *' -F _cli_python_complete '* ]]; then

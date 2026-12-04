@@ -1,3 +1,5 @@
+import json
+import shlex
 from pathlib import Path
 import subprocess
 import sys
@@ -10,6 +12,7 @@ sys.path[:0] = [
     str(Path(__file__).resolve().parents[1] / "devtools"),
 ]
 from workflow import images, nightly_images
+from ssh_common import remote
 from cli import build_parser
 
 
@@ -63,18 +66,53 @@ def test_upload_rejects_server(monkeypatch):
         images.upload(args)
 
 
-def test_download_forwards_remote_platform_detection(monkeypatch):
-    monkeypatch.setattr(images, "is_wsl", lambda: True)
-    monkeypatch.setattr(images, "is_remote_host", lambda host: host == "hidevlab-2")
-    calls = []
-    monkeypatch.setattr(
-        images,
-        "run_remote_cli",
-        lambda host, command: calls.append((host, command)) or 0,
-    )
-    args = build_parser().parse_args(["images", "download", "--host", "hidevlab-2"])
-    assert images.execute(args) == 0
-    assert calls == [("hidevlab-2", ["images", "download"])]
+SWR = "swr.cn-north-12.myhuaweicloud.com/atlas_inference/vllm-ascend"
+HARBOR = "harbor.computing.lab.rnd.huawei.com/hisecr/vllm-ascend"
+VARIANTS = [
+    (chip, os_name)
+    for chip in ("a2", "a3", "a5", "310p")
+    for os_name in ("ubuntu", "openeuler")
+]
+
+
+def ci_tag(chip, os_name):
+    suffix = "-openeuler" if os_name == "openeuler" else ""
+    run = 215 if (chip, os_name) == ("a3", "openeuler") else 216
+    return f"nightly-ci-main-{chip}{suffix}-cann9.3.0_20261201230000-20261202-r{run}"
+
+
+@pytest.fixture
+def ci_images(monkeypatch):
+    def get(self, endpoint, *options):
+        path = endpoint.split("?", 1)[0]
+        if path.startswith("workflows/"):
+            return json.dumps({
+                "workflow_runs": [{"id": n, "run_number": n} for n in (216, 215)],
+            })
+        if path.startswith("runs/"):
+            run = int(path.split("/")[1])
+            return json.dumps({
+                "jobs": [
+                    {
+                        "id": run * 100 + index,
+                        "name": f"Build nightly-{chip} ({os_name}) / Build / Merge multi-arch nightly-{chip}",
+                        "conclusion": "success",
+                        "steps": [{"name": "Create multi-arch manifest", "number": 3, "conclusion": "success"}],
+                    }
+                    for index, (chip, os_name) in enumerate(VARIANTS)
+                ],
+            })
+        _, job, _, step, _ = path.split("/")
+        assert step == "3"
+        run, index = divmod(int(job), 100)
+        chip, os_name = VARIANTS[index]
+        tag = ci_tag(chip, os_name)
+        stable = tag.split("-cann", 1)[0]
+        if not tag.endswith(f"-r{run}"):
+            return f"Creating multi-arch manifests: {SWR}:{stable}\n"
+        return f"Creating multi-arch manifests: {SWR}:{stable} and {SWR}:{tag}\n"
+
+    monkeypatch.setattr(nightly_images._GitHubActions, "get", get)
 
 
 @pytest.mark.parametrize("failure", ["reset", "timeout", "forbidden"])
@@ -113,25 +151,61 @@ def test_nightly_proxy_recovery(monkeypatch, failure):
 
 
 @pytest.mark.parametrize("platform", ["a2", "a3", "a5"])
-def test_download_pulls_nju_image_and_tags_quay(monkeypatch, platform):
-    monkeypatch.setattr(images, "is_wsl", lambda: False)
-    monkeypatch.setattr(images, "detect_platform", lambda: platform)
-    calls = []
+@pytest.mark.parametrize(
+    "host,repository",
+    [(None, HARBOR), ("localhost", HARBOR), ("suzhou-one", HARBOR), ("hidevlab-2", SWR)],
+)
+def test_download_pulls_published_openeuler_image(monkeypatch, ci_images, platform, host, repository):
+    remote_host = host not in (None, "localhost")
+    monkeypatch.setattr(images, "is_wsl", lambda: remote_host)
+    monkeypatch.setattr(images, "npu_platform", lambda: {"platform": platform})
+    monkeypatch.setattr(remote, "local_commit", lambda: "a" * 40)
+    pulled = []
+    probed = []
 
-    def run(command, **kwargs):
-        calls.append(command)
+    def run(command, *, check, **kwargs):
+        assert check
+        if remote_host:
+            assert command[2].endswith("@" + host)
+            shell_command = command[-1].rsplit("; fi; ", 1)[1]
+            if shell_command.startswith('cd "$HOME/ai-infra-dev/ssh" && python3 -c '):
+                probed.append(host)
+                return subprocess.CompletedProcess(command, 0, json.dumps({"platform": platform}))
+            command = shlex.split(shell_command)
+        assert command[:2] == ["docker", "pull"]
+        pulled.append(command[2])
         return subprocess.CompletedProcess(command, 0)
 
     monkeypatch.setattr(images.subprocess, "run", run)
-    args = build_parser().parse_args(["images", "download", "--host", "localhost"])
-    assert images.execute(args) == 0
-    tag = f"nightly-main-{platform}-openeuler"
-    source = f"quay.nju.edu.cn/ascend/vllm-ascend:{tag}"
-    target = f"quay.io/ascend/vllm-ascend:{tag}"
-    assert calls == [
-        ["docker", "pull", source],
-        ["docker", "tag", source, target],
+    args = build_parser().parse_args(["images", "download", *(["--host", host] if host else [])])
+    assert args.handler(args) == 0
+    assert probed == ([host] if remote_host else [])
+    assert pulled == [f"{repository}:{ci_tag(platform, 'openeuler')}"]
+
+
+def test_nightly_lists_published_images(ci_images, capsys):
+    args = build_parser().parse_args(["images", "nightly"])
+    args.handler(args)
+    assert capsys.readouterr().out.splitlines() == [
+        f"docker pull {SWR}:{ci_tag(chip, os_name)}" for chip, os_name in VARIANTS
     ]
+
+
+def test_download_requires_published_image(monkeypatch):
+    monkeypatch.setattr(images, "is_wsl", lambda: False)
+    monkeypatch.setattr(images, "npu_platform", lambda: {"platform": "a3"})
+    monkeypatch.setattr(nightly_images._GitHubActions, "get", lambda *args: '{"workflow_runs": []}')
+    monkeypatch.setattr(images.subprocess, "run", lambda *args, **kwargs: pytest.fail("must not pull an unpublished image"))
+    args = build_parser().parse_args(["images", "download", "--host", "localhost"])
+    with pytest.raises(RuntimeError, match="a3/openeuler"):
+        args.handler(args)
+
+
+def test_wsl_download_requires_host(monkeypatch):
+    monkeypatch.setattr(images, "is_wsl", lambda: True)
+    args = build_parser().parse_args(["images", "download"])
+    with pytest.raises(ValueError, match="--host"):
+        args.handler(args)
 
 
 def test_download_rejects_unknown_platform(monkeypatch):
