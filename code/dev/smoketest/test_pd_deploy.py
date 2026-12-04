@@ -498,7 +498,7 @@ def test_a3_deployment_uses_sdma_with_matched_int8_scenarios(monkeypatch):
         assert value("--data-parallel-size") == "1"
         assert value("--kv-cache-dtype") == "int8"
         assert json.loads(value("--attention-config"))["indexer_kv_dtype"] == "int8"
-        assert value("--decode-context-parallel-size") == ("2" if index == 2 else "1")
+        assert value("--decode-context-parallel-size") == ("16" if index == 2 else "1")
         transfer = json.loads(value("--kv-transfer-config"))
         if index % 2:
             assert json.loads(value("--compilation-config"))["cudagraph_mode"] == "NONE"
@@ -518,7 +518,7 @@ def test_a3_device_override_requires_cards_for_effective_tp():
     result = subprocess.run(
         [sys.executable, "-B", str(ASCEND / "deploy.py"),
          str(EXPERIMENT / "deployment-suzhou-a3-team1-133-135.yaml"),
-         "--group", "p-dcp2-d-hisparse", "--devices", "0,1", "--dry-run"],
+         "--group", "p-dcp16-d-hisparse", "--devices", "0,1", "--dry-run"],
         capture_output=True, text=True, timeout=5,
     )
     assert result.returncode == 1

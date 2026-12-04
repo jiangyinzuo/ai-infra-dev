@@ -1,5 +1,5 @@
 # 133 做 P、135 做 D。目标容器需使用宿主机网络并挂载 /mnt/weight。
-# 两组沿用同一工作树和 HiSparse D，仅比较 P DCP=1/2。
+# 两组使用同一工作树和 HiSparse D，比较 P DCP=1/16。SFA Indexer 要求此处 DCP=1 或 TP。
 defaults: deployment-common.yaml
 startup_timeout: 3600
 runtime_dir: ~/ai-infra-dev-runtime-data/glm53-a3-hisparse-pd
@@ -73,13 +73,13 @@ groups:
               - kv_connector: MooncakeConnectorV2
                 kv_role: kv_consumer
                 kv_connector_extra_config: *sdma
-  p-dcp2-d-hisparse:
+  p-dcp16-d-hisparse:
     worktree: *worktree
     prefill:
       <<: *prefill
       serve_overrides:
         <<: *prefill_overrides
-        decode-context-parallel-size: 2
+        decode-context-parallel-size: 16
     decode: *decode
 benchmark:
   artifacts_dir: ai-infra-dev-runtime-data/glm53-a3-hisparse-pd
