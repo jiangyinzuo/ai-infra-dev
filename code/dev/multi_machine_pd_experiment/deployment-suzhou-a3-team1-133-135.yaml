@@ -1,15 +1,6 @@
 # 133 做 P、135 做 D。目标容器需使用宿主机网络并挂载 /mnt/weight。
-# DCP=1 对照组和 DCP=16 实验组沿用 A5 对应组的源码选择。D 端均启用 HiSparse。
-inherited-from: deployment-common.yaml
-startup_timeout: 3600
-runtime_dir: ~/ai-infra-dev-runtime-data/glm53-a3-hisparse-pd
-required_op_symbols:
-  - aclnnAddRmsNormBias
-  - aclnnAddRmsNormBiasGetWorkspaceSize
-  - aclnnHisparseResolveResidency
-  - aclnnKvQuantSparseFlashAttentionVllm
+inherited-from: deployment-a3.yaml
 env:
-  HCCL_BUFFSIZE: "200"
   HCCL_SOCKET_IFNAME: &data_interface data0.172
   GLOO_SOCKET_IFNAME: *data_interface
   TP_SOCKET_IFNAME: *data_interface
@@ -18,24 +9,8 @@ prefill:
   container: &container jiangyinzuo-glm53-a3-pd
   repo_dir: &repo_dir ~/ai-infra-dev-runtime-data/ai-infra-dev
   model: &model /mnt/weight/GLM-5.3-0day-W8A8C8-A3
-  devices: &devices [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
 decode:
   host: suzhou-a3-team1-135
   container: *container
   repo_dir: *repo_dir
   model: *model
-  devices: *devices
-groups:
-  p-dcp1-d-hisparse:
-    vllm_ascend_worktree: vllm-ascend-pd-baseline
-    prefill:
-      config: vllm-ascend/pd-hisparse/a3/prefill-dcp1.yaml
-    decode: &decode_scenario
-      config: vllm-ascend/pd-hisparse/a3/decode.yaml
-  p-dcp16-d-hisparse:
-    prefill:
-      config: vllm-ascend/pd-hisparse/a3/prefill-dcp16.yaml
-    decode: *decode_scenario
-benchmark:
-  artifacts_dir: ai-infra-dev-runtime-data/glm53-a3-hisparse-pd
-  gpqa_dataset: ais_bench/datasets/gpqa/gpqa_diamond.csv

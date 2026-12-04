@@ -1,0 +1,16 @@
+# xiaoqiaoling-a3-24 做 P，xiaoqiaoling-a3-25 做 D。
+inherited-from: deployment-a3.yaml
+env:
+  HCCL_SOCKET_IFNAME: &data_interface enp162s0f0
+  GLOO_SOCKET_IFNAME: *data_interface
+  TP_SOCKET_IFNAME: *data_interface
+prefill:
+  host: xiaoqiaoling-a3-24
+  container: &container jiangyinzuo-a3-hisparse
+  repo_dir: &checkout ~/ai-infra-dev-runtime-data/ai-infra-dev
+  model: /mnt/weight/GLM-5.3-w8a8c8
+decode:
+  host: xiaoqiaoling-a3-25
+  container: *container
+  repo_dir: *checkout
+  model: /mnt/weight/GLM-5.3-w8a8c8

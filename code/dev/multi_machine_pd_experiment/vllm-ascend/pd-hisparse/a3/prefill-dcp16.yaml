@@ -23,4 +23,5 @@ kv-transfer-config:
   kv_role: kv_producer
   kv_connector_extra_config:
     transfer_backend: memfabric
+    # A3的PD分离配置使用用sdma，用rdma据说有问题
     memfabric_transfer_protocol: sdma

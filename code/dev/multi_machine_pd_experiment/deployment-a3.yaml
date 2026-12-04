@@ -1,0 +1,30 @@
+# GLM-5.3 A3 双机实验公共配置。登录别名、容器、模型路径和网卡由子清单指定。
+inherited-from: deployment-common.yaml
+startup_timeout: 3600
+runtime_dir: ~/ai-infra-dev-runtime-data/glm53-a3-hisparse-pd
+required_op_symbols:
+  - aclnnAddRmsNormBias
+  - aclnnAddRmsNormBiasGetWorkspaceSize
+  - aclnnHisparseResolveResidency
+  - aclnnKvQuantSparseFlashAttentionVllm
+env:
+  HCCL_BUFFSIZE: "200"
+prefill:
+  devices: &devices [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+decode:
+  devices: *devices
+# DCP=1 对照组和 DCP=16 实验组沿用 A5 对应组的源码选择，两组 D 端均启用 HiSparse。
+groups:
+  p-dcp1-d-hisparse:
+    vllm_ascend_worktree: vllm-ascend-pd-baseline
+    prefill:
+      config: vllm-ascend/pd-hisparse/a3/prefill-dcp1.yaml
+    decode: &decode_scenario
+      config: vllm-ascend/pd-hisparse/a3/decode.yaml
+  p-dcp16-d-hisparse:
+    prefill:
+      config: vllm-ascend/pd-hisparse/a3/prefill-dcp16.yaml
+    decode: *decode_scenario
+benchmark:
+  artifacts_dir: ai-infra-dev-runtime-data/glm53-a3-hisparse-pd
+  gpqa_dataset: ais_bench/datasets/gpqa/gpqa_diamond.csv
