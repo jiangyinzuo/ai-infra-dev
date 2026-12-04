@@ -2,12 +2,12 @@
 
 ## 背景
 
-我正在开发vllm-ascend的A5 NPU、GLM5.3上P节点开DCP，D节点开HiSparse，现在需要在双机共16卡上，端到端测试精度和性能。
+我正在开发vllm-ascend的A3和A5 NPU、GLM5.3上P节点开DCP，D节点开HiSparse，现在需要在A3或A5双机上，端到端测试精度和性能。
 现有的一些测试结果参考 /mnt/d/hisparse性能表格.xlsx，我们的测试要尽量和现有的对齐。
 
 ## 任务列表
 
-### AISBench精度测试(A5)
+### AISBench精度测试(A3, A5)
 
 参数配置gpqa, temperature=1, top_p=0.95, 输出64K
 
@@ -17,24 +17,23 @@
 
 ## 时间
 
-### A5
+### A3, A5
 
-由于机器是公共服务器，我们预约的使用时间为凌晨5点-7点 （以WSL上的当地时间为准）。
+机器是公共服务器，我们预约的使用时间为凌晨0点-9点 （以WSL上的当地时间为准）。
 这个时间段内，如果有正在使用昇腾NPU卡的进程，你可以Kill掉。正式使用NPU，启动进程运行测试的时间段为
-凌晨5点-7点。
+凌晨0点-9点。
 
 在此之前，我们可以仅使用CPU，或者快速轻度使用空闲的NPU来做预先准备。
 
 ## 机器和Docker容器名
 
-2台A5机器：
-机器, 容器
-lianqiuhu-a5-128, jiangyinzuo-bindfs-dev2
-lianqiuhu-a5-129, jiangyinzuo-bindfs-dev2
+2台A5机器：见deployment-a5-128-129.yaml
+2台A3机器：见deployment-a3-team1-133-135.yaml
 
-A5容器都用这个镜像：harbor.computing.lab.rnd.huawei.com/hisecr/vllm-ascend   nightly-ci-main-a5-openeuler-cann9.3.0_20261128161700-20261130-r210
+A5容器的镜像：harbor.computing.lab.rnd.huawei.com/hisecr/vllm-ascend   nightly-ci-main-a5-openeuler-cann9.3.0_20261128161700-20261130-r210
+A3容器的镜像：harbor.computing.lab.rnd.huawei.com/hisecr/vllm-ascend   nightly-ci-main-a3-cann9.3.0_20261128161700-20261130-r210
 
-**无需占用NPU的预检项**：容器是否已经创建、容器内是否包含ais_bench命令行工具
+**预检项**：容器是否已经创建、容器内是否包含ais_bench命令行工具
 
 ## vLLM-Ascend部署方式（实验组 vs. 对照组）
 
@@ -46,16 +45,14 @@ A5容器都用这个镜像：harbor.computing.lab.rnd.huawei.com/hisecr/vllm-asc
 
 - 代码commit
     - worktree: vllm-ascend-pd-baseline, commit: b55f6b05f
-    - worktree: vllm-ascend-p-dcp-d-hisparse-v2, commit: 7b441e700 
+    - worktree: vllm-ascend-p-dcp-d-hisparse-v2, commit: 7b441e700
 
 运行实验前记得安装vllm-ascend，安装方式：
 ```bash
 python3 code/dev/ vllm-ascend install --host lianqiuhu-a5-128 --worktree 对应worktree
 python3 code/dev/ vllm-ascend install --host lianqiuhu-a5-129 --worktree 对应worktree
 ```
-**无需占用NPU的预检项**：提前将vllm-ascend两组实验代码上传至服务器。在容器内尝试安装实验组和对照组，是否都能安装成功。
-
-实验组和对照组顺序执行
+**预检项**：vllm-ascend两组实验代码的worktree是否已经存在。在容器内尝试安装实验组和对照组，是否都能安装成功。
 
 ### 模型
 
@@ -63,7 +60,7 @@ python3 code/dev/ vllm-ascend install --host lianqiuhu-a5-129 --worktree 对应w
 
 **无需占用NPU的预检项：模型存在**
 
-模型的显存占用估计如下：
+模型的显存占用估计如下(A5)：
 
 | 容量项 | 单卡 | 8 卡合计 |
 |---|---:|---:|
