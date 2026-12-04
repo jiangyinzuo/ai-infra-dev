@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 from pathlib import Path
 
 
@@ -37,12 +38,17 @@ def _prepare(model: Path, python: str, check: str, worktree: str, revision: str,
         return
     try:
         subprocess.run([sys.executable, "-m", "venv", "--system-site-packages", str(runtime)], check=True)
-        # 容器以 root 运行，源码可能属于宿主机用户。仅对本次安装信任两个指定路径。
-        env = dict(os.environ, PIP_NO_INDEX="1", VLLM_TARGET_DEVICE="empty", COMPILE_CUSTOM_KERNELS="0",
-                   GIT_CONFIG_COUNT="2", GIT_CONFIG_KEY_0="safe.directory", GIT_CONFIG_VALUE_0=worktree,
-                   GIT_CONFIG_KEY_1="safe.directory", GIT_CONFIG_VALUE_1=core)
-        subprocess.run([python, "-m", "pip", "install", "--no-deps", "--no-build-isolation",
-                        "-e", worktree, "-e", core], env=env, check=True)
+        # setuptools-scm 会过滤 GIT_*。用安装子进程专用的 XDG 配置，不修改用户 Git 配置。
+        with TemporaryDirectory(prefix="pd-runtime-git-") as directory:
+            git_config = Path(directory) / "git/config"
+            git_config.parent.mkdir()
+            for checkout in (worktree, core):
+                subprocess.run(["git", "config", "--file", str(git_config), "--add", "safe.directory",
+                                str(Path(checkout).resolve())], check=True)
+            env = dict(os.environ, XDG_CONFIG_HOME=directory, PIP_NO_INDEX="1",
+                       VLLM_TARGET_DEVICE="empty", COMPILE_CUSTOM_KERNELS="0")
+            subprocess.run([python, "-m", "pip", "install", "--no-deps", "--no-build-isolation",
+                            "-e", worktree, "-e", core], env=env, check=True)
         subprocess.run(probe, check=True)
     except BaseException:
         shutil.rmtree(runtime)

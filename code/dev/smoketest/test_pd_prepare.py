@@ -38,10 +38,16 @@ def test_prepare_can_retry_after_install_failure_without_reinstalling_a_ready_ru
 
     def run(command, *, check, env=None):
         nonlocal installations
-        if command[1:3] == ["-m", "venv"]:
+        if command[0] == "git":
+            subprocess.run(command, check=check)
+        elif command[1:3] == ["-m", "venv"]:
             (runtime / "bin").mkdir()
         elif command[1:3] == ["-m", "pip"]:
             installations += 1
+            trust = Path(env["XDG_CONFIG_HOME"]) / "git/config"
+            assert subprocess.check_output(
+                ["git", "config", "--file", str(trust), "--get-all", "safe.directory"], text=True,
+            ).splitlines() == ["/workspace/vllm-ascend", "/workspace/vllm"]
             if phase == "fail":
                 raise subprocess.CalledProcessError(1, command)
             (runtime / "installed").touch()
