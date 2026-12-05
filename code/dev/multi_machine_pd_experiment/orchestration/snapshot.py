@@ -105,7 +105,7 @@ def publish(root: Path, config: dict, preparation_id: str, files: set[Path], rev
             raise ValueError(f"{node['host']}/{node['container']} 的容器 HOME 必须是绝对路径")
         node["home"] = str(home)
         target = home / "ai-infra-dev-runtime-data" / "runs" / preparation_id / role / "ai-infra-dev"
-        print(f"{role} {node['host']}/{node['container']} 固化脚本和源码：{target}", flush=True)
+        print(f"{role} {node['host']}/{node['container']} 固化脚本和源码（detached 部署 worktree）：{target}", flush=True)
         print(f"  冻结后的 runtime 目录：{target.parent / 'runtimes'}", flush=True)
         command = in_container(node["host"], node["container"], "python3", "-B", "-c", _INSTALL,
                                str(target), digest, attach_stdin=True)
@@ -118,5 +118,6 @@ def publish(root: Path, config: dict, preparation_id: str, files: set[Path], rev
         status = subprocess.run(source, stdin=subprocess.DEVNULL, timeout=600, check=False).returncode
         if status:
             raise RuntimeError(f"{node['host']}/{node['container']} 无法固化源码（{status}）：{target}")
+        print("  部署 worktree 共享主仓的 Git 对象；保留主仓，清理实验时先在容器内用 git worktree remove 注销。", flush=True)
         roots[role] = target
     return roots, digest

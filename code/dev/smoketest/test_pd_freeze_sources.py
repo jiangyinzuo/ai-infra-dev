@@ -2,7 +2,6 @@
 
 import json
 import os
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -84,10 +83,11 @@ def _freeze(home: Path, frozen: Path, commit: str, pin: str) -> subprocess.Compl
 
 
 @pytest.mark.parametrize("core_layout", ["legacy", "pinned"])
-def test_freeze_keeps_runnable_sources_after_home_checkout_is_removed(tmp_path, home_sources, core_layout):
+def test_freeze_isolates_deployment_worktrees_from_source_edits(tmp_path, home_sources, core_layout):
     home, commit, pin = home_sources
     workspace = home / WORKSPACE
     ascend = workspace / WORKTREE
+    ascend_main = workspace / "vllm-ascend"
     legacy_core = workspace / "vllm"
     core_name = f"vllm-{pin}"
     core = legacy_core
@@ -96,6 +96,8 @@ def test_freeze_keeps_runnable_sources_after_home_checkout_is_removed(tmp_path, 
         _git(legacy_core, "worktree", "add", "-q", "--detach", str(core), pin)
         _write(legacy_core / CORE_SOURCE, b"# different core revision\n")
         _git(legacy_core, "commit", "-qam", "advance legacy core")
+    _git(ascend_main, "tag", "-a", "v1.2.0", "-m", "Ascend release")
+    _git(legacy_core, "tag", "-a", "v2.3.0", pin, "-m", "Core release")
 
     frozen = tmp_path / "frozen checkout"
     _write(frozen / "code/dev/launcher.py", b"# already unpacked\n")
@@ -131,16 +133,23 @@ def test_freeze_keeps_runnable_sources_after_home_checkout_is_removed(tmp_path, 
     _write(core / CORE_SOURCE, b"# edited after freeze\n")
     for source, _, path, _ in native:
         _write(source / path, b"rebuilt after freeze")
-    shutil.rmtree(home)
+    _git(ascend, "commit", "-qam", "develop Ascend")
+    _git(core, "commit", "-qam", "develop Core")
+    _git(ascend_main, "worktree", "remove", "--force", str(ascend))
+    if core_layout == "pinned":
+        _git(legacy_core, "worktree", "remove", "--force", str(core))
 
-    for checkout, revision, source_file, contents in (
-        (frozen_ascend, commit, ASCEND_SOURCE, b"# selected ascend\n"),
-        (frozen_core, pin, CORE_SOURCE, b"# pinned core\n"),
+    for checkout, main, revision, source_file, contents, tag in (
+        (frozen_ascend, ascend_main, commit, ASCEND_SOURCE, b"# selected ascend\n", "v1.2.0"),
+        (frozen_core, legacy_core, pin, CORE_SOURCE, b"# pinned core\n", "v2.3.0"),
     ):
         assert _git(checkout, "rev-parse", "HEAD") == revision
-        assert _git(checkout, "show", f"HEAD:{source_file}") == contents.decode().strip()
+        assert _git(checkout, "rev-parse", "--abbrev-ref", "HEAD") == "HEAD"
+        common = _git(checkout, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        assert Path(common) == main / ".git"
+        assert _git(checkout, "describe", "--tags").startswith(tag)
         assert (checkout / source_file).read_bytes() == contents
-        assert not (checkout / ".git/objects/info/alternates").exists()
+        assert _git(checkout, "show", f"HEAD:{source_file}") == contents.decode().strip()
     for _, checkout, path, contents in native:
         assert (checkout / path).read_bytes() == contents
     link = frozen_ascend / "vllm_ascend/libextension.so"

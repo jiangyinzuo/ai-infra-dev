@@ -1,4 +1,4 @@
-"""Freeze only selected source revisions and their existing native artifacts."""
+"""Freeze selected revisions as detached deployment worktrees and copy native artifacts."""
 
 import json
 import os
@@ -16,19 +16,15 @@ def _git(repo: Path, *args: str) -> str:
     ).strip()
 
 
-def _clone(source: Path, target: Path, commit: str) -> None:
-    target.mkdir()
-    _git(target, "init", "-q")
-    # Fetch objects rather than copying a linked checkout's .git pointer or sharing its object store.
-    config = {**os.environ, "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "safe.directory",
-              "GIT_CONFIG_VALUE_0": str(source.resolve()), "GIT_LFS_SKIP_SMUDGE": "1",
-              "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "file"}
+def _add_deploy_worktree(source: Path, target: Path, commit: str) -> None:
+    # 隔离 HEAD、索引和文件；复用主仓 Git 对象，避免在同机重新打包。
+    env = dict(os.environ, GIT_LFS_SKIP_SMUDGE="1", GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="")
     subprocess.run(
-        ["git", "-C", str(target), "fetch", "--update-shallow", str(source.resolve()), commit],
-        env=config, stdin=subprocess.DEVNULL, check=True,
+        ["git", "-c", f"safe.directory={source}", "-C", str(source), "-c", "core.hooksPath=/dev/null",
+         "-c", "submodule.recurse=false", "-c", "worktree.useRelativePaths=false",
+         "worktree", "add", "--quiet", "--detach", "--", str(target), commit],
+        env=env, stdin=subprocess.DEVNULL, check=True,
     )
-    subprocess.run(["git", "-C", str(target), "checkout", "--quiet", "--detach", commit],
-                   env=config, stdin=subprocess.DEVNULL, check=True)
 
 
 def _copy_native(source: Path, target: Path) -> None:
@@ -62,7 +58,7 @@ def freeze_sources(home_checkout: Path, frozen: Path, revisions: dict) -> None:
         ascend = src / name
         if _git(ascend, "rev-parse", "HEAD") != commit:
             raise ValueError(f"{ascend} 的 HEAD 在同步后发生变化，重新 prepare")
-        _clone(ascend, dst / name, commit)
+        _add_deploy_worktree(ascend, dst / name, commit)
         # 只继承已经在当前提交的工作树中备好的产物，不搜索镜像、其他工作树或临时缓存。
         _copy_native(ascend / "vllm_ascend", dst / name / "vllm_ascend")
         print(f"固化 vLLM-Ascend：{dst / name} ({commit})", flush=True)
@@ -73,7 +69,7 @@ def freeze_sources(home_checkout: Path, frozen: Path, revisions: dict) -> None:
                          and _git(path, "rev-parse", "HEAD") == pin), None)
             if core is None:
                 raise ValueError(f"找不到 vLLM Core 固定提交 {pin}，检查 {candidates[0]} 和 {candidates[1]}")
-            _clone(core, pinned, pin)
+            _add_deploy_worktree(core, pinned, pin)
             _copy_native(core / "vllm", pinned / "vllm")
             print(f"固化 vLLM Core：{pinned} ({pin})", flush=True)
 
