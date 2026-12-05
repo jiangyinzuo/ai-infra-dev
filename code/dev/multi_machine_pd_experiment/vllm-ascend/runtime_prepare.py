@@ -20,6 +20,7 @@ def _check_model(model: Path) -> None:
             with index.open("rb") as file:
                 shards = set(json.load(file)["weight_map"].values())
         except FileNotFoundError:
+            print(f"未找到权重索引 {index.name}", flush=True)
             continue
         for name in shards:
             with (model / name).open("rb") as file:
@@ -56,6 +57,7 @@ def _prepare(model: Path, python: str, check: str, worktree: str, revision: str,
                             "-e", worktree, "-e", core], env=env, check=True)
         subprocess.run(probe, check=True)
     except BaseException:
+        print(f"移除本次创建失败的 runtime {runtime}", flush=True)
         shutil.rmtree(runtime)
         raise
 

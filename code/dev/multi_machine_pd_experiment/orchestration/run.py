@@ -31,25 +31,26 @@ def _run_source() -> dict:
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--config", type=Path, default=ROOT / "deployment-a5-128-129.yaml", help="全局部署清单")
-    selection = parser.add_mutually_exclusive_group()
-    selection.add_argument("--step", type=int, help="从第 N 条 AISBench 测评开始，编号见 --dry-run")
-    selection.add_argument("--stage", help="只跑指定测评，如 accuracy 或 perf-c64；编号见 --dry-run")
-    parser.add_argument("--group", help="仅执行指定的部署组")
-    parser.add_argument("--reuse", type=Path, metavar="RUN_DIR", help="从先前实验的本地输出目录续跑 GPQA")
-    parser.add_argument("--output", type=Path, help="新建的本地日志目录")
-    parser.add_argument("--dry-run", action="store_true", help="打印部署与测评命令")
-    commands = parser.add_subparsers(dest="experiment_action")
+    commands = parser.add_subparsers(dest="experiment_action", required=True)
+    run = commands.add_parser("run", help="部署 P/D 服务并运行选定的测评")
     prepare = commands.add_parser(
         "prepare", help="准备 P/D 容器和隔离 runtime",
-        description="使用清单镜像创建缺失的 bindfs 容器，校验模型文件、Python 导入和原生算子。"
-        "请先准备源码和原生算子。测评数据使用 code/dev aisbench prepare 单独生成。",
+        description="用 Ansible 并行检查宿主机，在缺失时拉取镜像、创建 bindfs 容器，再校验模型和 runtime。"
+        "请先准备部署源码和原生算子。测评数据使用 code/dev aisbench prepare 单独生成。",
     )
-    prepare.add_argument("--config", type=Path, default=argparse.SUPPRESS, help="全局部署清单")
-    prepare.add_argument("--group", default=argparse.SUPPRESS, help="仅准备指定的部署组")
-    prepare.add_argument("--output", type=Path, default=argparse.SUPPRESS, help="新建的本地预检日志目录")
-    prepare.add_argument("--dry-run", action="store_true", default=argparse.SUPPRESS, help="预览准备计划，无需连接远端")
-    prepare.set_defaults(command_parser=prepare)
+    for command in (run, prepare):
+        command.add_argument("--config", type=Path, default=ROOT / "deployment-a5-128-129.yaml", help="部署清单")
+        command.add_argument("--group", help="仅处理指定的部署组")
+        command.add_argument("--output", type=Path, help="新建的本地日志目录")
+        command.add_argument("--dry-run", action="store_true", help="打印执行计划，无需连接远端")
+        command.set_defaults(command_parser=command)
+    selection = run.add_mutually_exclusive_group()
+    selection.add_argument("--step", type=int, help="从第 N 条 AISBench 测评开始，编号见 --dry-run")
+    selection.add_argument("--stage", help="只跑指定测评，如 accuracy 或 perf-c64，编号见 --dry-run")
+    run.add_argument("--reuse", type=Path, metavar="RUN_DIR", help="从先前实验的本地输出目录续跑 GPQA")
+    checks = prepare.add_mutually_exclusive_group()
+    checks.add_argument("--check", action="store_true", help="只读检查宿主机容器、镜像和 Docker 空间，不执行准备操作")
+    checks.add_argument("--reuse", type=Path, metavar="RUN_DIR", help="只读校验指定组与已有 GPQA 归档是否兼容")
 
 
 def _prepare(args: argparse.Namespace, parser: argparse.ArgumentParser, manifest: Path, config: dict) -> int:
@@ -57,14 +58,31 @@ def _prepare(args: argparse.Namespace, parser: argparse.ArgumentParser, manifest
 
     from ..deployment import ascend_worktree
 
-    groups = [args.group] if args.group is not None else list(config["groups"])
+    if args.reuse is not None:
+        settings = config["benchmark"]
+        if not args.group or not (settings.get("gpqa_dataset") and settings.get("accuracy_config")):
+            parser.error("prepare --reuse 需要指定 --group 并配置 gpqa_dataset 和 accuracy_config")
+        if args.output is not None:
+            parser.error("prepare --reuse 将只读校验结果打印到终端，请省略 --output")
+        command = _script("vllm-ascend/deploy.py", manifest, "--group", args.group, "--prepare",
+                          "--reuse", args.reuse.expanduser().resolve() / args.group)
+        if args.dry_run:
+            command.append("--dry-run")
+        return subprocess.run(command, check=False).returncode
+
+    if args.check and args.dry_run:
+        print("Ansible 只读检查计划：核对 P/D 容器、镜像与 Docker 存储空间")
+        for role in ("prefill", "decode"):
+            node = config[role]
+            print(f"{role}  {node['host']}/{node['container']}  镜像 {node['image']}")
+        return 0
+
+    groups = [] if args.check else [args.group] if args.group is not None else list(config["groups"])
     worktrees = {}
     for group in groups:
         if not (worktree := ascend_worktree(config, group)):
             parser.error(f"prepare 需要在 {group} 配置 vllm_ascend_worktree")
         worktrees.setdefault(worktree, group)
-    if not worktrees:
-        parser.error("prepare 需要至少一个部署组")
     output = None
     if not args.dry_run:
         if args.output is None:
@@ -74,6 +92,10 @@ def _prepare(args: argparse.Namespace, parser: argparse.ArgumentParser, manifest
         else:
             output = args.output.resolve()
             output.mkdir(parents=True)
+        print(f"部署清单 {manifest} 校验通过，准备日志 {output}", flush=True)
+        from .host_prepare import prepare_hosts
+
+        prepare_hosts(config, output, check_only=args.check)
     for group in worktrees.values():
         command = _script("vllm-ascend/deploy.py", manifest, "--group", group, "--prepare")
         if output is None:
@@ -110,8 +132,6 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     if args.group is not None and args.group not in groups:
         parser.error(f"未知部署组：{args.group}")
     if args.experiment_action == "prepare":
-        if args.stage or args.step is not None or args.reuse:
-            parser.error("prepare 使用 --group 选择部署组")
         return _prepare(args, parser, manifest, config)
     steps = {group: group_steps(config, group) for group in groups}
     total = sum(map(len, steps.values()))

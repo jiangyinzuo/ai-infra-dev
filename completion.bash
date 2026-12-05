@@ -219,6 +219,10 @@ _build_complete() {
         fi
     elif [[ $resource == multi-machine-pd-experiment ]]; then
         local action=${COMP_WORDS[start+1]:-}
+        if ((COMP_CWORD == start + 1)); then
+            _complete_values -h --help run prepare
+            return
+        fi
         case $previous in
             --config|--output|--reuse)
                 mapfile -t COMPREPLY < <(compgen -f -- "$current")
@@ -226,13 +230,10 @@ _build_complete() {
                 ;;
             --step|--group|--stage) return ;;
             *)
-                if [[ $action == prepare ]] && ((COMP_CWORD > start + 1)); then
-                    _complete_values -h --help --config --group --output --dry-run
-                elif ((COMP_CWORD == start + 1)); then
-                    _complete_values -h --help --config --step --group --stage --reuse --output --dry-run prepare
-                else
-                    _complete_values -h --help --config --step --group --stage --reuse --output --dry-run
-                fi
+                case $action in
+                    prepare) _complete_values -h --help --config --group --check --reuse --output --dry-run ;;
+                    run) _complete_values -h --help --config --step --group --stage --reuse --output --dry-run ;;
+                esac
                 ;;
         esac
     elif ((COMP_CWORD == start + 1)); then

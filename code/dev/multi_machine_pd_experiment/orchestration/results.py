@@ -1,7 +1,6 @@
 """Read native AISBench artifacts and prepare a GPQA resume snapshot."""
 
 import csv
-import hashlib
 import io
 import json
 import math
@@ -121,33 +120,42 @@ def gpqa_questions(content: bytes) -> list[tuple[str, str]]:
     return questions
 
 
-def resume_predictions(previous: Path, current: Path, config_file: Path, model: dict,
-                       dataset: bytes, questions: list[tuple[str, str]]) -> Accuracy:
+def check_resume_config(previous: Path, config_file: Path, scenarios: dict[str, Path], model: dict[str, str]) -> str | None:
     if (previous / "accuracy.py").read_bytes() != config_file.read_bytes():
         raise ValueError("续跑要求 AISBench 精度配置一致")
-    for filename in ("prefill.yaml", "decode.yaml"):
-        if (previous / filename).read_bytes() != (current / filename).read_bytes():
-            raise ValueError(f"续跑要求部署配置一致：{filename}")
-    launch = [json.loads((directory / "launch.json").read_bytes())[:2] for directory in (previous, current)]
-    old, new = ([entry["commit"] for entry in entries] for entries in launch)
-    if len(old) != 2 or not all(old) or old != new:
-        raise ValueError("续跑要求 P/D 工作树提交一致且可核对")
+    for role, scenario in scenarios.items():
+        if (previous / f"{role}.yaml").read_bytes() != scenario.read_bytes():
+            raise ValueError(f"续跑要求部署配置一致：{role}.yaml")
     checkpoint = previous / "gpqa-input.json"
     if checkpoint.is_file():
         recorded = json.loads(checkpoint.read_bytes())
-        if recorded["model"] != model or recorded["dataset_sha256"] != hashlib.sha256(dataset).hexdigest():
-            raise ValueError("续跑要求模型、tokenizer 和 GPQA 数据集一致")
+        old_model, digest = recorded["model"], recorded["dataset_sha256"]
     else:
-        # The native command was recorded as shlex.join(argv) before inference.
+        # 旧归档从原始 AISBench 命令和服务启动参数恢复模型路径。
         with (previous / "accuracy.log").open(encoding="utf-8") as log:
             command = shlex.split(log.readline())
-        previous_model = {key: command[command.index(flag) + 1]
-                          for key, flag in (("served", "--model-name"), ("tokenizer", "--path"))}
-        for role, entry in zip(("prefill", "decode"), launch[0], strict=True):
+        old_model = {key: command[command.index(flag) + 1]
+                     for key, flag in (("served", "--model-name"), ("tokenizer", "--path"))}
+        launch = json.loads((previous / "launch.json").read_bytes())
+        for role, entry in zip(("prefill", "decode"), launch):
             command = entry["command"]
-            previous_model[role] = command[command.index("serve") + 1]
-        if previous_model != model:
-            raise ValueError("续跑要求模型和 tokenizer 一致")
+            old_model[role] = command[command.index("serve") + 1]
+        digest = None
+    for key, value in model.items():
+        if value != old_model[key]:
+            raise ValueError(f"续跑要求模型和 tokenizer 一致，{key}：归档 {old_model[key]}，当前 {value}")
+    return digest
+
+
+def resume_predictions(previous: Path, config_file: Path, scenarios: dict[str, Path], model: dict[str, str],
+                       commits: list[str | None], dataset_sha256: str, questions: list[tuple[str, str]]) -> Accuracy:
+    digest = check_resume_config(previous, config_file, scenarios, model)
+    launch = json.loads((previous / "launch.json").read_bytes())[:2]
+    old = [entry["commit"] for entry in launch]
+    if len(old) != 2 or not all(old) or old != commits:
+        raise ValueError(f"续跑要求 P/D 工作树提交一致：归档 {old}，当前 {commits}")
+    if digest is not None and digest != dataset_sha256:
+        raise ValueError(f"续跑要求 GPQA 数据集一致：归档 SHA256 {digest}，当前 {dataset_sha256}")
     run, _ = read_artifacts(previous / _ARCHIVE)
     if run is None:
         raise ValueError(f"{previous}: 未找到 GPQA 预测")

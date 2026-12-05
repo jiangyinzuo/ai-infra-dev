@@ -1,7 +1,10 @@
+import hashlib
 import json
 import runpy
+import shutil
 import subprocess
 import sys
+import tarfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -32,6 +35,7 @@ def test_prepare_preview_plans_both_a3_worktrees(tmp_path):
     assert not output.exists()
 
 
+@pytest.mark.parametrize("check_only", [False, True])
 @pytest.mark.parametrize(("status", "cached", "enough", "explicit_budget"), [
     ("running", True, False, False),
     ("mismatch", True, True, False),
@@ -40,14 +44,18 @@ def test_prepare_preview_plans_both_a3_worktrees(tmp_path):
     ("absent", False, False, False),
     ("absent", False, True, True),
 ])
-def test_prepare_finishes_image_checks_before_bindfs_creation(tmp_path, monkeypatch, status, cached, enough, explicit_budget):
+def test_prepare_finishes_image_checks_before_bindfs_creation(
+    tmp_path, monkeypatch, status, cached, enough, explicit_budget, check_only,
+):
     prepare = runpy.run_path(str(EXPERIMENT / "container_prepare.py"))["_prepare"]
-    home = tmp_path / "mounted home"
-    cli = home / "repo/ssh/container-dev/devtools/cli.py"
+    host_home = tmp_path / "host home"
+    monkeypatch.setattr(Path, "home", lambda: host_home)
+    bindfs_home = tmp_path / "mounted home"
+    cli = host_home / "ai-infra-dev/ssh/container-dev/devtools/cli.py"
     cli.parent.mkdir(parents=True)
     cli.touch()
     image = "registry.test/project/image:r223"
-    node = {"container": "test-pd", "image": image, "repo_dir": "~/repo", "bindfs_home": str(home)}
+    node = {"container": "test-pd", "image": image, "bindfs_home": str(bindfs_home)}
     if explicit_budget:
         node["image_pull_min_free_bytes"] = 300
     events = []
@@ -70,7 +78,7 @@ def test_prepare_finishes_image_checks_before_bindfs_creation(tmp_path, monkeypa
             return subprocess.CompletedProcess(command, 0)
         else:
             assert command == [sys.executable, str(cli), "--no-hints", "containers", "create", "--name", "test-pd",
-                               "--image", image, "--no-download-package", "--test-home", str(home)]
+                               "--image", image, "--no-download-package", "--test-home", str(bindfs_home)]
             events.append("create")
             return subprocess.CompletedProcess(command, 0)
         return subprocess.CompletedProcess(command, 0, json.dumps(result), "")
@@ -98,17 +106,22 @@ def test_prepare_finishes_image_checks_before_bindfs_creation(tmp_path, monkeypa
     monkeypatch.setattr(prepare.__globals__["os"], "statvfs", statvfs)
     if status == "mismatch":
         with pytest.raises(ValueError, match="镜像.*不匹配"):
-            prepare(node)
+            prepare(node, check_only=check_only)
         assert events == []
     elif not cached and not enough:
         with pytest.raises(ValueError, match="空间不足，缺少 10 字节"):
-            prepare(node)
-        assert events == ["space", "manifest"]
+            prepare(node, check_only=check_only)
+        assert events == ["manifest", "space"]
     else:
-        prepare(node)
-        expected = [] if status == "running" else ["create"]
-        if not cached:
-            expected = ["space", *([] if explicit_budget else ["manifest"]), "pull", "create"]
+        plan = prepare(node, check_only=check_only)
+        expected = [] if cached else [*([] if explicit_budget else ["manifest"]), "space"]
+        if status == "running":
+            assert plan == {"create": False}
+        else:
+            need = None if cached else 300 if explicit_budget else 400
+            assert plan == {"create": True, "pull_min_free_bytes": need}
+            if not check_only:
+                expected += [*(["pull"] if not cached else []), "create"]
         assert events == expected
 
 
@@ -194,33 +207,116 @@ def test_prepare_shows_remote_diagnostics_and_keeps_them_in_each_log(tmp_path, m
     assert "decode runtime 准备通过".encode() not in terminal
 
 
-def test_deploy_prepare_checks_host_containers_before_probing_runtime(tmp_path, monkeypatch):
-    monkeypatch.syspath_prepend(str(EXPERIMENT / "vllm-ascend"))
-    import deploy
+@pytest.mark.parametrize("mode", ["check", "apply", "blocked"])
+def test_ansible_checks_both_hosts_before_creating_containers(tmp_path, monkeypatch, capfdbinary, mode):
+    if shutil.which("ansible-playbook") is None:
+        pytest.skip("ansible-playbook is required for this integration check")
+    monkeypatch.syspath_prepend(str(DEV))
+    from multi_machine_pd_experiment.orchestration import host_prepare
 
     docker = tmp_path / "docker"
     docker.write_text("""#!/bin/sh
-case "$1 $2" in
-  'container inspect') printf '%s\\n' '[{"Image":"sha256:ready","State":{"Running":true}}]' ;;
-  'image inspect') printf '%s\\n' '[{"Id":"sha256:ready"}]' ;;
+case "$1 $2 $3" in
+  'container inspect pd-p') echo 'Error: No such container: pd-p' >&2; exit 1 ;;
+  'container inspect pd-d') printf '%s\\n' '[{"Image":"sha256:ready","State":{"Running":true}}]' ;;
+  'image inspect image-p')
+    if test ! -f "$HOME/pulled"; then echo 'Error: No such image: image-p' >&2; exit 1; fi
+    printf '%s\\n' '[{"Id":"sha256:ready"}]' ;;
+  'image inspect image-d') printf '[{"Id":"sha256:%s"}]\\n' "$PD_IMAGE_D" ;;
+  'info --format '*) printf '%s\\n' "$HOME" ;;
+  'pull image-p ') touch "$HOME/pulled"; echo 'pulled image-p' ;;
   *) exit 22 ;;
 esac
 """)
     docker.chmod(0o755)
     monkeypatch.setenv("PATH", str(tmp_path), prepend=":")
-    monkeypatch.setattr(deploy, "on_host", lambda _host, _python, *args: [sys.executable, *args])
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("PD_IMAGE_D", "wrong" if mode == "blocked" else "ready")
+    monkeypatch.setenv("ANSIBLE_LOCAL_TEMP", str(tmp_path / "ansible-tmp"))
+    cli = tmp_path / "ai-infra-dev/ssh/container-dev/devtools/cli.py"
+    cli.parent.mkdir(parents=True)
+    cli.write_text("from pathlib import Path\nPath.home().joinpath('created').touch()\nprint('bindfs ready', flush=True)\n")
+    config = {
+        "prefill": {"host": "pd-prefill", "container": "pd-p", "image": "image-p", "image_pull_min_free_bytes": 1},
+        "decode": {"host": "pd-decode", "container": "pd-d", "image": "image-d"},
+    }
+    build_inventory = host_prepare._inventory
 
-    def container_home(_node, *, dry_run):
-        assert not dry_run
-        for role in ("prefill", "decode"):
-            assert "复用容器 jiangyinzuo-glm53-a3-r223" in (tmp_path / f"{role}-container-prepare.log").read_text()
+    def inventory(nodes):
+        data = build_inventory(nodes)
+        data["all"]["vars"]["ansible_connection"] = "local"
+        return data
+
+    monkeypatch.setattr(host_prepare, "_inventory", inventory)
+    monkeypatch.setattr(host_prepare, "on_host", lambda _host, _python, *args: [sys.executable, *args])
+    if mode == "blocked":
+        with pytest.raises(RuntimeError, match="宿主机检查失败.*未开始准备操作"):
+            host_prepare.prepare_hosts(config, tmp_path)
+    else:
+        host_prepare.prepare_hosts(config, tmp_path, check_only=mode == "check")
+    host_log = (tmp_path / "host-prepare.log").read_bytes()
+    terminal = capfdbinary.readouterr().out
+    assert host_log in terminal
+    assert "计划使用 bindfs 创建容器 pd-p".encode() in host_log
+    expected = "与清单的 image-d 不匹配" if mode == "blocked" else "复用容器 pd-d"
+    assert expected.encode() in host_log
+    assert (tmp_path / "pulled").is_file() == (mode == "apply")
+    assert (tmp_path / "created").is_file() == (mode == "apply")
+    if mode == "apply":
+        action_log = (tmp_path / "prefill-container-prepare.log").read_bytes()
+        assert action_log in terminal
+        assert action_log.index(b"pulled image-p") < action_log.index(b"bindfs ready")
+    assert not (tmp_path / "decode-container-prepare.log").exists()
+
+
+@pytest.mark.parametrize(("problem", "diagnostic"), [
+    (None, "可复用 1/1 条成功预测"),
+    ("model", "续跑要求模型和 tokenizer 一致"),
+    ("revision", "续跑要求 P/D 工作树提交一致"),
+    ("dataset", "续跑要求 GPQA 数据集一致"),
+])
+def test_prepare_reuse_checks_the_selected_archive_without_provisioning(tmp_path, monkeypatch, capsys, problem, diagnostic):
+    monkeypatch.syspath_prepend(str(EXPERIMENT / "vllm-ascend"))
+    monkeypatch.syspath_prepend(str(DEV))
+    import deploy
+    from multi_machine_pd_experiment.orchestration import benchmark
+
+    group = "p-dcp16-d-hisparse"
+    config = deploy.load_deployment(MANIFEST)
+    settings = config["benchmark"]
+    dataset = b",,,,,,,Question?,Right,Wrong1,Wrong2,Wrong3\n"
+    prompt, gold = benchmark.gpqa_questions(dataset)[0]
+    predictions = tmp_path / "GPQA_diamond.jsonl"
+    predictions.write_text(json.dumps({"data_abbr": "GPQA_diamond", "id": 0, "uuid": "saved", "success": True,
+                                       "prediction": "Answer: " + gold, "origin_prompt": [{"prompt": prompt}], "gold": gold}) + "\n")
+    with tarfile.open(tmp_path / "aisbench-results.tar.gz", "w:gz") as archive:
+        archive.add(predictions, arcname=f"old/{group}/accuracy/time/predictions/model/{predictions.name}")
+    (tmp_path / "accuracy.py").write_bytes((EXPERIMENT / settings["accuracy_config"]).read_bytes())
+    for role in ("prefill", "decode"):
+        (tmp_path / f"{role}.yaml").write_bytes((EXPERIMENT / config["groups"][group][role]["config"]).read_bytes())
+    (tmp_path / "launch.json").write_text(json.dumps([{"commit": "a" * 40}] * 2))
+    model_path = config["decode"]["model"] if problem != "model" else "/different/weights"
+    (tmp_path / "gpqa-input.json").write_text(json.dumps({
+        "model": {"served": config["served_model"], **dict.fromkeys(("prefill", "decode", "tokenizer"), model_path)},
+        "dataset_sha256": hashlib.sha256(dataset).hexdigest(),
+    }))
+
+    def container_home(_node):
+        assert problem != "model", "模型路径不兼容时应在 SSH 前失败"
         return tmp_path
 
+    def read_dataset(_host, _container, program, delimiter, path):
+        assert (program, delimiter) == ("cat", "--")
+        content = dataset.replace(b"Right", b"Different") if problem == "dataset" else dataset
+        source = tmp_path / settings["artifacts_dir"] / "aisbench-inputs" / settings["gpqa_dataset"]
+        assert Path(path) == source
+        return [sys.executable, "-c", f"import sys; sys.stdout.buffer.write({content!r})"]
+
     monkeypatch.setattr(deploy, "container_home", container_home)
-    monkeypatch.setattr(deploy, "_remote_revision", lambda *_: "a" * 40)
-    monkeypatch.setattr(deploy, "in_container", lambda *_: [sys.executable, "-c", "print('runtime ready')"])
-    monkeypatch.setattr(sys, "argv", ["deploy.py", str(MANIFEST), "--group", "p-dcp16-d-hisparse",
-                                     "--prepare", "--output", str(tmp_path)])
-    assert deploy.main() == 0
-    for role in ("prefill", "decode"):
-        assert (tmp_path / f"{role}-prepare.log").read_text() == "runtime ready\n"
+    monkeypatch.setattr(deploy, "_remote_revision", lambda *_: ("b" if problem == "revision" else "a") * 40)
+    monkeypatch.setattr(benchmark, "in_container", read_dataset)
+    monkeypatch.setattr(sys, "argv", ["deploy.py", str(MANIFEST), "--group", group, "--prepare", "--reuse", str(tmp_path)])
+    assert deploy.main() == int(problem is not None)
+    captured = capsys.readouterr()
+    assert diagnostic in (captured.err if problem else captured.out)
+    assert not list(tmp_path.glob("*-prepare.log"))

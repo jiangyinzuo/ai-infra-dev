@@ -1,5 +1,5 @@
 # 节点侧路径中的 ~/ 使用目标容器的 HOME，可用 home 覆盖。
-# 查看测评编号：python3 code/dev multi-machine-pd-experiment --config code/dev/multi_machine_pd_experiment/deployment-126-127.yaml --dry-run
+# 查看测评编号：python3 code/dev multi-machine-pd-experiment run --config code/dev/multi_machine_pd_experiment/deployment-126-127.yaml --dry-run
 # 仅跑实验组 GPQA 用 --group p-dcp-d-hisparse --stage accuracy。实跑须传新输出目录。
 # 两节点从同一 NFS 冷读权重，给并行加载留出启动时间。
 inherited-from: deployment-a5.yaml

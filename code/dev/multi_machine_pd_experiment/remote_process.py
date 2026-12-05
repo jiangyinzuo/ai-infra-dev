@@ -113,6 +113,20 @@ def in_container(host: str, container: str, *command: str, attach_stdin: bool = 
     return on_host(host, *container_exec(container, command, attach_stdin=attach_stdin))
 
 
+def stream_prepare(transport: list[str], log: Path, *, env: dict[str, str] | None = None) -> int:
+    """把准备过程的 stdout/stderr 同时写到终端和日志。"""
+    with log.open("wb") as output, subprocess.Popen(
+        transport, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env,
+    ) as process:
+        assert process.stdout is not None
+        while chunk := process.stdout.read1(65536):
+            output.write(chunk)
+            output.flush()
+            sys.stdout.buffer.write(chunk)
+            sys.stdout.flush()
+        return process.wait()
+
+
 def container_home(node, *, dry_run: bool = False) -> Path:
     if "home" in node:
         return Path(node["home"])

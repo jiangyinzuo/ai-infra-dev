@@ -1,0 +1,46 @@
+---
+- name: 检查 P/D 宿主机容器与 Docker 镜像
+  hosts: all
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: 核对容器状态、镜像和磁盘空间
+      ansible.builtin.raw: >-
+        python3 -c
+        {{ lookup('ansible.builtin.file', playbook_dir ~ '/container_prepare.py') | quote }}
+        {{ pd_node | to_json | quote }}
+        --check
+      register: pd_probe
+      changed_when: false
+      failed_when: false
+      ignore_unreachable: true
+      timeout: 90
+      vars:
+        ansible_ssh_use_tty: false
+
+    - name: 打印宿主机检查结果
+      ansible.builtin.debug:
+        msg: >-
+          {{ (pd_probe.stdout_lines | default([]) | reject('match', '^__PD_CONTAINER_PLAN__') | list)
+             + (pd_probe.stderr_lines | default([]))
+             + ([pd_probe.msg] if pd_probe.msg is defined else []) }}
+
+    - name: 确认宿主机检查通过
+      ansible.builtin.assert:
+        that:
+          - (pd_probe.rc | default(-1)) == 0
+          - pd_plan_lines | length == 1
+        fail_msg: '{{ inventory_hostname }} 的容器准备检查失败，请查看上方输出'
+      vars:
+        pd_plan_lines: "{{ pd_probe.stdout_lines | default([]) | select('match', '^__PD_CONTAINER_PLAN__') | list }}"
+
+    - name: 将容器准备计划交给控制端执行
+      ansible.builtin.copy:
+        content: >-
+          {{ pd_probe.stdout_lines | select('match', '^__PD_CONTAINER_PLAN__') | first
+             | regex_replace('^__PD_CONTAINER_PLAN__', '') }}
+        dest: '{{ pd_plan_directory }}/{{ pd_role }}.json'
+        mode: '0600'
+      delegate_to: localhost
+      when: pd_plan_directory is defined
+      changed_when: false

@@ -17,7 +17,13 @@ class RunSource:
 def _output_directory(argv: list[str], cwd: Path | None) -> Path | None:
     if "multi-machine-pd-experiment" not in argv:
         return None
-    args = iter(argv[argv.index("multi-machine-pd-experiment") + 1:])
+    options = argv[argv.index("multi-machine-pd-experiment") + 1:]
+    if options[:1] == ["run"]:
+        options = options[1:]
+    elif not options or not options[0].startswith("--"):
+        return None
+    # 历史 systemd 日志保留旧命令行，用于定位已结束实验的归档。
+    args = iter(options)
     for arg in args:
         if arg.startswith("--output="):
             return _resolve_path(arg.split("=", 1)[1], cwd)

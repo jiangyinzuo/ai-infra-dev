@@ -125,20 +125,36 @@ def _archive_and_check(config, results: Path, group_dir: Path, logs: Path) -> in
     return int(any(not result["complete"] for result in report.values()))
 
 
+def gpqa_cache(settings: dict, home: Path) -> Path:
+    if "dataset_cache" in settings:
+        return Path(expand_home(settings["dataset_cache"], home))
+    return home / settings["artifacts_dir"].removeprefix("~/") / "aisbench-inputs"
+
+
+def read_gpqa(config: dict, cache: Path) -> bytes:
+    decode = config["decode"]
+    dataset = cache / config["benchmark"]["gpqa_dataset"]
+    command = in_container(decode["host"], decode["container"], "cat", "--", str(dataset))
+    return subprocess.check_output(command, stdin=subprocess.DEVNULL, timeout=20)
+
+
 def _prepare_accuracy(config, environment, config_file, logs, command, reuse):
     decode = config["decode"]
-    dataset = Path(environment["AIS_BENCH_DATASETS_CACHE"]) / config["benchmark"]["gpqa_dataset"]
     host, container = decode["host"], decode["container"]
-    read_data = in_container(host, container, "cat", "--", str(dataset))
-    content = subprocess.check_output(read_data, stdin=subprocess.DEVNULL, timeout=20)
+    content = read_gpqa(config, Path(environment["AIS_BENCH_DATASETS_CACHE"]))
     questions = gpqa_questions(content)
     model = {"served": config["served_model"], "tokenizer": command[command.index("--path") + 1]}
-    for role, entry in zip(("prefill", "decode"), json.loads((logs / "launch.json").read_bytes())):
+    roles = ("prefill", "decode")
+    launch_entries = json.loads((logs / "launch.json").read_bytes())[:2]
+    for role, entry in zip(roles, launch_entries):
         launch_command = entry["command"]
         model[role] = launch_command[launch_command.index("serve") + 1]
     metadata = {"expected": len(questions), "dataset_sha256": hashlib.sha256(content).hexdigest(), "model": model}
     if reuse is not None:
-        previous = resume_predictions(reuse, logs, config_file, model, content, questions)
+        previous = resume_predictions(
+            reuse, config_file, {role: logs / f"{role}.yaml" for role in roles}, model,
+            [entry["commit"] for entry in launch_entries], metadata["dataset_sha256"], questions,
+        )
         # Only successful predictions are copied. AISBench owns cache reuse and evaluation.
         work_dir = Path(command[command.index("--work-dir") + 1])
         target = work_dir / "reused" / "predictions" / previous.model / "GPQA_diamond.jsonl"
@@ -220,8 +236,7 @@ def main() -> int:
     environment = {
         "NO_PROXY": no_proxy, "no_proxy": no_proxy, "ASCEND_RT_VISIBLE_DEVICES": "",
         "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1",
-        "AIS_BENCH_DATASETS_CACHE": expand_home(settings["dataset_cache"], home)
-        if "dataset_cache" in settings else str(artifacts / "aisbench-inputs"),
+        "AIS_BENCH_DATASETS_CACHE": str(gpqa_cache(settings, home)),
     }
     status = {}
     for step, label, config_file, command in commands:

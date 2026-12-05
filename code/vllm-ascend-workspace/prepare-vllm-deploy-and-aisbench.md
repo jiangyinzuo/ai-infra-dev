@@ -79,9 +79,7 @@ REMOTE
 由 agent 通过 MindIE 工具为两台机器申请 NPU 租约并在窗口内持有；脚本只负责部署、测评和到点回收。
 
 ```bash
-python3 code/dev/ multi-machine-pd-experiment \
-  --window-start '2026-12-04T05:00:00+08:00' \
-  --window-end   '2026-12-04T07:00:00+08:00' \
+python3 code/dev/ multi-machine-pd-experiment run \
   --output "$HOME/trace-python-log/glm53-hisparse-pd/20261204-0200"
 ```
 

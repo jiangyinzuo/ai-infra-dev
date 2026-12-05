@@ -3,6 +3,9 @@
   "/data1", "/data1/weight", "/data1/weights", "/data1/model", "/data1/models",
   "/data2", "/data2/weight", "/data2/weights", "/data2/model", "/data2/models",
   "/data3", "/data3/weight", "/data3/weights", "/data3/model", "/data3/models",
+  "/mnt/share/weight",
   "/mnt/share/weights",
+  "/mnt/weight",
+  "/mnt/weights",
   "/home/jiangyinzuo"
 ]

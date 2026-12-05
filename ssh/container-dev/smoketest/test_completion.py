@@ -273,18 +273,20 @@ def test_multi_machine_pd_experiment_completion(tmp_path):
     prefix = ["python3", str(SSH.parent / "code/dev")]
     assert complete(tmp_path, [*prefix, "multi-machine-pd"]) == ["multi-machine-pd-experiment"]
     experiment = [*prefix, "multi-machine-pd-experiment"]
-    assert set(complete(tmp_path, [*experiment, "--"])) == {
+    assert set(complete(tmp_path, [*experiment, ""])) == {"-h", "--help", "run", "prepare"}
+    run = [*experiment, "run"]
+    assert set(complete(tmp_path, [*run, "--"])) == {
         "--help", "--config", "--step", "--group", "--stage", "--reuse",
         "--output", "--dry-run",
     }
     (tmp_path / "site deployment.yaml").touch()
-    assert complete(tmp_path, [*experiment, "--config", "site"]) == ["site deployment.yaml"]
+    assert complete(tmp_path, [*run, "--config", "site"]) == ["site deployment.yaml"]
     (tmp_path / "previous results").mkdir()
-    assert complete(tmp_path, [*experiment, "--reuse", "prev"]) == ["previous results"]
-    assert complete(tmp_path, [*experiment, "--step", "2", "--d"]) == ["--dry-run"]
+    assert complete(tmp_path, [*run, "--reuse", "prev"]) == ["previous results"]
+    assert complete(tmp_path, [*run, "--step", "2", "--d"]) == ["--dry-run"]
     assert complete(tmp_path, [*experiment, "pre"]) == ["prepare"]
     assert set(complete(tmp_path, [*experiment, "prepare", "--"])) == {
-        "--help", "--config", "--group", "--output", "--dry-run",
+        "--help", "--config", "--group", "--check", "--reuse", "--output", "--dry-run",
     }
 
 

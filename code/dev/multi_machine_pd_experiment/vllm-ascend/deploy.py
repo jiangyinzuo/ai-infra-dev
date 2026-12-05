@@ -31,7 +31,7 @@ from multi_machine_pd_experiment.remote_process import (
     in_container,
     interrupt_on_signal,
     launch,
-    on_host,
+    stream_prepare,
     synced_path,
 )
 from serve_resources import parse_npu_ids
@@ -109,6 +109,16 @@ def _remote_revision(node, worktree: Path) -> str:
         raise RuntimeError(f"{node['host']}/{node['container']} 无法读取 {worktree} 的 HEAD：{error}") from error
 
 
+def _node_revision(node: dict, home: Path, worktree: str, *, report: bool = False) -> str:
+    path = checkout_path(node, home) / _WORKSPACE / worktree
+    if report:
+        print(f"{node['host']}/{node['container']} 检查工作树 {path} 的 HEAD", flush=True)
+    revision = _remote_revision(node, path)
+    if report:
+        print(f"{node['host']} 工作树 HEAD={revision}", flush=True)
+    return revision
+
+
 def services(config, group, directory, *, tiny_random=None, devices=None, dry_run=False, prepare=False):
     p, d = config["prefill"], config["decode"]
     p_ip, d_ip = deployment_addresses(config, preview=dry_run or prepare)
@@ -125,17 +135,21 @@ def services(config, group, directory, *, tiny_random=None, devices=None, dry_ru
         ["--served-model-name", config["served_model"]]
         if tiny_random is None else _tiny_arguments(tiny_random)
     )
+    if prepare and not dry_run:
+        print("读取 P/D 容器 HOME 并解析部署源码路径", flush=True)
     p_home, d_home = (container_home(node, dry_run=dry_run) for node in (p, d))
     commit = None
     # 我们根据worktree确定需要测试的代码，而非commit，是因为代码可能会临时测出bug，此时我们允许agent定位问题，提交修复后继续在该worktree下测试
     if worktree and not dry_run:
         p_commit, d_commit = (
-            _remote_revision(node, checkout_path(node, home) / _WORKSPACE / worktree)
+            _node_revision(node, home, worktree, report=prepare)
             for node, home in ((p, p_home), (d, d_home))
         )
         if p_commit != d_commit:
             raise ValueError(f"{worktree} 的 P/D 提交不一致：P={p_commit}，D={d_commit}")
         commit = p_commit
+        if prepare:
+            print(f"P/D 工作树提交一致（{commit}）", flush=True)
     runtime_suffix = commit[:12] if commit else "<HEAD前12位>"
 
     def vllm(role, node, ip, home):
@@ -255,31 +269,38 @@ def wait_ready(service, decode, processes, logs, timeout):
     raise RuntimeError(f"从 D 容器访问 {url} 超时，日志 {logs / (service.role + '.log')}")
 
 
-def _stream_prepare(transport: list[str], log: Path) -> int:
-    with log.open("wb") as output, subprocess.Popen(
-        transport, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-    ) as process:
-        assert process.stdout is not None
-        while chunk := process.stdout.read1(65536):
-            output.write(chunk)
-            output.flush()
-            sys.stdout.buffer.write(chunk)
-            sys.stdout.flush()
-        return process.wait()
+def _check_resume(config: dict, group: str, directory: Path, previous: Path) -> None:
+    from multi_machine_pd_experiment.orchestration.benchmark import gpqa_cache, read_gpqa
+    from multi_machine_pd_experiment.orchestration.results import check_resume_config, gpqa_questions, resume_predictions
 
-
-def _prepare_containers(config: dict, logs: Path) -> None:
-    source = (Path(__file__).resolve().parents[1] / "container_prepare.py").read_text(encoding="utf-8")
-    logs.mkdir(parents=True, exist_ok=True)
-    for role in ("prefill", "decode"):
-        node = config[role]
-        keys = ("container", "image", "image_pull_min_free_bytes", "bindfs_home", "repo_dir")
-        options = {key: node[key] for key in keys if key in node}
-        log = logs / f"{role}-container-prepare.log"
-        print(f"{role} {node['host']}/{node['container']} 检查容器，日志 {log}", flush=True)
-        transport = on_host(node["host"], "python3", "-c", source, json.dumps(options))
-        if status := _stream_prepare(transport, log):
-            raise RuntimeError(f"{role} 容器准备失败（{status}），日志 {log}")
+    print(f"检查 GPQA 续跑归档 {previous / 'aisbench-results.tar.gz'}", flush=True)
+    if not (previous / "aisbench-results.tar.gz").is_file():
+        raise ValueError(f"未找到 GPQA 续跑归档：{previous / 'aisbench-results.tar.gz'}")
+    settings = config["benchmark"]
+    roles = ("prefill", "decode")
+    scenarios = {role: directory / config["groups"][group][role]["config"] for role in roles}
+    task_config = directory / settings["accuracy_config"]
+    tokenizer = settings.get("tokenizer_path", config["decode"]["model"])
+    model = {"served": config["served_model"], "tokenizer": tokenizer, **{role: config[role]["model"] for role in roles}}
+    # 绝对路径和普通参数可先与归档比较，容器 HOME 只在确实需要时读取。
+    print("核对 AISBench 精度配置、P/D 场景与模型路径", flush=True)
+    check_resume_config(previous, task_config, scenarios, {
+        key: value for key, value in model.items() if key == "served" or not (value == "~" or value.startswith("~/"))
+    })
+    print("读取 P/D 容器 HOME 并解析模型和源码路径", flush=True)
+    homes = {role: container_home(config[role]) for role in roles}
+    for key, role in (("prefill", "prefill"), ("decode", "decode"), ("tokenizer", "decode")):
+        model[key] = expand_home(model[key], homes[role])
+    worktree = ascend_worktree(config, group)
+    commits = [_node_revision(config[role], homes[role], worktree, report=True) for role in roles]
+    cache = gpqa_cache(settings, homes["decode"])
+    print(f"读取并核对 D 容器 GPQA 数据集 {cache / settings['gpqa_dataset']}", flush=True)
+    content = read_gpqa(config, cache)
+    questions = gpqa_questions(content)
+    digest = hashlib.sha256(content).hexdigest()
+    print(f"GPQA 数据集 {len(questions)} 题，SHA256={digest}，核对归档预测和标准答案", flush=True)
+    run = resume_predictions(previous, task_config, scenarios, model, commits, digest, questions)
+    print(f"GPQA 归档兼容性校验通过，可复用 {len(run.predictions)}/{len(questions)} 条成功预测", flush=True)
 
 
 def _preflight(plan, logs: Path, *, stop_at: float | None = None, prepare: bool = False) -> None:
@@ -293,7 +314,7 @@ def _preflight(plan, logs: Path, *, stop_at: float | None = None, prepare: bool 
         transport = in_container(service.host, service.container, "bash", "-lc", shlex.join(command))
         if prepare:
             print(f"{service.role} {service.host}/{service.container} 开始准备 runtime，日志 {log}", flush=True)
-            status = _stream_prepare(transport, log)
+            status = stream_prepare(transport, log)
         else:
             remaining = 30 if stop_at is None else min(30, stop_at - time.time())
             if remaining <= 0:
@@ -413,7 +434,8 @@ def main() -> int:
     mode = parser.add_mutually_exclusive_group()
     parser.add_argument("--dry-run", action="store_true", help="打印命令或准备计划")
     mode.add_argument("--preflight", action="store_true", help="只检查两端 runtime，不启动模型服务")
-    mode.add_argument("--prepare", action="store_true", help="准备容器、校验模型并安装缺失的隔离 runtime")
+    mode.add_argument("--prepare", action="store_true", help="在已准备的容器中校验模型并安装缺失的 runtime")
+    parser.add_argument("--reuse", type=Path, help="配合 --prepare，只读核对 GPQA 续跑归档与目标配置")
     parser.add_argument("--output", type=Path, help="本地服务日志目录")
     parser.add_argument("--ready-file", type=Path, help="部署就绪时创建此文件，收到 stdin EOF 时回收服务")
     parser.add_argument("--config-dir", type=Path, help="部署清单中相对配置路径的基准目录")
@@ -425,12 +447,18 @@ def main() -> int:
         worktree = ascend_worktree(config, args.group)
         if args.prepare and not worktree:
             raise ValueError(f"prepare 需要在 {args.group} 配置 vllm_ascend_worktree")
+        if args.reuse is not None:
+            settings = config["benchmark"]
+            if not args.prepare or not (settings.get("gpqa_dataset") and settings.get("accuracy_config")):
+                raise ValueError("--reuse 需要 --prepare 和 GPQA 精度配置")
+            if args.dry_run:
+                print(f"{args.group}：只读核对 GPQA 续跑归档 {args.reuse} 与目标配置、源码提交及数据集")
+            else:
+                _check_resume(config, args.group, directory, args.reuse)
+            return 0
         timeout = config.get("startup_timeout", 600)
         parallel_start = config.get("parallel_start", False)
         logs = None if args.dry_run else args.output or Path(tempfile.mkdtemp(prefix="vllm-pd-"))
-        if args.prepare and logs is not None:
-            _prepare_containers(config, logs)
-            print(f"{args.group} 检查 P/D 工作树 {worktree} 的 HEAD", flush=True)
         plan = services(
             config, args.group, directory, tiny_random=args.tiny_random, devices=args.devices,
             dry_run=args.dry_run, prepare=args.prepare,
@@ -442,7 +470,7 @@ def main() -> int:
                     image = config[service.role]["image"]
                     runtime = config["runtime_dir"] + "/runtime-<HEAD前12位>"
                     print(f"{service.role}  {service.host}/{service.container}  镜像 {image}，runtime {runtime}")
-                print("容器缺失时检查 Docker 空间、拉取缺失镜像并用 bindfs 创建")
+                print("prepare 先用 Ansible 检查两端宿主机，容器缺失时拉取缺失镜像并用 bindfs 创建")
                 print("检查 P/D 工作树提交、模型配置与分片、Python 导入路径及清单要求的原生算子")
                 return 0
             if parallel_start:
@@ -457,6 +485,8 @@ def main() -> int:
         assert logs is not None
         if args.preflight or args.prepare:
             _preflight(plan, logs, stop_at=args.stop_at, prepare=args.prepare)
+            if args.prepare:
+                print(f"{args.group} 准备通过，日志 {logs}", flush=True)
             return 0
         if args.ready_file is None:
             print("Ctrl-C 停止本次部署", flush=True)

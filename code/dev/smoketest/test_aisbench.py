@@ -174,7 +174,7 @@ def test_pd_progress_reads_output_from_run_snapshot(tmp_path, monkeypatch, capsy
                 assert command[-3:] == ["-u", "custom-pair.service", "-I"]
                 messages = f'python3 /custom/dev multi-machine-pd-experiment --output "{output}"\n'
                 return subprocess.CompletedProcess(command, 0, messages + "Step 3 test-group/accuracy exit=0\n", "")
-            messages = "python3 /custom/dev multi-machine-pd-experiment --output 'local output'\n"
+            messages = "python3 /custom/dev multi-machine-pd-experiment run --output 'local output'\n"
             return subprocess.CompletedProcess(command, 0, messages + "Step 3 test-group/accuracy started\n", "")
         return real_run(command, **kwargs)
 

@@ -71,7 +71,6 @@ def parse_args(argv=None):
     worktree.set_defaults(command_parser=worktree)
     experiment = resources.add_parser("multi-machine-pd-experiment", help="按部署组执行双机 P/D 实验")
     pd_experiment.add_arguments(experiment)
-    experiment.set_defaults(command_parser=experiment)
     aisbench_parser = resources.add_parser(
         "aisbench", help="调用 AISBench 或处理测评结果",
         epilog="原生参数直接透传：aisbench -- <AISBench 参数>，例如 aisbench -- --help",

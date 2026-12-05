@@ -128,7 +128,7 @@ print(json.dumps({
 @pytest.mark.parametrize("manifest", [A5_MANIFEST.name, "deployment-126-127.yaml"])
 def test_experiment_preview_uses_workspace_worktrees(manifest):
     result = subprocess.run(
-        [sys.executable, "-B", str(DEV), "multi-machine-pd-experiment", "--dry-run",
+        [sys.executable, "-B", str(DEV), "multi-machine-pd-experiment", "run", "--dry-run",
          "--config", str(EXPERIMENT / manifest)],
         capture_output=True, text=True, timeout=20,
     )
@@ -229,7 +229,7 @@ def test_invalid_manifest_is_rejected_before_remote_setup(tmp_path, overrides, f
     manifest.write_text(yaml.safe_dump({"inherited-from": str(A5_MANIFEST), **overrides}))
     output = tmp_path / "logs"
     result = subprocess.run(
-        [sys.executable, "-B", str(DEV), "multi-machine-pd-experiment", "--config", str(manifest),
+        [sys.executable, "-B", str(DEV), "multi-machine-pd-experiment", "run", "--config", str(manifest),
          "--output", str(output)],
         capture_output=True, text=True, timeout=5,
     )
@@ -291,7 +291,7 @@ def test_runtime_preflight_failure_preserves_diagnostic_and_blocks_launch(tmp_pa
 
 def test_experiment_help_exposes_selection_and_reuse():
     result = subprocess.run(
-        [sys.executable, "-B", str(DEV / "__main__.py"), "multi-machine-pd-experiment", "--help"],
+        [sys.executable, "-B", str(DEV / "__main__.py"), "multi-machine-pd-experiment", "run", "--help"],
         capture_output=True, text=True, timeout=20,
     )
     assert result.returncode == 0
@@ -300,10 +300,23 @@ def test_experiment_help_exposes_selection_and_reuse():
     assert "coordinator" not in result.stdout
 
 
+@pytest.mark.parametrize(("options", "diagnostic"), [
+    ([], "{run,prepare}"), (["--dry-run"], "{run,prepare}"), (["prepare", "--stage", "accuracy"], "--stage accuracy"),
+])
+def test_experiment_requires_an_explicit_action_and_rejects_mixed_options(options, diagnostic):
+    result = subprocess.run(
+        [sys.executable, "-B", str(DEV), "multi-machine-pd-experiment", *options],
+        capture_output=True, text=True, timeout=5,
+    )
+    assert result.returncode == 2, result.stderr
+    assert diagnostic in result.stderr
+    assert not result.stdout
+
+
 @pytest.mark.parametrize(("step", "expected"), [(1, range(1, 15)), (6, range(6, 15)), (8, range(8, 15)), (14, [14])])
 def test_experiment_preview_starts_at_requested_measurement(step, expected):
     result = subprocess.run(
-        [sys.executable, "-B", str(DEV), "multi-machine-pd-experiment", "--dry-run", "--step", str(step)],
+        [sys.executable, "-B", str(DEV), "multi-machine-pd-experiment", "run", "--dry-run", "--step", str(step)],
         capture_output=True, text=True, timeout=8,
     )
     assert result.returncode == 0, result.stderr
@@ -316,7 +329,7 @@ def test_experiment_preview_starts_at_requested_measurement(step, expected):
 @pytest.mark.parametrize("step", [0, 15])
 def test_experiment_rejects_step_outside_measurement_plan(step):
     result = subprocess.run(
-        [sys.executable, "-B", str(DEV), "multi-machine-pd-experiment", "--dry-run", "--step", str(step)],
+        [sys.executable, "-B", str(DEV), "multi-machine-pd-experiment", "run", "--dry-run", "--step", str(step)],
         capture_output=True, text=True, timeout=5,
     )
     assert result.returncode == 2
@@ -380,7 +393,7 @@ def test_resume_checks_each_group_before_running_its_measurements(tmp_path, monk
 
     parser = argparse.ArgumentParser()
     run.add_arguments(parser)
-    args = parser.parse_args(["--step", "6", "--output", str(tmp_path / "logs")])
+    args = parser.parse_args(["run", "--step", "6", "--output", str(tmp_path / "logs")])
     assert run.execute(args, parser) == 0
     assert not remaining
     import yaml
@@ -486,7 +499,7 @@ def test_parallel_deployment_launches_both_backends_before_probing(tmp_path, mon
 ])
 def test_experiment_preview_selects_one_named_measurement(stage, step, group):
     result = subprocess.run(
-        [sys.executable, "-B", str(DEV), "multi-machine-pd-experiment", "--dry-run",
+        [sys.executable, "-B", str(DEV), "multi-machine-pd-experiment", "run", "--dry-run",
          "--group", group, "--stage", stage],
         capture_output=True, text=True, timeout=8,
     )
@@ -501,7 +514,7 @@ def test_experiment_preview_selects_one_named_measurement(stage, step, group):
 ])
 def test_experiment_rejects_invalid_stage_selection(options):
     result = subprocess.run(
-        [sys.executable, "-B", str(DEV), "multi-machine-pd-experiment", "--dry-run", *options],
+        [sys.executable, "-B", str(DEV), "multi-machine-pd-experiment", "run", "--dry-run", *options],
         capture_output=True, text=True, timeout=8,
     )
     assert result.returncode == 2
