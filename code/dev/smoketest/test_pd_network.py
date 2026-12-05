@@ -6,13 +6,14 @@ import pytest
 DEV = Path(__file__).resolve().parents[1]
 
 
-@pytest.mark.parametrize(("mode", "addresses", "error"), [
-    ("host", ["192.0.2.21"], None),
-    ("host", [], "候选地址：无"),
-    ("host", ["192.0.2.21", "192.0.2.22"], "候选地址：192.0.2.21, 192.0.2.22"),
-    ("bridge", ["192.0.2.21"], "网络模式为 bridge"),
+@pytest.mark.parametrize(("mode", "addresses", "error", "system_ip"), [
+    ("host", ["192.0.2.21"], None, True),
+    ("host", ["192.0.2.21"], None, False),
+    ("host", [], "候选地址：无", True),
+    ("host", ["192.0.2.21", "192.0.2.22"], "候选地址：192.0.2.21, 192.0.2.22", True),
+    ("bridge", ["192.0.2.21"], "网络模式为 bridge", True),
 ])
-def test_discover_service_address_from_the_selected_host_interface(tmp_path, monkeypatch, mode, addresses, error):
+def test_discover_service_address_from_the_selected_host_interface(tmp_path, monkeypatch, mode, addresses, error, system_ip):
     monkeypatch.syspath_prepend(str(DEV))
     from multi_machine_pd_experiment import network
 
@@ -20,14 +21,23 @@ def test_discover_service_address_from_the_selected_host_interface(tmp_path, mon
     docker = tmp_path / "docker"
     docker.write_text(f"#!/bin/sh\n[ \"$6\" = test-container ] || exit 3\necho {mode}\n")
     docker.chmod(0o755)
+    system_bin = tmp_path / "usr" / "sbin"
+    system_bin.mkdir(parents=True)
+    monkeypatch.setattr(network, "_SYSTEM_IP_PATH", str(system_bin))
     ip = tmp_path / "ip"
+    if system_ip:
+        ip.write_text('#!/bin/sh\necho "ip: libbpf.so.0 not found" >&2\nexit 127\n')
+        ip.chmod(0o755)
+        ip = system_bin / "ip"
     response = json.dumps([{"addr_info": [{}, *({"local": address} for address in addresses)]}])
     ip.write_text(
-        "#!/bin/sh\n[ \"$*\" = '-j -4 address show dev data0.172 scope global' ] || exit 4\n"
+        '#!/bin/sh\n[ "${LD_LIBRARY_PATH+x}" != x ] || exit 5\n'
+        "[ \"$*\" = '-j -4 address show dev data0.172 scope global' ] || exit 4\n"
         f"printf '%s\\n' '{response}'\n"
     )
     ip.chmod(0o755)
     monkeypatch.setenv("PATH", str(tmp_path), prepend=":")
+    monkeypatch.setenv("LD_LIBRARY_PATH", str(tmp_path / "custom-libs"))
     config = {
         "env": {"HCCL_SOCKET_IFNAME": "unused"},
         "decode": {"host": "site-node", "container": "test-container", "env": {"HCCL_SOCKET_IFNAME": "data0.172"}},

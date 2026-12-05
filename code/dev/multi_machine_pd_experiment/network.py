@@ -6,18 +6,22 @@ from ipaddress import IPv4Address
 
 from .remote_process import on_host
 
+_SYSTEM_IP_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
 _DISCOVER = """\
 mode=$(docker inspect --type container --format '{{.HostConfig.NetworkMode}}' "$1") || exit
 if [[ "$mode" != host ]]; then
     printf '%s 的网络模式为 %s，自动发现地址需要 host 网络\\n' "$1" "$mode" >&2
     exit 1
 fi
+# 地址探测使用宿主机的系统工具和库，避免被登录环境中的自装版本覆盖。
+unset LD_LIBRARY_PATH
+export PATH="$3${PATH:+:$PATH}"
 exec ip -j -4 address show dev "$2" scope global
 """
 
 
 def _interface_address(host: str, container: str, interface: str) -> str:
-    command = on_host(host, "bash", "-c", _DISCOVER, "pd-address", container, interface)
+    command = on_host(host, "bash", "-c", _DISCOVER, "pd-address", container, interface, _SYSTEM_IP_PATH)
     endpoint = f"{host}/{container} 网卡 {interface}"
     try:
         output = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True,
