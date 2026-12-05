@@ -10,3 +10,16 @@ omp*
 /devtools/openeuler24.03-lts-aarch64/socat
 /devtools/openeuler24.03-lts-aarch64/bindfs
 /devtools/openeuler24.03-lts-aarch64/fzf-[0-9]*-support/
+
+# 解压后的工具文件及旧版构建产物
+/devtools/openeuler24.03-lts-aarch64/bindfs-[0-9]*/
+/devtools/openeuler24.03-lts-aarch64/codex-package.json
+/devtools/openeuler24.03-lts-aarch64/codex-path/
+/devtools/openeuler24.03-lts-aarch64/codex-resources/
+/devtools/openeuler24.03-lts-aarch64/delta-[0-9]*-aarch64-unknown-linux-gnu/
+/devtools/openeuler24.03-lts-aarch64/fd-[v0-9]*-aarch64-unknown-linux-musl/
+/devtools/openeuler24.03-lts-aarch64/node-v[0-9]*-linux-arm64/
+/devtools/openeuler24.03-lts-aarch64/nvim-linux-arm64/
+/devtools/openeuler24.03-lts-aarch64/podman-linux-arm64/
+/devtools/openeuler24.03-lts-aarch64/ripgrep-[0-9]*-aarch64-unknown-linux-musl/
+/devtools/openeuler24.03-lts-aarch64/tmux
