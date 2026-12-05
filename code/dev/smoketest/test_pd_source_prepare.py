@@ -1,5 +1,7 @@
 """Exercise source staging with real Git and local stand-ins for SSH/Docker."""
 
+import importlib.util
+import shlex
 import subprocess
 from pathlib import Path
 
@@ -8,6 +10,7 @@ import pytest
 
 @pytest.mark.parametrize("mode", [
     "repeat", "behind", "detached", "dirty", "untracked", "ignored", "ahead", "diverged", "other-branch",
+    "diverged-detached", "replace-ignored",
 ])
 def test_prepare_stages_selected_commits_without_copying_weights(tmp_path, monkeypatch, mode):
     root = Path(__file__).resolve().parents[3]
@@ -103,14 +106,18 @@ def test_prepare_stages_selected_commits_without_copying_weights(tmp_path, monke
         (target / "tracked").write_text("remote edit\n")
     elif mode in {"untracked", "ignored"}:
         (target / ("generated" if mode == "ignored" else "remote-file")).write_text("keep remote file\n")
-    elif mode in {"ahead", "diverged"}:
+    elif mode in {"ahead", "diverged", "diverged-detached", "replace-ignored"}:
         (target / "tracked").write_text("remote-only commit\n")
         git(target, "commit", "-qam", "remote only")
+        if mode == "diverged-detached":
+            git(target, "switch", "--detach")
+        if mode == "replace-ignored":
+            (target / "generated").write_text("keep ignored file\n")
     original_head = git(target, "rev-parse", "HEAD")
     original_branch = git(target, "branch", "--show-current")
     if mode != "ahead":
         (source / "tracked").write_text("new local commit\n")
-        if mode == "ignored":
+        if mode in {"ignored", "replace-ignored"}:
             (source / "generated").write_text("new tracked file\n")
             git(source, "add", "-f", "generated")
         git(source, "commit", "-qam", "advance local worktree")
@@ -123,9 +130,58 @@ def test_prepare_stages_selected_commits_without_copying_weights(tmp_path, monke
             assert git(updated, "status", "--porcelain") == ""
     else:
         before = {file.name: file.read_bytes() for file in target.iterdir() if file.is_file()}
-        with pytest.raises(RuntimeError, match="检查源码失败|工作树同步失败"):
+        with pytest.raises(RuntimeError, match="检查源码失败|工作树同步失败") as error:
             source_prepare.prepare_sources(config, list(selected))
         assert git(target, "rev-parse", "HEAD") == original_head
         assert {file.name: file.read_bytes() for file in target.iterdir() if file.is_file()} == before
     assert git(target, "branch", "--show-current") == original_branch
+    assert not git(staging / "vllm-ascend", "for-each-ref", "refs/ai-infra-dev/worktree-sync/")
+
+    if mode in {"behind", "detached"}:
+        return
+    if mode not in {"ahead", "diverged", "diverged-detached", "replace-ignored"}:
+        assert "--replace-head" not in str(error.value)
+        return
+
+    # Execute the printed command through the real parser and the same mock SSH/Docker transport.
+    _, entry, *args = shlex.split(str(error.value).splitlines()[-1])
+    assert Path(entry) == local / "code/dev"
+    spec = importlib.util.spec_from_file_location("pd_recovery_cli", root / "code/dev/__main__.py")
+    cli = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cli)
+    monkeypatch.setattr(cli, "__file__", str(Path(entry) / "__main__.py"))
+
+    git(source, "commit", "--allow-empty", "-qm", "concurrent local change")
+    with pytest.raises(ValueError, match="本机工作树 HEAD 已变化"):
+        cli.main(args)
+    git(source, "reset", "--hard", "HEAD^")
+    assert git(target, "rev-parse", "HEAD") == original_head
+
+    # A command copied from old output must not overwrite a newer remote commit.
+    git(target, "commit", "--allow-empty", "-qm", "concurrent remote change")
+    changed = git(target, "rev-parse", "HEAD")
+    assert cli.main(args) != 0
+    assert git(target, "rev-parse", "HEAD") == changed
+    git(target, "reset", "--hard", original_head)
+
+    (target / "guard-untracked").write_text("keep me\n")
+    assert cli.main(args) != 0
+    assert git(target, "rev-parse", "HEAD") == original_head
+    assert (target / "guard-untracked").read_text() == "keep me\n"
+    assert not git(staging / "vllm-ascend", "for-each-ref", "refs/ai-infra-dev/worktree-backup/")
+    (target / "guard-untracked").unlink()
+
+    if mode == "replace-ignored":
+        assert cli.main(args) != 0
+        assert git(target, "rev-parse", "HEAD") == original_head
+        assert (target / "generated").read_text() == "keep ignored file\n"
+        return
+
+    assert cli.main(args) == 0
+    assert git(target, "rev-parse", "HEAD") == git(source, "rev-parse", "HEAD")
+    assert (target / "tracked").read_bytes() == (source / "tracked").read_bytes()
+    assert git(target, "branch", "--show-current") == original_branch
+    assert git(target, "status", "--porcelain") == ""
+    assert git(staging / "vllm-ascend", "for-each-ref", "--format=%(objectname)",
+               "refs/ai-infra-dev/worktree-backup/") == original_head
     assert not git(staging / "vllm-ascend", "for-each-ref", "refs/ai-infra-dev/worktree-sync/")

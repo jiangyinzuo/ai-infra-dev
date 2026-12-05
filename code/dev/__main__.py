@@ -3,6 +3,7 @@
 
 import argparse
 import os
+from functools import partial
 from pathlib import Path
 import re
 import shlex
@@ -14,7 +15,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "ssh"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from pyscript_common.dependency import DependencyWhenExecuteOnRemote as RemoteDependency
-from ssh_common.git_repositories import add_update_arguments, update_host
+from ssh_common.git_repositories import ASCEND, add_update_arguments, update_host
 from ssh_common.remote import add_host_argument, checked_command, host_alias, is_remote_host, is_wsl, ssh_command
 from ssh_common.container import is_container
 from aisbench import prepare as aisbench_prepare, run as aisbench_run, summary as aisbench_summary
@@ -61,13 +62,19 @@ def parse_args(argv=None):
     worktree = RemoteDependency.REMOTE_HAS_VLLM_ASCEND.add_parser(
         targets, "vllm-ascend-worktree",
         summary="离线同步本地 vLLM-Ascend 工作树到远端同名目录",
-        description="通过 SSH 同步工作树文件、暂存区和 Git 提交。目标同名目录须不存在。",
+        description="通过 SSH 同步工作树到远端同名目录。目标已存在时，默认拒绝覆盖。",
     )
     add_host_argument(worktree, required=True, multiple=True)
     worktree.add_argument(
         "--worktree", required=True, type=_worktree_name, metavar="NAME",
         help="code/vllm-ascend-workspace/ 下的本地工作树目录名",
     )
+    worktree.add_argument(
+        "--replace-head", nargs=2, metavar=("REMOTE_SHA", "LOCAL_SHA"),
+        help="显式覆盖单台远端的已有工作树；要求两端 HEAD 匹配给定 SHA，先备份远端旧 HEAD，仅同步已提交源码",
+    )
+    worktree.add_argument("--container", help="配合 --replace-head，在指定容器内覆盖工作树")
+    worktree.add_argument("--remote-home", type=Path, help="配合 --replace-head，指定远端 HOME 绝对路径")
     worktree.set_defaults(command_parser=worktree)
     experiment = resources.add_parser("multi-machine-pd-experiment", help="按部署组执行双机 P/D 实验")
     pd_experiment.add_arguments(experiment)
@@ -169,6 +176,24 @@ def execute(args, parser):
                 args.command_parser.error("--host 必须指定远程 SSH Host")
             from worktree_sync import sync_worktree
 
+            if args.replace_head is not None:
+                if len(args.host) != 1:
+                    args.command_parser.error("--replace-head 只允许指定一台 --host")
+                if not all(re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", sha) for sha in args.replace_head):
+                    args.command_parser.error("--replace-head 需要远端和本机的完整 Git SHA")
+                if args.container is not None and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", args.container):
+                    args.command_parser.error("--container 必须为容器名称或 ID")
+                if args.remote_home is not None and not args.remote_home.is_absolute():
+                    args.command_parser.error("--remote-home 必须为绝对路径")
+                old, new = args.replace_head
+                return sync_worktree(
+                    code_dir, args.worktree, args.host, args.remote_dependencies,
+                    remote_main=args.remote_home / ASCEND.path if args.remote_home is not None else ASCEND.path,
+                    wrap_command=partial(container_exec, args.container, attach_stdin=True) if args.container else None,
+                    tracked_only=True, expected_remote=old, replacement_commit=new,
+                )
+            if args.container is not None or args.remote_home is not None:
+                args.command_parser.error("--container 和 --remote-home 仅用于 --replace-head")
             return sync_worktree(code_dir, args.worktree, args.host, args.remote_dependencies)
         host = update_host(args, args.command_parser)
         from repositories import update

@@ -18,6 +18,9 @@ from ssh_common.git_repositories import AI_INFRA_DEV, ASCEND
 
 from pyscript_common.dependency import DependencyWhenExecuteOnRemote
 
+# _UPDATE reserves this status for a confirmed non-fast-forward.
+NON_FAST_FORWARD = 23
+
 
 _REMOTE = r'''
 set -euo pipefail
@@ -54,27 +57,47 @@ update_target() {
         [[ ! -e $(at_dest rev-parse --path-format=absolute --git-path "$state") ]] ||
             fail "远端工作树正在执行 Git 操作（$state），未更新：$dest"
     done
-    changes=$(GIT_OPTIONAL_LOCKS=0 at_dest status --porcelain --untracked-files=all --ignore-submodules=dirty)
+    local submodules=dirty
+    if [[ $replace = 1 ]]; then submodules=none; fi
+    changes=$(GIT_OPTIONAL_LOCKS=0 at_dest status --porcelain --untracked-files=all --ignore-submodules="$submodules")
     [[ -z $changes ]] || fail "远端工作树有未提交或未跟踪的文件，未更新：$dest"
 }
 at_dest() { git -c "safe.directory=$dest" -C "$dest" "$@"; }
 '''
 _RECEIVE = _REMOTE + _REQUIRE_MAIN + _CHECK_UPDATE + r'''
-expected=$3 branch=$4
+expected=$3 branch=$4 replace=$5
 if [[ -n $expected ]]; then update_target; else require_destination; fi
 exec git -C "$repo" -c receive.shallowUpdate=true receive-pack .
 '''
 _UPDATE = _REMOTE + _REQUIRE_MAIN + _CHECK_UPDATE + r'''
-commit=$3 branch=$4 ref=$5 expected=$6
+commit=$3 branch=$4 ref=$5 expected=$6 replace=$7 non_ff=$8
 trap 'remove_ref "$ref" "$commit"' EXIT
 update_target
 [[ $(git -C "$repo" rev-parse --verify "$ref") = "$commit" ]] || fail '收到的工作树提交与预期不一致'
-at_dest merge-base --is-ancestor "$current" "$commit" ||
-    fail "远端 HEAD=$current 不是本机 $commit 的祖先（领先、分叉或历史不足），拒绝非快进更新：$dest"
-# 接收端仅写入临时 ref；让 Git 在目标工作树中快进，同时更新 HEAD、索引和文件。
-at_dest -c submodule.recurse=false merge --ff-only --no-overwrite-ignore "$commit"
-[[ $(at_dest rev-parse --verify HEAD) = "$commit" ]] || fail "快进后 HEAD 与预期不一致：$dest"
-printf '已快进 %s：%s -> %s\n' "$dest" "$current" "$commit"
+if [[ $replace = 1 ]]; then
+    backup="refs/ai-infra-dev/worktree-backup/${ref##*/}"
+    at_dest update-ref "$backup" "$current" ''
+    printf '已备份远端旧 HEAD %s → %s\n' "$current" "$backup"
+    if [[ -n $actual_branch ]]; then
+        at_dest -c submodule.recurse=false checkout --no-overwrite-ignore -B "${actual_branch#refs/heads/}" "$commit"
+    else
+        at_dest -c submodule.recurse=false checkout --no-overwrite-ignore --detach "$commit"
+    fi
+    action=覆盖
+else
+    status=0
+    at_dest merge-base --is-ancestor "$current" "$commit" || status=$?
+    if [[ $status = 1 ]]; then
+        printf '远端 HEAD=%s 不是本机 %s 的祖先（领先、分叉或历史不足），拒绝非快进更新：%s\n' "$current" "$commit" "$dest" >&2
+        exit "$non_ff"
+    fi
+    [[ $status = 0 ]] || exit "$status"
+    # 接收端只写临时 ref；由 Git 在目标工作树中快进，更新 HEAD、索引和文件。
+    at_dest -c submodule.recurse=false merge --ff-only --no-overwrite-ignore "$commit"
+    action=快进
+fi
+[[ $(at_dest rev-parse --verify HEAD) = "$commit" ]] || fail "更新后 HEAD 与预期不一致：$dest"
+printf '已%s %s：%s -> %s\n' "$action" "$dest" "$current" "$commit"
 '''
 _INSTALL = _REMOTE + r'''
 commit=$3 branch=$4 ref=$5 tracked_only=$6
@@ -197,6 +220,7 @@ def _sync_host(
     dependencies: DependencyWhenExecuteOnRemote, *, remote_main: Path,
     wrap_command: Callable[[list[str]], list[str]] | None,
     expected_remote: str | None = None,
+    replace: bool = False,
 ) -> int:
     ref = f"refs/ai-infra-dev/worktree-sync/{uuid4().hex}"
 
@@ -208,22 +232,24 @@ def _sync_host(
             transport[1:1] = ["-oBatchMode=yes", "-oConnectTimeout=8", "-oServerAliveInterval=15", "-oServerAliveCountMax=3"]
         return transport
 
-    *transport, target, receiver = connect(_RECEIVE, expected_remote or "", branch)
+    replace_arg = "1" if replace else "0"
+    *transport, target, receiver = connect(_RECEIVE, expected_remote or "", branch, replace_arg)
     env = {**os.environ, "GIT_SSH_COMMAND": shlex.join(transport), "GIT_SSH_VARIANT": "ssh", "GIT_NO_LAZY_FETCH": "1"}
     destination = remote_main.with_name(source.name)
     shown = str(destination) if destination.is_absolute() else f"~/{destination}"
     print(f"同步 {source} -> {target}:{shown}", flush=True)
     complete = False
     try:
+        tags = "--no-follow-tags" if replace else "--follow-tags"
         result = subprocess.run(git_command(
-            source, "push", "--atomic", "--no-verify", "--follow-tags", "--recurse-submodules=no",
+            source, "push", "--atomic", "--no-verify", tags, "--recurse-submodules=no",
             f"--receive-pack={receiver}", "--",
             f"{target}:{remote_main.as_posix()}", f"{commit}:{ref}",
         ), env=env, check=False)
         if result.returncode:
             return result.returncode
         if expected_remote is not None:
-            command = connect(_UPDATE, commit, branch, ref, expected_remote)
+            command = connect(_UPDATE, commit, branch, ref, expected_remote, replace_arg, str(NON_FAST_FORWARD))
             status = subprocess.run(command, stdin=subprocess.DEVNULL, check=False).returncode
         else:
             install = connect(_INSTALL, commit, branch, ref, "1" if snapshot is None else "0")
@@ -240,6 +266,7 @@ def sync_worktree(
     code_dir: Path, name: str, hosts: list[str], dependencies: DependencyWhenExecuteOnRemote,
     *, remote_main: Path = ASCEND.path, wrap_command: Callable[[list[str]], list[str]] | None = None,
     tracked_only: bool = False, expected_remote: str | None = None,
+    replacement_commit: str | None = None,
 ) -> int:
     main = code_dir / ASCEND.path.relative_to(AI_INFRA_DEV.path / "code")
     source = main.with_name(name)
@@ -249,12 +276,15 @@ def sync_worktree(
     if not (main / ".git").samefile(common):
         raise ValueError(f"{source} 不是 {main} 的 worktree")
     commit = git(source, "rev-parse", "--verify", "HEAD", capture=True)
+    if replacement_commit is not None and commit != replacement_commit:
+        raise ValueError(f"本机工作树 HEAD 已变化（预期 {replacement_commit}，实际 {commit}）；请重新检查差异")
     branch = git(source, "rev-parse", "--symbolic-full-name", "HEAD", capture=True)
     if tracked_only:
         # Git 仅检出已提交源码，不打包本地模型、缓存或构建目录。
         for host in dict.fromkeys(hosts):
             if status := _sync_host(host, source, None, commit, branch, dependencies,
-                                    remote_main=remote_main, wrap_command=wrap_command, expected_remote=expected_remote):
+                                    remote_main=remote_main, wrap_command=wrap_command, expected_remote=expected_remote,
+                                    replace=replacement_commit is not None):
                 return status
         return 0
     with tempfile.TemporaryDirectory(prefix="worktree-sync-") as directory:

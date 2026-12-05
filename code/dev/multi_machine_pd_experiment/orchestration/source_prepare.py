@@ -1,7 +1,9 @@
 """Stage the selected Git sources from the controller, never the model directory."""
 
 import re
+import shlex
 import subprocess
+import sys
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
@@ -11,7 +13,7 @@ from repositories import PIN_FILE, VLLM
 from ssh_common.git_command import git
 from ssh_common.git_repositories import AI_INFRA_DEV, ASCEND, push_checkout
 from ssh_common.remote import REPO_ROOT
-from worktree_sync import sync_worktree
+from worktree_sync import NON_FAST_FORWARD, sync_worktree
 
 from pyscript_common.dependency import DependencyWhenExecuteOnRemote
 
@@ -112,11 +114,21 @@ def _prepare_node(node, root, wrap, driver, branch, local_ascend, local_core, se
     if pending and _revision(node, ascend) is None:
         push(ASCEND, ascend, local_ascend)
     for name, actual in pending:
-        if status := sync_worktree(
+        status = sync_worktree(
             REPO_ROOT / "code", name, [host], DependencyWhenExecuteOnRemote.REMOTE_HAS_VLLM_ASCEND,
             remote_main=ascend, wrap_command=wrap, tracked_only=True, expected_remote=actual,
-        ):
-            raise RuntimeError(f"{host}:{ascend.with_name(name)} 工作树同步失败（{status}）")
+        )
+        if status:
+            message = f"{host}:{ascend.with_name(name)} 工作树同步失败（{status}）"
+            if status == NON_FAST_FORWARD:
+                command = shlex.join([
+                    sys.executable, str(REPO_ROOT / "code/dev"), "repo-update", "vllm-ascend-worktree",
+                    "--host", host, "--container", node["container"], "--remote-home", str(root.parent),
+                    "--worktree", name, "--replace-head", actual, selected[name][0],
+                ])
+                message += ("\n确认该工作树未被其他任务使用、且要替换远端历史后，可手动执行（先备份旧 HEAD）：\n"
+                            + command)
+            raise RuntimeError(message)
 
     legacy = ascend.with_name("vllm")
     legacy_revision = _revision(node, legacy)

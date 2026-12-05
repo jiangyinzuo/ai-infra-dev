@@ -262,7 +262,9 @@ def test_sync_worktree_completion(tmp_path):
     (tmp_path / "feature outside workspace").mkdir()
 
     prefix = ["python3", str(dev), "repo-update", "vllm-ascend-worktree"]
-    assert set(complete(tmp_path, [*prefix, "--"])) == {"--help", "--host", "--worktree"}
+    assert set(complete(tmp_path, [*prefix, "--"])) == {
+        "--help", "--host", "--worktree", "--replace-head", "--container", "--remote-home",
+    }
     assert complete(tmp_path, [*prefix, "--worktree", "feature"]) == ["feature checkout"]
     assert complete(tmp_path, [*prefix, "--host", "server-one", "--host", "server-t"]) == ["server-two"]
     assert "localhost" not in complete(tmp_path, [*prefix, "--host", ""])

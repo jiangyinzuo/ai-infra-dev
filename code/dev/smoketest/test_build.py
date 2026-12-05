@@ -505,6 +505,10 @@ def test_worktree_sync_preserves_existing_destination(builder, worktree_sync):
         (["--host", "suzhou-one"], "--worktree"),
         (["--host", "localhost", "--worktree", "feature"], "远程 SSH Host"),
         (["--host", "suzhou-one", "--worktree", "../feature"], "工作树目录名"),
+        (["--host", "suzhou-one", "--worktree", "feature", "--replace-head", "deadbeef", "cafebabe"], "完整 Git SHA"),
+        (["--host", "suzhou-one", "--host", "suzhou-two", "--worktree", "feature",
+          "--replace-head", "a" * 40, "b" * 40], "只允许指定一台"),
+        (["--host", "suzhou-one", "--worktree", "feature", "--container", "container"], "仅用于 --replace-head"),
     ],
 )
 def test_worktree_sync_requires_remote_host_and_directory_name(builder, options, error_text, capsys):

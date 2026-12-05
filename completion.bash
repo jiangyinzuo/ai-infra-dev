@@ -196,8 +196,10 @@ _build_complete() {
                     [[ $name == "$current"* && $name != */* && -f $workspace/$name/.git ]] && COMPREPLY+=("$name")
                 done < <(git -C "$workspace/vllm-ascend" worktree list --porcelain -z 2>/dev/null)
                 compopt -o filenames 2>/dev/null || true
+            elif [[ $previous == --remote-home || $previous == --container || $previous == --replace-head ]]; then
+                return
             else
-                _complete_values -h --help --host --worktree
+                _complete_values -h --help --host --worktree --replace-head --container --remote-home
             fi
         else
             _complete_values -h --help --host --pull-from-github
