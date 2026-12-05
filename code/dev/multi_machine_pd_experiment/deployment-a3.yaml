@@ -8,11 +8,6 @@ required_op_symbols:
   - aclnnAddRmsNormBiasGetWorkspaceSize
   - aclnnHisparseResolveResidency
   - aclnnKvQuantSparseFlashAttentionVllm
-setup: |
-  set -e
-  source /usr/local/Ascend/ascend-toolkit/set_env.sh
-  source "$ASCEND_HOME_PATH/share/info/ascendnpu-ir/bin/set_env.sh"
-  source /usr/local/Ascend/nnal/atb/set_env.sh --cxx_abi="${ATB_CXX_ABI:-1}"
 env:
   HCCL_BUFFSIZE: "200"
 prefill:

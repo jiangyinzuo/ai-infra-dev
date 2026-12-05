@@ -11,7 +11,8 @@ required_op_symbols: [aclnnAddRmsNormBias, aclnnAddRmsNormBiasGetWorkspaceSize]
 setup: |
   set -e
   source /usr/local/Ascend/ascend-toolkit/set_env.sh
-  source "/usr/local/Ascend/cann-${CANN_VERSION}/share/info/ascendnpu-ir/bin/set_env.sh"
+  # CANN_VERSION 可能不含补丁后缀，使用 toolkit 脚本导出的实际安装目录。
+  source "${ASCEND_HOME_PATH:?toolkit 未设置 ASCEND_HOME_PATH}/share/info/ascendnpu-ir/bin/set_env.sh"
   source /usr/local/Ascend/nnal/atb/set_env.sh --cxx_abi="${ATB_CXX_ABI:-1}"
 env:
   VLLM_USE_V2_MODEL_RUNNER: "1"
