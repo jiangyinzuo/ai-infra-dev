@@ -6,6 +6,7 @@ from pathlib import Path
 
 from .process import containers
 from .mappings import (
+    is_legacy_mapping,
     mount_table,
     bindfs_processes,
     referencing_containers,
@@ -31,23 +32,12 @@ def scan(store, snapshot: list) -> list:
             candidates[str(target)] = (record["source"], "managed")
     for target, source in processes.items():
         p = Path(target)
-        if (
-            p.parent.parent == Path("/var/tmp")
-            and p.parent.name.startswith("root-mapped-")
-            and p.name.isdigit()
-        ):
-            if not p.parent.is_symlink() and p.parent.stat().st_uid == os.getuid():
-                candidates[target] = (source, "legacy")
+        if is_legacy_mapping(p) and not p.parent.is_symlink() and p.parent.stat().st_uid == os.getuid():
+            candidates[target] = (source, "legacy")
     for target, (fstype, source) in mounts.items():
         p = Path(target)
-        if (
-            p.parent.parent == Path("/var/tmp")
-            and p.parent.name.startswith("root-mapped-")
-            and p.name.isdigit()
-            and fstype.startswith("fuse")
-            and p.parent.exists()
-            and p.parent.stat().st_uid == os.getuid()
-        ):
+        if (is_legacy_mapping(p) and fstype.startswith("fuse")
+                and p.parent.exists() and p.parent.stat().st_uid == os.getuid()):
             candidates.setdefault(target, (source, "unverified-legacy"))
     rows = []
     for target, (source, kind) in sorted(candidates.items()):

@@ -6,7 +6,7 @@
   tasks:
     - name: 核对容器状态、镜像和磁盘空间
       ansible.builtin.raw: >-
-        python3 -c
+        python3 -B -c
         {{ lookup('ansible.builtin.file', playbook_dir ~ '/container_prepare.py') | quote }}
         {{ pd_node | to_json | quote }}
         --check
@@ -21,9 +21,11 @@
     - name: 打印宿主机检查结果
       ansible.builtin.debug:
         msg: >-
-          {{ (pd_probe.stdout_lines | default([]) | reject('match', '^__PD_CONTAINER_PLAN__') | list)
-             + (pd_probe.stderr_lines | default([]))
-             + ([pd_probe.msg] if pd_probe.msg is defined else []) }}
+          {{ ((pd_probe.stdout_lines | default([]) | reject('match', '^__PD_CONTAINER_PLAN__') | list)
+              + (pd_probe.stderr_lines | default([]))
+              + ([pd_probe.msg] if pd_probe.msg is defined else [])) | join(pd_newline) }}
+      vars:
+        pd_newline: "\n"
 
     - name: 确认宿主机检查通过
       ansible.builtin.assert:

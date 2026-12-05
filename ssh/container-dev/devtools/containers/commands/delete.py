@@ -1,12 +1,13 @@
 """Interactive container deletion and explicit orphan cleanup."""
 
 from ssh_common.config import REMOTE_USER
+from ssh_common.container import managed
 import argparse
 import os
 from typing import Optional
 
 from ..core.mappings import MappingStore
-from ..core.process import containers, managed, run
+from ..core.process import containers, run
 from ..core.residuals import scan, cleanup
 from ..core.presentation import print_mappings
 

@@ -57,7 +57,7 @@ printf '%s\\n' "${{COMPREPLY[@]}}"
         ),
         (["binaries", "extract", "--"], {"--host", "--output", "--jobs"}),
         (["binaries", "sync", "--"], {"--host", "--apply", "--dry-run", "--prune"}),
-        (["containers", ""], {"create", "recover", "delete", "ls"}),
+        (["containers", ""], {"create", "recover-and-start", "delete", "ls"}),
         (["images", ""], {"download", "upload", "ls", "nightly"}),
         (["images", "download", "--"], {"--host"}),
         (["images", "ls", "--"], {"--host", "--help"}),
@@ -75,7 +75,7 @@ printf '%s\\n' "${{COMPREPLY[@]}}"
                 "--npu-platform",
             },
         ),
-        (["containers", "recover", "--"], {"--host", "--name"}),
+        (["containers", "recover-and-start", "--"], {"--host", "--name"}),
         (
             ["containers", "delete", "--"],
             {
@@ -114,7 +114,7 @@ def test_commands_and_options(tmp_path, prefix, args, expected):
         ["binaries", "sync", "--host", "server-one"],
         ["git-repo", "update"],
         ["containers", "create"],
-        ["containers", "recover"],
+        ["containers", "recover-and-start"],
         ["containers", "delete"],
         ["images", "download"],
         ["images", "ls"],

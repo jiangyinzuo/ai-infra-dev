@@ -2,13 +2,14 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "devtools"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from cli import build_parser
-from containers.commands import recover
+from containers.commands import recovery_and_start
 from containers.core import mappings
 from ssh_common.config import REMOTE_USER
 
@@ -21,8 +22,7 @@ def mount_line(device, destination, fstype, source):
 def host(tmp_path, monkeypatch):
     class Host:
         def __init__(self):
-            monkeypatch.setattr(mappings.os, "getuid", lambda: 1001)
-            monkeypatch.setattr(mappings.os, "getgid", lambda: 1001)
+            monkeypatch.setattr(recovery_and_start, "os", SimpleNamespace(getuid=lambda: 1001))
             self.store = mappings.MappingStore()
             self.store.root = tmp_path / "registry"
             self.store.root.mkdir()
@@ -32,18 +32,18 @@ def host(tmp_path, monkeypatch):
             self.actions = []
             self.fail_mount = None
             monkeypatch.setattr(mappings, "run", self.run)
-            monkeypatch.setattr(recover, "run", self.run)
-            monkeypatch.setattr(recover, "MappingStore", lambda: self.store)
-            monkeypatch.setattr(recover.shutil, "which", lambda _: "/usr/bin/bindfs")
+            monkeypatch.setattr(recovery_and_start, "run", self.run)
+            monkeypatch.setattr(recovery_and_start, "MappingStore", lambda: self.store)
+            monkeypatch.setattr(recovery_and_start.shutil, "which", lambda _: "/usr/bin/bindfs")
             monkeypatch.setattr(
-                recover,
+                recovery_and_start,
                 "mount_identities",
                 lambda text=None: (
                     self.mounts if text is None else mappings.mount_identities(text)
                 ),
             )
             monkeypatch.setattr("containers.interface.is_wsl", lambda: False)
-            monkeypatch.setattr(recover, "containers", lambda: self.containers)
+            monkeypatch.setattr(recovery_and_start, "containers", lambda: self.containers)
 
             views = []
             for source in self.sources:
@@ -105,18 +105,22 @@ def host(tmp_path, monkeypatch):
                 self.attached = {
                     m["Destination"]: self.mounts[m["Source"]]
                     for m in self.container["Mounts"]
+                    if m["Source"] in self.mounts
                 }
+            elif command[:3] == ("docker", "container", "inspect"):
+                assert command[-1] == self.container["Id"]
+                return subprocess.CompletedProcess(command, 0, self.container["State"]["Status"] + "\n")
             elif command[:2] == ("docker", "stop"):
                 assert command[2] == self.container["Id"]
                 self.actions.append(("stop",))
                 self.container["State"]["Status"] = "exited"
             else:
-                assert command == ("sudo", "-v")
+                assert command in (("sudo", "-v"), ("sudo", "-n", "true"))
             return subprocess.CompletedProcess(command, 0)
 
         def recover(self):
             args = build_parser().parse_args(
-                ["containers", "recover", "--name", self.container["Name"].lstrip("/")]
+                ["containers", "recover-and-start", "--name", self.container["Name"].lstrip("/")]
             )
             args.handler(args)
 
@@ -178,3 +182,66 @@ def test_recovery_leaves_running_shared_container_alone(host):
         host.recover()
     assert host.actions == []
     assert (host.views[0] / ".bash_history").read_text() == "container-only\n"
+
+
+def test_stopped_container_preview_does_not_mount_or_start(host):
+    host.container["State"]["Status"] = "exited"
+    name = host.container["Name"].lstrip("/")
+    container_id = host.container["Id"]
+    recovery_and_start.recover_and_start(name, expected_stopped_id=container_id, check_only=True)
+    assert host.actions == []
+    assert not (host.store.root / "lock").exists()
+    recovery_and_start.recover_and_start(name, expected_stopped_id=container_id)
+    assert host.actions == [("mount", str(source)) for source in host.sources] + [("start",)]
+    host.actions.clear()
+    recovery_and_start.recover_and_start(name, expected_stopped_id=container_id)
+    assert host.actions == []
+
+
+@pytest.mark.parametrize("source_exists", [True, False])
+def test_recover_and_start_handles_direct_mounts(host, source_exists):
+    host.container["State"]["Status"] = "created"
+    source = host.sources[0] if source_exists else host.sources[0] / "missing"
+    host.container["Mounts"] = [{"Type": "bind", "Source": str(source), "Destination": "/home/dev"}]
+    if source_exists:
+        host.recover()
+        assert host.actions == [("start",)]
+        host.recover()
+        assert host.actions == [("start",)]
+    else:
+        with pytest.raises(ValueError, match="直挂载源不存在"):
+            host.recover()
+        assert host.actions == []
+
+
+def test_prepare_recovery_keeps_existing_running_container(host):
+    name = host.container["Name"].lstrip("/")
+    recovery_and_start.recover_and_start(name, expected_stopped_id=host.container["Id"])
+    assert host.actions == []
+
+
+def test_prepare_recovery_rejects_a_replacement_container(host):
+    host.container["State"]["Status"] = "exited"
+    name = host.container["Name"].lstrip("/")
+    with pytest.raises(ValueError, match="容器 .* 已被替换"):
+        recovery_and_start.recover_and_start(name, expected_stopped_id="replaced-container-id")
+    assert host.actions == []
+
+
+def test_recovery_explains_how_to_replace_a_container_when_bindfs_is_missing(host, monkeypatch):
+    monkeypatch.setattr(recovery_and_start.shutil, "which", lambda _: None)
+    host.container["State"]["Status"] = "exited"
+    with pytest.raises(ValueError, match="宿主机缺少 bindfs") as error:
+        host.recover()
+    name = host.container["Name"].lstrip("/")
+    assert f"containers delete --name {name} --keep-bindfs" in str(error.value)
+    assert host.actions == []
+
+
+def test_recovery_does_not_treat_legacy_bindfs_as_a_direct_mount(host):
+    host.container["State"]["Status"] = "exited"
+    host.container["Mounts"][0]["Source"] = "/var/tmp/root-mapped-smoke/1"
+    with pytest.raises(ValueError, match="使用旧版 bindfs 映射") as error:
+        host.recover()
+    assert "containers delete --name" in str(error.value)
+    assert host.actions == []

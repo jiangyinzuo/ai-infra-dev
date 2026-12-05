@@ -34,3 +34,14 @@ def test_wsl_remote_create_forwards_origin_and_actual_name(monkeypatch, capsys):
         "chosen-container",
         "bash",
     ]
+
+
+def test_remote_recovery_forwards_target_for_copyable_hints(monkeypatch):
+    calls = []
+    monkeypatch.setattr(interface, "run_remote_cli", lambda host, options: calls.append((host, options)) or 0)
+    args = build_parser().parse_args(
+        ["containers", "recover-and-start", "--host", "suzhou-one", "--name", "jiangyinzuo-previous"]
+    )
+    assert interface.execute(args) == 0
+    assert calls == [("suzhou-one", ["containers", "recover-and-start", "--name", "jiangyinzuo-previous",
+                                    "--connection-host", "suzhou-one"])]

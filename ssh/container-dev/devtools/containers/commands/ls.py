@@ -1,6 +1,7 @@
 """Read-only inventory; listing never creates registry directories or locks."""
 
 from ssh_common.config import REMOTE_USER
+from ssh_common.container import managed
 import argparse
 from contextlib import redirect_stdout
 import json
@@ -9,7 +10,7 @@ import sys
 from ssh_common.terminal import run, title
 
 from ..core.mappings import MappingStore
-from ..core.process import containers, managed
+from ..core.process import containers
 from ..core.residuals import scan
 from ..core.presentation import print_mappings
 

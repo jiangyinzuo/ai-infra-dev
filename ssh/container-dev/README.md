@@ -139,7 +139,7 @@ python3 ~/ai-infra-dev/ssh/container-dev/devtools/cli.py containers delete --cle
 
 宿主机重启后，恢复托管 bindfs 映射并启动已有容器：
 ```bash
-python3 ~/ai-infra-dev/ssh/container-dev/devtools/cli.py containers recover \
+python3 ~/ai-infra-dev/ssh/container-dev/devtools/cli.py containers recover-and-start \
   --name jiangyinzuo-bindfs-dev1
 ```
 

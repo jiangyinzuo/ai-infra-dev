@@ -6,7 +6,7 @@ from ssh_common.config import REMOTE_USER
 import argparse
 import sys
 from contextlib import redirect_stdout
-from .commands import create, delete, ls, recover
+from .commands import create, delete, ls, recovery_and_start
 from .core.remote import add_target_args
 from ssh_common.remote import add_host_argument, is_remote_host, is_wsl, run_remote_cli
 
@@ -36,10 +36,11 @@ def register(subparsers) -> None:
     add_target_args(creator)
     creator.add_argument("--connection-host", help=argparse.SUPPRESS)
     creator.set_defaults(handler=execute, container_handler=create.execute)
-    recovery = commands.add_parser("recover", help="恢复容器的 bindfs 映射并启动")
+    recovery = commands.add_parser("recover-and-start", help="恢复已有容器的托管 bindfs 映射并启动")
     recovery.add_argument("--name", required=True, help="已有容器的名称")
     add_host_argument(recovery)
-    recovery.set_defaults(handler=execute, container_handler=recover.execute)
+    recovery.add_argument("--connection-host", help=argparse.SUPPRESS)
+    recovery.set_defaults(handler=execute, container_handler=recovery_and_start.execute)
     remover = commands.add_parser("delete", help="删除容器或清理未引用映射")
     remover.add_argument("--name", help="容器名称；默认交互选择")
     mode = remover.add_mutually_exclusive_group()
@@ -96,6 +97,8 @@ def execute(args: argparse.Namespace):
                 options += ["--connection-host", args.host]
 
             return dispatch(args, "create", options[2:])
+        if args.container_action == "recover-and-start":
+            options += ["--connection-host", args.host]
         with (
             redirect_stdout(sys.stderr)
             if getattr(args, "json", False)

@@ -15,6 +15,7 @@ from typing import Optional
 
 from ..core.remote import ROOT
 from ssh_common.config import CONTAINER_ENV_KEYS, HOST_ENV_DEFAULTS, REMOTE_USER
+from ssh_common.container import container_delete_command, container_rebuild_hint
 from ..core.mappings import MappingStore
 from ssh_common.npu_devices import discover_devices
 from ..core.process import run
@@ -139,6 +140,11 @@ def prepare(
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]+", args.name):
         raise ValueError("Invalid container name")
     bindfs = None if args.no_bindfs else shutil.which("bindfs")
+    if args.name in existing_names:
+        message = f"容器 {args.name} 已存在"
+        if not args.no_bindfs and not bindfs:
+            message += "，且宿主机缺少 bindfs"
+        raise ValueError(message + container_rebuild_hint(args.name, host=args.connection_host))
     if not args.no_bindfs and not bindfs:
         raise ValueError("宿主机缺少 bindfs。使用 --no-bindfs 可直接挂载目录")
     home = str(Path.home())
@@ -158,8 +164,6 @@ def prepare(
         for path in ("/data", "/data1", "/data2", "/data3", "/mnt")
         if Path(path).is_dir() and Path(path) not in sources
     ]
-    if args.name in existing_names:
-        raise ValueError("Container name already exists")
     if bindfs is not None:
         run("sudo", "-n", "true")
     args.no_download_package = args.no_download_package or not _confirm(
@@ -292,33 +296,9 @@ def print_instructions(
             )
         )
     print(yellow("删除容器（保留映射以便复用）："))
-    print(
-        shlex.join(
-            [
-                "python3",
-                str(ROOT.parent / "cli.py"),
-                "containers",
-                "delete",
-                "--name",
-                name,
-                "--keep-bindfs",
-            ]
-        )
-    )
+    print(container_delete_command(name))
     print(yellow("删除容器及未被其他容器引用的映射："))
-    print(
-        shlex.join(
-            [
-                "python3",
-                str(ROOT.parent / "cli.py"),
-                "containers",
-                "delete",
-                "--name",
-                name,
-                "--remove-bindfs",
-            ]
-        )
-    )
+    print(container_delete_command(name, remove_bindfs=True))
 
 
 def create_container(

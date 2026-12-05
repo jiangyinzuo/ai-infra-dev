@@ -130,6 +130,25 @@ def test_create_prepare_uses_interactive_defaults(monkeypatch, tmp_path):
     assert calls[-1] == ("sudo", "-n", "true")
 
 
+@pytest.mark.parametrize("existing", [False, True])
+def test_missing_bindfs_only_suggests_deleting_an_existing_container(monkeypatch, existing):
+    module = load("create")
+    monkeypatch.setattr(module, "require_host", lambda: None)
+    monkeypatch.setattr(module.os, "getuid", lambda: 1000)
+    monkeypatch.setattr(module.shutil, "which", lambda _: None)
+    name = "jiangyinzuo-existing"
+
+    def list_names(*command, **kwargs):
+        assert command[:3] == ("docker", "container", "ls")
+        return subprocess.CompletedProcess(command, 0, name if existing else "")
+
+    monkeypatch.setattr(module, "run", list_names)
+    options = ["containers", "create", "--name", name, "--image", "image", "--connection-host", "a3-smoke"]
+    with pytest.raises(ValueError, match="宿主机缺少 bindfs") as error:
+        module.prepare(build_parser().parse_args(options))
+    assert (f"containers delete --host a3-smoke --name {name} --keep-bindfs" in str(error.value)) == existing
+
+
 @pytest.mark.parametrize("direct", [False, True])
 def test_default_shares_do_not_mount_container_tmp(monkeypatch, tmp_path, direct):
     module = load("create")

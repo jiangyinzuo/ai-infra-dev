@@ -172,6 +172,14 @@ def paths_overlap(left: Path, right: Path) -> bool:
     return left == right or left in right.parents or right in left.parents
 
 
+def is_legacy_mapping(target: Path) -> bool:
+    return (
+        target.parent.parent == Path("/var/tmp")
+        and target.parent.name.startswith("root-mapped-")
+        and target.name.isdigit()
+    )
+
+
 def is_bindfs_mount(target: Path, source: Path, mount: tuple, processes: dict) -> bool:
     """Generic FUSE mounts need a matching, owned bindfs process as evidence."""
     fstype, mounted_source = mount

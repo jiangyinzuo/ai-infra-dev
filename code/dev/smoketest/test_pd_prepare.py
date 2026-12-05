@@ -66,7 +66,7 @@ def test_prepare_finishes_image_checks_before_bindfs_creation(
             if status == "absent":
                 return subprocess.CompletedProcess(command, 1, "", "Error: No such container: test-pd")
             container_image = "sha256:other" if status == "mismatch" else "sha256:installed"
-            result = [{"Image": container_image, "State": {"Running": True}}]
+            result = [{"Image": container_image, "State": {"Status": "running"}}]
         elif command[:3] == ["docker", "image", "inspect"]:
             assert command[-1] == image
             if not cached:
@@ -104,6 +104,7 @@ def test_prepare_finishes_image_checks_before_bindfs_creation(
     monkeypatch.setattr(subprocess, "run", run)
     monkeypatch.setattr(subprocess, "check_output", check_output)
     monkeypatch.setattr(prepare.__globals__["os"], "statvfs", statvfs)
+    monkeypatch.setattr(shutil, "which", lambda _: "/usr/bin/bindfs")
     if status == "mismatch":
         with pytest.raises(ValueError, match="镜像.*不匹配"):
             prepare(node, check_only=check_only)
@@ -116,10 +117,10 @@ def test_prepare_finishes_image_checks_before_bindfs_creation(
         plan = prepare(node, check_only=check_only)
         expected = [] if cached else [*([] if explicit_budget else ["manifest"]), "space"]
         if status == "running":
-            assert plan == {"create": False}
+            assert plan == {"action": "reuse"}
         else:
             need = None if cached else 300 if explicit_budget else 400
-            assert plan == {"create": True, "pull_min_free_bytes": need}
+            assert plan == {"action": "create", "pull_min_free_bytes": need}
             if not check_only:
                 expected += [*(["pull"] if not cached else []), "create"]
         assert events == expected
@@ -207,8 +208,10 @@ def test_prepare_shows_remote_diagnostics_and_keeps_them_in_each_log(tmp_path, m
     assert "decode runtime 准备通过".encode() not in terminal
 
 
-@pytest.mark.parametrize("mode", ["check", "apply", "blocked"])
-def test_ansible_checks_both_hosts_before_creating_containers(tmp_path, monkeypatch, capfdbinary, mode):
+@pytest.mark.parametrize("mode", [
+    "check", "apply", "wrong-image", "wrong-network", "missing-bindfs", "dead", "paused", "explicit-address",
+])
+def test_ansible_checks_both_hosts_before_creating_or_starting_containers(tmp_path, monkeypatch, capfdbinary, mode):
     if shutil.which("ansible-playbook") is None:
         pytest.skip("ansible-playbook is required for this integration check")
     monkeypatch.syspath_prepend(str(DEV))
@@ -218,7 +221,8 @@ def test_ansible_checks_both_hosts_before_creating_containers(tmp_path, monkeypa
     docker.write_text("""#!/bin/sh
 case "$1 $2 $3" in
   'container inspect pd-p') echo 'Error: No such container: pd-p' >&2; exit 1 ;;
-  'container inspect pd-d') printf '%s\\n' '[{"Image":"sha256:ready","State":{"Running":true}}]' ;;
+  'container inspect jiangyinzuo-pd-d')
+    printf '[{"Id":"decode-id","Image":"sha256:ready","State":{"Status":"%s"},"HostConfig":{"NetworkMode":"%s"}}]\\n' "$PD_STATUS_D" "$PD_NETWORK_D" ;;
   'image inspect image-p')
     if test ! -f "$HOME/pulled"; then echo 'Error: No such image: image-p' >&2; exit 1; fi
     printf '%s\\n' '[{"Id":"sha256:ready"}]' ;;
@@ -229,17 +233,43 @@ case "$1 $2 $3" in
 esac
 """)
     docker.chmod(0o755)
+    bindfs = tmp_path / "bindfs"
+    bindfs.touch(mode=0o755)
     monkeypatch.setenv("PATH", str(tmp_path), prepend=":")
     monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setenv("PD_IMAGE_D", "wrong" if mode == "blocked" else "ready")
+    monkeypatch.setenv("PD_IMAGE_D", "wrong" if mode == "wrong-image" else "ready")
+    monkeypatch.setenv("PD_NETWORK_D", "bridge" if mode in ("wrong-network", "explicit-address") else "host")
+    monkeypatch.setenv("PD_STATUS_D", mode if mode in ("dead", "paused") else "exited")
+    monkeypatch.setenv("PD_BIND_FS_D", "missing" if mode == "missing-bindfs" else "ready")
     monkeypatch.setenv("ANSIBLE_LOCAL_TEMP", str(tmp_path / "ansible-tmp"))
     cli = tmp_path / "ai-infra-dev/ssh/container-dev/devtools/cli.py"
     cli.parent.mkdir(parents=True)
     cli.write_text("from pathlib import Path\nPath.home().joinpath('created').touch()\nprint('bindfs ready', flush=True)\n")
+    recovery = cli.parent / "containers/commands/recovery_and_start.py"
+    recovery.parent.mkdir(parents=True)
+    recovery.write_text('''\
+import os
+from pathlib import Path
+
+class ContainerRebuildRequired(ValueError):
+    pass
+
+def recover_and_start(name, *, expected_stopped_id, check_only):
+    assert (name, expected_stopped_id) == ('jiangyinzuo-pd-d', 'decode-id')
+    if os.environ['PD_BIND_FS_D'] == 'missing':
+        raise ContainerRebuildRequired('宿主机缺少 bindfs')
+    if check_only:
+        print('plan recover pd-d', flush=True)
+    else:
+        Path.home().joinpath('started').touch()
+        print('recovered pd-d', flush=True)
+''')
     config = {
         "prefill": {"host": "pd-prefill", "container": "pd-p", "image": "image-p", "image_pull_min_free_bytes": 1},
-        "decode": {"host": "pd-decode", "container": "pd-d", "image": "image-d"},
+        "decode": {"host": "pd-decode", "container": "jiangyinzuo-pd-d", "image": "image-d"},
     }
+    if mode == "explicit-address":
+        config["decode"]["address"] = "192.0.2.2"
     build_inventory = host_prepare._inventory
 
     def inventory(nodes):
@@ -249,24 +279,39 @@ esac
 
     monkeypatch.setattr(host_prepare, "_inventory", inventory)
     monkeypatch.setattr(host_prepare, "on_host", lambda _host, _python, *args: [sys.executable, *args])
-    if mode == "blocked":
+    replacements = {
+        "wrong-image": "与清单的 image-d 不匹配",
+        "wrong-network": "自动发现地址需要 host 网络",
+        "missing-bindfs": "宿主机缺少 bindfs",
+        "dead": "当前为 dead，不能恢复启动",
+    }
+    blocked = {**replacements, "paused": "当前为 paused，不能自动启动"}
+    if mode in blocked:
         with pytest.raises(RuntimeError, match="宿主机检查失败.*未开始准备操作"):
             host_prepare.prepare_hosts(config, tmp_path)
     else:
-        host_prepare.prepare_hosts(config, tmp_path, check_only=mode == "check")
+        host_prepare.prepare_hosts(config, tmp_path, check_only=mode != "apply")
     host_log = (tmp_path / "host-prepare.log").read_bytes()
     terminal = capfdbinary.readouterr().out
     assert host_log in terminal
     assert "计划使用 bindfs 创建容器 pd-p".encode() in host_log
-    expected = "与清单的 image-d 不匹配" if mode == "blocked" else "复用容器 pd-d"
+    expected = blocked.get(mode, "plan recover pd-d")
     assert expected.encode() in host_log
+    command = (b'python3 "$HOME/ai-infra-dev/ssh/container-dev/devtools/cli.py" '
+               b'containers delete --host pd-decode --name jiangyinzuo-pd-d --keep-bindfs')
+    assert (command in {line.strip() for line in host_log.splitlines()}) == (mode in replacements)
+    assert b"containers delete --host pd-prefill" not in host_log
     assert (tmp_path / "pulled").is_file() == (mode == "apply")
     assert (tmp_path / "created").is_file() == (mode == "apply")
+    assert (tmp_path / "started").is_file() == (mode == "apply")
     if mode == "apply":
         action_log = (tmp_path / "prefill-container-prepare.log").read_bytes()
         assert action_log in terminal
         assert action_log.index(b"pulled image-p") < action_log.index(b"bindfs ready")
-    assert not (tmp_path / "decode-container-prepare.log").exists()
+        recovery_log = (tmp_path / "decode-container-prepare.log").read_bytes()
+        assert recovery_log in terminal and b"recovered pd-d" in recovery_log
+    else:
+        assert not (tmp_path / "decode-container-prepare.log").exists()
 
 
 @pytest.mark.parametrize(("problem", "diagnostic"), [

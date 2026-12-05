@@ -35,7 +35,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     run = commands.add_parser("run", help="部署 P/D 服务并运行选定的测评")
     prepare = commands.add_parser(
         "prepare", help="准备 P/D 容器和隔离 runtime",
-        description="用 Ansible 并行检查宿主机，在缺失时拉取镜像、创建 bindfs 容器，再校验模型和 runtime。"
+        description="用 Ansible 检查宿主机，创建缺失的 bindfs 容器或恢复并启动停止的匹配容器，再校验模型和 runtime。"
         "请先准备部署源码和原生算子。测评数据使用 code/dev aisbench prepare 单独生成。",
     )
     for command in (run, prepare):

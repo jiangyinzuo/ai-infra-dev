@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -57,6 +58,32 @@ def _download_budget(image: str) -> int:
     return 4 * max(matching)
 
 
+def _host_cli() -> Path:
+    # repo_dir 由容器解析。宿主机操作使用登录用户的工具仓库。
+    cli = Path.home() / "ai-infra-dev/ssh/container-dev/devtools/cli.py"
+    print(f"检查宿主机容器管理入口 {cli}", flush=True)
+    if not cli.is_file():
+        raise FileNotFoundError(f"宿主机缺少容器管理入口 {cli}，请先同步宿主机的 ~/ai-infra-dev")
+    return cli
+
+
+def _incompatible(node: dict, reason: str) -> ValueError:
+    return ValueError(reason + node.get("rebuild_hint", ""))
+
+
+def _recover_stopped(node: dict, container_id: str, *, check_only: bool) -> None:
+    cli = _host_cli()
+    sys.path[:0] = [str(cli.parent), str(cli.parents[2])]
+    try:
+        from containers.commands.recovery_and_start import ContainerRebuildRequired, recover_and_start
+    except ImportError as error:
+        raise RuntimeError(f"无法加载 recover-and-start，请同步宿主机的 ~/ai-infra-dev：{error}") from error
+    try:
+        recover_and_start(node["container"], expected_stopped_id=container_id, check_only=check_only)
+    except ContainerRebuildRequired as error:
+        raise _incompatible(node, str(error)) from error
+
+
 def _prepare(node: dict, *, check_only: bool = False) -> dict:
     name, reference = node["container"], node["image"]
     print(f"检查容器 {name}", flush=True)
@@ -73,17 +100,29 @@ def _prepare(node: dict, *, check_only: bool = False) -> dict:
         if (image is not None and container["Image"] != image["Id"]) or (
             image is None and container["Config"]["Image"] != reference
         ):
-            raise ValueError(f"容器 {name} 的镜像 {container['Image']} 与清单的 {reference} 不匹配")
-        if not container["State"]["Running"]:
-            raise ValueError(f"容器 {name} 当前为 {container['State']['Status']}，请先恢复或启动")
-        print(f"复用容器 {name}（{reference}）", flush=True)
-        return {"create": False}
+            raise _incompatible(node, f"容器 {name} 的镜像 {container['Image']} 与清单的 {reference} 不匹配")
+        if node.get("require_host_network"):
+            mode = container["HostConfig"]["NetworkMode"]
+            if mode != "host":
+                raise _incompatible(node, f"容器 {name} 的网络模式为 {mode}，自动发现地址需要 host 网络")
+        state = container["State"]["Status"]
+        if state == "running":
+            print(f"复用容器 {name}（{reference}）", flush=True)
+            return {"action": "reuse"}
+        if state == "dead":
+            raise _incompatible(node, f"容器 {name} 当前为 dead，不能恢复启动")
+        if state not in ("created", "exited"):
+            raise ValueError(f"容器 {name} 当前为 {state}，不能自动启动")
+        action = "检查恢复条件" if check_only else "恢复并启动"
+        print(f"容器 {name} 当前为 {state}，{action}", flush=True)
+        _recover_stopped(node, container["Id"], check_only=check_only)
+        return {"action": "recover-and-start"}
 
-    # repo_dir 由容器解析。创建容器用宿主机自己的工具仓库。
-    cli = Path.home() / "ai-infra-dev/ssh/container-dev/devtools/cli.py"
-    print(f"检查宿主机容器管理入口 {cli}", flush=True)
-    if not cli.is_file():
-        raise FileNotFoundError(f"宿主机缺少容器管理入口 {cli}，请先同步宿主机的 ~/ai-infra-dev")
+    cli = _host_cli()
+    print("检查宿主机 bindfs", flush=True)
+    if not (bindfs := shutil.which("bindfs")):
+        raise ValueError("宿主机缺少 bindfs，无法创建容器；请先安装 bindfs")
+    print(f"宿主机 bindfs：{bindfs}", flush=True)
     required = None
     if image is None:
         print("查询 Docker 镜像存储盘", flush=True)
@@ -96,7 +135,7 @@ def _prepare(node: dict, *, check_only: bool = False) -> dict:
         print(f"Docker 存储 {root}：可用 {available} 字节，镜像 {reference} 需要预留 {required} 字节", flush=True)
         if available < required:
             raise ValueError(f"Docker 存储 {root} 空间不足，缺少 {required - available} 字节")
-    plan = {"create": True, "pull_min_free_bytes": required}
+    plan = {"action": "create", "pull_min_free_bytes": required}
     if check_only:
         if required is not None:
             print(f"计划拉取镜像 {reference}", flush=True)
@@ -109,6 +148,8 @@ def _prepare(node: dict, *, check_only: bool = False) -> dict:
               "--name", name, "--image", reference, "--no-download-package"]
     if "bindfs_home" in node:
         create += ["--test-home", str(Path(node["bindfs_home"]).expanduser())]
+    if "host" in node:
+        create += ["--connection-host", node["host"]]
     print(f"使用 bindfs 创建容器 {name}", flush=True)
     subprocess.run(create, check=True)
     print(f"容器 {name} 准备通过", flush=True)
