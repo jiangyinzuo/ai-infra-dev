@@ -31,10 +31,11 @@ from multi_machine_pd_experiment.remote_process import (
     in_container,
     interrupt_on_signal,
     launch,
+    on_host,
     stream_prepare,
     synced_path,
 )
-from serve_resources import parse_npu_ids
+from serve_resources import load_npu_summary, parse_npu_ids
 from ssh_common.terminal import title
 
 _CACHE_DIRS = ("TRITON_CACHE_DIR", "PROMETHEUS_MULTIPROC_DIR")
@@ -390,6 +391,24 @@ def _service_control(service: Service, action: str, identity: str) -> str:
         raise error_type(f"{service.role} {service.url} 无法{('确认回收' if action == 'stop' else '确认运行状态')}") from error
 
 
+def _check_devices(service: Service) -> None:
+    ids = service.environment["ASCEND_RT_VISIBLE_DEVICES"]
+    devices = parse_npu_ids(ids, "ASCEND_RT_VISIBLE_DEVICES")
+    print(f"{service.role} {service.host} 检查目标 NPU [{ids}]（宿主机 npu-smi）", flush=True)
+
+    def query(*args: str) -> str:
+        return subprocess.check_output(
+            on_host(service.host, "npu-smi", "info", *args),
+            stdin=subprocess.DEVNULL, text=True, timeout=20,
+        )
+
+    try:
+        for line in load_npu_summary().require_idle_devices(query, devices):
+            print(f"  {line}", flush=True)
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+        raise RuntimeError(f"{service.role} {service.host} 目标 NPU 不可用，未启动本组服务：\n{error}") from error
+
+
 @contextmanager
 def running_services(plan, timeout, logs, *, stop_at=None, parallel_start=False):
     logs.mkdir(parents=True, exist_ok=True)
@@ -402,6 +421,10 @@ def running_services(plan, timeout, logs, *, stop_at=None, parallel_start=False)
         if status not in {"free", identity}:
             raise RuntimeError(f"{service.role} {service.url} 已占用，无法确认是当前组的服务")
         states.append((service, identity, status == identity))
+    # 先确认身份，再检查所有需要新启动的后端。不能把复用服务自己的 worker 当成冲突。
+    for service, _, reuse in states:
+        if service.role != "proxy" and not reuse:
+            _check_devices(service)
     # P 和 D 的本地初始化互不依赖。Proxy 必须等两端就绪后才接收流量。
     batches = (states[:2], states[2:]) if parallel_start else ((state,) for state in states)
     with ExitStack() as cleanup:
@@ -410,11 +433,15 @@ def running_services(plan, timeout, logs, *, stop_at=None, parallel_start=False)
             if stop_at is not None:
                 deadline = min(deadline, stop_at)
             for service, identity, reuse in batch:
+                if service.worktree is not None and service.python is not None:
+                    print(f"{service.role} {service.host}/{service.container}\n"
+                          f"  vLLM-Ascend：{service.worktree}\n  Python：{service.python}", flush=True)
                 if reuse:
                     # 换组前回收本次接管的服务，腾出下一组所需端口。
                     cleanup.callback(_service_control, service, "stop", identity)
                     print(f"{service.role} 复用身份匹配的服务 {service.url}", flush=True)
                 else:
+                    print(f"{service.role} 启动 {service.url}", flush=True)
                     log = logs / (service.role + ".log")
                     process = launch(
                         service.host, service.container, service.command, log,

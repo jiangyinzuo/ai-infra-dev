@@ -22,12 +22,14 @@ def _script(path: str, *args: str | Path, root: Path = ROOT) -> list[str]:
 def _run_source() -> dict:
     from ssh_common.remote import REPO_ROOT
 
+    from .snapshot import NPU_SUMMARY
+
     def git(*args: str) -> str:
         return subprocess.check_output(["git", "-C", str(REPO_ROOT), *args], text=True, timeout=10).strip()
 
     return {
         "ai_infra_dev_commit": git("rev-parse", "--verify", "HEAD"),
-        "experiment_files_dirty": bool(git("status", "--porcelain", "--", "code/dev", "ssh/ssh2", "ssh/ssh_common")),
+        "experiment_files_dirty": bool(git("status", "--porcelain", "--", "code/dev", "ssh/ssh2", "ssh/ssh_common", NPU_SUMMARY)),
     }
 
 
@@ -194,18 +196,17 @@ def _enter_snapshot(args: argparse.Namespace, prepared: Path, script_root: Path)
 def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     import yaml
     from aisbench.summary import SUMMARY_NAME, write_summary
-    from ssh_common.terminal import color
+    from ssh_common.terminal import color, title
 
-    from .benchmark import group_steps
     from ..deployment import ascend_worktree, core_worktree, load_deployment
-    from .snapshot import PD_DIR
-
     from ..remote_process import (
         CleanupError,
         hold_script,
         interrupt_on_signal,
         run_script,
     )
+    from .benchmark import check_inputs, group_steps
+    from .snapshot import PD_DIR
 
     preparing = args.experiment_action == "prepare"
     prepared = None if preparing or args.prepared is None else args.prepared.expanduser().resolve()
@@ -289,11 +290,12 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                        "--step", str(step), *stage_options, *options, *extra, root=script_root)
 
     if prepared is not None:
-        print(color(f"【run · 使用已固化的实验目录】{prepared}", "1;95"), flush=True)
+        print(title(f"【run · 使用已固化的实验目录】{prepared}"), flush=True)
         print(f"  控制脚本：{script_root}", flush=True)
         for role, path in roots.items():
             print(f"  {role} {config[role]['host']}/{config[role]['container']}：{path}", flush=True)
     if args.dry_run:
+        print(title("【run 计划】检查测评输入 → 检查 NPU 并启动 P/D → 执行测评 → 归档结果"), flush=True)
         for index, group in selected:
             print(color(f"{index}. {group}", "1;94"), flush=True)
             subprocess.run(deployment_command(group, "--dry-run"), check=True)
@@ -327,6 +329,10 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     signal.signal(signal.SIGTERM, interrupt_on_signal)
     failed = False
     try:
+        print(title("【run 1/4】检查所选 AISBench 任务与输入"), flush=True)
+        keys = {key for _, group in selected for n, (label, key, _) in steps[group].items()
+                if n >= step and (args.stage is None or label == args.stage)}
+        check_inputs(config, manifest.parent, roots["decode"], keys)
         for index, group in selected:
             group_logs = logs / group
             group_logs.mkdir()
@@ -334,7 +340,9 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             print(color(f"{index}. {group}", "1;94"), flush=True)
             try:
                 # 断点续跑进入首组、或切换实验组时检查部署依赖；同组测评共用这次检查。
+                print(title(f"【run 2/4】检查目标 NPU 并启动或复用服务 · {group}"), flush=True)
                 with hold_script(deployment_command(group, *options)) as deployment:
+                    print(title(f"【run 3/4】运行选定的 AISBench 测评 · {group}"), flush=True)
                     benchmark = benchmark_command(group, *options, "--run-id", run_id)
                     failed = run_script(benchmark, active=(deployment,)) != 0
             except CleanupError:
@@ -344,6 +352,7 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                 (group_logs / "error.txt").write_text(str(error) + "\n", encoding="utf-8")
                 print(f"{group} {error}", file=sys.stderr, flush=True)
             finally:
+                print(title(f"【run 4/4】归档本组已有测评结果 · {group}"), flush=True)
                 archive = _script(
                     "orchestration/benchmark.py", manifest, "archive", "--group", group,
                     "--run-id", run_id, "--output", group_logs, root=script_root,
@@ -357,4 +366,6 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         summary = logs / SUMMARY_NAME
         if write_summary(logs, summary):
             print(summary, flush=True)
+    if not failed:
+        print(title(f"【run 完成】{logs}"), flush=True)
     return int(failed)

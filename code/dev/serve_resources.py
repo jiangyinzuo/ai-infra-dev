@@ -24,7 +24,7 @@ from typing import NamedTuple
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def _load_summary():
+def load_npu_summary():
     path = ROOT / "ssh/npu-top/npu_smi_summary.py"
     spec = importlib.util.spec_from_file_location("serve_npu_summary", path)
     module = importlib.util.module_from_spec(spec)
@@ -133,56 +133,6 @@ def _run_smi(*arguments: str) -> str:
         raise RuntimeError(f"Cannot obtain npu-smi metrics/mapping: {exc}") from exc
 
 
-def _parse_mapping(text: str) -> dict[int, tuple[int, int]]:
-    """Parse documented -m columns; skip non-compute chips marked '-'."""
-    lines = [
-        line.strip().strip("|").strip() for line in text.splitlines() if line.strip()
-    ]
-    header_index = next(
-        (
-            i
-            for i, line in enumerate(lines)
-            if "Chip Logic ID" in line and "NPU ID" in line
-        ),
-        None,
-    )
-    if header_index is None:
-        raise RuntimeError("npu-smi -m must report NPU ID, Chip ID and Chip Logic ID")
-    header = [
-        part.strip() for part in re.split(r"\s{2,}|\s*\|\s*", lines[header_index])
-    ]
-    try:
-        card_index, chip_index, logic_index = [
-            header.index(name) for name in ("NPU ID", "Chip ID", "Chip Logic ID")
-        ]
-    except ValueError as exc:
-        raise RuntimeError("Unrecognized npu-smi -m header") from exc
-    mapping: dict[int, tuple[int, int]] = {}
-    keys: set[tuple[int, int]] = set()
-    for line in lines[header_index + 1 :]:
-        parts = line.replace("|", " ").split()
-        if not parts or not parts[0].isdigit():
-            continue
-        if len(parts) <= max(card_index, chip_index, logic_index):
-            raise RuntimeError("Incomplete npu-smi mapping row")
-        logic = parts[logic_index]
-        if logic == "-":
-            continue
-        if not all(
-            parts[index].isdigit() for index in (card_index, chip_index, logic_index)
-        ):
-            raise RuntimeError("Invalid npu-smi mapping row")
-        logical = int(logic)
-        key = (int(parts[card_index]), int(parts[chip_index]))
-        if logical in mapping or key in keys:
-            raise RuntimeError("Ambiguous npu-smi mapping")
-        mapping[logical] = key
-        keys.add(key)
-    if not mapping:
-        raise RuntimeError("No runtime devices in npu-smi mapping")
-    return mapping
-
-
 def parse_npu_ids(value: str, label: str) -> list[int]:
     parts = value.split(",")
     if not parts or any(not re.fullmatch(r"[0-9]+", part.strip()) for part in parts):
@@ -195,42 +145,17 @@ def parse_npu_ids(value: str, label: str) -> list[int]:
     return ids
 
 
-def _device_mapping(rows):
-    """Build the identity mapping used by device-level NPU telemetry.
-
-    >>> _device_mapping([{"npu": 0, "chip": None}, {"npu": 1, "chip": None}])
-    {0: (0, None), 1: (1, None)}
-    """
-    mapping = {row["npu"]: (row["npu"], None) for row in rows}
-    if len(mapping) != len(rows):
-        raise RuntimeError("Duplicate NPU device IDs")
-    return mapping
-
-
 def _choose_npu_devices(devices: str | None, count: int | None) -> str:
     """Select only fully reported idle cards, returning global runtime device IDs.
 
     A busy or unreported sibling chip makes the entire card ineligible. No sudo,
     guessed card-to-device arithmetic, or fallback on missing metrics is used.
     """
-    summary = _load_summary()
-    try:
-        rows = summary.parse_summary(_run_smi())
-    except ValueError as exc:
-        raise RuntimeError(f"Cannot parse NPU occupancy: {exc}") from exc
-    reported = {(row["npu"], row["chip"]): row for row in rows}
-    if len(reported) != len(rows):
-        raise RuntimeError("Duplicate NPU occupancy rows")
-    if all(row["chip"] is None for row in rows):
-        # Ascend 950 exposes device-level metrics and does not implement
-        # `npu-smi -m`. Its NPU IDs are already the runtime IDs.
-        mapping = _device_mapping(rows)
-    else:
-        mapping = _parse_mapping(_run_smi("-m"))
-    # Without chip-level metrics there is no evidence for mapping individual dies.
+    summary = load_npu_summary()
+    reported, mapping = summary.runtime_inventory(_run_smi)
     if any(key not in reported for key in mapping.values()):
         raise RuntimeError("NPU metrics do not cover every mapped card/chip")
-    idle = set(summary.idle_cards(rows))
+    idle = set(summary.idle_cards(reported.values()))
     visible = list(mapping)
     mask = os.environ.get("ASCEND_RT_VISIBLE_DEVICES")
     if mask is not None:

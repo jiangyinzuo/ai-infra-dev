@@ -12,7 +12,7 @@ import argparse
 import json
 import re
 import sys
-
+from collections.abc import Callable, Iterable
 from typing import TypedDict
 
 
@@ -23,6 +23,7 @@ class ChipUsage(TypedDict):
     memory: str
     hbm: str
     processes: int | None
+    health: str
 
 
 BUS_ID = re.compile(r"[0-9A-Fa-f]+:[0-9A-Fa-f]+:[0-9A-Fa-f]+\.[0-9A-Fa-f]+")
@@ -33,7 +34,7 @@ METRICS = re.compile(
 )
 
 
-def usage_row(npu: int, chip: int | None, metrics: str) -> ChipUsage:
+def usage_row(npu: int, chip: int | None, metrics: str, health: str) -> ChipUsage:
     match = METRICS.fullmatch(metrics)
     if match is None:
         raise ValueError(f"无法解析利用率和内存：{metrics}")
@@ -44,6 +45,7 @@ def usage_row(npu: int, chip: int | None, metrics: str) -> ChipUsage:
         "memory": re.sub(r"\s*/\s*", " / ", match["memory"]),
         "hbm": re.sub(r"\s*/\s*", " / ", match["hbm"]),
         "processes": None,
+        "health": health,
     }
 
 
@@ -55,6 +57,7 @@ class ChipTableParser:
 
     def __init__(self):
         self.card: int | None = None
+        self.health = ""
 
     def parse_usage(self, fields: list[str]) -> ChipUsage | None:
         ids = fields[0].split()
@@ -62,12 +65,13 @@ class ChipTableParser:
             return None
         if len(ids) >= 2 and not ids[1].isdigit():
             self.card = int(ids[0])
+            self.health = fields[1]
             return None
         if not BUS_ID.fullmatch(fields[1]):
             return None
         if self.card is None:
             raise ValueError("Chip 利用率行之前缺少 NPU 编号")
-        return usage_row(self.card, int(ids[0]), " ".join(fields[2:]))
+        return usage_row(self.card, int(ids[0]), " ".join(fields[2:]), self.health)
 
     def process_key(self, fields: list[str]) -> tuple[int, int] | None:
         ids = fields[0].split()
@@ -84,16 +88,18 @@ class DeviceTableParser:
 
     def __init__(self):
         self.card: int | None = None
+        self.health = ""
 
     def parse_usage(self, fields: list[str]) -> ChipUsage | None:
         if fields[0].isdigit():
             self.card = int(fields[0])
+            self.health = fields[2]
             return None
         if fields[0] or len(fields) < 4:
             return None
         if self.card is None:
             raise ValueError("设备利用率行之前缺少 NPU ID")
-        return usage_row(self.card, None, " ".join(fields[3:]))
+        return usage_row(self.card, None, " ".join(fields[3:]), self.health)
 
     def process_key(self, fields: list[str]) -> tuple[int, None] | None:
         if fields[0].isdigit():
@@ -113,17 +119,29 @@ def parse_summary(text: str) -> list[ChipUsage]:
     rows: list[ChipUsage] = []
     pids: dict[tuple[int, int | None], set[int]] = {}
     in_processes = False
+    explicitly_idle: set[int] = set()
     for line in text.splitlines():
         if "Process id" in line and "Process name" in line:
             in_processes = True
+            continue
         if not line.strip().startswith("|"):
             continue
         fields = [field.strip() for field in line.strip().split("|")[1:-1]]
+        if not fields:
+            continue
+        no_process = re.fullmatch(r"No running processes found in NPU (\d+)\.?", fields[0])
+        if no_process:
+            explicitly_idle.add(int(no_process[1]))
+            continue
         if len(fields) < 3 or "Memory-Usage(MB)" in line:
             continue
         if in_processes:
             key = parser.process_key(fields)
-            if key is not None and fields[1].isdigit():
+            if key is None and fields[0][:1].isdigit():
+                raise ValueError(f"无法识别进程所属设备：{fields[0]}")
+            if key is not None:
+                if not fields[1].isdigit():
+                    raise ValueError(f"NPU 进程信息不完整：{fields[0]}")
                 pids.setdefault(key, set()).add(int(fields[1]))
         else:
             row = parser.parse_usage(fields)
@@ -133,7 +151,8 @@ def parse_summary(text: str) -> list[ChipUsage]:
         raise ValueError("未识别到 NPU 利用率表，请检查 npu-smi info 输出格式。")
     for row in rows:
         key = (row["npu"], row["chip"])
-        row["processes"] = len(pids.get(key, ())) if in_processes else None
+        if in_processes or row["npu"] in explicitly_idle:
+            row["processes"] = len(pids.get(key, ()))
     return rows
 
 
@@ -154,16 +173,100 @@ def format_row(row: ChipUsage) -> str:
     )
 
 
-def idle_cards(rows: list[ChipUsage]) -> list[int]:
-    """同一卡的所有已报告利用率都为零且无可见进程，才判定空闲。"""
+def idle_cards(rows: Iterable[ChipUsage]) -> list[int]:
+    """同一卡的所有已报告芯片都健康、利用率为零且无可见进程。"""
     cards: dict[int, bool] = {}
     for row in rows:
         usage = row["aicore"]
         idle = (
-            usage not in ("N/A", "NA") and float(usage) == 0 and row["processes"] == 0
+            row["health"] == "OK" and usage not in ("N/A", "NA")
+            and float(usage) == 0 and row["processes"] == 0
         )
         cards[row["npu"]] = cards.get(row["npu"], True) and idle
     return sorted(card for card, idle in cards.items() if idle)
+
+
+def parse_mapping(text: str) -> dict[int, tuple[int, int]]:
+    """使用 -m 的逻辑 ID，不假定 A3 的物理卡号就是 runtime ID。"""
+    lines = [line.strip().strip("|").strip() for line in text.splitlines()]
+    for i, line in enumerate(lines):
+        if "Chip Logic ID" in line and "NPU ID" in line:
+            header = re.split(r"\s{2,}|\s*\|\s*", line)
+            break
+    else:
+        raise RuntimeError("npu-smi -m must report NPU ID, Chip ID and Chip Logic ID")
+    try:
+        card, chip, logic = map(header.index, ("NPU ID", "Chip ID", "Chip Logic ID"))
+    except ValueError as exc:
+        raise RuntimeError("Unrecognized npu-smi -m header") from exc
+    mapping = {}
+    physical_ids = set()
+    for line in lines[i + 1 :]:
+        fields = line.replace("|", " ").split()
+        if not fields or not fields[0].isdigit():
+            continue
+        if len(fields) <= max(card, chip, logic):
+            raise RuntimeError("Incomplete npu-smi mapping row")
+        if fields[logic] == "-":  # 管理芯片没有 runtime ID。
+            continue
+        if not all(fields[index].isdigit() for index in (card, chip, logic)):
+            raise RuntimeError("Invalid npu-smi mapping row")
+        key = (int(fields[card]), int(fields[chip]))
+        device = int(fields[logic])
+        if device in mapping or key in physical_ids:
+            raise RuntimeError("Ambiguous npu-smi mapping")
+        mapping[device] = key
+        physical_ids.add(key)
+    if not mapping:
+        raise RuntimeError("No runtime devices in npu-smi mapping")
+    return mapping
+
+
+def runtime_inventory(query: Callable[..., str]):
+    """query() 读取 info；只有芯片级表才需要额外查询 info -m。"""
+    try:
+        rows = parse_summary(query())
+    except ValueError as exc:
+        raise RuntimeError(f"Cannot parse NPU occupancy: {exc}") from exc
+    reported = {(row["npu"], row["chip"]): row for row in rows}
+    if len(reported) != len(rows):
+        raise RuntimeError("Duplicate NPU occupancy rows")
+    if all(row["chip"] is None for row in rows):
+        mapping = {card: (card, None) for card, _ in reported}
+    else:
+        mapping = parse_mapping(query("-m"))
+    return reported, mapping
+
+
+def require_idle_devices(query: Callable[..., str], devices: Iterable[int]) -> list[str]:
+    """检查目标 runtime ID 所在物理卡；不等待，也不更改设备状态。"""
+    reported, mapping = runtime_inventory(query)
+    idle = set(idle_cards(reported.values()))
+    for key in mapping.values():
+        if key not in reported:
+            idle.discard(key[0])
+    checked, errors = [], []
+    for device in devices:
+        if device not in mapping:
+            errors.append(f"Runtime={device} 未报告该设备")
+            continue
+        card, _ = mapping[device]
+        if card not in idle:
+            keys = sorted(
+                (chip for key_card, chip in reported.keys() | set(mapping.values()) if key_card == card),
+                key=lambda chip: -1 if chip is None else chip,
+            )
+            details = "; ".join(
+                f"{format_row(row)} Health={row['health']}" if (row := reported.get((card, chip))) is not None
+                else f"NPU={card} Chip={chip} 缺少利用率/进程信息"
+                for chip in keys
+            )
+            errors.append(f"Runtime={device} 不可用：{details}")
+        else:
+            checked.append(f"Runtime={device} {format_row(reported[mapping[device]])}")
+    if errors:
+        raise RuntimeError("\n".join(errors))
+    return checked
 
 
 def rank_hosts(results: dict) -> list[str]:
@@ -176,7 +279,7 @@ def rank_hosts(results: dict) -> list[str]:
         summary = json.loads(result["stdout"])
         ranked.append((host, summary["idle_cards"], summary["total_cards"]))
     ranked.sort(key=lambda item: (-len(item[1]), item[0]))
-    lines = ["空闲卡最多的服务器 TOP10（设备及已报告 Chip 利用率为 0 且无可见进程）"]
+    lines = ["空闲卡最多的服务器 TOP10（健康、利用率为 0 且无可见进程）"]
     for index, (host, cards, total) in enumerate(ranked[:10], 1):
         ids = ",".join(map(str, cards)) or "-"
         lines.append(f"{index:2}. {host} IdleCards={len(cards)}/{total} NPU=[{ids}]")

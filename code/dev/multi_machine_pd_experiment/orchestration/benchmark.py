@@ -138,6 +138,59 @@ def read_gpqa(config: dict, cache: Path) -> bytes:
     return subprocess.check_output(command, stdin=subprocess.DEVNULL, timeout=20)
 
 
+_CHECK_INPUTS = '''\
+import os
+import shutil
+import sys
+from pathlib import Path
+
+executable = shutil.which("ais_bench")
+if executable is None:
+    sys.exit("D 容器的 PATH 中未找到 ais_bench")
+print(f"  AISBench：{executable}", flush=True)
+
+from mmengine.config import Config
+
+cache = Path(os.environ["AIS_BENCH_DATASETS_CACHE"])
+for config_file in sys.argv[1:]:
+    print(f"  检查任务配置：{config_file}", flush=True)
+    datasets = Config.fromfile(config_file, format_python_code=False).get("datasets")
+    if not datasets:
+        sys.exit(f"{config_file} 未配置 datasets")
+    for dataset in datasets:
+        if not dataset.get("path"):
+            continue  # 生成型数据集不一定有本地文件。
+        path = cache / dataset["path"]
+        if filename := dataset.get("file_name"):
+            path /= filename
+        if not (path.is_dir() and os.access(path, os.R_OK | os.X_OK)
+                or path.is_file() and os.access(path, os.R_OK) and path.stat().st_size):
+            sys.exit(f"AISBench 数据路径不存在、不可读或为空：{path}")
+        print(f"    数据路径可读：{path}", flush=True)
+'''
+
+
+def check_inputs(config: dict, directory: Path, checkout: Path, keys: set[str]) -> None:
+    """在启动模型前只读检查选中的任务，不执行 AISBench 或发送推理请求。"""
+    decode, settings = config["decode"], config["benchmark"]
+    home = container_home(decode)
+    cache = gpqa_cache(settings, home)
+    files = [synced_path((directory / settings[key]).resolve(), checkout) for key in sorted(keys)]
+    command = ["env", "ASCEND_RT_VISIBLE_DEVICES=", "HF_HUB_OFFLINE=1", "TRANSFORMERS_OFFLINE=1",
+               f"AIS_BENCH_DATASETS_CACHE={cache}", "python3", "-B", "-c", _CHECK_INPUTS, *map(str, files)]
+    print(f"decode {decode['host']}/{decode['container']} · 数据缓存：{cache}", flush=True)
+    try:
+        subprocess.run(in_container(decode["host"], decode["container"], "bash", "-lc", shlex.join(command)),
+                       stdin=subprocess.DEVNULL, check=True, timeout=60)
+        if "accuracy_config" in keys and (dataset := settings.get("gpqa_dataset")):
+            count = len(gpqa_questions(read_gpqa(config, cache)))
+            print(f"  GPQA：{cache / dataset}（{count} 题）", flush=True)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        # CalledProcessError 的 argv 含内嵌检查脚本；具体远端错误已实时显示。
+        detail = str(error) if not isinstance(error, subprocess.SubprocessError) else type(error).__name__
+        raise RuntimeError(f"{decode['host']}/{decode['container']} 的 AISBench 输入预检失败：{detail}") from error
+
+
 def _prepare_accuracy(config, environment, config_file, logs, command, reuse):
     decode = config["decode"]
     host, container = decode["host"], decode["container"]

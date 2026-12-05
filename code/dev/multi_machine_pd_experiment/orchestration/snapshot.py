@@ -15,9 +15,11 @@ from ..remote_process import container_home, expand_home, in_container
 
 PD_DIR = Path("code/dev/multi_machine_pd_experiment")
 _ROLES = ("prefill", "decode")
+NPU_SUMMARY = "ssh/npu-top/npu_smi_summary.py"
 _CONTROL = (
     str(PD_DIR), "code/dev/aisbench", "code/dev/__main__.py", "code/dev/container_command.py",
     "code/dev/requirements-dev.txt", "code/dev/serve_resources.py", "ssh/ssh2", "ssh/ssh_common", "pyscript_common",
+    NPU_SUMMARY,
 )
 _REMOTE_FILES = {
     PD_DIR / "remote_process.py", PD_DIR / "service_state.py",

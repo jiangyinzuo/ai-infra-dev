@@ -151,7 +151,7 @@ def test_missing_process_visibility_is_not_idle(resources, monkeypatch):
 )
 def test_missing_or_ambiguous_mapping_rejected(resources, text):
     with pytest.raises(RuntimeError):
-        resources._parse_mapping(text)
+        resources.load_npu_summary().parse_mapping(text)
 
 
 def test_missing_chip_metrics_rejected(resources, monkeypatch):

@@ -367,7 +367,8 @@ def test_experiment_rejects_step_outside_measurement_plan(step):
     assert "--step 必须在 1 到 14 之间" in result.stderr
 
 
-def test_resume_checks_each_group_before_running_its_measurements(tmp_path, monkeypatch):
+@pytest.mark.parametrize("inputs_ok", [True, False])
+def test_resume_checks_each_group_before_running_its_measurements(tmp_path, monkeypatch, capsys, inputs_ok):
     from contextlib import contextmanager
 
     monkeypatch.syspath_prepend(str(DEV))
@@ -432,6 +433,14 @@ def test_resume_checks_each_group_before_running_its_measurements(tmp_path, monk
 
     monkeypatch.setattr(remote_process, "hold_script", hold)
     monkeypatch.setattr(remote_process, "run_script", run_group)
+
+    def check_inputs(_config, directory, checkout, keys):
+        assert directory == prepared and checkout == remote_d
+        events.append(("inputs", keys))
+        if not inputs_ok:
+            raise RuntimeError("GPQA input is missing")
+
+    monkeypatch.setattr(benchmark, "check_inputs", check_inputs)
     monkeypatch.setattr(benchmark, "_run", run_measurement)
     monkeypatch.setattr(benchmark, "_prepare_accuracy", lambda *args: None)
     archive_groups = []
@@ -448,7 +457,18 @@ def test_resume_checks_each_group_before_running_its_measurements(tmp_path, monk
     parser = argparse.ArgumentParser()
     run.add_arguments(parser)
     args = parser.parse_args(["run", "--prepared", str(prepared), "--step", "6", "--output", str(tmp_path / "logs")])
+    input_check = ("inputs", {"perf_config", "accuracy_config"})
+    if not inputs_ok:
+        with pytest.raises(RuntimeError, match="GPQA input is missing"):
+            run.execute(args, parser)
+        assert events == [input_check]
+        assert not archive_groups
+        return
     assert run.execute(args, parser) == 0
+    stdout = capsys.readouterr().out
+    headings = [line.split("】")[0] for line in stdout.splitlines() if line.startswith("【run")]
+    assert headings == ["【run · 使用已固化的实验目录", "【run 1/4",
+                        *["【run 2/4", "【run 3/4", "【run 4/4"] * 2, "【run 完成"]
 
     snapshot = yaml.safe_load((tmp_path / "logs/deployment.yaml").read_bytes())
     assert snapshot["prefill"]["port"] == 18100
@@ -460,6 +480,7 @@ def test_resume_checks_each_group_before_running_its_measurements(tmp_path, monk
     base, experiment = "p-dcp-d", "p-dcp-d-hisparse"
     assert archive_groups == [base, experiment]
     assert events == [
+        input_check,
         ("check", base), (base, "perf-c64"), (base, "accuracy"), ("release", base),
         ("check", experiment), *[(experiment, f"perf-c{n:02}") for n in (1, 8, 16, 32, 48, 64)],
         (experiment, "accuracy"), ("release", experiment),
@@ -532,6 +553,7 @@ def test_deployment_reuses_matching_roles_and_refuses_unknown_listener(tmp_path,
         return object()
 
     monkeypatch.setattr(deploy, "_service_control", control)
+    monkeypatch.setattr(deploy, "_check_devices", lambda service: events.append(("npu", service.role)))
     monkeypatch.setattr(deploy, "launch", launch)
     monkeypatch.setattr(deploy, "wait_ready", lambda service, *_: events.append(("health", service.role)))
     monkeypatch.setattr(deploy, "close_process", lambda _, role, _log: events.append(("stop", role)))
@@ -544,13 +566,14 @@ def test_deployment_reuses_matching_roles_and_refuses_unknown_listener(tmp_path,
     with deploy.running_services(plan, 1, tmp_path):
         assert events == [
             ("inspect", "prefill"), ("inspect", "decode"), ("inspect", "proxy"),
+            ("npu", "decode"),
             ("health", "prefill"), ("launch", "decode"), ("health", "decode"),
             ("launch", "proxy"), ("health", "proxy"),
         ]
     assert events[-3:] == [("stop", "proxy"), ("stop", "decode"), ("stop", "prefill")]
 
 
-@pytest.mark.parametrize("fail_role", [None, "prefill", "decode"])
+@pytest.mark.parametrize("fail_role", [None, "prefill", "decode", "busy-decode"])
 def test_parallel_deployment_launches_both_backends_before_probing(tmp_path, monkeypatch, fail_role):
     monkeypatch.syspath_prepend(str(ASCEND))
     import deploy
@@ -576,18 +599,32 @@ def test_parallel_deployment_launches_both_backends_before_probing(tmp_path, mon
         return subprocess.CompletedProcess(command, 0)
 
     monkeypatch.setattr(deploy, "_service_control", lambda *_: "free")
+
+    def check_devices(service):
+        events.append(("npu", service.role))
+        if fail_role == "busy-decode" and service.role == "decode":
+            raise RuntimeError("decode 目标 NPU 不可用")
+
+    monkeypatch.setattr(deploy, "_check_devices", check_devices)
     monkeypatch.setattr(deploy, "launch", launch)
     monkeypatch.setattr(deploy, "in_container", lambda _host, _container, *command: command)
     monkeypatch.setattr(deploy.subprocess, "run", probe)
     monkeypatch.setattr(deploy, "close_process", lambda _, role, _log: events.append(("stop", role)))
-    if fail_role is not None:
+    if fail_role == "busy-decode":
+        with pytest.raises(RuntimeError, match="decode 目标 NPU 不可用"):
+            with deploy.running_services(plan, 5, tmp_path, parallel_start=True):
+                pytest.fail("D 卡被占用时不能启动 P 或 D")
+        assert events == [("npu", "prefill"), ("npu", "decode")]
+    elif fail_role is not None:
         with pytest.raises(RuntimeError, match=rf"{fail_role} 已退出"):
             with deploy.running_services(plan, 5, tmp_path, parallel_start=True):
                 pytest.fail("服务退出后不能开始测评")
-        assert events == [("launch", "prefill"), ("launch", "decode"), ("stop", "decode"), ("stop", "prefill")]
+        assert events == [("npu", "prefill"), ("npu", "decode"), ("launch", "prefill"),
+                          ("launch", "decode"), ("stop", "decode"), ("stop", "prefill")]
     else:
         with deploy.running_services(plan, 5, tmp_path, parallel_start=True):
             assert events == [
+                ("npu", "prefill"), ("npu", "decode"),
                 ("launch", "prefill"), ("launch", "decode"),
                 ("health", f"{plan[0].url}/health"), ("health", f"{plan[1].url}/health"),
                 ("launch", "proxy"), ("health", f"{plan[2].url}/healthcheck"),
@@ -619,6 +656,61 @@ def test_experiment_rejects_invalid_stage_selection(options):
     )
     assert result.returncode == 2
     assert "Step " not in result.stdout
+
+
+@pytest.mark.parametrize("missing", [None, "ais_bench", "dataset", "gpqa"])
+def test_benchmark_preflight_checks_only_selected_inputs(tmp_path, monkeypatch, capfd, missing):
+    monkeypatch.syspath_prepend(str(DEV))
+    from multi_machine_pd_experiment.deployment import load_deployment
+    from multi_machine_pd_experiment.orchestration import benchmark
+
+    config = load_deployment(A5_MANIFEST)
+    config["decode"]["home"] = str(tmp_path)
+    cache = benchmark.gpqa_cache(config["benchmark"], tmp_path)
+    dataset = cache / config["benchmark"]["gpqa_dataset"]
+    dataset.parent.mkdir(parents=True)
+    if missing != "dataset":
+        dataset.write_text("bad csv\n" if missing == "gpqa" else ",,,,,,,Question?,Right,Wrong1,Wrong2,Wrong3\n")
+    config["benchmark"].update(accuracy_config="gpqa.py", perf_config="missing_perf.py")
+    task = tmp_path / "gpqa.py"
+    task.write_text(f"datasets = [{{'path': {str(dataset)!r}}}]\n")
+    fake_mmengine = tmp_path / "mmengine"
+    fake_mmengine.mkdir()
+    (fake_mmengine / "config.py").write_text(
+        "from runpy import run_path\n"
+        "class Config:\n"
+        "    @staticmethod\n"
+        "    def fromfile(path, **kwargs):\n"
+        "        return run_path(path)\n"
+    )
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    if missing != "ais_bench":
+        executable = bin_dir / "ais_bench"
+        executable.write_text("#!/bin/sh\necho 'unexpected benchmark invocation' >&2\nexit 99\n")
+        executable.chmod(0o755)
+
+    def in_container(_host, _container, *command):
+        if command[0] == "cat":
+            return command
+        args = shlex.split(command[-1])
+        offset = args.index("python3")
+        return [*args[:offset], f"PATH={bin_dir}", f"PYTHONPATH={tmp_path}", sys.executable, *args[offset + 1:]]
+
+    monkeypatch.setattr(benchmark, "in_container", in_container)
+    if missing:
+        with pytest.raises(RuntimeError, match="AISBench 输入预检失败"):
+            benchmark.check_inputs(config, tmp_path, tmp_path, {"accuracy_config"})
+    else:
+        benchmark.check_inputs(config, tmp_path, tmp_path, {"accuracy_config"})
+    captured = capfd.readouterr()
+    assert "unexpected benchmark invocation" not in captured.err
+    if missing == "ais_bench":
+        assert "未找到 ais_bench" in captured.err
+    elif missing == "dataset":
+        assert "数据路径不存在" in captured.err
+    elif missing is None:
+        assert "（1 题）" in captured.out
 
 
 @pytest.mark.parametrize(("mode", "successes", "score", "complete"), [
