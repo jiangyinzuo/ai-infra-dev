@@ -7,10 +7,8 @@ env:
 prefill:
   host: xiaoqiaoling-a3-24
   container: &container jiangyinzuo-glm53-a3-r223
-  repo_dir: &checkout ~/ai-infra-dev-runtime-data/ai-infra-dev
   model: /mnt/weight/GLM-5.3-w8a8c8
 decode:
   host: xiaoqiaoling-a3-25
   container: *container
-  repo_dir: *checkout
   model: /mnt/weight/GLM-5.3-w8a8c8

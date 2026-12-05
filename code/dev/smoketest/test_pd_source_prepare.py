@@ -72,11 +72,11 @@ def test_prepare_stages_selected_commits_without_copying_weights(tmp_path, monke
     monkeypatch.setenv("PATH", str(bin_path), prepend=":")
     monkeypatch.setattr(remote, "SSH_DIR", bin_path)
     monkeypatch.setattr(source_prepare, "REPO_ROOT", local)
-    monkeypatch.setattr(source_prepare, "container_home", lambda node: tmp_path / node["host"])
+    homes = {f"pd-{role}": tmp_path / f"{role} home" for role in ("prefill", "decode")}
+    monkeypatch.setattr(source_prepare, "container_home", lambda node: homes[node["host"]])
     monkeypatch.setattr(source_prepare, "in_container", lambda host, container, *args: on_host(host, "docker", "exec", "--user", "root", container, *args))
-    config = {role: {"host": f"pd-{role}", "container": role, "repo_dir": "~/runtime data/ai-infra-dev"}
-              for role in ("prefill", "decode")}
-    destinations = [tmp_path / f"pd-{role}" / "runtime data/ai-infra-dev" for role in config]
+    config = {role: {"host": f"pd-{role}", "container": role} for role in ("prefill", "decode")}
+    destinations = [home / "ai-infra-dev" for home in homes.values()]
 
     source_prepare.prepare_sources(config, list(selected))
     for checkout in destinations:

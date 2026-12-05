@@ -22,9 +22,9 @@ from ssh_common.remote import REPO_ROOT, ssh_arguments
 CLEANUP_FAILED = 70
 
 
-def checkout_path(node, home: Path) -> Path:
-    """目标容器中可访问的 ai-infra-dev checkout。"""
-    return Path(expand_home(node.get("repo_dir", "~/ai-infra-dev"), home))
+def checkout_path(home: Path) -> Path:
+    """The shared ai-infra-dev checkout under the container's home."""
+    return home / "ai-infra-dev"
 
 
 def expand_home(value: str, home: Path) -> str:

@@ -213,7 +213,7 @@ def main() -> int:
     if args.mode == "archive":
         return _archive_and_check(config, results, group_dir, args.output)
     directory = args.config_dir or args.config.resolve().parent
-    checkout = checkout_path(decode, home)
+    checkout = checkout_path(home)
     steps = {step: stage for step, stage in group_steps(config, args.group).items()
              if step >= args.step and (args.stage is None or stage[0] == args.stage)}
     if not steps:

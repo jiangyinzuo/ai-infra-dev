@@ -83,9 +83,9 @@ def prepare_sources(config: dict, worktrees: list[str]) -> None:
     for role in ("prefill", "decode"):
         node = config[role]
         host = node["host"]
-        root = checkout_path(node, container_home(node))
+        root = checkout_path(container_home(node))
         if not root.is_absolute():
-            raise ValueError(f"{host} 的 repo_dir 必须使用绝对路径或 ~/ 相对容器 HOME 的路径")
+            raise ValueError(f"{host} 的容器 HOME 必须是绝对路径")
         wrap = partial(container_exec, node["container"], attach_stdin=True)
         _prepare_node(node, root, wrap, driver, branch, local_ascend, local_core, selected)
 

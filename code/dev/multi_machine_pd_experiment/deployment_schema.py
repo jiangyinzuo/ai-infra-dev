@@ -48,10 +48,9 @@ class _Node(_ManifestModel):
     kv_port: _Port
     address: _ServiceIP | None = None
     home: _Text | None = None
-    repo_dir: _Text | None = None
     env: dict[str, str] = Field(default_factory=dict)
 
-    @field_validator("address", "bindfs_home", "home", "repo_dir", "image_pull_min_free_bytes")
+    @field_validator("address", "bindfs_home", "home", "image_pull_min_free_bytes")
     @classmethod
     def _omit_or_set(cls, value: str | int | None) -> str | int:
         if value is None:

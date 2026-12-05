@@ -68,7 +68,7 @@ class HostBindfsRequired(RuntimeError):
 
 
 def _host_cli() -> Path:
-    # repo_dir 由容器解析。宿主机操作使用登录用户的工具仓库。
+    # 宿主机操作使用登录用户的工具仓库，不依赖容器 HOME。
     cli = Path.home() / "ai-infra-dev/ssh/container-dev/devtools/cli.py"
     print(f"检查宿主机容器管理入口 {cli}", flush=True)
     if not cli.is_file():

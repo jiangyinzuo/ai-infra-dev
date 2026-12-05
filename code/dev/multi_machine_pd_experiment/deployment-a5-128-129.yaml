@@ -1,4 +1,4 @@
-# 节点侧路径中的 ~/ 使用目标容器的 HOME，可用 home 覆盖。同步仓库默认在 ~/ai-infra-dev，可用 repo_dir 覆盖。
+# 节点侧路径中的 ~/ 使用目标容器的 HOME，可用 home 覆盖。
 # 查看单条 AISBench 测评的编号：python3 code/dev multi-machine-pd-experiment run --dry-run
 # 实跑须传新输出目录，运行方负责设备协调。
 # 部署时从各节点 HCCL_SOCKET_IFNAME 对应网卡读取 IPv4。

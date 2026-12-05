@@ -8,10 +8,8 @@ prefill:
   host: suzhou-a3-team1-133
   container: &container jiangyinzuo-glm53-a3-r223
   bindfs_home: /home/jiangyinzuo-a3-pd
-  repo_dir: &repo_dir ~/ai-infra-dev-runtime-data/ai-infra-dev
   model: &model /mnt/weight/GLM-5.3-0day-W8A8C8-A3
 decode:
   host: suzhou-a3-team1-135
   container: *container
-  repo_dir: *repo_dir
   model: *model

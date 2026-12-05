@@ -1,7 +1,7 @@
 # inherited-from 可逐层引用父清单，路径相对于声明该字段的清单。
 # 映射递归合并，列表和标量由子清单覆盖。场景和任务文件路径以最外层部署清单为基准。
 served_model: glm
-# 只填 code/vllm-ascend-workspace/ 下的目录名。各组可覆盖，两端 HEAD 须一致。
+# 只填容器内 ~/ai-infra-dev/code/vllm-ascend-workspace/ 下的目录名。各组可覆盖，两端 HEAD 须一致。
 vllm_ascend_worktree: vllm-ascend-p-dcp-d-hisparse-v2
 # vLLM Ascend的算子库位于<worktree>/vllm_ascend/_cann_ops_custom/目录，
 # 同时，依赖把算子注册到 torch.ops._C_ascend 的 Python 扩展 <worktree>/vllm_ascend/vllm_ascend_C.cpython-312-aarch64-linux-gnu.so

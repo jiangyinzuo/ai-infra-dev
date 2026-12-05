@@ -110,7 +110,7 @@ def _remote_revision(node, worktree: Path) -> str:
 
 
 def _node_revision(node: dict, home: Path, worktree: str, *, report: bool = False) -> str:
-    path = checkout_path(node, home) / _WORKSPACE / worktree
+    path = checkout_path(home) / _WORKSPACE / worktree
     if report:
         print(f"{node['host']}/{node['container']} 检查工作树 {path} 的 HEAD", flush=True)
     revision = _remote_revision(node, path)
@@ -162,7 +162,7 @@ def services(config, group, directory, *, tiny_random=None, devices=None, dry_ru
         }
         settings = selected[role]
         config_file = (directory / settings["config"]).resolve()
-        checkout = checkout_path(node, home)
+        checkout = checkout_path(home)
         with config_file.open(encoding="utf-8") as file:
             scenario = yaml.safe_load(file)
         transfer = scenario["kv-transfer-config"]

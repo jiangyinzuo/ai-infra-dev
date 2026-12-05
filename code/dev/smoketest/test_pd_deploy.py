@@ -216,6 +216,7 @@ def test_deployment_rejects_nonleaf_worktree_paths(tmp_path, monkeypatch, name):
     ({"prefill": {"image": None}}, "prefill.image"),
     ({"decode": {"image": " "}}, "decode.image"),
     ({"decode": {"image_pull_min_free_bytes": 0}}, "decode.image_pull_min_free_bytes"),
+    ({"prefill": {"repo_dir": "~/old-deploy"}}, "prefill.repo_dir"),
     ({"parallel_start": "false"}, "parallel_start"),
     ({"prefill": {"address": "127.0.0.1"}}, "prefill.address"),
     ({"proxy": {"port": 18200}}, "Proxy 与 D 共用容器"),
@@ -247,7 +248,11 @@ def test_worktree_head_selects_runtime_and_detects_drift(monkeypatch):
     p["home"], d["home"] = "/home/p", "/data/d"
     p["address"], d["address"] = "192.0.2.10", "192.0.2.11"
     heads = dict.fromkeys((p["host"], d["host"]), "a" * 40)
-    monkeypatch.setattr(deploy, "_remote_revision", lambda node, _: heads[node["host"]])
+    def revision(node, path):
+        assert path == Path(node["home"]) / "ai-infra-dev/code/vllm-ascend-workspace/vllm-ascend-pd-baseline"
+        return heads[node["host"]]
+
+    monkeypatch.setattr(deploy, "_remote_revision", revision)
     group = "p-dcp-d"
 
     def runtime_commands():
@@ -371,7 +376,8 @@ def test_resume_checks_each_group_before_running_its_measurements(tmp_path, monk
         assert step == 6
         return benchmark.main()
 
-    def run_measurement(_host, _container, command, log, **_kwargs):
+    def run_measurement(_host, _container, command, log, *, checkout, **_kwargs):
+        assert checkout == tmp_path / "ai-infra-dev"
         assert command[command.index("--host-ip") + 1] == discovered["lianqiuhu-a5-129"]
         events.append((log.parent.name, log.stem))
         return 0
