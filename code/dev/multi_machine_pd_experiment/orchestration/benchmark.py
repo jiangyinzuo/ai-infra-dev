@@ -192,6 +192,7 @@ def main() -> int:
     run.add_argument("--stage", help="只运行指定测评")
     run.add_argument("--reuse", type=Path, help="包含先前 GPQA 归档的部署组目录")
     run.add_argument("--config-dir", type=Path, help="部署清单中相对配置路径的基准目录")
+    run.add_argument("--script-dir", type=Path, help=argparse.SUPPRESS)
     run.add_argument("--dry-run", action="store_true")
     archive = modes.add_parser("archive", help="归档一组测评的原始结果")
     archive.add_argument("--group", required=True)
@@ -213,7 +214,7 @@ def main() -> int:
     if args.mode == "archive":
         return _archive_and_check(config, results, group_dir, args.output)
     directory = args.config_dir or args.config.resolve().parent
-    checkout = checkout_path(home)
+    checkout = args.script_dir or checkout_path(home)
     steps = {step: stage for step, stage in group_steps(config, args.group).items()
              if step >= args.step and (args.stage is None or stage[0] == args.stage)}
     if not steps:

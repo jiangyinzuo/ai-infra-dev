@@ -61,7 +61,7 @@ def _revision(node: dict, path: Path) -> str | None:
     return None if revision == "missing" else revision
 
 
-def prepare_sources(config: dict, worktrees: list[str]) -> None:
+def prepare_sources(config: dict, worktrees: list[str]) -> dict[str, tuple[str, str]]:
     workspace = REPO_ROOT / _WORKSPACE
     local_ascend = workspace / ASCEND.path.name
     local_core = REPO_ROOT / VLLM.path.relative_to(AI_INFRA_DEV.path)
@@ -86,8 +86,10 @@ def prepare_sources(config: dict, worktrees: list[str]) -> None:
         root = checkout_path(container_home(node))
         if not root.is_absolute():
             raise ValueError(f"{host} 的容器 HOME 必须是绝对路径")
+        node["home"] = str(root.parent)
         wrap = partial(container_exec, node["container"], attach_stdin=True)
         _prepare_node(node, root, wrap, driver, branch, local_ascend, local_core, selected)
+    return selected
 
 
 def _prepare_node(node, root, wrap, driver, branch, local_ascend, local_core, selected):

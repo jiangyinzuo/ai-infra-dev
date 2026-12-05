@@ -228,11 +228,15 @@ _build_complete() {
                 mapfile -t COMPREPLY < <(compgen -f -- "$current")
                 compopt -o filenames 2>/dev/null || true
                 ;;
+            --prepared)
+                mapfile -t COMPREPLY < <(compgen -d -- "$current")
+                compopt -o filenames 2>/dev/null || true
+                ;;
             --step|--group|--stage) return ;;
             *)
                 case $action in
                     prepare) _complete_values -h --help --config --group --check --reuse --output --dry-run ;;
-                    run) _complete_values -h --help --config --step --group --stage --reuse --output --dry-run ;;
+                    run) _complete_values -h --help --prepared --config --step --group --stage --reuse --output --dry-run ;;
                 esac
                 ;;
         esac

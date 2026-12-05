@@ -49,14 +49,17 @@ def main() -> int:
         print(f"检查原生算子 {', '.join(args.symbols)}", flush=True)
         library_path = package / "_cann_ops_custom/vendors/custom_transformer/op_api/lib/libcust_opapi.so"
         if not library_path.is_file():
-            raise FileNotFoundError(f"缺少当前工作树的原生算子库 {library_path}，请安装对应提交的算子产物")
+            raise FileNotFoundError(f"缺少当前工作树的原生算子库 {library_path}；"
+                                    "请先在 HOME 下的同名工作树放好匹配产物，再重新 prepare（不会自动编译）")
         import_module("torch_npu")
         import_module("vllm_ascend.utils").bootstrap_custom_op_env()
         extension = import_module("vllm_ascend.vllm_ascend_C")
+        if not Path(extension.__file__).resolve().is_relative_to(package):
+            raise ValueError(f"vllm_ascend_C 实际来源 {extension.__file__}，预期位于 {package}")
         library = ctypes.CDLL(str(library_path))
         for symbol in args.symbols:
             if not hasattr(library, symbol):
-                raise ValueError(f"{library_path} 缺少 {symbol}")
+                raise ValueError(f"{library_path} 缺少 {symbol}；已有算子产物不兼容，请更换匹配产物后重新 prepare")
         print(f"{extension.__file__}\n{library_path}: 已核验 {', '.join(args.symbols)}", flush=True)
     return 0
 

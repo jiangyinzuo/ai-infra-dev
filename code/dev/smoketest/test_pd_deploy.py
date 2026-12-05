@@ -230,7 +230,7 @@ def test_invalid_manifest_is_rejected_before_remote_setup(tmp_path, overrides, f
     manifest.write_text(yaml.safe_dump({"inherited-from": str(A5_MANIFEST), **overrides}))
     output = tmp_path / "logs"
     result = subprocess.run(
-        [sys.executable, "-B", str(DEV), "multi-machine-pd-experiment", "run", "--config", str(manifest),
+        [sys.executable, "-B", str(DEV), "multi-machine-pd-experiment", "prepare", "--config", str(manifest),
          "--output", str(output)],
         capture_output=True, text=True, timeout=5,
     )
@@ -345,39 +345,60 @@ def test_resume_checks_each_group_before_running_its_measurements(tmp_path, monk
     from contextlib import contextmanager
 
     monkeypatch.syspath_prepend(str(DEV))
-    from multi_machine_pd_experiment import network, remote_process
+    from multi_machine_pd_experiment import remote_process
     from multi_machine_pd_experiment.deployment import load_deployment
-    from multi_machine_pd_experiment.orchestration import benchmark, run
+    from multi_machine_pd_experiment.orchestration import benchmark, run, snapshot as freezing
+    import yaml
 
     events = []
     discovered = {"lianqiuhu-a5-128": "192.0.2.10", "lianqiuhu-a5-129": "192.0.2.11"}
-    remaining = discovered.copy()
-
-    def discover(host, _container, interface):
-        assert interface == "data0.3001"
-        return remaining.pop(host)
-
-    monkeypatch.setattr(network, "_interface_address", discover)
+    prepared = tmp_path / "prepared"
+    prepared.mkdir()
+    root = prepared / "ai-infra-dev"
+    config = load_deployment(A5_MANIFEST)
+    original_task = tmp_path / "external perf.py"
+    original_task.write_text("# frozen performance task\n")
+    config["benchmark"]["perf_config"] = str(original_task)
+    for role in ("prefill", "decode"):
+        config[role].update(address=discovered[config[role]["host"]], home=str(tmp_path))
+    commit = "a" * 40
+    remote_p, remote_d = (tmp_path / role / "ai-infra-dev" for role in ("prefill", "decode"))
+    frozen_files = freezing.freeze(root, config, EXPERIMENT, list(config["groups"]))
+    (prepared / "deployment.yaml").write_text(yaml.safe_dump(config, sort_keys=False))
+    (prepared / "prepared.json").write_text(json.dumps({
+        "ai_infra_dev_commit": "frozen-driver", "prepared_groups": list(config["groups"]),
+        "revisions": {name: [commit, "b" * 40] for name in ("vllm-ascend-pd-baseline", "vllm-ascend-p-dcp-d-hisparse-v2")},
+        "script_snapshot": {"remote": {"prefill": str(remote_p), "decode": str(remote_d)}},
+    }))
+    monkeypatch.setattr(run, "_enter_snapshot", lambda *_: None)
+    frozen_pd = root / freezing.PD_DIR
 
     @contextmanager
     def hold(command):
         group = command[command.index("--group") + 1]
-        snapshot = load_deployment(Path(command[2]))
+        assert Path(command[3]).is_relative_to(frozen_pd)
+        assert command[command.index("--expected-commit") + 1] == commit
+        snapshot = load_deployment(Path(command[4]))
         assert [snapshot[role]["address"] for role in ("prefill", "decode")] == list(discovered.values())
         events.append(("check", group))
         yield group
+        original_task.unlink(missing_ok=True)
         events.append(("release", group))
 
     def run_group(command, *, active):
         group, = active
         step = int(command[command.index("--step") + 1])
-        monkeypatch.setattr(sys, "argv", command[1:])
-        monkeypatch.setattr(benchmark, "container_home", lambda *_a, **_kw: tmp_path)
+        assert Path(command[3]).is_relative_to(frozen_pd)
+        monkeypatch.setattr(sys, "argv", command[3:])
         assert step == 6
         return benchmark.main()
 
-    def run_measurement(_host, _container, command, log, *, checkout, **_kwargs):
-        assert checkout == tmp_path / "ai-infra-dev"
+    def run_measurement(_host, _container, command, log, *, checkout, config_file, **_kwargs):
+        assert checkout == remote_d
+        rel = config_file.relative_to(root)
+        assert rel in frozen_files
+        if log.stem.startswith("perf"):
+            assert config_file.read_text() == "# frozen performance task\n"
         assert command[command.index("--host-ip") + 1] == discovered["lianqiuhu-a5-129"]
         events.append((log.parent.name, log.stem))
         return 0
@@ -386,11 +407,11 @@ def test_resume_checks_each_group_before_running_its_measurements(tmp_path, monk
     monkeypatch.setattr(remote_process, "run_script", run_group)
     monkeypatch.setattr(benchmark, "_run", run_measurement)
     monkeypatch.setattr(benchmark, "_prepare_accuracy", lambda *args: None)
-    actual_run = subprocess.run
+    archive_groups = []
 
     def run_archive(command, **kwargs):
-        if command[0] == "git":
-            return actual_run(command, **kwargs)
+        assert Path(command[3]).is_relative_to(frozen_pd) and command[5] == "archive"
+        archive_groups.append(command[command.index("--group") + 1])
         return subprocess.CompletedProcess(command, 0)
 
     monkeypatch.setattr(run.subprocess, "run", run_archive)
@@ -399,25 +420,66 @@ def test_resume_checks_each_group_before_running_its_measurements(tmp_path, monk
 
     parser = argparse.ArgumentParser()
     run.add_arguments(parser)
-    args = parser.parse_args(["run", "--step", "6", "--output", str(tmp_path / "logs")])
+    args = parser.parse_args(["run", "--prepared", str(prepared), "--step", "6", "--output", str(tmp_path / "logs")])
     assert run.execute(args, parser) == 0
-    assert not remaining
-    import yaml
 
     snapshot = yaml.safe_load((tmp_path / "logs/deployment.yaml").read_bytes())
     assert snapshot["prefill"]["port"] == 18100
     assert snapshot["env"]["VLLM_USE_V2_MODEL_RUNNER"] == "1"
     assert "inherited-from" not in snapshot
     source = json.loads((tmp_path / "logs/run-source.json").read_bytes())
-    assert source["ai_infra_dev_commit"] == subprocess.check_output(
-        ["git", "-C", str(DEV.parents[1]), "rev-parse", "HEAD"], text=True,
-    ).strip()
+    assert source["ai_infra_dev_commit"] == "frozen-driver"
+    assert source["prepared_dir"] == str(prepared)
     base, experiment = "p-dcp-d", "p-dcp-d-hisparse"
+    assert archive_groups == [base, experiment]
     assert events == [
         ("check", base), (base, "perf-c64"), (base, "accuracy"), ("release", base),
         ("check", experiment), *[(experiment, f"perf-c{n:02}") for n in (1, 8, 16, 32, 48, 64)],
         (experiment, "accuracy"), ("release", experiment),
     ]
+
+
+def test_prepared_preview_uses_frozen_cli_when_original_task_is_gone(tmp_path, monkeypatch):
+    import yaml
+
+    monkeypatch.syspath_prepend(str(DEV))
+    from multi_machine_pd_experiment.deployment import load_deployment
+    from multi_machine_pd_experiment.orchestration.snapshot import freeze
+
+    prepared = tmp_path / "prepared"
+    prepared.mkdir()
+    config = load_deployment(A5_MANIFEST)
+    group = "p-dcp-d-hisparse"
+    task = tmp_path / "external-task.py"
+    task.write_text("# frozen task\n")
+    config["benchmark"]["accuracy_config"] = str(task)
+    for role, address in (("prefill", "192.0.2.20"), ("decode", "192.0.2.21")):
+        config[role].update(home=f"/original-home/{role}", address=address)
+    freeze(prepared / "ai-infra-dev", config, EXPERIMENT, [group])
+    (prepared / "deployment.yaml").write_text(yaml.safe_dump(config, sort_keys=False))
+    task.unlink()
+    command = [sys.executable, "-B", str(DEV), "multi-machine-pd-experiment", "run", "--dry-run",
+               "--prepared", str(prepared), "--stage", "accuracy"]
+    missing = subprocess.run(command, check=False, text=True, capture_output=True, timeout=8)
+    assert missing.returncode == 2 and "未找到有效的 prepare 就绪记录" in missing.stderr
+    commit = "a" * 40
+    name = config["vllm_ascend_worktree"]
+    roots = {role: f"/frozen/{role}/ai-infra-dev" for role in ("prefill", "decode")}
+    (prepared / "prepared.json").write_text(json.dumps({
+        "prepared_groups": [group], "revisions": {name: [commit, "b" * 40]},
+        "script_snapshot": {"remote": roots},
+    }))
+    result = subprocess.run(command, check=False, text=True, capture_output=True, timeout=8)
+    assert result.returncode == 0, result.stderr
+    assert "使用已固化的实验目录" in result.stdout
+    for role, root in roots.items():
+        assert f"vLLM-Ascend：{root}/code/vllm-ascend-workspace/{name}" in result.stdout
+        assert f"Python：/frozen/{role}/runtimes/{name}/runtime-{commit[:12]}/bin/python" in result.stdout
+    assert "/frozen/decode/ai-infra-dev/run-configs/" in result.stdout
+    assert "/original-home/decode/trace-python-log/glm53-hisparse-pd/results/" in result.stdout
+    for role in roots:
+        assert f"/original-home/{role}/ai-infra-dev/" not in result.stdout
+    assert [row.split()[1] for row in result.stdout.splitlines() if row.startswith("  Step ")] == ["14"]
 
 
 def test_deployment_reuses_matching_roles_and_refuses_unknown_listener(tmp_path, monkeypatch):

@@ -4,6 +4,6 @@ ai-infra-dev 新建的 systemd 服务名统一用 `ai-infra-dev-` 前缀。使�
 
 ## 部署与实验目录
 
-双机 P/D 实验使用容器内的 `~/ai-infra-dev` 工作区；部署清单只用 `vllm_ascend_worktree` 选择其中 `code/vllm-ascend-workspace/` 下的工作树。独立于这套部署流程临时创建的实验副本仍放在 `~/ai-infra-dev-runtime-data/ai-infra-dev/`。在 `~/ai-infra-dev-runtime-data/` 下按实验分目录存放新的 Python runtime、日志、数据缓存和测评结果。保留已有工作区和历史产物的位置。
+双机 P/D 的 `prepare` 在容器 `~/ai-infra-dev` 下同步工作区；部署清单只用 `vllm_ascend_worktree` 选择源码。准备完成后，`run --prepared` 使用实验目录下的脚本快照及两端独立的源码和 runtime，不修改或同步 HOME 工作区。在 `~/ai-infra-dev-runtime-data/` 下按实验分目录存放新的快照、Python runtime、日志、数据缓存和测评结果。保留已有工作区和历史产物的位置。
 
 我们假设容器可以随时删除，宿主机的$HOME目录会给容器共享，因此不用担心容器删除后产生的数据丢失，详见 `~/ai-infra-dev/ssh/container-dev/devtools/containers/commands/create.py`

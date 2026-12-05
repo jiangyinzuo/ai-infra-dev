@@ -1,0 +1,122 @@
+"""Freeze control scripts and task configs during prepare."""
+
+import hashlib
+import io
+import json
+import os
+import shutil
+import subprocess
+import tarfile
+from pathlib import Path
+
+from ssh_common.remote import REPO_ROOT
+
+from ..remote_process import container_home, in_container
+
+PD_DIR = Path("code/dev/multi_machine_pd_experiment")
+_ROLES = ("prefill", "decode")
+_CONTROL = (
+    str(PD_DIR), "code/dev/aisbench", "code/dev/__main__.py", "code/dev/container_command.py",
+    "code/dev/requirements-dev.txt", "code/dev/serve_resources.py", "ssh/ssh2", "ssh/ssh_common", "pyscript_common",
+)
+_REMOTE_FILES = {
+    PD_DIR / "remote_process.py", PD_DIR / "service_state.py",
+    PD_DIR / "orchestration/freeze_sources.py",
+    Path("code/dev/container_command.py"), Path("ssh/ssh_common/__init__.py"),
+    Path("ssh/ssh_common/config.py"), Path("ssh/ssh_common/remote.py"),
+}
+_INSTALL = r'''
+import hashlib
+import io
+from pathlib import Path
+import shutil
+import sys
+import tarfile
+
+root = Path(sys.argv[1])
+data = sys.stdin.buffer.read()
+if hashlib.sha256(data).hexdigest() != sys.argv[2]:
+    sys.exit("实验快照传输不完整（SHA-256 不一致）")
+root.parent.mkdir(parents=True, exist_ok=True)
+root.mkdir()
+try:
+    with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+        archive.extractall(root, filter="data")
+except BaseException:
+    shutil.rmtree(root)
+    raise
+'''
+
+
+def freeze(root: Path, config: dict, directory: Path, groups: list[str]) -> set[Path]:
+    names = subprocess.check_output([
+        "git", "-C", str(REPO_ROOT), "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", *_CONTROL,
+    ], timeout=10)
+    root.mkdir()
+    for entry in sorted(set(names.split(b"\0")) - {b""}):
+        path = Path(os.fsdecode(entry))
+        source = REPO_ROOT / path
+        if source.is_file() and not source.is_symlink():
+            _copy(source, root / path)
+
+    configs = {}
+
+    def freeze_config(settings: dict, key: str) -> None:
+        source = (directory / settings[key]).resolve()
+        if source not in configs:
+            relative = (source.relative_to(REPO_ROOT) if source.is_relative_to(REPO_ROOT)
+                        else Path("run-configs") / str(len(configs)) / source.name)
+            target = root / relative
+            if not target.is_file():
+                _copy(source, target)
+            configs[source] = relative
+        settings[key] = (root.name / configs[source]).as_posix()
+
+    for group in groups:
+        for role in _ROLES:
+            # YAML anchors can share the same role mapping across groups.
+            scenario = config["groups"][group][role].copy()
+            freeze_config(scenario, "config")
+            config["groups"][group][role] = scenario
+    for key in ("perf_config", "accuracy_config"):
+        if config["benchmark"].get(key):
+            freeze_config(config["benchmark"], key)
+    return _REMOTE_FILES | set(configs.values())
+
+
+def _copy(source: Path, target: Path) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(source, target)
+
+
+def publish(root: Path, config: dict, preparation_id: str, files: set[Path], revisions: dict) -> tuple[dict[str, Path], str]:
+    """Install the same bytes at new paths; never update a shared checkout."""
+    archive = io.BytesIO()
+    with tarfile.open(fileobj=archive, mode="w") as bundle:
+        for path in sorted(files):
+            bundle.add(root / path, arcname=path.as_posix(), recursive=False)
+    data = archive.getvalue()
+    digest = hashlib.sha256(data).hexdigest()
+    roots = {}
+    for role in _ROLES:
+        node = config[role]
+        home = container_home(node)
+        if not home.is_absolute():
+            raise ValueError(f"{node['host']}/{node['container']} 的容器 HOME 必须是绝对路径")
+        node["home"] = str(home)
+        target = home / "ai-infra-dev-runtime-data" / "runs" / preparation_id / role / "ai-infra-dev"
+        print(f"{role} {node['host']}/{node['container']} 固化脚本和源码：{target}", flush=True)
+        print(f"  冻结后的 runtime 目录：{target.parent / 'runtimes'}", flush=True)
+        command = in_container(node["host"], node["container"], "python3", "-B", "-c", _INSTALL,
+                               str(target), digest, attach_stdin=True)
+        status = subprocess.run(command, input=data, timeout=60, check=False).returncode
+        if status:
+            raise RuntimeError(f"{node['host']}/{node['container']} 无法安装本次实验脚本（{status}）：{target}")
+        source = in_container(node["host"], node["container"], "python3", "-I", "-B",
+                              str(target / PD_DIR / "orchestration/freeze_sources.py"),
+                              str(home / "ai-infra-dev"), str(target), json.dumps(revisions))
+        status = subprocess.run(source, stdin=subprocess.DEVNULL, timeout=600, check=False).returncode
+        if status:
+            raise RuntimeError(f"{node['host']}/{node['container']} 无法固化源码（{status}）：{target}")
+        roots[role] = target
+    return roots, digest

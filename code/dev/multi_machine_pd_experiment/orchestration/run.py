@@ -15,8 +15,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def _script(path: str, *args: str | Path) -> list[str]:
-    return [sys.executable, str(ROOT / path), *map(str, args)]
+def _script(path: str, *args: str | Path, root: Path = ROOT) -> list[str]:
+    return [sys.executable, "-EP", "-B", str(root / path), *map(str, args)]
 
 
 def _run_source() -> dict:
@@ -35,16 +35,17 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     commands = parser.add_subparsers(dest="experiment_action", required=True)
     run = commands.add_parser("run", help="部署 P/D 服务并运行选定的测评")
     prepare = commands.add_parser(
-        "prepare", help="准备 P/D 容器和隔离 runtime",
-        description="检查 P/D 宿主机，按需同步工具和源码、拉取镜像、创建或启动匹配容器，随后准备 runtime。"
-        "不传输模型权重；测评数据使用 code/dev aisbench prepare 单独生成。",
+        "prepare", help="同步源码、固化实验目录并安装隔离 runtime",
+        description="先准备 P/D 容器并同步 HOME 下的工作区，再固化脚本和源码，安装隔离 runtime。"
+        "复用选中工作树已有的算子产物，不自动编译，不传输模型权重；测评数据单独准备。",
     )
     for command in (run, prepare):
-        command.add_argument("--config", type=Path, default=ROOT / "deployment-a5-128-129.yaml", help="部署清单")
+        command.add_argument("--config", type=Path, help="部署清单" if command is prepare else "仅供 --dry-run 的部署清单")
         command.add_argument("--group", help="仅处理指定的部署组")
-        command.add_argument("--output", type=Path, help="新建的本地日志目录")
+        command.add_argument("--output", type=Path, help="新建的实验准备目录" if command is prepare else "新建的测评结果目录")
         command.add_argument("--dry-run", action="store_true", help="打印执行计划，无需连接远端")
         command.set_defaults(command_parser=command)
+    run.add_argument("--prepared", type=Path, metavar="DIR", help="prepare --output 生成的就绪目录")
     selection = run.add_mutually_exclusive_group()
     selection.add_argument("--step", type=int, help="从第 N 条 AISBench 测评开始，编号见 --dry-run")
     selection.add_argument("--stage", help="只跑指定测评，如 accuracy 或 perf-c64，编号见 --dry-run")
@@ -56,6 +57,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 
 def _prepare(args: argparse.Namespace, parser: argparse.ArgumentParser, manifest: Path, config: dict) -> int:
     from tempfile import mkdtemp
+    import yaml
+    from ssh_common.terminal import title
 
     from ..deployment import ascend_worktree
 
@@ -84,48 +87,95 @@ def _prepare(args: argparse.Namespace, parser: argparse.ArgumentParser, manifest
         if not (worktree := ascend_worktree(config, group)):
             parser.error(f"prepare 需要在 {group} 配置 vllm_ascend_worktree")
         worktrees.setdefault(worktree, group)
-    output = None
-    if not args.dry_run:
-        if args.output is None:
-            root = Path.home() / "ai-infra-dev-runtime-data"
-            root.mkdir(exist_ok=True)
-            output = Path(mkdtemp(prefix="pd-prepare-", dir=root))
-        else:
-            output = args.output.resolve()
-            output.mkdir(parents=True)
-        print(f"部署清单 {manifest} 校验通过，准备日志 {output}", flush=True)
-        from .host_prepare import prepare_hosts
+    if args.dry_run:
+        print(title("【prepare 计划】准备容器 → 同步 ~/ai-infra-dev → 固化脚本和源码 → 安装隔离 runtime"), flush=True)
+        for group in worktrees.values():
+            command = _script("vllm-ascend/deploy.py", manifest, "--group", group, "--prepare", "--dry-run")
+            if status := subprocess.run(command, check=False).returncode:
+                return status
+        return 0
 
-        try:
-            prepare_hosts(config, output, check_only=args.check)
-            if args.check:
-                return 0
-            from .source_prepare import prepare_sources
+    if args.output is None:
+        root = Path.home() / "ai-infra-dev-runtime-data"
+        root.mkdir(exist_ok=True)
+        output = Path(mkdtemp(prefix="pd-prepare-", dir=root))
+    else:
+        output = args.output.expanduser().resolve()
+        output.mkdir(parents=True, exist_ok=args.check)
+    from .host_prepare import prepare_hosts
 
-            prepare_sources(config, list(worktrees))
-        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
-            raise RuntimeError(f"{error}\n修复上述问题后，可重新执行：\n{_prepare_retry(args, manifest)}") from error
-    for group in worktrees.values():
-        command = _script("vllm-ascend/deploy.py", manifest, "--group", group, "--prepare")
-        if output is None:
-            command.append("--dry-run")
-        else:
-            command.extend(["--output", str(output / group)])
-        if status := subprocess.run(command, check=False).returncode:
-            if output is not None:
-                print(f"修复 {group} 的 runtime 后，可重新执行：\n{_prepare_retry(args, manifest, group=group)}",
-                      file=sys.stderr, flush=True)
-            return status
+    try:
+        heading = "【prepare · 只读宿主机检查】" if args.check else "【prepare 1/4】准备 P/D 容器"
+        print(title(f"{heading} · {output}"), flush=True)
+        prepare_hosts(config, output, check_only=args.check)
+        if args.check:
+            return 0
+
+        from ..network import deployment_addresses
+        from .snapshot import PD_DIR, freeze, publish
+        from .source_prepare import prepare_sources
+
+        print(title("【prepare 2/4】同步两端 ~/ai-infra-dev 和选定 worktree"), flush=True)
+        source = _run_source()
+        revisions = prepare_sources(config, list(worktrees))
+        prefill_ip, decode_ip = deployment_addresses(config)
+        config["prefill"]["address"], config["decode"]["address"] = prefill_ip, decode_ip
+
+        frozen = output / "ai-infra-dev"
+        print(title(f"【prepare 3/4】固化本地脚本和配置 · {frozen}"), flush=True)
+        files = freeze(frozen, config, manifest.parent, groups)
+        preparation_id = _new_id()
+        roots, digest = publish(frozen, config, preparation_id, files, revisions)
+        snapshot = output / "deployment.yaml"
+        snapshot.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
+        print(title("【prepare 4/4】从固化源码安装并校验两端隔离 runtime"), flush=True)
+        for worktree, group in worktrees.items():
+            command = _script("vllm-ascend/deploy.py", snapshot, "--group", group, "--prepare",
+                              "--output", output / "prepare-logs" / group, "--script-dirs", roots["prefill"], roots["decode"],
+                              "--expected-commit", revisions[worktree][0], root=frozen / PD_DIR)
+            subprocess.run(command, check=True)
+        source.update(preparation_id=preparation_id, prepared_groups=groups, revisions=revisions,
+                      script_snapshot={"local": frozen.name, "remote": {role: str(path) for role, path in roots.items()},
+                                       "remote_bundle_sha256": digest})
+        # 只有两端所有选中 runtime 都通过，才允许 run 使用该目录。
+        ready = output / "prepared.json"
+        marker = ready.with_suffix(".tmp")
+        marker.write_text(json.dumps(source, indent=2) + "\n", encoding="utf-8")
+        marker.replace(ready)
+        print(title(f"【prepare 就绪】{output}"), flush=True)
+        print(shlex.join([sys.executable, "-EP", "-B", str(frozen / "code/dev"), "multi-machine-pd-experiment", "run",
+                          "--prepared", str(output), "--output", str(output / "run")]), flush=True)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        retry = _prepare_retry(args, manifest)
+        raise RuntimeError(f"{error}\n修复后重新 prepare（使用新目录）：\n{retry}") from error
     return 0
 
 
-def _prepare_retry(args: argparse.Namespace, manifest: Path, *, group: str | None = None) -> str:
+def _prepare_retry(args: argparse.Namespace, manifest: Path) -> str:
     command = [sys.executable, str(ROOT.parent), "multi-machine-pd-experiment", "prepare", "--config", str(manifest)]
-    if group := group or args.group:
-        command += ["--group", group]
+    if args.group:
+        command += ["--group", args.group]
     if args.check:
         command.append("--check")
     return shlex.join(command)
+
+
+def _new_id() -> str:
+    return datetime.now().strftime("%Y%m%dT%H%M%S%f") + f"-{os.getpid()}"
+
+
+def _enter_snapshot(args: argparse.Namespace, prepared: Path, script_root: Path) -> None:
+    if ROOT == script_root:
+        return
+    command = [sys.executable, "-EP", "-B", str(script_root.parent), "multi-machine-pd-experiment", "run",
+               "--prepared", str(prepared)]
+    for key in ("group", "step", "stage", "reuse", "output"):
+        if (value := getattr(args, key)) is not None:
+            command.extend(("--" + key, str(value)))
+    if args.dry_run:
+        command.append("--dry-run")
+    # Preserve the PID and signal handling of the experiment entry point.
+    os.execv(sys.executable, command)
 
 
 def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
@@ -134,8 +184,8 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     from ssh_common.terminal import color
 
     from .benchmark import group_steps
-    from ..deployment import load_deployment
-    from ..network import deployment_addresses
+    from ..deployment import ascend_worktree, load_deployment
+    from .snapshot import PD_DIR
 
     from ..remote_process import (
         CleanupError,
@@ -144,14 +194,46 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         run_script,
     )
 
-    manifest = args.config.resolve()
+    preparing = args.experiment_action == "prepare"
+    prepared = None if preparing or args.prepared is None else args.prepared.expanduser().resolve()
+    if not preparing and prepared is None and not args.dry_run:
+        parser.error("实跑需要 --prepared DIR（先执行 prepare --output DIR）")
+    if prepared is not None and args.config is not None:
+        parser.error("--prepared 已包含固化清单，请勿同时指定 --config")
+    source = None
+    script_root = ROOT
+    roots = None
+    if prepared is None:
+        manifest = (args.config or ROOT / "deployment-a5-128-129.yaml").expanduser().resolve()
+    else:
+        manifest = prepared / "deployment.yaml"
+        try:
+            source = json.loads((prepared / "prepared.json").read_bytes())
+            script_root = prepared / "ai-infra-dev" / PD_DIR
+            roots = {role: Path(source["script_snapshot"]["remote"][role]) for role in ("prefill", "decode")}
+            prepared_groups = source["prepared_groups"]
+            revisions = source["revisions"]
+            if not all(path.is_absolute() for path in roots.values()):
+                raise ValueError("远端固化目录必须是绝对路径")
+            if not (script_root.parent / "__main__.py").is_file():
+                raise ValueError(f"缺少固化控制入口：{script_root.parent}")
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            parser.error(f"未找到有效的 prepare 就绪记录：{prepared}：{error}")
+        _enter_snapshot(args, prepared, script_root)
     try:
         config = load_deployment(manifest)
     except (OSError, ValueError, yaml.YAMLError) as error:
         parser.error(str(error))
     groups = list(config["groups"])
+    if source is not None:
+        if not isinstance(prepared_groups, list) or not prepared_groups or any(group not in groups for group in prepared_groups):
+            parser.error(f"prepare 就绪记录与固化清单的部署组不一致：{prepared}")
+        if not isinstance(revisions, dict) or any(ascend_worktree(config, group) not in revisions for group in prepared_groups):
+            parser.error(f"prepare 就绪记录缺少工作树提交：{prepared}")
     if args.group is not None and args.group not in groups:
         parser.error(f"未知部署组：{args.group}")
+    if source is not None and args.group is not None and args.group not in source["prepared_groups"]:
+        parser.error(f"部署组未准备：{args.group}")
     if args.experiment_action == "prepare":
         return _prepare(args, parser, manifest, config)
     steps = {group: group_steps(config, group) for group in groups}
@@ -169,51 +251,72 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         stage_options += ["--reuse", previous]
     selected = [(index, group) for index, group in enumerate(groups, start=1)
                 if (args.group is None or args.group == group)
+                and (source is None or group in source["prepared_groups"])
                 and any(n >= step and (args.stage is None or label == args.stage)
                         for n, (label, _, _) in steps[group].items())]
     if not selected:
         parser.error(f"找不到测评 {args.stage or step}，请用 --dry-run 查看可选测评")
+
+    def deployment_command(group, *options):
+        extra = []
+        if roots is not None:
+            expected = revisions[ascend_worktree(config, group)][0]
+            extra = ["--script-dirs", roots["prefill"], roots["decode"], "--expected-commit", expected]
+        return _script("vllm-ascend/deploy.py", manifest, "--group", group, *options, *extra, root=script_root)
+
+    def benchmark_command(group, *options):
+        extra = ["--script-dir", roots["decode"]] if roots is not None else []
+        return _script("orchestration/benchmark.py", manifest, "run", "--group", group,
+                       "--step", str(step), *stage_options, *options, *extra, root=script_root)
+
+    if prepared is not None:
+        print(color(f"【run · 使用已固化的实验目录】{prepared}", "1;95"), flush=True)
+        print(f"  控制脚本：{script_root}", flush=True)
+        for role, path in roots.items():
+            print(f"  {role} {config[role]['host']}/{config[role]['container']}：{path}", flush=True)
     if args.dry_run:
         for index, group in selected:
             print(color(f"{index}. {group}", "1;94"), flush=True)
-            subprocess.run(_script("vllm-ascend/deploy.py", manifest, "--group", group, "--dry-run"), check=True)
-            subprocess.run(_script("orchestration/benchmark.py", manifest, "run", "--group", group,
-                                   "--step", str(step), *stage_options, "--dry-run"), check=True)
+            subprocess.run(deployment_command(group, "--dry-run"), check=True)
+            subprocess.run(benchmark_command(group, "--dry-run"), check=True)
         return 0
     if args.output is None:
         parser.error("实跑需要指定 --output")
-    source = _run_source()
-    try:
-        prefill_ip, decode_ip = deployment_addresses(config)
-    except (OSError, ValueError) as error:
-        parser.error(str(error))
-    config["prefill"]["address"] = prefill_ip
-    config["decode"]["address"] = decode_ip
-    print(f"部署地址 P={prefill_ip} D={decode_ip}", flush=True)
+    logs = args.output.expanduser().resolve()
+    if logs == prepared or logs.is_relative_to(script_root.parents[2]):
+        parser.error("--output 不得覆盖 prepare 目录或写入固化源码；请使用新的结果目录")
+    if logs.exists() and (not logs.is_dir() or any(logs.iterdir())):
+        parser.error(f"--output 需要空目录：{logs}")
+    logs.mkdir(parents=True, exist_ok=True)
+    run_id = _new_id()
+    # 结果目录仍保存展开清单供独立工具读取，配置引用保持可解析。
+    from copy import deepcopy
 
-    logs = args.output.resolve()
-    logs.mkdir(parents=True)
-    run_id = datetime.now().strftime("%Y%m%dT%H%M%S") + f"-{os.getpid()}"
+    recorded_config = deepcopy(config)
+    for group in source["prepared_groups"]:
+        for role in ("prefill", "decode"):
+            scenario = recorded_config["groups"][group][role]
+            scenario["config"] = str(prepared / scenario["config"])
+    for key in ("perf_config", "accuracy_config"):
+        if recorded_config["benchmark"].get(key):
+            recorded_config["benchmark"][key] = str(prepared / recorded_config["benchmark"][key])
     snapshot = logs / "deployment.yaml"
-    snapshot.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
+    snapshot.write_text(yaml.safe_dump(recorded_config, sort_keys=False), encoding="utf-8")
     (logs / "run-id").write_text(run_id + "\n", encoding="utf-8")
-    (logs / "run-source.json").write_text(json.dumps(source, indent=2) + "\n", encoding="utf-8")
+    (logs / "run-source.json").write_text(json.dumps({**source, "prepared_dir": str(prepared)}, indent=2) + "\n",
+                                         encoding="utf-8")
     signal.signal(signal.SIGTERM, interrupt_on_signal)
     failed = False
     try:
         for index, group in selected:
             group_logs = logs / group
             group_logs.mkdir()
-            options = [
-                "--group", group, "--output", group_logs,
-                "--config-dir", manifest.parent,
-            ]
-            print(f"{index}. {group}", flush=True)
+            options = ["--output", group_logs]
+            print(color(f"{index}. {group}", "1;94"), flush=True)
             try:
                 # 断点续跑进入首组、或切换实验组时检查部署依赖；同组测评共用这次检查。
-                with hold_script(_script("vllm-ascend/deploy.py", snapshot, *options)) as deployment:
-                    benchmark = _script("orchestration/benchmark.py", snapshot, "run", *options,
-                                        "--run-id", run_id, "--step", str(step), *stage_options)
+                with hold_script(deployment_command(group, *options)) as deployment:
+                    benchmark = benchmark_command(group, *options, "--run-id", run_id)
                     failed = run_script(benchmark, active=(deployment,)) != 0
             except CleanupError:
                 raise
@@ -223,8 +326,8 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                 print(f"{group} {error}", file=sys.stderr, flush=True)
             finally:
                 archive = _script(
-                    "orchestration/benchmark.py", snapshot, "archive", "--group", group,
-                    "--run-id", run_id, "--output", group_logs,
+                    "orchestration/benchmark.py", manifest, "archive", "--group", group,
+                    "--run-id", run_id, "--output", group_logs, root=script_root,
                 )
                 failed |= subprocess.run(archive, check=False).returncode != 0
             if failed:

@@ -36,10 +36,63 @@ def test_prepare_preview_plans_both_worktrees_with_platform_r223(tmp_path, manif
     assert "工作树 vllm-ascend-p-dcp-d-hisparse-v2 的 runtime" in result.stdout
     image_tag = f"nightly-ci-main-{image_platform}-cann9.3.0_20261203200000-20261204-r223"
     assert result.stdout.count(image_tag) == 4
+    assert "固化脚本和源码" in result.stdout
     assert "用 bindfs 创建" in result.stdout
     assert "模型配置与分片" in result.stdout
     assert "Python 导入路径" in result.stdout
     assert not output.exists()
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_prepare_publishes_ready_only_after_frozen_runtime_passes(tmp_path, monkeypatch, failed, capsys):
+    import argparse
+
+    monkeypatch.syspath_prepend(str(DEV))
+    from multi_machine_pd_experiment import network
+    from multi_machine_pd_experiment.orchestration import host_prepare, run, snapshot, source_prepare
+
+    output = tmp_path / "prepared"
+    ready = output / "prepared.json"
+    group = "p-dcp16-d-hisparse"
+    tree = "vllm-ascend-p-dcp-d-hisparse-v2"
+    revisions = {tree: ("a" * 40, "b" * 40)}
+    roots = {role: tmp_path / role / "ai-infra-dev" for role in ("prefill", "decode")}
+    monkeypatch.setattr(host_prepare, "prepare_hosts", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(source_prepare, "prepare_sources", lambda *_: revisions)
+    monkeypatch.setattr(network, "deployment_addresses", lambda _: ("192.0.2.10", "192.0.2.11"))
+
+    def publish(root, config, _preparation_id, files, selected):
+        assert selected == revisions
+        scenario = config["groups"][group]["decode"]["config"]
+        assert (output / scenario).is_file() and Path(scenario).relative_to(root.name) in files
+        return roots, "digest"
+
+    def run_runtime(command, **kwargs):
+        if command[0] == "git":
+            return real_run(command, **kwargs)
+        assert Path(command[3]).is_relative_to(output / "ai-infra-dev")
+        assert not ready.exists()
+        if failed:
+            raise subprocess.CalledProcessError(1, command)
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(snapshot, "publish", publish)
+    real_run = subprocess.run
+    monkeypatch.setattr(run.subprocess, "run", run_runtime)
+    parser = argparse.ArgumentParser()
+    run.add_arguments(parser)
+    args = parser.parse_args(["prepare", "--config", str(MANIFEST), "--group", group, "--output", str(output)])
+    if failed:
+        with pytest.raises(RuntimeError, match="修复后重新 prepare"):
+            run.execute(args, parser)
+        assert not ready.exists()
+        assert "prepare 就绪" not in capsys.readouterr().out
+    else:
+        assert run.execute(args, parser) == 0
+        record = json.loads(ready.read_bytes())
+        assert record["prepared_groups"] == [group]
+        assert record["revisions"][tree] == list(revisions[tree])
+        assert "prepare 就绪" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("check_only", [False, True])
@@ -158,6 +211,8 @@ def test_prepare_can_retry_after_install_failure_without_reinstalling_a_ready_ru
             (runtime / "bin").mkdir()
         elif command[1:3] == ["-m", "pip"]:
             installations += 1
+            assert env["COMPILE_CUSTOM_KERNELS"] == "0"
+            assert command[-4:] == ["-e", str(worktree), "-e", str(core)]
             trust = Path(env["XDG_CONFIG_HOME"]) / "git/config"
             assert subprocess.check_output(
                 ["git", "config", "--file", str(trust), "--get-all", "safe.directory"], text=True,

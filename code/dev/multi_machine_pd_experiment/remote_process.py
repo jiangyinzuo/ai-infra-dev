@@ -156,6 +156,7 @@ def launch(
     stop_at: float | None = None,
     temp_dirs: tuple[str, ...] = (),
     service_id: str | None = None,
+    cwd: Path | None = None,
 ) -> subprocess.Popen[bytes]:
     """从同步的 checkout 启动命令，归档本次使用的场景配置。"""
     config_digest = ""
@@ -171,7 +172,10 @@ def launch(
         "" if stop_at is None else str(stop_at), config_digest, " ".join(temp_dirs),
         "env", *(f"{name}={value}" for name, value in environment.items()), *command,
     ]
-    transport = in_container(host, container, "bash", "-lc", "exec " + shlex.join(remote), attach_stdin=True)
+    shell = "exec " + shlex.join(remote)
+    if cwd is not None:
+        shell = f"cd -- {shlex.quote(str(cwd))} && {shell}"
+    transport = in_container(host, container, "bash", "-lc", shell, attach_stdin=True)
     with log.open("ab") as output:
         return subprocess.Popen(
             transport, stdin=subprocess.PIPE, stdout=output, stderr=subprocess.STDOUT,
@@ -205,10 +209,14 @@ def interrupt_on_signal(signum, frame):
     raise KeyboardInterrupt
 
 
+def _script_name(process: subprocess.Popen[bytes]) -> str:
+    return next(arg for arg in process.args[1:] if not str(arg).startswith("-"))
+
+
 def _check_scripts(active: Sequence[subprocess.Popen[bytes]]) -> None:
     for process in active:
         if (code := process.poll()) is not None:
-            raise RuntimeError(f"{process.args[1]} 已退出（{code}）")
+            raise RuntimeError(f"{_script_name(process)} 已退出（{code}）")
 
 
 def _finish_script(process: subprocess.Popen[bytes]) -> None:
@@ -219,9 +227,9 @@ def _finish_script(process: subprocess.Popen[bytes]) -> None:
     except subprocess.TimeoutExpired:
         process.kill()
         process.wait()
-        raise CleanupError(f"{process.args[1]} 回收超时") from None
+        raise CleanupError(f"{_script_name(process)} 回收超时") from None
     if code == CLEANUP_FAILED or code < 0:
-        raise CleanupError(f"{process.args[1]} 的远端回收未确认（{code}）")
+        raise CleanupError(f"{_script_name(process)} 的远端回收未确认（{code}）")
 
 
 @contextmanager

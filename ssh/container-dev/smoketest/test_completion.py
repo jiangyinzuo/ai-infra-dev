@@ -276,13 +276,14 @@ def test_multi_machine_pd_experiment_completion(tmp_path):
     assert set(complete(tmp_path, [*experiment, ""])) == {"-h", "--help", "run", "prepare"}
     run = [*experiment, "run"]
     assert set(complete(tmp_path, [*run, "--"])) == {
-        "--help", "--config", "--step", "--group", "--stage", "--reuse",
+        "--help", "--prepared", "--config", "--step", "--group", "--stage", "--reuse",
         "--output", "--dry-run",
     }
     (tmp_path / "site deployment.yaml").touch()
     assert complete(tmp_path, [*run, "--config", "site"]) == ["site deployment.yaml"]
     (tmp_path / "previous results").mkdir()
     assert complete(tmp_path, [*run, "--reuse", "prev"]) == ["previous results"]
+    assert complete(tmp_path, [*run, "--prepared", "prev"]) == ["previous results"]
     assert complete(tmp_path, [*run, "--step", "2", "--d"]) == ["--dry-run"]
     assert complete(tmp_path, [*experiment, "pre"]) == ["prepare"]
     assert set(complete(tmp_path, [*experiment, "prepare", "--"])) == {
