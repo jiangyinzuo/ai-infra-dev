@@ -25,11 +25,6 @@ def register(subparsers) -> None:
         help="直接使用 Docker bind mount，无需 bindfs。新文件可能归宿主机 root 所有",
     )
     creator.add_argument(
-        "--no-download-package",
-        action="store_true",
-        help="跳过创建时的 yum/pip 软件包安装。省略时询问是否下载",
-    )
-    creator.add_argument(
         "--share", action="append", default=[], help="额外共享目录，可重复指定"
     )
     creator.add_argument("--test-home", help="以隔离目录代替真实 HOME")
@@ -81,7 +76,6 @@ def execute(args: argparse.Namespace):
             options += ["--share", value]
         for key in (
             "no_bindfs",
-            "no_download_package",
             "keep_bindfs",
             "remove_bindfs",
             "cleanup_bindfs",

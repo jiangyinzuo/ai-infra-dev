@@ -138,7 +138,7 @@ def test_prepare_finishes_image_checks_before_bindfs_creation(
             return subprocess.CompletedProcess(command, 0)
         else:
             assert command == [sys.executable, str(cli), "--no-hints", "containers", "create", "--name", "test-pd",
-                               "--image", image, "--no-download-package", "--test-home", str(bindfs_home)]
+                               "--image", image, "--test-home", str(bindfs_home)]
             events.append("create")
             return subprocess.CompletedProcess(command, 0)
         return subprocess.CompletedProcess(command, 0, json.dumps(result), "")

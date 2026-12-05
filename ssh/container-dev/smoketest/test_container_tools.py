@@ -1,6 +1,5 @@
 import importlib
 import csv
-from io import StringIO
 import json
 from pathlib import Path
 import subprocess
@@ -114,7 +113,7 @@ def test_create_prepare_uses_interactive_defaults(monkeypatch, tmp_path):
     monkeypatch.setattr(module.os, "getuid", lambda: 1000)
     monkeypatch.setattr(module.shutil, "which", lambda name: "/usr/bin/bindfs")
     monkeypatch.setattr(module.Path, "home", lambda: tmp_path)
-    answers = iter(("", "", ""))
+    answers = iter(("", ""))
     monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
 
     args, home, sources, bindfs = module.prepare(
@@ -170,24 +169,9 @@ def test_default_shares_do_not_mount_container_tmp(monkeypatch, tmp_path, direct
     assert sources[0] == tmp_path
 
 
-@pytest.mark.parametrize(
-    "answers,skip_download,ssh_alias,openeuler,download_packages,use_internal_mirrors",
-    [
-        ("y\ny\n", False, None, True, True, True),
-        ("yes\nyes\n", False, "hidevlab-2", True, True, True),
-        ("y\nn\n", False, "suzhou-a3-130", True, True, False),
-        ("y\n\n", False, None, True, True, False),
-        ("y\n", False, None, True, True, False),
-        ("y\ny\n", False, None, False, True, True),
-        ("n\n", False, None, True, False, False),
-        ("\n", False, None, True, False, False),
-        ("", False, None, True, False, False),
-        ("y\ny\n", True, None, True, False, False),
-    ],
-)
-def test_direct_create_needs_neither_bindfs_nor_sudo(
-    monkeypatch, tmp_path, capsys, answers, skip_download, ssh_alias, openeuler,
-    download_packages, use_internal_mirrors,
+@pytest.mark.parametrize("distribution", ["openeuler", "ubuntu"])
+def test_direct_create_without_bindfs_sudo_or_package_setup(
+    monkeypatch, tmp_path, distribution,
 ):
     module = load("create")
     monkeypatch.setattr(module, "require_host", lambda: None)
@@ -196,21 +180,11 @@ def test_direct_create_needs_neither_bindfs_nor_sudo(
     monkeypatch.setattr(module.shutil, "which", lambda name: None)
     monkeypatch.setattr(interface, "is_wsl", lambda: False)
     monkeypatch.setattr(common, "is_wsl", lambda: False)
-    monkeypatch.setattr(sys, "stdin", StringIO(answers))
-    if ssh_alias is None:
-        monkeypatch.delenv("SSH_HOSTNAME_ALIAS", raising=False)
-    else:
-        monkeypatch.setenv("SSH_HOSTNAME_ALIAS", ssh_alias)
-    pip_settings = (
-        "PIP_INDEX_URL=https://mirrors.tools.huawei.com/pypi/simple",
-        "PIP_EXTRA_INDEX_URL=",
-        "PIP_TRUSTED_HOST=mirrors.tools.huawei.com",
-    )
-    for setting in pip_settings:
-        monkeypatch.setenv(setting.partition("=")[0], "host-value")
-    image = "registry.example/vllm-ascend:nightly-main-a5-" + (
-        "openeuler" if openeuler else "ubuntu"
-    )
+    monkeypatch.setenv("SSH_HOSTNAME_ALIAS", "suzhou-one")
+    monkeypatch.setattr("builtins.input", lambda _: pytest.fail("unexpected create prompt"))
+    for key in ("PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL", "PIP_TRUSTED_HOST"):
+        monkeypatch.setenv(key, "host-value")
+    image = f"registry.example/vllm-ascend:nightly-main-a5-{distribution}"
     devices = [f"/dev/davinci{index}" for index in range(8)] + [
         "/dev/davinci_manager",
         "/dev/devmm_svm",
@@ -219,19 +193,16 @@ def test_direct_create_needs_neither_bindfs_nor_sudo(
         "/dev/uburma",
     ]
     commands = []
-    repo_writes = []
 
     def run(*command, **kwargs):
         if command[0] != "docker":
-            pytest.fail("direct mode requires a non-Docker command")
+            pytest.fail("direct mode ran a non-Docker command")
         commands.append(command)
         if command[:3] == ("docker", "image", "inspect"):
             assert command[3] == image
             return subprocess.CompletedProcess(
                 command, 0, json.dumps([{"Id": "sha256:test", "RepoTags": [image]}])
             )
-        if command[:2] == ("docker", "exec") and "input" in kwargs:
-            repo_writes.append((command[-1], kwargs["input"]))
         if command[:4] == ("docker", "exec", "test", "python3") and kwargs.get(
             "capture_output"
         ):
@@ -264,34 +235,24 @@ def test_direct_create_needs_neither_bindfs_nor_sudo(
             "--name",
             "test",
             "--no-bindfs",
-            *(["--no-download-package"] if skip_download else []),
         ],
     )
     original = tmp_path / "keep"
     original.write_text("user data")
 
     assert main() == 0
-    transcript = capsys.readouterr().out
-    assert ("是否下载yum/pip等安装包" in transcript) == (not skip_download)
-    assert ("是否使用内网镜像源" in transcript) == download_packages
-    assert ("\n".join(pip_settings) + "\n" in transcript) == download_packages
     (command,) = (call for call in commands if call[:2] == ("docker", "create"))
     assert ("docker", "start", "test") in commands
-    packages = [call[-1] for call in commands if call[:4] == ("docker", "exec", "test", "yum")]
-    assert packages == (["nmap-ncat"] if openeuler and download_packages else [])
+    assert [call[3] for call in commands if call[:3] == ("docker", "exec", "test")] == [
+        "python3", "mkdir", "python3",
+    ]
+    assert all(call[:3] != ("docker", "exec", "-i") for call in commands)
     assert command[-1] == "sha256:test"
     environment = [
         value for flag, value in zip(command, command[1:]) if flag == "--env"
     ]
-    pip_options = [value for value in environment if value.startswith("PIP_")]
-    assert pip_options == (list(pip_settings) if use_internal_mirrors else [])
-    assert ("SSH_HOSTNAME_ALIAS" in environment) == (ssh_alias is not None)
-    if openeuler and use_internal_mirrors:
-        ((install_command, repo),) = repo_writes
-        assert "/etc/yum.repos.d/openEuler.repo" in install_command
-        assert "baseurl=https://mirrors.tools.huawei.com/openeuler/" in repo
-    else:
-        assert repo_writes == []
+    assert not any(value.startswith("PIP_") for value in environment)
+    assert "SSH_HOSTNAME_ALIAS" in environment
     assert f"{tmp_path}:{tmp_path}" in command
     assert [
         command[index + 1] for index, flag in enumerate(command) if flag == "--device"

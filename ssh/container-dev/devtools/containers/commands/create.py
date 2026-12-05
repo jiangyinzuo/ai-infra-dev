@@ -2,7 +2,6 @@
 """Rootful Docker with optional bindfs ownership mapping (Python 3.9+)."""
 
 import argparse
-from dataclasses import dataclass
 import json
 from contextlib import nullcontext
 import os
@@ -13,7 +12,6 @@ import shutil
 import socket
 from typing import Optional
 
-from ..core.remote import ROOT
 from ssh_common.config import CONTAINER_ENV_KEYS, HOST_ENV_DEFAULTS, REMOTE_USER
 from ssh_common.container import container_delete_command, container_rebuild_hint
 from ..core.mappings import MappingStore
@@ -25,56 +23,12 @@ from ..core.host import require_host
 from ssh_common.images import select_image
 
 
-PIP_MIRROR_ENV = (
-    "PIP_INDEX_URL=https://mirrors.tools.huawei.com/pypi/simple",
-    "PIP_EXTRA_INDEX_URL=",
-    "PIP_TRUSTED_HOST=mirrors.tools.huawei.com",
-)
-
-
-@dataclass(frozen=True)
-class Image:
-    id: str
-    openeuler: bool
-
-    @classmethod
-    def inspect(cls, reference: str):
-        data = json.loads(
-            run(
-                "docker", "image", "inspect", reference, capture_output=True, text=True
-            ).stdout
-        )[0]
-        tags = data.get("RepoTags") or []
-        names = [reference] if reference in tags else tags
-        return cls(data["Id"], any("openeuler" in tag.lower() for tag in names))
-
-
-def initialize_image(name: str, image: Image, *, use_internal_mirrors: bool) -> None:
-    if not image.openeuler:
-        return
-    if use_internal_mirrors:
-        repo = ROOT.parent / "openeuler24.03-lts-aarch64/openEuler.repo"
+def _image_id(reference: str) -> str:
+    return json.loads(
         run(
-            "docker",
-            "exec",
-            "-i",
-            name,
-            "sh",
-            "-c",
-            "mkdir -p /etc/yum.repos.d && cat > /etc/yum.repos.d/openEuler.repo",
-            input=repo.read_text(),
-            text=True,
-        )
-    run(
-        "docker",
-        "exec",
-        name,
-        "yum",
-        "--disablerepo=debuginfo,source,update-source",
-        "install",
-        "-y",
-        "nmap-ncat",
-    )
+            "docker", "image", "inspect", reference, capture_output=True, text=True
+        ).stdout
+    )[0]["Id"]
 
 
 def verify_identity(name: str, home: str) -> None:
@@ -110,12 +64,6 @@ def select_container_name(names: list[str], mapped: bool = True) -> str:
     default = next_container_name(names, mapped)
     return input(green(f"容器名 [{default}]: ")) or default
 
-
-def _confirm(prompt: str) -> bool:
-    try:
-        return input(green(prompt + "[y/N] ")).strip().lower() in ("y", "yes")
-    except EOFError:
-        return False
 
 
 def prepare(
@@ -170,18 +118,10 @@ def prepare(
     ]
     if bindfs is not None:
         run("sudo", "-n", "true")
-    args.no_download_package = args.no_download_package or not _confirm(
-        "是否下载yum/pip等安装包？"
-    )
-    args.use_internal_mirrors = False
-    if not args.no_download_package:
-        print(*PIP_MIRROR_ENV, sep="\n")
-        print("openEuler 镜像的内网 yum 源使用仓库中的 openEuler.repo")
-        args.use_internal_mirrors = _confirm("是否使用内网镜像源（pip、yum）？")
     return args, home, sources, bindfs
 
 
-def docker_command(name: str, home: str, *, use_internal_mirrors: bool) -> list[str]:
+def docker_command(name: str, home: str) -> list[str]:
     command = [
         "docker",
         "create",
@@ -213,9 +153,6 @@ def docker_command(name: str, home: str, *, use_internal_mirrors: bool) -> list[
             HOST_ENV_DEFAULTS["NODE_TLS_REJECT_UNAUTHORIZED"],
         ),
     ]
-    if use_internal_mirrors:
-        for assignment in PIP_MIRROR_ENV:
-            command += ["--env", assignment]
     # Docker inherits values from this process; logs contain names, not secrets.
     for key in CONTAINER_ENV_KEYS:
         if key not in HOST_ENV_DEFAULTS and key in os.environ:
@@ -323,11 +260,11 @@ def _create_container(
     store: MappingStore,
 ) -> None:
     created = False
-    image = Image.inspect(args.image)
+    image_id = _image_id(args.image)
     mounts = runtime_mounts(home, getattr(args, "npu_platform", None))
     try:
         print(
-            green(f"创建容器 {args.name}，镜像 {args.image} ({image.id})"), flush=True
+            green(f"创建容器 {args.name}，镜像 {args.image} ({image_id})"), flush=True
         )
         if bindfs is not None:
             print(
@@ -341,9 +278,7 @@ def _create_container(
                 ),
                 flush=True,
             )
-        command = docker_command(
-            args.name, home, use_internal_mirrors=args.use_internal_mirrors
-        )
+        command = docker_command(args.name, home)
         for index, source in enumerate(sources):
             destination = home if index == 0 else str(source)
             if bindfs is not None:
@@ -353,14 +288,10 @@ def _create_container(
                 print(yellow(f"直接挂载：{source} → 容器 {destination}"), flush=True)
             command += ["--volume", "{}:{}".format(target, destination)]
         command += mounts
-        run(*command, "--entrypoint", "/bin/bash", "-it", image.id)
+        run(*command, "--entrypoint", "/bin/bash", "-it", image_id)
         created = True
         run("docker", "start", args.name)
         initialize_home(args.name, home)
-        if not args.no_download_package:
-            initialize_image(
-                args.name, image, use_internal_mirrors=args.use_internal_mirrors
-            )
         verify_identity(args.name, home)
         print_instructions(args.name, home, getattr(args, "connection_host", None))
     except BaseException:

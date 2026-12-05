@@ -163,7 +163,7 @@ def _prepare(node: dict, *, check_only: bool = False) -> dict:
         print(f"空间检查通过，拉取镜像 {reference}", flush=True)
         subprocess.run(["docker", "pull", reference], check=True)
     create = [sys.executable, str(cli), "--no-hints", "containers", "create",
-              "--name", name, "--image", reference, "--no-download-package"]
+              "--name", name, "--image", reference]
     if "bindfs_home" in node:
         create += ["--test-home", str(Path(node["bindfs_home"]).expanduser())]
     if "host" in node:

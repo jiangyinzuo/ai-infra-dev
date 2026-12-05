@@ -71,7 +71,6 @@ printf '%s\\n' "${{COMPREPLY[@]}}"
                 "--share",
                 "--test-home",
                 "--no-bindfs",
-                "--no-download-package",
                 "--npu-platform",
             },
         ),
