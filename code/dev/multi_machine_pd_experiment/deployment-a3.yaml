@@ -1,16 +1,22 @@
 # GLM-5.3 A3 双机实验公共配置。登录别名、容器、模型路径和网卡由子清单指定。
 inherited-from: deployment-common.yaml
 startup_timeout: 3600
+parallel_start: true
 runtime_dir: ~/ai-infra-dev-runtime-data/glm53-a3-hisparse-pd
 required_op_symbols:
   - aclnnAddRmsNormBias
   - aclnnAddRmsNormBiasGetWorkspaceSize
   - aclnnHisparseResolveResidency
   - aclnnKvQuantSparseFlashAttentionVllm
+setup: |
+  set -e
+  source /usr/local/Ascend/ascend-toolkit/set_env.sh
+  source "$ASCEND_HOME_PATH/share/info/ascendnpu-ir/bin/set_env.sh"
+  source /usr/local/Ascend/nnal/atb/set_env.sh --cxx_abi="${ATB_CXX_ABI:-1}"
 env:
   HCCL_BUFFSIZE: "200"
 prefill:
-  image: &image harbor.computing.lab.rnd.huawei.com/hisecr/vllm-ascend:nightly-ci-main-a3-cann9.3.0_20261128161700-20261130-r210
+  image: &image harbor.computing.lab.rnd.huawei.com/hisecr/vllm-ascend:nightly-ci-main-a3-cann9.3.0_20261203200000-20261204-r223
   # Docker 存储预算包括下载和解压，按完整镜像预留。
   image_pull_min_free_bytes: &pull_budget 36000000000
   devices: &devices [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]

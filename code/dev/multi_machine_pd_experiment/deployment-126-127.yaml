@@ -4,7 +4,6 @@
 # 两节点从同一 NFS 冷读权重，给并行加载留出启动时间。
 inherited-from: deployment-a5.yaml
 startup_timeout: 3600
-parallel_start: true
 prefill:
   host: lianqiuhu-a5-126
   container: jiangyinzuo-glm53-gpqa

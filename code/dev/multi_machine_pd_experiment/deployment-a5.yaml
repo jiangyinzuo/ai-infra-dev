@@ -1,5 +1,6 @@
-# GLM-5.3 A5 双机实验公共配置。登录别名、容器、模型路径和启动策略由子清单指定。
+# GLM-5.3 A5 双机实验公共配置。登录别名、容器和模型路径由子清单指定。
 inherited-from: deployment-common.yaml
+parallel_start: true
 runtime_dir: ~/trace-python-log/glm53-hisparse-pd
 env:
   HCCL_BUFFSIZE: "400"
