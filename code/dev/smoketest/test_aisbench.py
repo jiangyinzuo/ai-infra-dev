@@ -83,12 +83,15 @@ def test_progress_uses_snapshot_bounds_and_counts_distinct_questions(tmp_path):
     (results / "tmp" / "tmp_shard.jsonl").write_text(
         first + _prediction(1, success=False) + _prediction(2, "Answer: B") + '{"id":3'
     )
+    (results / "GPQA_diamond_failed.jsonl").write_text(json.dumps({
+        "data_abbr": "GPQA_diamond", "id": 3, "error_info": "connection closed",
+    }) + "\n")
     result = _cli("progress", results.parent.parent, "--previous", earlier,
                   "--target-correct", 2, "--start", "2026-01-01T12:00:00+08:00",
                   "--previous-at", "2026-01-01T04:01:00Z", "--at", "2026-01-01T04:03:00Z")
     assert result.returncode == 0, result.stderr
     report = json.loads(result.stdout)
-    assert (report["completed"], report["successful"], report["failed"], report["correct"]) == (3, 3, 0, 2)
+    assert (report["completed"], report["successful"], report["failed"], report["correct"]) == (4, 3, 1, 2)
     assert report["target"] == {"correct": 2, "reached": True,
                                 "lower_bound_seconds": 60.0, "upper_bound_seconds": 180.0}
 

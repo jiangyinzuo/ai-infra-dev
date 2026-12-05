@@ -8,6 +8,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstra
 
 _Name = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")]
 _Text = Annotated[str, StringConstraints(min_length=1)]
+_Image = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9_./:@-]*$")]
 _Port = Annotated[int, Field(ge=1, le=65535)]
 _Positive = Annotated[int, Field(gt=0)]
 _NpuId = Annotated[int, Field(ge=0)]
@@ -37,6 +38,9 @@ class _ManifestModel(BaseModel):
 class _Node(_ManifestModel):
     host: _Name
     container: _Name
+    image: _Image
+    image_pull_min_free_bytes: _Positive | None = None
+    bindfs_home: _Text | None = None
     model: _Text
     devices: Annotated[list[_NpuId], Field(min_length=1)]
     port: _Port
@@ -47,11 +51,11 @@ class _Node(_ManifestModel):
     repo_dir: _Text | None = None
     env: dict[str, str] = Field(default_factory=dict)
 
-    @field_validator("address", "home", "repo_dir")
+    @field_validator("address", "bindfs_home", "home", "repo_dir", "image_pull_min_free_bytes")
     @classmethod
-    def _omit_or_set(cls, value: str | None) -> str:
+    def _omit_or_set(cls, value: str | int | None) -> str | int:
         if value is None:
-            raise ValueError("请省略该字段或填写路径或地址")
+            raise ValueError("请省略该字段或填写有效值")
         return value
 
     @field_validator("devices")

@@ -213,6 +213,9 @@ def test_deployment_rejects_nonleaf_worktree_paths(tmp_path, monkeypatch, name):
     ({"decode": {"port": "18200"}}, "decode.port"),
     ({"decode": {"port": 65536}}, "decode.port"),
     ({"prefill": {"devices": [0, 0]}}, "prefill.devices"),
+    ({"prefill": {"image": None}}, "prefill.image"),
+    ({"decode": {"image": " "}}, "decode.image"),
+    ({"decode": {"image_pull_min_free_bytes": 0}}, "decode.image_pull_min_free_bytes"),
     ({"parallel_start": "false"}, "parallel_start"),
     ({"prefill": {"address": "127.0.0.1"}}, "prefill.address"),
     ({"proxy": {"port": 18200}}, "Proxy 与 D 共用容器"),
@@ -569,6 +572,11 @@ def test_gpqa_reuses_successes_and_checks_native_artifacts(tmp_path, monkeypatch
             )
         predictions.parent.mkdir(parents=True, exist_ok=True)
         predictions.write_text("".join(json.dumps({**row, "success": row["id"] < successes}) + "\n" for row in rows))
+        if successes < len(rows):
+            predictions.with_name("GPQA_diamond_failed.jsonl").write_text("".join(
+                json.dumps({"data_abbr": "GPQA_diamond", "id": row["id"], "error_info": "connection closed"}) + "\n"
+                for row in rows[successes:]
+            ))
         if score:
             result = native / "results/test-model/GPQA_diamond.json"
             result.parent.mkdir(parents=True)
@@ -609,7 +617,9 @@ def test_a3_deployment_uses_sdma_with_matched_int8_scenarios(monkeypatch):
     for group, a5_group in (("p-dcp1-d-hisparse", "p-dcp-d"), ("p-dcp16-d-hisparse", "p-dcp-d-hisparse")):
         prefill, decode, proxy = deploy.services(config, group, EXPERIMENT, dry_run=True)
         a5_proxy = deploy.services(a5, a5_group, EXPERIMENT, dry_run=True)[2]
-        assert Path(proxy.command[1]).parts[-4:] == Path(a5_proxy.command[1]).parts[-4:]
+        assert Path(proxy.command[1]).parts[-3:] == Path(a5_proxy.command[1]).parts[-3:]
+        if group == "p-dcp16-d-hisparse":
+            assert Path(proxy.command[1]).parts[-4] == "vllm-ascend-p-dcp-d-hisparse-v2-20261205"
         launches.extend((prefill, decode))
     for index, service in enumerate(launches):
         argv = service.command

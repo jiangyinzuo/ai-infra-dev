@@ -22,6 +22,7 @@ _ANSWER = re.compile(r"(?i)ANSWER\s*:\s*\$?([A-D])\$?")
 
 
 def _read_predictions(stream: Iterable[bytes], source: str, outcomes: dict[str, bool | None]) -> None:
+    failure_file = Path(source).name == f"{_DATASET}_failed.jsonl"
     for line_number, line in enumerate(stream, start=1):
         if not line.strip():
             continue
@@ -37,7 +38,7 @@ def _read_predictions(stream: Iterable[bytes], source: str, outcomes: dict[str, 
         if row.get("data_abbr", _DATASET) != _DATASET:
             continue
         question = row.get("id")
-        success = row.get("success")
+        success = row.get("success", False if failure_file else None)
         if type(question) not in (int, str) or type(success) is not bool:
             raise ValueError(f"{source} 第 {line_number} 行缺少有效的 id 或 success")
         question = str(question)

@@ -35,6 +35,7 @@ class Accuracy:
 
 
 def _prediction_rows(file, path: str, run: Accuracy) -> None:
+    failure_file = PurePosixPath(path).name == f"{_GPQA}_failed.jsonl"
     for line in file:
         if not line.strip():
             continue
@@ -47,7 +48,10 @@ def _prediction_rows(file, path: str, run: Accuracy) -> None:
             raise
         if row.get("data_abbr") != _GPQA:
             continue
-        index, success = row["id"], row["success"]
+        # AISBench's final failure summaries omit the status stored in the temporary rows.
+        if failure_file:
+            row.setdefault("success", False)
+        index, success = row.get("id"), row.get("success")
         if type(index) is not int or index < 0 or type(success) is not bool:
             raise ValueError(f"{path}: 无效的 GPQA 题号或请求状态")
         previous = run.predictions.get(index)

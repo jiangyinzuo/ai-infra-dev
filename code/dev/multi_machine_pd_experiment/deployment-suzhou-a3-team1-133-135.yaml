@@ -1,16 +1,26 @@
 # 133 做 P、135 做 D。目标容器需使用宿主机网络并挂载 /mnt/weight。
 inherited-from: deployment-a3.yaml
+vllm_ascend_worktree: vllm-ascend-p-dcp-d-hisparse-v2-20261205
+parallel_start: true
+setup: |
+  set -e
+  source /usr/local/Ascend/ascend-toolkit/set_env.sh
+  source "$ASCEND_HOME_PATH/share/info/ascendnpu-ir/bin/set_env.sh"
+  source /usr/local/Ascend/nnal/atb/set_env.sh --cxx_abi="${ATB_CXX_ABI:-1}"
 env:
   HCCL_SOCKET_IFNAME: &data_interface data0.172
   GLOO_SOCKET_IFNAME: *data_interface
   TP_SOCKET_IFNAME: *data_interface
 prefill:
   host: suzhou-a3-team1-133
-  container: &container jiangyinzuo-glm53-a3-pd
+  container: &container jiangyinzuo-glm53-a3-r223
+  image: &image harbor.computing.lab.rnd.huawei.com/hisecr/vllm-ascend:nightly-ci-main-a3-cann9.3.0_20261203200000-20261204-r223
+  bindfs_home: /home/jiangyinzuo-a3-pd
   repo_dir: &repo_dir ~/ai-infra-dev-runtime-data/ai-infra-dev
   model: &model /mnt/weight/GLM-5.3-0day-W8A8C8-A3
 decode:
   host: suzhou-a3-team1-135
   container: *container
+  image: *image
   repo_dir: *repo_dir
   model: *model

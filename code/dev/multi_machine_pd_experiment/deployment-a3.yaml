@@ -10,8 +10,13 @@ required_op_symbols:
 env:
   HCCL_BUFFSIZE: "200"
 prefill:
+  image: &image harbor.computing.lab.rnd.huawei.com/hisecr/vllm-ascend:nightly-ci-main-a3-cann9.3.0_20261128161700-20261130-r210
+  # Docker 存储预算包括下载和解压，按完整镜像预留。
+  image_pull_min_free_bytes: &pull_budget 36000000000
   devices: &devices [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
 decode:
+  image: *image
+  image_pull_min_free_bytes: *pull_budget
   devices: *devices
 # DCP=1 对照组和 DCP=16 实验组沿用 A5 对应组的源码选择，两组 D 端均启用 HiSparse。
 groups:

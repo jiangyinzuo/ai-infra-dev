@@ -31,6 +31,7 @@ from multi_machine_pd_experiment.remote_process import (
     in_container,
     interrupt_on_signal,
     launch,
+    on_host,
     synced_path,
 )
 from serve_resources import parse_npu_ids
@@ -254,6 +255,33 @@ def wait_ready(service, decode, processes, logs, timeout):
     raise RuntimeError(f"从 D 容器访问 {url} 超时，日志 {logs / (service.role + '.log')}")
 
 
+def _stream_prepare(transport: list[str], log: Path) -> int:
+    with log.open("wb") as output, subprocess.Popen(
+        transport, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+    ) as process:
+        assert process.stdout is not None
+        while chunk := process.stdout.read1(65536):
+            output.write(chunk)
+            output.flush()
+            sys.stdout.buffer.write(chunk)
+            sys.stdout.flush()
+        return process.wait()
+
+
+def _prepare_containers(config: dict, logs: Path) -> None:
+    source = (Path(__file__).resolve().parents[1] / "container_prepare.py").read_text(encoding="utf-8")
+    logs.mkdir(parents=True, exist_ok=True)
+    for role in ("prefill", "decode"):
+        node = config[role]
+        keys = ("container", "image", "image_pull_min_free_bytes", "bindfs_home", "repo_dir")
+        options = {key: node[key] for key in keys if key in node}
+        log = logs / f"{role}-container-prepare.log"
+        print(f"{role} {node['host']}/{node['container']} 检查容器，日志 {log}", flush=True)
+        transport = on_host(node["host"], "python3", "-c", source, json.dumps(options))
+        if status := _stream_prepare(transport, log):
+            raise RuntimeError(f"{role} 容器准备失败（{status}），日志 {log}")
+
+
 def _preflight(plan, logs: Path, *, stop_at: float | None = None, prepare: bool = False) -> None:
     logs.mkdir(parents=True, exist_ok=True)
     phase = "prepare" if prepare else "preflight"
@@ -263,22 +291,14 @@ def _preflight(plan, logs: Path, *, stop_at: float | None = None, prepare: bool 
         environment = {**service.environment, "ASCEND_RT_VISIBLE_DEVICES": ""}
         command = ["env", *(f"{key}={value}" for key, value in environment.items()), *service.preflight]
         transport = in_container(service.host, service.container, "bash", "-lc", shlex.join(command))
-        remaining = None if prepare else (30 if stop_at is None else min(30, stop_at - time.time()))
-        if remaining is not None and remaining <= 0:
-            raise TimeoutError(f"{service.role} 预检已到截止时间")
-        with log.open("wb") as output:
-            if prepare:
-                print(f"{service.role} {service.host}/{service.container} 开始准备 runtime，日志 {log}", flush=True)
-                with subprocess.Popen(transport, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                      stderr=subprocess.STDOUT) as process:
-                    assert process.stdout is not None
-                    while chunk := process.stdout.read1(65536):
-                        output.write(chunk)
-                        output.flush()
-                        sys.stdout.buffer.write(chunk)
-                        sys.stdout.flush()
-                    status = process.wait()
-            else:
+        if prepare:
+            print(f"{service.role} {service.host}/{service.container} 开始准备 runtime，日志 {log}", flush=True)
+            status = _stream_prepare(transport, log)
+        else:
+            remaining = 30 if stop_at is None else min(30, stop_at - time.time())
+            if remaining <= 0:
+                raise TimeoutError(f"{service.role} 预检已到截止时间")
+            with log.open("wb") as output:
                 try:
                     status = subprocess.run(transport, stdin=subprocess.DEVNULL, stdout=output,
                                             stderr=subprocess.STDOUT, timeout=remaining, check=False).returncode
@@ -393,7 +413,7 @@ def main() -> int:
     mode = parser.add_mutually_exclusive_group()
     parser.add_argument("--dry-run", action="store_true", help="打印命令或准备计划")
     mode.add_argument("--preflight", action="store_true", help="只检查两端 runtime，不启动模型服务")
-    mode.add_argument("--prepare", action="store_true", help="校验模型和准备缺失的隔离 runtime")
+    mode.add_argument("--prepare", action="store_true", help="准备容器、校验模型并安装缺失的隔离 runtime")
     parser.add_argument("--output", type=Path, help="本地服务日志目录")
     parser.add_argument("--ready-file", type=Path, help="部署就绪时创建此文件，收到 stdin EOF 时回收服务")
     parser.add_argument("--config-dir", type=Path, help="部署清单中相对配置路径的基准目录")
@@ -407,8 +427,10 @@ def main() -> int:
             raise ValueError(f"prepare 需要在 {args.group} 配置 vllm_ascend_worktree")
         timeout = config.get("startup_timeout", 600)
         parallel_start = config.get("parallel_start", False)
-        if args.prepare and not args.dry_run:
-            print(f"{args.group} 检查 P/D 容器和工作树 {worktree} 的 HEAD", flush=True)
+        logs = None if args.dry_run else args.output or Path(tempfile.mkdtemp(prefix="vllm-pd-"))
+        if args.prepare and logs is not None:
+            _prepare_containers(config, logs)
+            print(f"{args.group} 检查 P/D 工作树 {worktree} 的 HEAD", flush=True)
         plan = services(
             config, args.group, directory, tiny_random=args.tiny_random, devices=args.devices,
             dry_run=args.dry_run, prepare=args.prepare,
@@ -417,7 +439,10 @@ def main() -> int:
             if args.prepare:
                 print(f"{args.group}：校验模型并准备工作树 {worktree} 的 runtime")
                 for service in plan[:2]:
-                    print(f"{service.role}  {service.host}/{service.container}  {config['runtime_dir']}/runtime-<HEAD前12位>")
+                    image = config[service.role]["image"]
+                    runtime = config["runtime_dir"] + "/runtime-<HEAD前12位>"
+                    print(f"{service.role}  {service.host}/{service.container}  镜像 {image}，runtime {runtime}")
+                print("容器缺失时检查 Docker 空间、拉取缺失镜像并用 bindfs 创建")
                 print("检查 P/D 工作树提交、模型配置与分片、Python 导入路径及清单要求的原生算子")
                 return 0
             if parallel_start:
@@ -429,7 +454,7 @@ def main() -> int:
                     command = ["env", f"ASCEND_RT_VISIBLE_DEVICES={service.environment['ASCEND_RT_VISIBLE_DEVICES']}", *command]
                 print("  " + shlex.join(command))
             return 0
-        logs = args.output or Path(tempfile.mkdtemp(prefix="vllm-pd-"))
+        assert logs is not None
         if args.preflight or args.prepare:
             _preflight(plan, logs, stop_at=args.stop_at, prepare=args.prepare)
             return 0

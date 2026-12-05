@@ -41,9 +41,9 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--dry-run", action="store_true", help="打印部署与测评命令")
     commands = parser.add_subparsers(dest="experiment_action")
     prepare = commands.add_parser(
-        "prepare", help="在现有容器和工作树中准备隔离 runtime",
-        description="校验模型文件，离线安装缺失的 runtime，再检查 Python 导入和原生算子。"
-        "请先准备容器、源码和原生算子。测评数据使用 code/dev aisbench prepare 单独生成。",
+        "prepare", help="准备 P/D 容器和隔离 runtime",
+        description="使用清单镜像创建缺失的 bindfs 容器，校验模型文件、Python 导入和原生算子。"
+        "请先准备源码和原生算子。测评数据使用 code/dev aisbench prepare 单独生成。",
     )
     prepare.add_argument("--config", type=Path, default=argparse.SUPPRESS, help="全局部署清单")
     prepare.add_argument("--group", default=argparse.SUPPRESS, help="仅准备指定的部署组")
