@@ -205,7 +205,8 @@ def services(config, group, directory, *, tiny_random=None, devices=None, dry_ru
                 check_args = [str(checkout), commit, str(core) if core else "", core_commit or "", *symbols]
                 probe = [str(python), "-c", check, *check_args]
                 if prepare:
-                    probe = ["python3", "-c", installer, model, probe[0], *probe[2:]]
+                    frozen = ["--frozen"] if script_dirs is not None else []
+                    probe = ["python3", "-c", installer, *frozen, model, probe[0], *probe[2:]]
         preflight = ("bash", "-ec", setup + "\n" + shlex.join(probe))
         shell_exec = 'exec "$@"'
         prefix = [*entrypoint, "serve", model]
@@ -521,6 +522,7 @@ def main() -> int:
                     print(f"同步、固化并安装显式指定的 vLLM Core 工作树：{core}")
                 else:
                     print("复用容器内已有的 vLLM Core，不同步、固化或安装 Core")
+                print("冻结目录缺少原生产物时按需构建 Ascend 扩展，不全量编译 ACLNN 算子")
                 print("检查 P/D 工作树提交、模型配置与分片、Python 导入路径及清单要求的原生算子")
                 return 0
             if parallel_start:

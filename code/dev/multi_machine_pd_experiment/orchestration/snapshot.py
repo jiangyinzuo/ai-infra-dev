@@ -11,7 +11,7 @@ from pathlib import Path
 
 from ssh_common.remote import REPO_ROOT
 
-from ..remote_process import container_home, in_container
+from ..remote_process import container_home, expand_home, in_container
 
 PD_DIR = Path("code/dev/multi_machine_pd_experiment")
 _ROLES = ("prefill", "decode")
@@ -106,6 +106,7 @@ def publish(root: Path, config: dict, preparation_id: str, files: set[Path], rev
             raise ValueError(f"{node['host']}/{node['container']} 的容器 HOME 必须是绝对路径")
         node["home"] = str(home)
         target = home / "ai-infra-dev-runtime-data" / "runs" / preparation_id / role / "ai-infra-dev"
+        native_dir = expand_home(node["native_artifacts_dir"], home) if node.get("native_artifacts_dir") else ""
         print(f"{role} {node['host']}/{node['container']} 固化脚本和源码（detached 部署 worktree）：{target}", flush=True)
         print(f"  冻结后的 runtime 目录：{target.parent / 'runtimes'}", flush=True)
         command = in_container(node["host"], node["container"], "python3", "-B", "-c", _INSTALL,
@@ -115,7 +116,7 @@ def publish(root: Path, config: dict, preparation_id: str, files: set[Path], rev
             raise RuntimeError(f"{node['host']}/{node['container']} 无法安装本次实验脚本（{status}）：{target}")
         source = in_container(node["host"], node["container"], "python3", "-I", "-B",
                               str(target / PD_DIR / "orchestration/freeze_sources.py"),
-                              str(home / "ai-infra-dev"), str(target), json.dumps(revisions), json.dumps(core_revisions))
+                              str(home / "ai-infra-dev"), str(target), json.dumps(revisions), json.dumps(core_revisions), native_dir)
         status = subprocess.run(source, stdin=subprocess.DEVNULL, timeout=600, check=False).returncode
         if status:
             raise RuntimeError(f"{node['host']}/{node['container']} 无法固化源码（{status}）：{target}")

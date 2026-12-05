@@ -7,7 +7,7 @@ vllm_ascend_worktree: vllm-ascend-p-dcp-d-hisparse-v2
 # vLLM Ascend的算子库位于<worktree>/vllm_ascend/_cann_ops_custom/目录，
 # 同时，依赖把算子注册到 torch.ops._C_ascend 的 Python 扩展 <worktree>/vllm_ascend/vllm_ascend_C.cpython-312-aarch64-linux-gnu.so
 # 因此切换worktree会找不到算子。
-# 设置了COMPILE_CUSTOM_KERNELS=0，且自定义的worktree不算在算子编译产物时，需要导入一些算子符号
+# 可在 prefill/decode 配置 native_artifacts_dir；目录布局为 <完整 Ascend SHA>/vllm_ascend/。
 required_op_symbols: [aclnnAddRmsNormBias, aclnnAddRmsNormBiasGetWorkspaceSize]
 setup: |
   set -e

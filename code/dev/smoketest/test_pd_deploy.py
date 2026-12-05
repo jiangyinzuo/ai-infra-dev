@@ -218,6 +218,7 @@ def test_deployment_rejects_nonleaf_worktree_paths(tmp_path, monkeypatch, name):
     ({"prefill": {"image": None}}, "prefill.image"),
     ({"decode": {"image": " "}}, "decode.image"),
     ({"decode": {"image_pull_min_free_bytes": 0}}, "decode.image_pull_min_free_bytes"),
+    ({"prefill": {"native_artifacts_dir": "relative"}}, "prefill.native_artifacts_dir"),
     ({"prefill": {"repo_dir": "~/old-deploy"}}, "prefill.repo_dir"),
     ({"parallel_start": "false"}, "parallel_start"),
     ({"prefill": {"address": "127.0.0.1"}}, "prefill.address"),

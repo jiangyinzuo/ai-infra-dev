@@ -74,10 +74,12 @@ def home_sources(tmp_path: Path) -> tuple[Path, str, str]:
     return home, _git(linked, "rev-parse", "HEAD"), pin
 
 
-def _freeze(home: Path, frozen: Path, commit: str, pin: str | None = None) -> subprocess.CompletedProcess[str]:
+def _freeze(home: Path, frozen: Path, commit: str, pin: str | None = None,
+            *, native_dir: Path | None = None) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, "-I", "-B", str(FREEZE), str(home), str(frozen),
-         json.dumps({WORKTREE: commit}), json.dumps({"vllm": pin} if pin else {})],
+         json.dumps({WORKTREE: commit}), json.dumps({"vllm": pin} if pin else {}),
+         str(native_dir) if native_dir is not None else ""],
         cwd=home.parent, capture_output=True, text=True, timeout=30, check=False,
     )
 
@@ -163,6 +165,32 @@ def test_freeze_without_core_checkout(tmp_path, home_sources):
     result = _freeze(home, frozen, commit)
     assert result.returncode == 0, result.stdout + result.stderr
     assert set(p.name for p in (frozen / WORKSPACE).iterdir()) == {WORKTREE}
+
+
+@pytest.mark.parametrize("complete", [True, False])
+def test_freeze_copies_explicit_native_artifacts_without_touching_source(tmp_path, home_sources, complete):
+    home, commit, _ = home_sources
+    artifacts = tmp_path / "artifacts"
+    frozen = tmp_path / "frozen"
+    frozen.mkdir()
+    ext = "vllm_ascend/vllm_ascend_C.abi3.so"
+    api = "vllm_ascend/_cann_ops_custom/vendors/custom_transformer/op_api/lib/libcust_opapi.so"
+    source = home / WORKSPACE / WORKTREE
+    _write(source / ext, b"old extension")
+    _write(artifacts / commit / ext, b"verified extension")
+    if complete:
+        _write(artifacts / commit / api, b"verified vendor")
+    result = _freeze(home, frozen, commit, native_dir=artifacts)
+    assert (source / ext).read_bytes() == b"old extension"
+    assert not (source / api).exists()
+    if not complete:
+        assert result.returncode != 0
+        assert "预制产物目录不完整" in result.stderr
+        return
+    assert result.returncode == 0, result.stdout + result.stderr
+    target = frozen / WORKSPACE / WORKTREE
+    assert (target / api).read_bytes() == b"verified vendor"
+    assert (target / ext).read_bytes() == b"verified extension"
 
 
 def test_freeze_rejects_mismatched_ascend_head_even_when_expected_commit_exists(tmp_path, home_sources):

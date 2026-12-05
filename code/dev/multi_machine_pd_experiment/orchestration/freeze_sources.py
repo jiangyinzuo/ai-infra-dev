@@ -50,7 +50,8 @@ def _package_file(path: Path, package: Path) -> bool:
     return resolved.is_relative_to(package.resolve()) and resolved.is_file()
 
 
-def freeze_sources(home_checkout: Path, frozen: Path, revisions: dict[str, str], core_revisions: dict[str, str]) -> None:
+def freeze_sources(home_checkout: Path, frozen: Path, revisions: dict[str, str],
+                   core_revisions: dict[str, str], native_dir: str = "") -> None:
     src = home_checkout / WORKSPACE
     dst = frozen / WORKSPACE
     dst.mkdir(parents=True)
@@ -59,8 +60,15 @@ def freeze_sources(home_checkout: Path, frozen: Path, revisions: dict[str, str],
         if _git(ascend, "rev-parse", "HEAD") != commit:
             raise ValueError(f"{ascend} 的 HEAD 在同步后发生变化，重新 prepare")
         _add_deploy_worktree(ascend, dst / name, commit)
-        # 只继承已经在当前提交的工作树中备好的产物，不搜索镜像、其他工作树或临时缓存。
-        _copy_native(ascend / "vllm_ascend", dst / name / "vllm_ascend")
+        package = ascend / "vllm_ascend"
+        if native_dir:
+            # 用户显式提供当前平台已验证的产物，按完整提交分目录；不与其他来源混用。
+            package = Path(native_dir) / commit / "vllm_ascend"
+            api = package / "_cann_ops_custom/vendors/custom_transformer/op_api/lib/libcust_opapi.so"
+            if (package.is_symlink() or (package / "_cann_ops_custom").is_symlink() or not _package_file(api, package)
+                    or not any(_package_file(ext, package) for ext in package.glob("vllm_ascend_C*.so"))):
+                raise FileNotFoundError(f"预制产物目录不完整：{package}，需要 libcust_opapi.so 和 vllm_ascend_C*.so")
+        _copy_native(package, dst / name / "vllm_ascend")
         print(f"固化 vLLM-Ascend：{dst / name} ({commit})", flush=True)
     for name, commit in core_revisions.items():
         candidates = (src / name, src / f"vllm-{commit}")
@@ -76,6 +84,6 @@ def freeze_sources(home_checkout: Path, frozen: Path, revisions: dict[str, str],
 
 if __name__ == "__main__":
     try:
-        freeze_sources(Path(sys.argv[1]), Path(sys.argv[2]), json.loads(sys.argv[3]), json.loads(sys.argv[4]))
+        freeze_sources(Path(sys.argv[1]), Path(sys.argv[2]), json.loads(sys.argv[3]), json.loads(sys.argv[4]), *sys.argv[5:])
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         sys.exit(str(error))

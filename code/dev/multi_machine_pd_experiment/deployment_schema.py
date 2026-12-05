@@ -48,6 +48,7 @@ class _Node(_ManifestModel):
     kv_port: _Port
     address: _ServiceIP | None = None
     home: _Text | None = None
+    native_artifacts_dir: _Text | None = None
     env: dict[str, str] = Field(default_factory=dict)
 
     @field_validator("address", "bindfs_home", "home", "image_pull_min_free_bytes")
@@ -55,6 +56,13 @@ class _Node(_ManifestModel):
     def _omit_or_set(cls, value: str | int | None) -> str | int:
         if value is None:
             raise ValueError("请省略该字段或填写有效值")
+        return value
+
+    @field_validator("native_artifacts_dir")
+    @classmethod
+    def _native_path(cls, value: str | None) -> str | None:
+        if value is not None and not value.startswith(("/", "~/")):
+            raise ValueError("需要容器内的绝对路径或 ~/ 路径")
         return value
 
     @field_validator("devices")

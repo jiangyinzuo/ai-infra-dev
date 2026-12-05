@@ -64,7 +64,7 @@ def main() -> int:
         library_path = package / "_cann_ops_custom/vendors/custom_transformer/op_api/lib/libcust_opapi.so"
         if not library_path.is_file():
             raise FileNotFoundError(f"缺少当前工作树的原生算子库 {library_path}；"
-                                    "请先在 HOME 下的同名工作树放好匹配产物，再重新 prepare（不会自动编译）")
+                                    "请用 native_artifacts_dir 提供匹配的预制产物，或在冻结目录准备原生库")
         import_module("torch_npu")
         import_module("vllm_ascend.utils").bootstrap_custom_op_env()
         extension = import_module("vllm_ascend.vllm_ascend_C")

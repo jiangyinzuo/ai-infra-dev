@@ -37,7 +37,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     prepare = commands.add_parser(
         "prepare", help="同步源码、固化实验目录并安装隔离 runtime",
         description="先准备 P/D 容器并同步 HOME 下的工作区，再固化脚本和源码，安装隔离 runtime。"
-        "复用选中工作树已有的算子产物，不自动编译，不传输模型权重；测评数据单独准备。",
+        "按需在冻结目录补建 Ascend 扩展，不全量编译算子，不传输模型权重；测评数据单独准备。",
     )
     for command in (run, prepare):
         command.add_argument("--config", type=Path, help="部署清单" if command is prepare else "仅供 --dry-run 的部署清单")

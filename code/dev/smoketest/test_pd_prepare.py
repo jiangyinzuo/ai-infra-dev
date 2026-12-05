@@ -272,6 +272,100 @@ def test_prepare_can_retry_after_install_failure_without_reinstalling_a_ready_ru
     assert installations == 2
 
 
+@pytest.mark.parametrize("mode", ["unfrozen", "prebuilt", "build"])
+def test_prepare_native_artifacts_are_required_before_editable_install(tmp_path, monkeypatch, mode):
+    prepare = runpy.run_path(str(INSTALLER))["_prepare"]
+    state = prepare.__globals__
+    model = tmp_path / "model"
+    model.mkdir()
+    (model / "config.json").write_text("{}")
+    worktree = tmp_path / "frozen/vllm-ascend"
+    package = worktree / "vllm_ascend"
+    api = package / state["_OPAPI"]
+    extension = package / "vllm_ascend_C.abi3.so"
+    runtime = tmp_path / "runtime"
+    python = str(runtime / "bin/python")
+    installed, built = [], []
+
+    def copy_vendor(checkout, revision, dst):
+        assert (checkout, revision, dst) == (worktree, "a" * 40, package)
+        api.parent.mkdir(parents=True)
+        api.write_bytes(b"vendor")
+
+    def build_extension(executable, checkout):
+        assert (executable, checkout) == (python, worktree)
+        extension.write_bytes(b"extension")
+        built.append(True)
+
+    def run(command, *, check, env=None):
+        if command[1:3] == ["-m", "pip"]:
+            assert api.read_bytes() == b"vendor"
+            assert extension.read_bytes() == b"extension"
+            assert command[-2:] == ["-e", str(worktree)] and env["COMPILE_CUSTOM_KERNELS"] == "0"
+            installed.append(True)
+
+    monkeypatch.setitem(state, "subprocess", SimpleNamespace(run=run))
+    monkeypatch.setitem(state, "_reuse_image_vendor", copy_vendor)
+    monkeypatch.setitem(state, "_build_extension", build_extension)
+    options = (model, python, "verify import", str(worktree), "a" * 40, "", "", "aclnnExample")
+    if mode == "unfrozen":
+        with pytest.raises(FileNotFoundError, match="工作树缺少原生产物.*在冻结目录准备产物"):
+            prepare(*options)
+        assert not runtime.exists() and not installed
+    else:
+        if mode == "prebuilt":
+            copy_vendor(worktree, "a" * 40, package)
+            extension.write_bytes(b"extension")
+        prepare(*options, frozen=True)
+        assert installed == [True]
+    assert built == ([True] if mode == "build" else [])
+
+
+@pytest.mark.parametrize("changed", ["binding", "kernel", "unrelated-adapter"])
+def test_native_vendor_reuse_checks_operator_sources(tmp_path, monkeypatch, changed):
+    reuse = runpy.run_path(str(INSTALLER))["_reuse_image_vendor"]
+    state = reuse.__globals__
+    image = tmp_path / "image"
+    image.mkdir()
+
+    def git(repo, *args):
+        return subprocess.check_output(["git", "-C", str(repo), "-c", "user.name=Smoke",
+                                        "-c", "user.email=smoke@example.test", *args], text=True).strip()
+
+    paths = {
+        "binding": "csrc/torch_binding.cpp",
+        "kernel": "csrc/ops/op_kernel/kernel.cpp",
+        "unrelated-adapter": "csrc/ops/op_kernel/example_torch_adpt.h",
+    }
+    for name in paths.values():
+        path = image / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("image source\n")
+    git(image, "init", "-q")
+    git(image, "add", "csrc")
+    git(image, "commit", "-qm", "image native sources")
+    deploy = tmp_path / "deploy"
+    git(image, "worktree", "add", "-q", "--detach", str(deploy))
+    (deploy / paths[changed]).write_text("changed source\n")
+    git(deploy, "commit", "-qam", "change native source")
+    api = image / "vllm_ascend" / state["_OPAPI"]
+    api.parent.mkdir(parents=True)
+    api.write_bytes(b"image vendor")
+    (api.parent / "api-link.so").symlink_to(api.name)
+    monkeypatch.setitem(state, "find_spec", lambda _: SimpleNamespace(origin=str(image / "vllm_ascend/__init__.py")))
+    target = deploy / "vllm_ascend"
+    commit = git(deploy, "rev-parse", "HEAD")
+    if changed != "binding":
+        with pytest.raises(ValueError, match="ACLNN 构建源码.*不一致"):
+            reuse(deploy, commit, target)
+        assert not target.exists()
+    else:
+        reuse(deploy, commit, target)
+        assert (target / state["_OPAPI"]).read_bytes() == b"image vendor"
+        link = target / state["_OPAPI"].parent / "api-link.so"
+        assert link.is_symlink() and link.resolve() == target / state["_OPAPI"]
+
+
 @pytest.mark.parametrize("installed", [False, True])
 def test_runtime_check_reuses_image_core_or_reports_missing_distribution(tmp_path, monkeypatch, capsys, installed):
     from importlib.metadata import PackageNotFoundError
