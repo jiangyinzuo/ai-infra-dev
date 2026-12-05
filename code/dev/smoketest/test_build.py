@@ -1,9 +1,10 @@
 """无网络、Docker 或实际 pip 安装依赖的构建入口测试。"""
 
 import importlib.util
-from pathlib import Path
-import sys
+import shlex
 import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -25,6 +26,38 @@ def builder(monkeypatch, tmp_path):
     monkeypatch.delenv("VIRTUAL_ENV", raising=False)
     monkeypatch.delenv("CONDA_PREFIX", raising=False)
     return module
+
+
+@pytest.mark.parametrize("verbose", [False, True])
+def test_git_push_receiver_logging(builder, monkeypatch, capsys, verbose):
+    from ssh_common.git_command import git_command
+
+    monkeypatch.delenv("AI_INFRA_GIT_VERBOSE", raising=False)
+    if verbose:
+        monkeypatch.setenv("AI_INFRA_GIT_VERBOSE", "1")
+    repo = Path("repo with spaces")
+    receiver = "--receive-pack=bash -c 'set -e\nprintf \"%s\\n\" \"$1\"'"
+    target = "user@host:/remote repo"
+    refspec = "a" * 40 + ":refs/heads/main"
+    command = git_command(repo, "push", "--no-verify", receiver, "--", target, refspec)
+    expected = ["git", "-C", str(repo), "push", "--no-verify", receiver, "--", target, refspec]
+    assert command == expected
+    output = capsys.readouterr().err
+    if verbose:
+        assert output == shlex.join(expected) + "\n"
+    else:
+        assert output.count("\n") == 1
+        assert output.startswith("[Git 摘要] ")
+        expected[5] = "--receive-pack=<内联脚本已省略>"
+        assert shlex.split(output.removeprefix("[Git 摘要] ")) == expected
+
+
+def test_git_command_does_not_fold_path_after_separator(builder, monkeypatch, capsys):
+    from ssh_common.git_command import git_command
+
+    monkeypatch.delenv("AI_INFRA_GIT_VERBOSE", raising=False)
+    git_command(None, "status", "--", "--receive-pack=literal path")
+    assert capsys.readouterr().err == "git status -- '--receive-pack=literal path'\n"
 
 
 @pytest.mark.parametrize(
