@@ -11,6 +11,7 @@ import pytest
 @pytest.mark.parametrize("mode", [
     "repeat", "behind", "detached", "dirty", "untracked", "ignored", "ahead", "diverged", "other-branch",
     "diverged-detached", "replace-ignored",
+    "explicit-core",
 ])
 def test_prepare_stages_selected_commits_without_copying_weights(tmp_path, monkeypatch, mode):
     root = Path(__file__).resolve().parents[3]
@@ -42,24 +43,21 @@ def test_prepare_stages_selected_commits_without_copying_weights(tmp_path, monke
 
     local = tmp_path / "controller"
     driver = init(local)
-    core = local / "code/vllm-workspace/vllm"
-    old_pin = init(core)
-    (core / "tracked").write_text("new Core\n")
-    git(core, "commit", "-qam", "new Core")
-    new_pin = git(core, "rev-parse", "HEAD")
+    core_name = "core-dev" if mode == "explicit-core" else None
     workspace = Path("code/vllm-ascend-workspace")
+    core_commit = init(local / workspace / core_name) if core_name else None
     main = local / workspace / "vllm-ascend"
     main_commit = init(main)
     git(main, "update-ref", "refs/remotes/origin/main", main_commit)
     selected = {}
-    for name, pin in (("feature-a", old_pin), ("feature-b", new_pin)):
+    for name in ("feature-a", "feature-b"):
         worktree = main.with_name(name)
         git(main, "worktree", "add", "-qb", name, str(worktree))
         pin_file = worktree / ".github/vllm-main-verified.commit"
         pin_file.parent.mkdir()
-        pin_file.write_text(pin + "\n")
+        pin_file.write_text("not a selected Core commit\n")
         git(worktree, "add", ".github")
-        git(worktree, "commit", "-qm", "pin Core")
+        git(worktree, "commit", "-qm", "create feature")
         (worktree / "model.safetensors").write_bytes(b"not for transfer")
         selected[name] = git(worktree, "rev-parse", "HEAD")
     git(main, "worktree", "add", "-qb", "unselected", str(main.with_name("unselected")))
@@ -79,24 +77,29 @@ def test_prepare_stages_selected_commits_without_copying_weights(tmp_path, monke
     monkeypatch.setattr(source_prepare, "container_home", lambda node: homes[node["host"]])
     monkeypatch.setattr(source_prepare, "in_container", lambda host, container, *args: on_host(host, "docker", "exec", "--user", "root", container, *args))
     config = {role: {"host": f"pd-{role}", "container": role} for role in ("prefill", "decode")}
+    core_names = [core_name] if core_name else []
     destinations = [home / "ai-infra-dev" for home in homes.values()]
 
-    source_prepare.prepare_sources(config, list(selected))
+    assert source_prepare.prepare_sources(config, list(selected), core_names) == (
+        selected, {core_name: core_commit} if core_name else {},
+    )
     for checkout in destinations:
         assert git(checkout, "rev-parse", "HEAD") == driver
         remote_workspace = checkout / workspace
         for name, commit in selected.items():
             assert git(remote_workspace / name, "rev-parse", "HEAD") == commit
             assert not (remote_workspace / name / "model.safetensors").exists()
-        for pin in (old_pin, new_pin):
-            assert git(remote_workspace / f"vllm-{pin}", "rev-parse", "HEAD") == pin
+        if core_name:
+            assert git(remote_workspace / f"vllm-{core_commit}", "rev-parse", "HEAD") == core_commit
+        else:
+            assert {path.name for path in remote_workspace.iterdir()} == {"vllm-ascend", *selected}
         assert not (remote_workspace / "unselected").exists()
 
     staging = destinations[0] / workspace
     target = staging / "feature-a"
     source = main.with_name("feature-a")
-    if mode == "repeat":
-        source_prepare.prepare_sources(config, list(selected))
+    if mode in {"repeat", "explicit-core"}:
+        source_prepare.prepare_sources(config, list(selected), core_names)
         return
     if mode == "detached":
         git(target, "switch", "--detach")
@@ -122,7 +125,7 @@ def test_prepare_stages_selected_commits_without_copying_weights(tmp_path, monke
             git(source, "add", "-f", "generated")
         git(source, "commit", "-qam", "advance local worktree")
     if mode in {"behind", "detached"}:
-        source_prepare.prepare_sources(config, list(selected))
+        source_prepare.prepare_sources(config, list(selected), core_names)
         for checkout in destinations:
             updated = checkout / workspace / "feature-a"
             assert git(updated, "rev-parse", "HEAD") == git(source, "rev-parse", "HEAD")
@@ -131,7 +134,7 @@ def test_prepare_stages_selected_commits_without_copying_weights(tmp_path, monke
     else:
         before = {file.name: file.read_bytes() for file in target.iterdir() if file.is_file()}
         with pytest.raises(RuntimeError, match="检查源码失败|工作树同步失败") as error:
-            source_prepare.prepare_sources(config, list(selected))
+            source_prepare.prepare_sources(config, list(selected), core_names)
         assert git(target, "rev-parse", "HEAD") == original_head
         assert {file.name: file.read_bytes() for file in target.iterdir() if file.is_file()} == before
     assert git(target, "branch", "--show-current") == original_branch

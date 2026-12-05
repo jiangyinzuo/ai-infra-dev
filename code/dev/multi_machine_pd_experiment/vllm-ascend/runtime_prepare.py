@@ -29,14 +29,11 @@ def _check_model(model: Path) -> None:
         print(f"{index.name} 引用的 {len(shards)} 个权重分片均可读且非空", flush=True)
 
 
-def _prepare(model: Path, python: str, check: str, worktree: str, revision: str, *symbols: str) -> None:
+def _prepare(model: Path, python: str, check: str, worktree: str, revision: str,
+             core: str, core_commit: str, *symbols: str) -> None:
     runtime = Path(python).parent.parent
-    checkout = Path(worktree)
-    pin_file = checkout / ".github/vllm-main-verified.commit"
-    pin = pin_file.read_text(encoding="utf-8").strip()
-    pinned = checkout.with_name(f"vllm-{pin}")
-    core = str(pinned if pinned.is_dir() else checkout.with_name("vllm"))
-    probe = [python, "-c", check, worktree, revision, *symbols]
+    projects = [worktree, core] if core else [worktree]
+    probe = [python, "-c", check, worktree, revision, core, core_commit, *symbols]
     _check_model(model)
     try:
         runtime.mkdir(parents=True)
@@ -51,14 +48,15 @@ def _prepare(model: Path, python: str, check: str, worktree: str, revision: str,
         with TemporaryDirectory(prefix="pd-runtime-git-") as directory:
             git_config = Path(directory) / "git/config"
             git_config.parent.mkdir()
-            for checkout in (worktree, core):
+            for checkout in projects:
                 subprocess.run(["git", "config", "--file", str(git_config), "--add", "safe.directory",
                                 str(Path(checkout).resolve())], check=True)
             env = dict(os.environ, XDG_CONFIG_HOME=directory, PIP_NO_INDEX="1",
                        VLLM_TARGET_DEVICE="empty", COMPILE_CUSTOM_KERNELS="0")
-            print("离线安装 vLLM Core 和 vLLM-Ascend", flush=True)
-            subprocess.run([python, "-m", "pip", "install", "--no-deps", "--no-build-isolation",
-                            "-e", worktree, "-e", core], env=env, check=True)
+            print("离线安装 vLLM Core 和 vLLM-Ascend" if core else "只离线安装 vLLM-Ascend，复用容器内的 vLLM Core", flush=True)
+            editable = [arg for project in projects for arg in ("-e", project)]
+            subprocess.run([python, "-m", "pip", "install", "--no-deps", "--no-build-isolation", *editable],
+                           env=env, check=True)
         subprocess.run(probe, check=True)
     except BaseException:
         print(f"移除本次创建失败的 runtime {runtime}", flush=True)

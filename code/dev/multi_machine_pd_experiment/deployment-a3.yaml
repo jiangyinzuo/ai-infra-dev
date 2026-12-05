@@ -19,10 +19,9 @@ decode:
   image: *image
   image_pull_min_free_bytes: *pull_budget
   devices: *devices
-# DCP=1 对照组和 DCP=16 实验组沿用 A5 对应组的源码选择，两组 D 端均启用 HiSparse。
+# 两组继承同一 Ascend 工作树，D 端均开启 HiSparse，仅 P 端 DCP 不同。
 groups:
   p-dcp1-d-hisparse:
-    vllm_ascend_worktree: vllm-ascend-pd-baseline
     prefill:
       config: vllm-ascend/pd-hisparse/a3/prefill-dcp1.yaml
     decode: &decode_scenario

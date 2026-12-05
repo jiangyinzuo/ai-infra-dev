@@ -3,6 +3,7 @@
 served_model: glm
 # 只填容器内 ~/ai-infra-dev/code/vllm-ascend-workspace/ 下的目录名。各组可覆盖，两端 HEAD 须一致。
 vllm_ascend_worktree: vllm-ascend-p-dcp-d-hisparse-v2
+# vllm_worktree: vllm  # 可选，同一工作区下的 Core 目录名；各组可覆盖，null 表示复用容器内的 vLLM。
 # vLLM Ascend的算子库位于<worktree>/vllm_ascend/_cann_ops_custom/目录，
 # 同时，依赖把算子注册到 torch.ops._C_ascend 的 Python 扩展 <worktree>/vllm_ascend/vllm_ascend_C.cpython-312-aarch64-linux-gnu.so
 # 因此切换worktree会找不到算子。

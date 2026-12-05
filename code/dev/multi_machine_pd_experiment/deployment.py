@@ -64,3 +64,8 @@ def load_deployment(path: Path) -> dict:
 def ascend_worktree(config: dict, group: str) -> str | None:
     """Read the group's worktree override, or its deployment default."""
     return config["groups"][group].get("vllm_ascend_worktree", config.get("vllm_ascend_worktree"))
+
+
+def core_worktree(config: dict, group: str) -> str | None:
+    """Read the group's Core override; omit a worktree to use the image package."""
+    return config["groups"][group].get("vllm_worktree", config.get("vllm_worktree"))

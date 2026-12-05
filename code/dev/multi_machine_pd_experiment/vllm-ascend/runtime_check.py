@@ -5,6 +5,7 @@ import ctypes
 import subprocess
 import sys
 from importlib import import_module
+from importlib.metadata import PackageNotFoundError, distribution
 from importlib.util import find_spec
 from pathlib import Path
 
@@ -28,22 +29,35 @@ def _check_import(name: str, checkout: Path) -> Path:
     return origin.parent
 
 
+def _check_image_core() -> None:
+    spec = find_spec("vllm")
+    try:
+        package = distribution("vllm")
+    except PackageNotFoundError as error:
+        raise ValueError("容器内未安装 vLLM Core；请更换镜像或显式配置 vllm_worktree") from error
+    if spec is None or not spec.origin:
+        raise ValueError("无法定位容器内的 vLLM Core；请核对镜像或显式配置 vllm_worktree")
+    if sys.prefix != sys.base_prefix and Path(package.locate_file("")).resolve().is_relative_to(Path(sys.prefix).resolve()):
+        raise ValueError("runtime 内已有独立安装的 vLLM Core，不能复用容器包；请重新 prepare")
+    print(f"vllm: {Path(spec.origin).resolve()}（容器内安装，版本 {package.version}）", flush=True)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("worktree", type=Path)
     parser.add_argument("commit")
+    parser.add_argument("core")
+    parser.add_argument("core_commit")
     parser.add_argument("symbols", nargs="*")
     args = parser.parse_args()
     checkout = args.worktree.resolve()
     _check_revision(checkout, args.commit)
-    legacy = checkout.with_name("vllm").resolve()
-    core_commit = (checkout / ".github/vllm-main-verified.commit").read_text(encoding="utf-8").strip()
-    pinned = checkout.with_name(f"vllm-{core_commit}").resolve()
-    spec = find_spec("vllm")
-    origin = Path(spec.origin).resolve() if spec and spec.origin else None
-    core = pinned if origin is not None and origin.is_relative_to(pinned) else legacy
-    _check_import("vllm", core)
-    _check_revision(core, core_commit)
+    if args.core:
+        core = Path(args.core).resolve()
+        _check_import("vllm", core)
+        _check_revision(core, args.core_commit)
+    else:
+        _check_image_core()
     package = _check_import("vllm_ascend", checkout)
     if args.symbols:
         print(f"检查原生算子 {', '.join(args.symbols)}", flush=True)

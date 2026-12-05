@@ -148,12 +148,16 @@ def check_resume_config(previous: Path, config_file: Path, scenarios: dict[str, 
 
 
 def resume_predictions(previous: Path, config_file: Path, scenarios: dict[str, Path], model: dict[str, str],
-                       commits: list[str | None], dataset_sha256: str, questions: list[tuple[str, str]]) -> Accuracy:
+                       commits: list[str | None], dataset_sha256: str, questions: list[tuple[str, str]], *,
+                       core_commits: list[str | None]) -> Accuracy:
     digest = check_resume_config(previous, config_file, scenarios, model)
     launch = json.loads((previous / "launch.json").read_bytes())[:2]
     old = [entry["commit"] for entry in launch]
     if len(old) != 2 or not all(old) or old != commits:
         raise ValueError(f"续跑要求 P/D 工作树提交一致：归档 {old}，当前 {commits}")
+    old_core = [entry.get("core_commit") for entry in launch]
+    if old_core != core_commits:
+        raise ValueError(f"续跑要求 P/D 的 Core 工作树提交一致：归档 {old_core}，当前 {core_commits}")
     if digest is not None and digest != dataset_sha256:
         raise ValueError(f"续跑要求 GPQA 数据集一致：归档 SHA256 {digest}，当前 {dataset_sha256}")
     run, _ = read_artifacts(previous / _ARCHIVE)

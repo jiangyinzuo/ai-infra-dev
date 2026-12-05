@@ -60,7 +60,7 @@ def _prepare(args: argparse.Namespace, parser: argparse.ArgumentParser, manifest
     import yaml
     from ssh_common.terminal import title
 
-    from ..deployment import ascend_worktree
+    from ..deployment import ascend_worktree, core_worktree
 
     if args.reuse is not None:
         settings = config["benchmark"]
@@ -82,11 +82,17 @@ def _prepare(args: argparse.Namespace, parser: argparse.ArgumentParser, manifest
         return 0
 
     groups = [] if args.check else [args.group] if args.group is not None else list(config["groups"])
+    # 不同组可以只改启动参数，也可以切换源码。Ascend 和 Core 的 worktree 选择都相同才复用 runtime；
+    # 任一选择不同就分别准备，避免切组时用错源码。run 仍按组加载各自的配置。
     worktrees = {}
     for group in groups:
         if not (worktree := ascend_worktree(config, group)):
             parser.error(f"prepare 需要在 {group} 配置 vllm_ascend_worktree")
-        worktrees.setdefault(worktree, group)
+        worktrees.setdefault((worktree, core_worktree(config, group)), group)
+    ascend_names = list(dict.fromkeys(ascend for ascend, _ in worktrees))
+    core_names = list(dict.fromkeys(core for _, core in worktrees if core is not None))
+    if set(ascend_names).intersection(core_names):
+        parser.error("不同部署组的 vllm_worktree 与 vllm_ascend_worktree 也不能使用同一目录")
     if args.dry_run:
         print(title("【prepare 计划】准备容器 → 同步 ~/ai-infra-dev → 固化脚本和源码 → 安装隔离 runtime"), flush=True)
         for group in worktrees.values():
@@ -117,7 +123,7 @@ def _prepare(args: argparse.Namespace, parser: argparse.ArgumentParser, manifest
 
         print(title("【prepare 2/4】同步两端 ~/ai-infra-dev 和选定 worktree"), flush=True)
         source = _run_source()
-        revisions = prepare_sources(config, list(worktrees))
+        revisions, core_revisions = prepare_sources(config, ascend_names, core_names)
         prefill_ip, decode_ip = deployment_addresses(config)
         config["prefill"]["address"], config["decode"]["address"] = prefill_ip, decode_ip
 
@@ -125,16 +131,16 @@ def _prepare(args: argparse.Namespace, parser: argparse.ArgumentParser, manifest
         print(title(f"【prepare 3/4】固化本地脚本和配置 · {frozen}"), flush=True)
         files = freeze(frozen, config, manifest.parent, groups)
         preparation_id = _new_id()
-        roots, digest = publish(frozen, config, preparation_id, files, revisions)
+        roots, digest = publish(frozen, config, preparation_id, files, revisions, core_revisions)
         snapshot = output / "deployment.yaml"
         snapshot.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
         print(title("【prepare 4/4】从固化源码安装并校验两端隔离 runtime"), flush=True)
-        for worktree, group in worktrees.items():
+        for (worktree, core), group in worktrees.items():
             command = _script("vllm-ascend/deploy.py", snapshot, "--group", group, "--prepare",
                               "--output", output / "prepare-logs" / group, "--script-dirs", roots["prefill"], roots["decode"],
-                              "--expected-commit", revisions[worktree][0], root=frozen / PD_DIR)
+                              *_revision_options(revisions[worktree], core_revisions.get(core)), root=frozen / PD_DIR)
             subprocess.run(command, check=True)
-        source.update(preparation_id=preparation_id, prepared_groups=groups, revisions=revisions,
+        source.update(preparation_id=preparation_id, prepared_groups=groups, revisions=revisions, core_revisions=core_revisions,
                       script_snapshot={"local": frozen.name, "remote": {role: str(path) for role, path in roots.items()},
                                        "remote_bundle_sha256": digest})
         # 只有两端所有选中 runtime 都通过，才允许 run 使用该目录。
@@ -149,6 +155,13 @@ def _prepare(args: argparse.Namespace, parser: argparse.ArgumentParser, manifest
         retry = _prepare_retry(args, manifest)
         raise RuntimeError(f"{error}\n修复后重新 prepare（使用新目录）：\n{retry}") from error
     return 0
+
+
+def _revision_options(ascend: str, core: str | None) -> list[str]:
+    options = ["--expected-commit", ascend]
+    if core is not None:
+        options += ["--expected-core-commit", core]
+    return options
 
 
 def _prepare_retry(args: argparse.Namespace, manifest: Path) -> str:
@@ -184,7 +197,7 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     from ssh_common.terminal import color
 
     from .benchmark import group_steps
-    from ..deployment import ascend_worktree, load_deployment
+    from ..deployment import ascend_worktree, core_worktree, load_deployment
     from .snapshot import PD_DIR
 
     from ..remote_process import (
@@ -230,6 +243,12 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             parser.error(f"prepare 就绪记录与固化清单的部署组不一致：{prepared}")
         if not isinstance(revisions, dict) or any(ascend_worktree(config, group) not in revisions for group in prepared_groups):
             parser.error(f"prepare 就绪记录缺少工作树提交：{prepared}")
+        core_revisions = source.get("core_revisions", {})
+        if not isinstance(core_revisions, dict) or any(
+            not core_revisions.get(core) for group in prepared_groups
+            if (core := core_worktree(config, group)) is not None
+        ):
+            parser.error(f"prepare 就绪记录缺少 Core 工作树提交：{prepared}")
     if args.group is not None and args.group not in groups:
         parser.error(f"未知部署组：{args.group}")
     if source is not None and args.group is not None and args.group not in source["prepared_groups"]:
@@ -260,8 +279,8 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     def deployment_command(group, *options):
         extra = []
         if roots is not None:
-            expected = revisions[ascend_worktree(config, group)][0]
-            extra = ["--script-dirs", roots["prefill"], roots["decode"], "--expected-commit", expected]
+            versions = _revision_options(revisions[ascend_worktree(config, group)], core_revisions.get(core_worktree(config, group)))
+            extra = ["--script-dirs", roots["prefill"], roots["decode"], *versions]
         return _script("vllm-ascend/deploy.py", manifest, "--group", group, *options, *extra, root=script_root)
 
     def benchmark_command(group, *options):

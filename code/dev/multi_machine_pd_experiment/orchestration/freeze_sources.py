@@ -50,11 +50,11 @@ def _package_file(path: Path, package: Path) -> bool:
     return resolved.is_relative_to(package.resolve()) and resolved.is_file()
 
 
-def freeze_sources(home_checkout: Path, frozen: Path, revisions: dict) -> None:
+def freeze_sources(home_checkout: Path, frozen: Path, revisions: dict[str, str], core_revisions: dict[str, str]) -> None:
     src = home_checkout / WORKSPACE
     dst = frozen / WORKSPACE
     dst.mkdir(parents=True)
-    for name, (commit, pin) in revisions.items():
+    for name, commit in revisions.items():
         ascend = src / name
         if _git(ascend, "rev-parse", "HEAD") != commit:
             raise ValueError(f"{ascend} 的 HEAD 在同步后发生变化，重新 prepare")
@@ -62,20 +62,20 @@ def freeze_sources(home_checkout: Path, frozen: Path, revisions: dict) -> None:
         # 只继承已经在当前提交的工作树中备好的产物，不搜索镜像、其他工作树或临时缓存。
         _copy_native(ascend / "vllm_ascend", dst / name / "vllm_ascend")
         print(f"固化 vLLM-Ascend：{dst / name} ({commit})", flush=True)
-        pinned = dst / f"vllm-{pin}"
-        if not pinned.exists():
-            candidates = (src / pinned.name, src / "vllm")
-            core = next((path for path in candidates if (path / ".git").exists()
-                         and _git(path, "rev-parse", "HEAD") == pin), None)
-            if core is None:
-                raise ValueError(f"找不到 vLLM Core 固定提交 {pin}，检查 {candidates[0]} 和 {candidates[1]}")
-            _add_deploy_worktree(core, pinned, pin)
-            _copy_native(core / "vllm", pinned / "vllm")
-            print(f"固化 vLLM Core：{pinned} ({pin})", flush=True)
+    for name, commit in core_revisions.items():
+        candidates = (src / name, src / f"vllm-{commit}")
+        core = next((path for path in candidates if (path / ".git").exists()
+                     and _git(path, "rev-parse", "HEAD") == commit), None)
+        if core is None:
+            raise ValueError(f"找不到 vLLM Core 固定提交 {commit}，检查 {candidates[0]} 和 {candidates[1]}")
+        pinned = dst / name
+        _add_deploy_worktree(core, pinned, commit)
+        _copy_native(core / "vllm", pinned / "vllm")
+        print(f"固化 vLLM Core：{pinned} ({commit})", flush=True)
 
 
 if __name__ == "__main__":
     try:
-        freeze_sources(Path(sys.argv[1]), Path(sys.argv[2]), json.loads(sys.argv[3]))
+        freeze_sources(Path(sys.argv[1]), Path(sys.argv[2]), json.loads(sys.argv[3]), json.loads(sys.argv[4]))
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         sys.exit(str(error))

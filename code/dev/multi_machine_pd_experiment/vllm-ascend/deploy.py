@@ -18,7 +18,7 @@ from pathlib import Path
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from multi_machine_pd_experiment.deployment import ascend_worktree, load_deployment
+from multi_machine_pd_experiment.deployment import ascend_worktree, core_worktree, load_deployment
 from multi_machine_pd_experiment.network import deployment_addresses
 from multi_machine_pd_experiment.remote_process import (
     CLEANUP_FAILED,
@@ -58,6 +58,8 @@ class Service:
     commit: str | None = None
     worktree: Path | None = None
     python: Path | None = None
+    core: Path | None = None
+    core_commit: str | None = None
 
     @property
     def url(self):
@@ -123,13 +125,14 @@ def _node_revision(node: dict, home: Path, worktree: str, *, report: bool = Fals
 
 
 def services(config, group, directory, *, tiny_random=None, devices=None, dry_run=False, prepare=False,
-             script_dirs=None, expected_commit=None):
+             script_dirs=None, expected_commit=None, expected_core_commit=None):
     p, d = config["prefill"], config["decode"]
     p_ip, d_ip = deployment_addresses(config, preview=dry_run or prepare)
     direct = "127.0.0.1,localhost" if prepare else f"127.0.0.1,localhost,{p_ip},{d_ip}"
     no_proxy = {"NO_PROXY": direct, "no_proxy": direct}
     selected = config["groups"][group]
     worktree = ascend_worktree(config, group)
+    core_name = core_worktree(config, group)
     runtime_dir = config.get("runtime_dir")
     symbols = config.get("required_op_symbols", [])
     setup = config.get("setup") or ""
@@ -143,7 +146,7 @@ def services(config, group, directory, *, tiny_random=None, devices=None, dry_ru
         print("读取 P/D 容器 HOME 并解析部署源码路径", flush=True)
     p_home, d_home = (container_home(node, dry_run=dry_run) for node in (p, d))
     p_scripts, d_scripts = script_dirs or (checkout_path(p_home), checkout_path(d_home))
-    commit = expected_commit
+    commit, core_commit = expected_commit, expected_core_commit if core_name else None
     # 按 worktree 选择源码；只有同一次 prepare 完成的快照须固定 HEAD，修复后可重新 prepare。
     if worktree and not dry_run:
         p_commit, d_commit = (
@@ -157,7 +160,19 @@ def services(config, group, directory, *, tiny_random=None, devices=None, dry_ru
         commit = p_commit
         if prepare:
             print(f"P/D 工作树提交一致（{commit}）", flush=True)
+    if core_name and not dry_run:
+        p_core, d_core = (
+            _node_revision(node, home, core_name, report=prepare, script_dir=script_dir)
+            for node, home, script_dir in ((p, p_home, p_scripts), (d, d_home, d_scripts))
+        )
+        if p_core != d_core:
+            raise ValueError(f"vLLM Core {core_name} 的 P/D 提交不一致：P={p_core}，D={d_core}")
+        if expected_core_commit is not None and p_core != expected_core_commit:
+            raise ValueError(f"固化 Core 工作树 {core_name} 的 HEAD={p_core}，预期={expected_core_commit}；请重新 prepare")
+        core_commit = p_core
     runtime_suffix = commit[:12] if commit else "<HEAD前12位>"
+    if core_name:
+        runtime_suffix += "-core-" + (core_commit[:12] if core_commit else "<Core HEAD前12位>")
 
     def vllm(role, node, ip, home, script_dir):
         address, port = ip, node["port"]
@@ -178,13 +193,17 @@ def services(config, group, directory, *, tiny_random=None, devices=None, dry_ru
         model = expand_home(node["model"], home)
         probe = ["command", "-v", "vllm"]
         checkout = python = None
+        core = script_dir / _WORKSPACE / core_name if core_name else None
         if worktree:
             checkout = script_dir / _WORKSPACE / worktree
             runtime_root = script_dir.parent / "runtimes" / worktree if script_dirs else Path(expand_home(runtime_dir, home))
+            if core_name:
+                runtime_root = runtime_root / "core" / core_name
             python = runtime_root / f"runtime-{runtime_suffix}/bin/python"
             entrypoint = [str(python), "-m", "vllm.entrypoints.cli.main"]
             if commit is not None:
-                probe = [str(python), "-c", check, str(checkout), commit, *symbols]
+                check_args = [str(checkout), commit, str(core) if core else "", core_commit or "", *symbols]
+                probe = [str(python), "-c", check, *check_args]
                 if prepare:
                     probe = ["python3", "-c", installer, model, probe[0], *probe[2:]]
         preflight = ("bash", "-ec", setup + "\n" + shlex.join(probe))
@@ -226,7 +245,7 @@ exec {shlex.join(entrypoint)} serve "$VLLM_TINY_MODEL_DIR" --tokenizer "$1" "${{
         return Service(
             role, node["host"], node["container"], address, port, command, environment, script_dir,
             config_file=config_file, temp_dirs=temp_dirs, preflight=preflight, commit=commit,
-            worktree=checkout, python=python,
+            worktree=checkout, python=python, core=core, core_commit=core_commit,
         )
 
     prefill = vllm("prefill", p, p_ip, p_home, p_scripts)
@@ -304,13 +323,15 @@ def _check_resume(config: dict, group: str, directory: Path, previous: Path) -> 
         model[key] = expand_home(model[key], homes[role])
     worktree = ascend_worktree(config, group)
     commits = [_node_revision(config[role], homes[role], worktree, report=True) for role in roles]
+    core = core_worktree(config, group)
+    core_commits = [_node_revision(config[role], homes[role], core, report=True) if core else None for role in roles]
     cache = gpqa_cache(settings, homes["decode"])
     print(f"读取并核对 D 容器 GPQA 数据集 {cache / settings['gpqa_dataset']}", flush=True)
     content = read_gpqa(config, cache)
     questions = gpqa_questions(content)
     digest = hashlib.sha256(content).hexdigest()
     print(f"GPQA 数据集 {len(questions)} 题，SHA256={digest}，核对归档预测和标准答案", flush=True)
-    run = resume_predictions(previous, task_config, scenarios, model, commits, digest, questions)
+    run = resume_predictions(previous, task_config, scenarios, model, commits, digest, questions, core_commits=core_commits)
     print(f"GPQA 归档兼容性校验通过，可复用 {len(run.predictions)}/{len(questions)} 条成功预测", flush=True)
 
 
@@ -323,6 +344,7 @@ def _preflight(plan, logs: Path, *, stop_at: float | None = None, prepare: bool 
             action = "prepare · 安装" if prepare else "run · 启动目录"
             print(title(f"【{action} · {service.role}】{service.host}/{service.container}"), flush=True)
             print(f"  vLLM-Ascend：{service.worktree}\n  Python：{service.python}", flush=True)
+            print(f"  vLLM Core：{service.core or '复用容器内安装'}", flush=True)
         log = logs / f"{service.role}-{phase}.log"
         environment = {**service.environment, "ASCEND_RT_VISIBLE_DEVICES": ""}
         command = ["env", *(f"{key}={value}" for key, value in environment.items()), *service.preflight]
@@ -348,7 +370,7 @@ def _preflight(plan, logs: Path, *, stop_at: float | None = None, prepare: bool 
 def _service_id(service: Service) -> str:
     digest = hashlib.sha256(json.dumps(
         [service.role, service.address, service.port, service.commit, service.command, service.environment,
-         str(service.checkout), str(service.worktree)],
+         str(service.checkout), str(service.worktree), str(service.core), service.core_commit],
         sort_keys=True,
     ).encode())
     if service.config_file is not None:
@@ -423,7 +445,8 @@ def deploy(plan, timeout, logs, *, ready_file=None, stop_at=None, parallel_start
     (logs / "launch.json").write_text(json.dumps([
         {"host": s.host, "container": s.container, "command": s.command, "env": s.environment, "commit": s.commit,
          "worktree": str(s.worktree) if s.worktree is not None else None,
-         "python": str(s.python) if s.python is not None else None}
+         "python": str(s.python) if s.python is not None else None,
+         "core": str(s.core) if s.core is not None else None, "core_commit": s.core_commit}
         for s in plan
     ], indent=2) + "\n", encoding="utf-8")
     _preflight(plan, logs, stop_at=stop_at)
@@ -460,6 +483,7 @@ def main() -> int:
     parser.add_argument("--config-dir", type=Path, help="部署清单中相对配置路径的基准目录")
     parser.add_argument("--script-dirs", nargs=2, type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--expected-commit", help=argparse.SUPPRESS)
+    parser.add_argument("--expected-core-commit", help=argparse.SUPPRESS)
     parser.add_argument("--stop-at", type=float, help="停止服务的 Unix 时间戳")
     args = parser.parse_args()
     try:
@@ -483,7 +507,7 @@ def main() -> int:
         plan = services(
             config, args.group, directory, tiny_random=args.tiny_random, devices=args.devices,
             dry_run=args.dry_run, prepare=args.prepare,
-            script_dirs=args.script_dirs, expected_commit=args.expected_commit,
+            script_dirs=args.script_dirs, expected_commit=args.expected_commit, expected_core_commit=args.expected_core_commit,
         )
         if args.dry_run:
             if args.prepare:
@@ -492,7 +516,11 @@ def main() -> int:
                     image = config[service.role]["image"]
                     print(f"{service.role}  {service.host}/{service.container}  镜像 {image}，runtime {service.python}")
                 print("prepare 检查两端宿主机，按需同步工具、拉取镜像、用 bindfs 创建或恢复并启动容器")
-                print("按需同步部署脚本和选定工作树及其固定版本的 vLLM Core，不同步模型权重")
+                print("按需同步部署脚本和选定工作树，不同步模型权重")
+                if core := core_worktree(config, args.group):
+                    print(f"同步、固化并安装显式指定的 vLLM Core 工作树：{core}")
+                else:
+                    print("复用容器内已有的 vLLM Core，不同步、固化或安装 Core")
                 print("检查 P/D 工作树提交、模型配置与分片、Python 导入路径及清单要求的原生算子")
                 return 0
             if parallel_start:

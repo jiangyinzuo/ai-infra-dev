@@ -89,7 +89,8 @@ def _copy(source: Path, target: Path) -> None:
     shutil.copy2(source, target)
 
 
-def publish(root: Path, config: dict, preparation_id: str, files: set[Path], revisions: dict) -> tuple[dict[str, Path], str]:
+def publish(root: Path, config: dict, preparation_id: str, files: set[Path], revisions: dict[str, str],
+            core_revisions: dict[str, str]) -> tuple[dict[str, Path], str]:
     """Install the same bytes at new paths; never update a shared checkout."""
     archive = io.BytesIO()
     with tarfile.open(fileobj=archive, mode="w") as bundle:
@@ -114,7 +115,7 @@ def publish(root: Path, config: dict, preparation_id: str, files: set[Path], rev
             raise RuntimeError(f"{node['host']}/{node['container']} 无法安装本次实验脚本（{status}）：{target}")
         source = in_container(node["host"], node["container"], "python3", "-I", "-B",
                               str(target / PD_DIR / "orchestration/freeze_sources.py"),
-                              str(home / "ai-infra-dev"), str(target), json.dumps(revisions))
+                              str(home / "ai-infra-dev"), str(target), json.dumps(revisions), json.dumps(core_revisions))
         status = subprocess.run(source, stdin=subprocess.DEVNULL, timeout=600, check=False).returncode
         if status:
             raise RuntimeError(f"{node['host']}/{node['container']} 无法固化源码（{status}）：{target}")

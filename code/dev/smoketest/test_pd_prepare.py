@@ -22,7 +22,7 @@ MANIFEST = EXPERIMENT / "deployment-suzhou-a3-team1-133-135.yaml"
     ("deployment-a5-128-129.yaml", ("lianqiuhu-a5-128", "lianqiuhu-a5-129"), "a5-openeuler"),
     ("deployment-126-127.yaml", ("lianqiuhu-a5-126", "lianqiuhu-a5-127"), "a5-openeuler"),
 ])
-def test_prepare_preview_plans_both_worktrees_with_platform_r223(tmp_path, manifest, hosts, image_platform):
+def test_prepare_preview_plans_one_shared_runtime_with_platform_r223(tmp_path, manifest, hosts, image_platform):
     output = tmp_path / "logs"
     result = subprocess.run(
         [sys.executable, "-B", str(DEV), "multi-machine-pd-experiment", "prepare",
@@ -31,38 +31,59 @@ def test_prepare_preview_plans_both_worktrees_with_platform_r223(tmp_path, manif
     )
     assert result.returncode == 0, result.stderr
     for host in hosts:
-        assert result.stdout.count(f"{host}/") == 2
-    assert "工作树 vllm-ascend-pd-baseline 的 runtime" in result.stdout
-    assert "工作树 vllm-ascend-p-dcp-d-hisparse-v2 的 runtime" in result.stdout
+        assert result.stdout.count(f"{host}/") == 1
+    assert result.stdout.count("工作树 vllm-ascend-p-dcp-d-hisparse-v2 的 runtime") == 1
     image_tag = f"nightly-ci-main-{image_platform}-cann9.3.0_20261203200000-20261204-r223"
-    assert result.stdout.count(image_tag) == 4
+    assert result.stdout.count(image_tag) == 2
     assert "固化脚本和源码" in result.stdout
     assert "用 bindfs 创建" in result.stdout
     assert "模型配置与分片" in result.stdout
     assert "Python 导入路径" in result.stdout
+    assert "复用容器内已有的 vLLM Core，不同步、固化或安装 Core" in result.stdout
     assert not output.exists()
 
 
+@pytest.mark.parametrize("mixed_core", [False, True])
 @pytest.mark.parametrize("failed", [False, True])
-def test_prepare_publishes_ready_only_after_frozen_runtime_passes(tmp_path, monkeypatch, failed, capsys):
+def test_prepare_publishes_ready_only_after_frozen_runtime_passes(tmp_path, monkeypatch, failed, mixed_core, capsys):
     import argparse
+
+    import yaml
 
     monkeypatch.syspath_prepend(str(DEV))
     from multi_machine_pd_experiment import network
+    from multi_machine_pd_experiment.deployment import load_deployment
     from multi_machine_pd_experiment.orchestration import host_prepare, run, snapshot, source_prepare
 
     output = tmp_path / "prepared"
     ready = output / "prepared.json"
     group = "p-dcp16-d-hisparse"
     tree = "vllm-ascend-p-dcp-d-hisparse-v2"
-    revisions = {tree: ("a" * 40, "b" * 40)}
+    revisions = {tree: "a" * 40}
+    cores = {"core-dev": "b" * 40} if mixed_core else {}
+    manifest = MANIFEST
+    if mixed_core:
+        manifest = tmp_path / "deployment.yaml"
+        baseline = "p-dcp1-d-hisparse"
+        config = load_deployment(MANIFEST)
+        config["vllm_worktree"] = "core-dev"
+        config["groups"][group]["vllm_worktree"] = None
+        for settings in config["groups"].values():
+            for role in ("prefill", "decode"):
+                settings[role]["config"] = str(EXPERIMENT / settings[role]["config"])
+        for key in ("perf_config", "accuracy_config"):
+            config["benchmark"][key] = str(EXPERIMENT / config["benchmark"][key])
+        manifest.write_text(yaml.safe_dump(config, sort_keys=False))
+    expected_groups = [baseline, group] if mixed_core else [group]
+    prepared_groups = []
     roots = {role: tmp_path / role / "ai-infra-dev" for role in ("prefill", "decode")}
     monkeypatch.setattr(host_prepare, "prepare_hosts", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(source_prepare, "prepare_sources", lambda *_: revisions)
+    monkeypatch.setattr(source_prepare, "prepare_sources", lambda *_: (revisions, cores))
     monkeypatch.setattr(network, "deployment_addresses", lambda _: ("192.0.2.10", "192.0.2.11"))
 
-    def publish(root, config, _preparation_id, files, selected):
+    def publish(root, config, _preparation_id, files, selected, selected_cores):
         assert selected == revisions
+        assert selected_cores == cores
         scenario = config["groups"][group]["decode"]["config"]
         assert (output / scenario).is_file() and Path(scenario).relative_to(root.name) in files
         return roots, "digest"
@@ -71,6 +92,12 @@ def test_prepare_publishes_ready_only_after_frozen_runtime_passes(tmp_path, monk
         if command[0] == "git":
             return real_run(command, **kwargs)
         assert Path(command[3]).is_relative_to(output / "ai-infra-dev")
+        name = command[command.index("--group") + 1]
+        prepared_groups.append(name)
+        if mixed_core and name == baseline:
+            assert command[command.index("--expected-core-commit") + 1] == cores["core-dev"]
+        else:
+            assert "--expected-core-commit" not in command
         assert not ready.exists()
         if failed:
             raise subprocess.CalledProcessError(1, command)
@@ -81,7 +108,8 @@ def test_prepare_publishes_ready_only_after_frozen_runtime_passes(tmp_path, monk
     monkeypatch.setattr(run.subprocess, "run", run_runtime)
     parser = argparse.ArgumentParser()
     run.add_arguments(parser)
-    args = parser.parse_args(["prepare", "--config", str(MANIFEST), "--group", group, "--output", str(output)])
+    args = parser.parse_args(["prepare", "--config", str(manifest), "--output", str(output),
+                              *([] if mixed_core else ["--group", group])])
     if failed:
         with pytest.raises(RuntimeError, match="修复后重新 prepare"):
             run.execute(args, parser)
@@ -90,8 +118,8 @@ def test_prepare_publishes_ready_only_after_frozen_runtime_passes(tmp_path, monk
     else:
         assert run.execute(args, parser) == 0
         record = json.loads(ready.read_bytes())
-        assert record["prepared_groups"] == [group]
-        assert record["revisions"][tree] == list(revisions[tree])
+        assert record["prepared_groups"] == prepared_groups == expected_groups
+        assert record["revisions"] == revisions and record["core_revisions"] == cores
         assert "prepare 就绪" in capsys.readouterr().out
 
 
@@ -186,18 +214,16 @@ def test_prepare_finishes_image_checks_before_bindfs_creation(
         assert events == expected
 
 
-def test_prepare_can_retry_after_install_failure_without_reinstalling_a_ready_runtime(tmp_path, monkeypatch):
+@pytest.mark.parametrize("explicit_core", [False, True])
+def test_prepare_can_retry_after_install_failure_without_reinstalling_a_ready_runtime(tmp_path, monkeypatch, explicit_core):
     prepare = runpy.run_path(str(INSTALLER))["_prepare"]
     model = tmp_path / "model"
     model.mkdir()
     (model / "config.json").write_text("{}")
     (model / "model.safetensors.index.json").write_text('{"weight_map":{"weight":"shard.safetensors"}}')
     worktree = tmp_path / "vllm-ascend"
-    pin = "a" * 40
-    (worktree / ".github").mkdir(parents=True)
-    (worktree / ".github/vllm-main-verified.commit").write_text(pin + "\n")
-    core = worktree.with_name(f"vllm-{pin}")
-    core.mkdir()
+    core = tmp_path / "core-dev" if explicit_core else None
+    projects = [str(worktree), *([str(core)] if core else [])]
     runtime = tmp_path / "runtime"
     python = str(runtime / "bin/python")
     phase = "fail"
@@ -212,11 +238,11 @@ def test_prepare_can_retry_after_install_failure_without_reinstalling_a_ready_ru
         elif command[1:3] == ["-m", "pip"]:
             installations += 1
             assert env["COMPILE_CUSTOM_KERNELS"] == "0"
-            assert command[-4:] == ["-e", str(worktree), "-e", str(core)]
+            assert command[6:] == [arg for project in projects for arg in ("-e", project)]
             trust = Path(env["XDG_CONFIG_HOME"]) / "git/config"
             assert subprocess.check_output(
                 ["git", "config", "--file", str(trust), "--get-all", "safe.directory"], text=True,
-            ).splitlines() == [str(worktree), str(core)]
+            ).splitlines() == projects
             if phase == "fail":
                 raise subprocess.CalledProcessError(1, command)
             (runtime / "installed").touch()
@@ -224,7 +250,7 @@ def test_prepare_can_retry_after_install_failure_without_reinstalling_a_ready_ru
             raise subprocess.CalledProcessError(1, command)
 
     monkeypatch.setitem(prepare.__globals__, "subprocess", SimpleNamespace(run=run))
-    options = (model, python, "verify import", str(worktree), "revision")
+    options = (model, python, "verify import", str(worktree), "revision", str(core) if core else "", "a" * 40 if core else "")
     with pytest.raises(FileNotFoundError, match="shard.safetensors"):
         prepare(*options)
     assert not runtime.exists()
@@ -244,6 +270,29 @@ def test_prepare_can_retry_after_install_failure_without_reinstalling_a_ready_ru
         prepare(*options)
     assert (runtime / "keep").is_file()
     assert installations == 2
+
+
+@pytest.mark.parametrize("installed", [False, True])
+def test_runtime_check_reuses_image_core_or_reports_missing_distribution(tmp_path, monkeypatch, capsys, installed):
+    from importlib.metadata import PackageNotFoundError
+
+    check = runpy.run_path(str(INSTALLER.with_name("runtime_check.py")))["_check_image_core"]
+    site = tmp_path / "container" / "site-packages"
+    origin = site / "vllm/__init__.py"
+    monkeypatch.setitem(check.__globals__, "find_spec", lambda _: SimpleNamespace(origin=str(origin)) if installed else None)
+
+    def distribution(_):
+        if not installed:
+            raise PackageNotFoundError("vllm")
+        return SimpleNamespace(locate_file=lambda name: site / name, version="0.34.0+empty")
+
+    monkeypatch.setitem(check.__globals__, "distribution", distribution)
+    if not installed:
+        with pytest.raises(ValueError, match="容器内未安装 vLLM Core.*vllm_worktree"):
+            check()
+    else:
+        check()
+        assert f"{origin}（容器内安装，版本 0.34.0+empty）" in capsys.readouterr().out
 
 
 def test_prepare_shows_remote_diagnostics_and_keeps_them_in_each_log(tmp_path, monkeypatch, capfdbinary):
@@ -425,6 +474,7 @@ def recover_and_start(name, *, expected_stopped_id, check_only):
     (None, "可复用 1/1 条成功预测"),
     ("model", "续跑要求模型和 tokenizer 一致"),
     ("revision", "续跑要求 P/D 工作树提交一致"),
+    ("core", "续跑要求 P/D 的 Core 工作树提交一致"),
     ("dataset", "续跑要求 GPQA 数据集一致"),
 ])
 def test_prepare_reuse_checks_the_selected_archive_without_provisioning(tmp_path, monkeypatch, capsys, problem, diagnostic):
@@ -446,7 +496,10 @@ def test_prepare_reuse_checks_the_selected_archive_without_provisioning(tmp_path
     (tmp_path / "accuracy.py").write_bytes((EXPERIMENT / settings["accuracy_config"]).read_bytes())
     for role in ("prefill", "decode"):
         (tmp_path / f"{role}.yaml").write_bytes((EXPERIMENT / config["groups"][group][role]["config"]).read_bytes())
-    (tmp_path / "launch.json").write_text(json.dumps([{"commit": "a" * 40}] * 2))
+    launch = {"commit": "a" * 40}
+    if problem == "core":
+        launch["core_commit"] = "b" * 40
+    (tmp_path / "launch.json").write_text(json.dumps([launch] * 2))
     model_path = config["decode"]["model"] if problem != "model" else "/different/weights"
     (tmp_path / "gpqa-input.json").write_text(json.dumps({
         "model": {"served": config["served_model"], **dict.fromkeys(("prefill", "decode", "tokenizer"), model_path)},

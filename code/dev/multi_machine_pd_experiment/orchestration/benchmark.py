@@ -154,6 +154,7 @@ def _prepare_accuracy(config, environment, config_file, logs, command, reuse):
         previous = resume_predictions(
             reuse, config_file, {role: logs / f"{role}.yaml" for role in roles}, model,
             [entry["commit"] for entry in launch_entries], metadata["dataset_sha256"], questions,
+            core_commits=[entry.get("core_commit") for entry in launch_entries],
         )
         # Only successful predictions are copied. AISBench owns cache reuse and evaluation.
         work_dir = Path(command[command.index("--work-dir") + 1])

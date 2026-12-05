@@ -81,6 +81,7 @@ class _Group(_ManifestModel):
     prefill: _Scenario
     decode: _Scenario
     vllm_ascend_worktree: _Worktree | None = None
+    vllm_worktree: _Worktree | None = None
     proxy: _ProxyCommand | None = None
 
     @field_validator("proxy")
@@ -132,6 +133,7 @@ class Deployment(_ManifestModel):
     runtime_dir: _Text | None = None
     required_op_symbols: list[_Text] = Field(default_factory=list)
     vllm_ascend_worktree: _Worktree | None = None
+    vllm_worktree: _Worktree | None = None
 
     @model_validator(mode="after")
     def _check_topology(self) -> Self:
@@ -148,6 +150,9 @@ class Deployment(_ManifestModel):
                     raise ValueError(f"{role} 请设置单一网卡名 HCCL_SOCKET_IFNAME 或显式指定 address")
         for name, group in self.groups.items():
             worktree = group.vllm_ascend_worktree if "vllm_ascend_worktree" in group.model_fields_set else self.vllm_ascend_worktree
+            core = group.vllm_worktree if "vllm_worktree" in group.model_fields_set else self.vllm_worktree
+            if core is not None and (worktree is None or core == worktree):
+                raise ValueError(f"{name} 的 vllm_worktree 需要与 vllm_ascend_worktree 分别指定不同目录")
             if worktree is not None and self.runtime_dir is None:
                 raise ValueError(f"{name} 配置 vllm_ascend_worktree 时需要 runtime_dir")
             if worktree is None and group.proxy is None:

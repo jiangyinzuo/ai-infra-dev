@@ -9,7 +9,7 @@ from functools import partial
 from pathlib import Path
 
 from container_command import container_exec
-from repositories import PIN_FILE, VLLM
+from repositories import VLLM
 from ssh_common.git_command import git
 from ssh_common.git_repositories import AI_INFRA_DEV, ASCEND, push_checkout
 from ssh_common.remote import REPO_ROOT
@@ -63,10 +63,18 @@ def _revision(node: dict, path: Path) -> str | None:
     return None if revision == "missing" else revision
 
 
-def prepare_sources(config: dict, worktrees: list[str]) -> dict[str, tuple[str, str]]:
+def prepare_sources(config: dict, worktrees: list[str], core_worktrees: list[str]) -> tuple[dict[str, str], dict[str, str]]:
     workspace = REPO_ROOT / _WORKSPACE
     local_ascend = workspace / ASCEND.path.name
-    local_core = REPO_ROOT / VLLM.path.relative_to(AI_INFRA_DEV.path)
+    cores = {}
+    for name in core_worktrees:
+        core = workspace / name
+        if not (core / ".git").exists() or core.is_symlink():
+            raise ValueError(f"未找到本机 vLLM Core 工作树：{core}")
+        commit = _local_revision(core)
+        if f"vllm-{commit}" in worktrees:
+            raise ValueError("Core 同步目录与选中的 vLLM-Ascend 工作树重名")
+        cores[name] = commit
     driver = git(REPO_ROOT, "rev-parse", "--verify", "HEAD", capture=True)
     branch = AI_INFRA_DEV.branch or "main"
     selected = {}
@@ -74,13 +82,7 @@ def prepare_sources(config: dict, worktrees: list[str]) -> dict[str, tuple[str, 
         source = workspace / name
         if not (source / ".git").is_file():
             raise ValueError(f"未找到本机 vLLM-Ascend 工作树：{source}")
-        revision = git(source, "rev-parse", "--verify", "HEAD", capture=True)
-        if git(source, "status", "--porcelain", "--untracked-files=no", "--ignore-submodules=dirty", capture=True):
-            raise ValueError(f"{source} 有未提交的源码，请提交后再自动准备")
-        pin = git(source, "show", f"{revision}:{PIN_FILE}", capture=True).strip()
-        if not re.fullmatch(_REVISION, pin):
-            raise ValueError(f"{source}/{PIN_FILE} 未指定完整的 Core 提交")
-        selected[name] = revision, pin
+        selected[name] = _local_revision(source)
 
     for role in ("prefill", "decode"):
         node = config[role]
@@ -90,15 +92,22 @@ def prepare_sources(config: dict, worktrees: list[str]) -> dict[str, tuple[str, 
             raise ValueError(f"{host} 的容器 HOME 必须是绝对路径")
         node["home"] = str(root.parent)
         wrap = partial(container_exec, node["container"], attach_stdin=True)
-        _prepare_node(node, root, wrap, driver, branch, local_ascend, local_core, selected)
-    return selected
+        _prepare_node(node, root, wrap, driver, branch, local_ascend, selected, cores)
+    return selected, cores
 
 
-def _prepare_node(node, root, wrap, driver, branch, local_ascend, local_core, selected):
+def _local_revision(source: Path) -> str:
+    revision = git(source, "rev-parse", "--verify", "HEAD", capture=True)
+    if git(source, "status", "--porcelain", "--untracked-files=no", "--ignore-submodules=dirty", capture=True):
+        raise ValueError(f"{source} 有未提交的源码，请提交后再自动准备")
+    return revision
+
+
+def _prepare_node(node, root, wrap, driver, branch, local_ascend, selected, cores):
     host = node["host"]
     ascend = root / _WORKSPACE / ASCEND.path.name
     pending = []
-    for name, (commit, _) in selected.items():
+    for name, commit in selected.items():
         path = ascend.with_name(name)
         actual = _revision(node, path)
         if actual != commit:
@@ -124,21 +133,20 @@ def _prepare_node(node, root, wrap, driver, branch, local_ascend, local_core, se
                 command = shlex.join([
                     sys.executable, str(REPO_ROOT / "code/dev"), "repo-update", "vllm-ascend-worktree",
                     "--host", host, "--container", node["container"], "--remote-home", str(root.parent),
-                    "--worktree", name, "--replace-head", actual, selected[name][0],
+                    "--worktree", name, "--replace-head", actual, selected[name],
                 ])
                 message += ("\n确认该工作树未被其他任务使用、且要替换远端历史后，可手动执行（先备份旧 HEAD）：\n"
                             + command)
             raise RuntimeError(message)
 
-    legacy = ascend.with_name("vllm")
-    legacy_revision = _revision(node, legacy)
-    for pin in dict.fromkeys(pin for _, pin in selected.values()):
-        if pin == legacy_revision:
+    for name, commit in cores.items():
+        source = ascend.with_name(name)
+        if _revision(node, source) == commit:
             continue
-        # 不移动已有 Core：不同 Ascend 工作树可要求不同 pin，旧 editable runtime 也仍指向原路径。
-        core = ascend.with_name(f"vllm-{pin}")
-        actual = _revision(node, core)
+        # 不切换现有 Core 工作树；需要传输时同步到按提交命名的独立目录。
+        staged = ascend.with_name(f"vllm-{commit}")
+        actual = _revision(node, staged)
         if actual is None:
-            push(VLLM, core, local_core, ("pd-core", pin))
-        elif actual != pin:
-            raise ValueError(f"{host}:{core} 的 HEAD={actual}，预期={pin}；未修改已有源码")
+            push(VLLM, staged, local_ascend.with_name(name), ("pd-core", commit))
+        elif actual != commit:
+            raise ValueError(f"{host}:{staged} 的 HEAD={actual}，预期={commit}；未修改已有源码")

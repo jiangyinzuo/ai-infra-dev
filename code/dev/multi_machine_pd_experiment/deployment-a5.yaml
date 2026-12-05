@@ -18,7 +18,6 @@ decode:
   devices: *devices
 groups:
   p-dcp-d:
-    vllm_ascend_worktree: vllm-ascend-pd-baseline
     prefill:
       config: vllm-ascend/pd-hisparse/p-dcp-d/prefill.yaml
     decode:

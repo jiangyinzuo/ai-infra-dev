@@ -74,11 +74,11 @@ def home_sources(tmp_path: Path) -> tuple[Path, str, str]:
     return home, _git(linked, "rev-parse", "HEAD"), pin
 
 
-def _freeze(home: Path, frozen: Path, commit: str, pin: str) -> subprocess.CompletedProcess[str]:
+def _freeze(home: Path, frozen: Path, commit: str, pin: str | None = None) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, "-I", "-B", str(FREEZE), str(home), str(frozen),
-         json.dumps({WORKTREE: [commit, pin]})],
-        cwd=home.parent, capture_output=True, text=True, timeout=30,
+         json.dumps({WORKTREE: commit}), json.dumps({"vllm": pin} if pin else {})],
+        cwd=home.parent, capture_output=True, text=True, timeout=30, check=False,
     )
 
 
@@ -102,7 +102,7 @@ def test_freeze_isolates_deployment_worktrees_from_source_edits(tmp_path, home_s
     frozen = tmp_path / "frozen checkout"
     _write(frozen / "code/dev/launcher.py", b"# already unpacked\n")
     frozen_ascend = frozen / WORKSPACE / WORKTREE
-    frozen_core = frozen / WORKSPACE / core_name
+    frozen_core = frozen / WORKSPACE / "vllm"
     native = (
         (ascend, frozen_ascend, "vllm_ascend/vllm_ascend_C.abi3.so", b"ascend extension"),
         (ascend, frozen_ascend,
@@ -154,6 +154,15 @@ def test_freeze_isolates_deployment_worktrees_from_source_edits(tmp_path, home_s
         assert (checkout / path).read_bytes() == contents
     link = frozen_ascend / "vllm_ascend/libextension.so"
     assert not link.is_symlink() and link.read_bytes() == b"ascend extension"
+
+
+def test_freeze_without_core_checkout(tmp_path, home_sources):
+    home, commit, _ = home_sources
+    frozen = tmp_path / "frozen checkout"
+    frozen.mkdir()
+    result = _freeze(home, frozen, commit)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert set(p.name for p in (frozen / WORKSPACE).iterdir()) == {WORKTREE}
 
 
 def test_freeze_rejects_mismatched_ascend_head_even_when_expected_commit_exists(tmp_path, home_sources):

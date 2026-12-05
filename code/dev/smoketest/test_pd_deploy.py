@@ -126,7 +126,7 @@ print(json.dumps({
 
 
 @pytest.mark.parametrize("manifest", [A5_MANIFEST.name, "deployment-126-127.yaml"])
-def test_experiment_preview_uses_workspace_worktrees(manifest):
+def test_experiment_preview_shares_worktree_but_keeps_group_configs(manifest):
     result = subprocess.run(
         [sys.executable, "-B", str(DEV), "multi-machine-pd-experiment", "run", "--dry-run",
          "--config", str(EXPERIMENT / manifest)],
@@ -135,8 +135,10 @@ def test_experiment_preview_uses_workspace_worktrees(manifest):
     assert result.returncode == 0, result.stderr
     assert "1. p-dcp-d" in result.stdout and "2. p-dcp-d-hisparse" in result.stdout
     workspace = "~/ai-infra-dev/code/vllm-ascend-workspace"
-    assert f"{workspace}/vllm-ascend-pd-baseline/" in result.stdout
-    assert f"{workspace}/vllm-ascend-p-dcp-d-hisparse-v2/" in result.stdout
+    assert result.stdout.count(f"{workspace}/vllm-ascend-p-dcp-d-hisparse-v2/") == 2
+    for group in ("p-dcp-d", "p-dcp-d-hisparse"):
+        for role in ("prefill", "decode"):
+            assert f"/pd-hisparse/{group}/{role}.yaml" in result.stdout
     assert result.stdout.count("runtime-<HEAD前12位>/bin/python") == 4
     assert "--prefiller-hosts '<prefill IPv4 on data0.3001>'" in result.stdout
     assert "--host-ip '<decode IPv4 on data0.3001>'" in result.stdout
@@ -221,6 +223,8 @@ def test_deployment_rejects_nonleaf_worktree_paths(tmp_path, monkeypatch, name):
     ({"prefill": {"address": "127.0.0.1"}}, "prefill.address"),
     ({"proxy": {"port": 18200}}, "Proxy 与 D 共用容器"),
     ({"prefill": {"env": {"HCCL_SOCKET_IFNAME": ""}}}, "prefill 请设置单一网卡名"),
+    ({"vllm_worktree": "../core"}, "vllm_worktree"),
+    ({"vllm_worktree": "vllm-ascend-p-dcp-d-hisparse-v2"}, "vllm_worktree 需要与 vllm_ascend_worktree 分别指定不同目录"),
     ({"groups": {"p-dcp-d": {"prefill": {"serve_overrides": {}}}}}, "groups.p-dcp-d.prefill.serve_overrides"),
 ])
 def test_invalid_manifest_is_rejected_before_remote_setup(tmp_path, overrides, field):
@@ -249,7 +253,7 @@ def test_worktree_head_selects_runtime_and_detects_drift(monkeypatch):
     p["address"], d["address"] = "192.0.2.10", "192.0.2.11"
     heads = dict.fromkeys((p["host"], d["host"]), "a" * 40)
     def revision(node, path):
-        assert path == Path(node["home"]) / "ai-infra-dev/code/vllm-ascend-workspace/vllm-ascend-pd-baseline"
+        assert path == Path(node["home"]) / "ai-infra-dev/code/vllm-ascend-workspace" / config["vllm_ascend_worktree"]
         return heads[node["host"]]
 
     monkeypatch.setattr(deploy, "_remote_revision", revision)
@@ -265,6 +269,27 @@ def test_worktree_head_selects_runtime_and_detects_drift(monkeypatch):
         runtime_commands()
     heads[d["host"]] = "b" * 40
     assert all(path.endswith(f"/runtime-{'b' * 12}/bin/python") for path in runtime_commands())
+
+
+def test_explicit_core_worktree_selects_runtime_and_rejects_commit_drift(monkeypatch):
+    monkeypatch.syspath_prepend(str(ASCEND))
+    import deploy
+
+    config = deploy.load_deployment(A5_MANIFEST)
+    config["vllm_worktree"] = "core-dev"
+    for role, address in (("prefill", "192.0.2.10"), ("decode", "192.0.2.11")):
+        config[role].update(home=f"/home/{role}", address=address)
+    heads = {node["host"]: "b" * 40 for node in (config["prefill"], config["decode"])}
+    monkeypatch.setattr(deploy, "_remote_revision", lambda node, path: heads[node["host"]] if path.name == "core-dev" else "a" * 40)
+    group = "p-dcp-d"
+    for service in deploy.services(config, group, EXPERIMENT, expected_core_commit="b" * 40)[:2]:
+        assert service.python.parent.parent.name == f"runtime-{'a' * 12}-core-{'b' * 12}"
+    heads[config["decode"]["host"]] = "c" * 40
+    with pytest.raises(ValueError, match="Core.*P/D 提交不一致"):
+        deploy.services(config, group, EXPERIMENT, expected_core_commit="b" * 40)
+    heads[config["prefill"]["host"]] = "c" * 40
+    with pytest.raises(ValueError, match="固化 Core 工作树"):
+        deploy.services(config, group, EXPERIMENT, expected_core_commit="b" * 40)
 
 
 def test_runtime_preflight_failure_preserves_diagnostic_and_blocks_launch(tmp_path, monkeypatch):
@@ -367,7 +392,8 @@ def test_resume_checks_each_group_before_running_its_measurements(tmp_path, monk
     (prepared / "deployment.yaml").write_text(yaml.safe_dump(config, sort_keys=False))
     (prepared / "prepared.json").write_text(json.dumps({
         "ai_infra_dev_commit": "frozen-driver", "prepared_groups": list(config["groups"]),
-        "revisions": {name: [commit, "b" * 40] for name in ("vllm-ascend-pd-baseline", "vllm-ascend-p-dcp-d-hisparse-v2")},
+        "revisions": {config["vllm_ascend_worktree"]: commit},
+        "core_revisions": {},
         "script_snapshot": {"remote": {"prefill": str(remote_p), "decode": str(remote_d)}},
     }))
     monkeypatch.setattr(run, "_enter_snapshot", lambda *_: None)
@@ -439,7 +465,8 @@ def test_resume_checks_each_group_before_running_its_measurements(tmp_path, monk
     ]
 
 
-def test_prepared_preview_uses_frozen_cli_when_original_task_is_gone(tmp_path, monkeypatch):
+@pytest.mark.parametrize("explicit_core", [False, True])
+def test_prepared_preview_uses_frozen_cli_when_original_task_is_gone(tmp_path, monkeypatch, explicit_core):
     import yaml
 
     monkeypatch.syspath_prepend(str(DEV))
@@ -450,6 +477,8 @@ def test_prepared_preview_uses_frozen_cli_when_original_task_is_gone(tmp_path, m
     prepared.mkdir()
     config = load_deployment(A5_MANIFEST)
     group = "p-dcp-d-hisparse"
+    if explicit_core:
+        config["groups"][group]["vllm_worktree"] = "core-dev"
     task = tmp_path / "external-task.py"
     task.write_text("# frozen task\n")
     config["benchmark"]["accuracy_config"] = str(task)
@@ -466,7 +495,8 @@ def test_prepared_preview_uses_frozen_cli_when_original_task_is_gone(tmp_path, m
     name = config["vllm_ascend_worktree"]
     roots = {role: f"/frozen/{role}/ai-infra-dev" for role in ("prefill", "decode")}
     (prepared / "prepared.json").write_text(json.dumps({
-        "prepared_groups": [group], "revisions": {name: [commit, "b" * 40]},
+        "prepared_groups": [group], "revisions": {name: commit},
+        "core_revisions": {"core-dev": "b" * 40} if explicit_core else {},
         "script_snapshot": {"remote": roots},
     }))
     result = subprocess.run(command, check=False, text=True, capture_output=True, timeout=8)
@@ -474,7 +504,8 @@ def test_prepared_preview_uses_frozen_cli_when_original_task_is_gone(tmp_path, m
     assert "使用已固化的实验目录" in result.stdout
     for role, root in roots.items():
         assert f"vLLM-Ascend：{root}/code/vllm-ascend-workspace/{name}" in result.stdout
-        assert f"Python：/frozen/{role}/runtimes/{name}/runtime-{commit[:12]}/bin/python" in result.stdout
+        runtime = f"core/core-dev/runtime-{commit[:12]}-core-{'b' * 12}" if explicit_core else f"runtime-{commit[:12]}"
+        assert f"Python：/frozen/{role}/runtimes/{name}/{runtime}/bin/python" in result.stdout
     assert "/frozen/decode/ai-infra-dev/run-configs/" in result.stdout
     assert "/original-home/decode/trace-python-log/glm53-hisparse-pd/results/" in result.stdout
     for role in roots:
