@@ -6,9 +6,9 @@ inherited-from: deployment-a5.yaml
 startup_timeout: 1000
 prefill:
   host: lianqiuhu-a5-128
-  container: jiangyinzuo-bindfs-dev2
+  container: &container jiangyinzuo-glm53-a5-r223
   model: /mnt/share/weights/GLM-5.3-w4a4c8-mxfp4
 decode:
   host: lianqiuhu-a5-129
-  container: jiangyinzuo-bindfs-dev2
+  container: *container
   model: /mnt/share/weights/GLM-5.3-w4a4c8-mxfp4

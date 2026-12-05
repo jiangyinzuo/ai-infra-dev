@@ -44,5 +44,4 @@
         dest: '{{ pd_plan_directory }}/{{ pd_role }}.json'
         mode: '0600'
       delegate_to: localhost
-      when: pd_plan_directory is defined
       changed_when: false

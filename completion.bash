@@ -111,7 +111,7 @@ _devtools_cli_complete() {
         binaries|containers|images|git-repo|models)
             if [[ -z $action ]]; then
                 case $group in
-                    binaries) _complete_values -h --help download extract sync ;;
+                    binaries) _complete_values -h --help download extract sync install-bindfs ;;
                     containers) _complete_values -h --help create recover-and-start delete ls ;;
                     images) _complete_values -h --help download upload ls nightly ;;
                     git-repo) _complete_values -h --help update ;;
@@ -127,7 +127,7 @@ _devtools_cli_complete() {
         options+=(--host)
     fi
     case $group:$action in
-        git-repo:update) options+=(--debug --pull-from-github --with-vllm-ascend) ;;
+        git-repo:update) options+=(--debug --pull-from-github --with-vllm-ascend --ai-infra-dev-only) ;;
         sync-all:) options+=(--pull-from-github) ;;
         binaries:download) options+=(--lock --output --repos --jobs --prune) ;;
         binaries:extract) options+=(--output --jobs) ;;

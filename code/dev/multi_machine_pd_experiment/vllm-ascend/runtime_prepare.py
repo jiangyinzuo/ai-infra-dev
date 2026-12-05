@@ -31,7 +31,11 @@ def _check_model(model: Path) -> None:
 
 def _prepare(model: Path, python: str, check: str, worktree: str, revision: str, *symbols: str) -> None:
     runtime = Path(python).parent.parent
-    core = str(Path(worktree).with_name("vllm"))
+    checkout = Path(worktree)
+    pin_file = checkout / ".github/vllm-main-verified.commit"
+    pin = pin_file.read_text(encoding="utf-8").strip()
+    pinned = checkout.with_name(f"vllm-{pin}")
+    core = str(pinned if pinned.is_dir() else checkout.with_name("vllm"))
     probe = [python, "-c", check, worktree, revision, *symbols]
     _check_model(model)
     try:

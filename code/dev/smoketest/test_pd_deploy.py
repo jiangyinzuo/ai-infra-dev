@@ -631,8 +631,7 @@ def test_a3_deployment_uses_sdma_with_matched_int8_scenarios(monkeypatch):
         prefill, decode, proxy = deploy.services(config, group, EXPERIMENT, dry_run=True)
         a5_proxy = deploy.services(a5, a5_group, EXPERIMENT, dry_run=True)[2]
         assert Path(proxy.command[1]).parts[-3:] == Path(a5_proxy.command[1]).parts[-3:]
-        if group == "p-dcp16-d-hisparse":
-            assert Path(proxy.command[1]).parts[-4] == "vllm-ascend-p-dcp-d-hisparse-v2-20261205"
+        assert Path(proxy.command[1]).parts[-4] == Path(a5_proxy.command[1]).parts[-4]
         launches.extend((prefill, decode))
     for index, service in enumerate(launches):
         argv = service.command

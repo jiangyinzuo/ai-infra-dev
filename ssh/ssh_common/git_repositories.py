@@ -211,8 +211,15 @@ def _origin_tip(source: Path, branch: str) -> tuple[str, str]:
 # Git 将 URL 中的相对路径作为 receive-pack 的最后一个参数传入。
 # 初始化与安装脚本的输出发往 stderr，stdout 专用于 Git 协议。
 _RECEIVE_PACK = _SHELL + r"""
-branch=$1 format=$2 origin=$3 setup=$4 fork=$5 parent_checkout=$6 repo="$HOME/$7"
+branch=$1 format=$2 origin=$3 setup=$4 fork=$5 parent_checkout=$6 strict=$7 repo=$8
+if [[ $repo = /* ]]; then
+    export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$repo"
+fi
+[[ $repo = /* ]] || repo="$HOME/$repo"
+if [[ $strict = 1 ]]; then export GIT_LFS_SKIP_SMUDGE=1 GIT_ALLOW_PROTOCOL=; fi
+if [[ $strict = 1 && -L $repo ]]; then fail "不更新符号链接指向的工作区：$repo"; fi
 if [[ -n $parent_checkout ]]; then require_parent_checkout "$HOME/$parent_checkout"; fi
+if [[ $strict = 1 && ( -e $repo || -L $repo ) ]]; then check_clean "$repo" >&2; fi
 if ! is_checkout "$repo" 2>/dev/null; then
     parent=${repo%/*}
     mkdir -p -- "$parent"
@@ -244,23 +251,29 @@ fi
 
 def _push_checkout(
     repository: Repository, source: Path, host: str, tip: tuple[str, str], *,
-    debug: bool = False, extra_refspec: str = "",
+    debug: bool = False, extra_refspec: str = "", strict: bool = False,
+    wrap_command: Optional[Callable[[list[str]], list[str]]] = None,
 ) -> int:
     branch, commit = tip
     object_format, shallow = git(
         source, "rev-parse", "--show-object-format", "--is-shallow-repository", capture=True,
     ).splitlines()
-    receiver = shlex.join([
+    arguments = [
         "bash", "-c", _RECEIVE_PACK, "repo-update",
         branch, object_format, repository.url, repository.setup, repository.fork,
-        str(repository.parent_checkout or ""),
-    ])
+        str(repository.parent_checkout or ""), str(int(strict)),
+    ]
+    receiver = shlex.join(wrap_command(arguments) if wrap_command else arguments)
     *transport, target, receiver = remote.ssh_arguments(host, receiver, tty=False)
     env = dict(os.environ, GIT_SSH_VARIANT="ssh")
+    if strict:
+        env["GIT_NO_LAZY_FETCH"] = "1"
+        transport[1:1] = ["-oBatchMode=yes", "-oConnectTimeout=8", "-oServerAliveInterval=15", "-oServerAliveCountMax=3"]
     if debug:
         transport.append("-vvv")
         env["GIT_TRACE"] = "1"
     env["GIT_SSH_COMMAND"] = shlex.join(transport)
+    hooks = ("--no-verify",) if strict else ()  # 不触发本机 Git LFS 上传
     options = (
         "--recurse-submodules=no", f"--receive-pack={receiver}", "--",
         f"{target}:{repository.path.as_posix()}",
@@ -276,11 +289,24 @@ def _push_checkout(
         pushes.append(("--no-follow-tags", extra_refspec))
     for tag_option, push_refspec in pushes:
         result = subprocess.run(
-            git_command(source, "push", tag_option, *options, push_refspec), env=env, check=False,
+            git_command(source, "push", *hooks, tag_option, *options, push_refspec), env=env, check=False,
         )
         if result.returncode:
             return result.returncode
     return 0
+
+
+def push_checkout(
+    repository: Repository, source: Path, host: str, *,
+    tip: Optional[tuple[str, str]] = None,
+    debug: bool = False,
+    wrap_command: Optional[Callable[[list[str]], list[str]]] = None,
+) -> int:
+    """Push one checkout, including through docker exec, without clobbering local edits."""
+    return _push_checkout(
+        repository, source, host, tip or _origin_tip(source, repository.branch),
+        debug=debug, strict=True, wrap_command=wrap_command,
+    )
 
 
 def update_repositories(

@@ -2,6 +2,11 @@
 
 我们的机器资源有限，通常需要提前预约，且预约时长有限。为了充分利用宝贵的NPU使用时间，我们可以在正式测试前提前把环境准备好。
 
+NOTE: 我们需要逐步把可以自动化的命令迁移到`python3 code/dev/ multi-machine-pd-experiment prepare`
+```bash
+python3 code/dev/ multi-machine-pd-experiment prepare --config ./code/dev/multi_machine_pd_experiment/deployment-xiaoqiaoling-a3-24-25.yaml
+```
+
 ## sync ai-infra-dev, vllm-ascend（主仓和worktree）
 
 同步ai-infra-dev仓和vllm-ascend仓

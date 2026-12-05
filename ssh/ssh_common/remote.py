@@ -9,6 +9,7 @@ import shlex
 import subprocess
 import sys
 from pathlib import Path, PurePosixPath
+from typing import Optional
 
 from .config import REMOTE_USER
 
@@ -23,17 +24,13 @@ def local_commit() -> str:
     ).strip()
 
 
+def devtools_command(*args: str, host: Optional[str] = None) -> list[str]:
+    command = ["python3", str(SSH_DIR / "container-dev/devtools/cli.py"), *args]
+    return [*command, "--host", host] if host else command
+
+
 def update_command(host: str) -> str:
-    return shlex.join(
-        [
-            "python3",
-            str(SSH_DIR / "container-dev/devtools/cli.py"),
-            "git-repo",
-            "update",
-            "--host",
-            host,
-        ]
-    )
+    return shlex.join(devtools_command("git-repo", "update", host=host))
 
 
 def checked_command(host: str, command: str) -> str:

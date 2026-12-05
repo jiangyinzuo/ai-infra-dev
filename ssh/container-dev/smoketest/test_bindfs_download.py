@@ -1,6 +1,7 @@
 import hashlib
 import json
 from pathlib import Path
+import subprocess
 import sys
 
 import pytest
@@ -48,6 +49,37 @@ def test_bindfs_download_reuses_verified_binary(tmp_path, monkeypatch, cached):
 
     assert binary.read_bytes() == payload
     assert binary.stat().st_mode & 0o777 == 0o755
+
+
+@pytest.mark.parametrize("existing", ["absent", "same", "different", "truncated"])
+def test_install_bindfs_validates_and_preserves_existing_files(tmp_path, monkeypatch, existing):
+    from workflow.bindfs import _INSTALL
+
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    uname = tools / "uname"
+    uname.write_text("#!/bin/sh\necho aarch64\n")
+    uname.chmod(0o755)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("PATH", str(tools), prepend=":")
+    payload = b"verified release"
+    target = tmp_path / ".local/bin/bindfs"
+    if existing in {"same", "different"}:
+        target.parent.mkdir(parents=True)
+        target.write_bytes(payload if existing == "same" else b"keep custom bindfs")
+        target.chmod(0o755)
+    result = subprocess.run(
+        ["bash", "-c", _INSTALL, "install-bindfs", hashlib.sha256(payload).hexdigest()],
+        input=payload if existing != "truncated" else payload[:-1], check=False,
+    )
+    if existing == "different":
+        assert result.returncode and target.read_bytes() == b"keep custom bindfs"
+    elif existing == "truncated":
+        assert result.returncode and not target.exists()
+    else:
+        assert result.returncode == 0
+        assert target.read_bytes() == payload and target.stat().st_mode & 0o777 == 0o755
+    assert not list(target.parent.glob(".bindfs.*"))
 
 
 @pytest.mark.parametrize("gh_mode", ["success", "missing", "failed", "invalid"])

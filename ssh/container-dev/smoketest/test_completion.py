@@ -49,7 +49,7 @@ printf '%s\\n' "${{COMPREPLY[@]}}"
     [
         ([""], {"git-repo", "binaries", "containers", "sync-all"}),
         (["--no-hints", ""], {"git-repo", "binaries", "containers", "sync-all"}),
-        (["binaries", ""], {"download", "extract", "sync"}),
+        (["binaries", ""], {"download", "extract", "sync", "install-bindfs"}),
         (["sync-all", "--"], {"--host", "--jobs", "--prune", "--pull-from-github"}),
         (
             ["binaries", "download", "--"],
@@ -93,7 +93,7 @@ printf '%s\\n' "${{COMPREPLY[@]}}"
         ),
         (["containers", "ls", "--"], {"--host", "--json"}),
         (["git-repo", ""], {"update"}),
-        (["git-repo", "update", "--"], {"--host", "--debug", "--pull-from-github", "--with-vllm-ascend"}),
+        (["git-repo", "update", "--"], {"--host", "--debug", "--pull-from-github", "--with-vllm-ascend", "--ai-infra-dev-only"}),
     ],
 )
 def test_commands_and_options(tmp_path, prefix, args, expected):

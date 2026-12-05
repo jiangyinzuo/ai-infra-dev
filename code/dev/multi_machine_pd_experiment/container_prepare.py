@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -17,7 +18,7 @@ def _docker_output(*args: str) -> str:
 
 def _inspect(kind: str, reference: str) -> dict | None:
     command = ["docker", kind, "inspect", reference]
-    result = subprocess.run(command, capture_output=True, text=True, env={**os.environ, "LC_ALL": "C"})
+    result = subprocess.run(command, check=False, capture_output=True, text=True, env={**os.environ, "LC_ALL": "C"})
     if result.returncode == 0:
         return json.loads(result.stdout)[0]
     if any(message in result.stderr for message in (f"No such {kind}: ", "No such object: ")):
@@ -58,12 +59,20 @@ def _download_budget(image: str) -> int:
     return 4 * max(matching)
 
 
+class HostRepoSyncRequired(RuntimeError):
+    """Host-side devtools is missing or cannot supply the required API."""
+
+
+class HostBindfsRequired(RuntimeError):
+    """The host needs a bindfs executable before prepare can continue."""
+
+
 def _host_cli() -> Path:
     # repo_dir 由容器解析。宿主机操作使用登录用户的工具仓库。
     cli = Path.home() / "ai-infra-dev/ssh/container-dev/devtools/cli.py"
     print(f"检查宿主机容器管理入口 {cli}", flush=True)
     if not cli.is_file():
-        raise FileNotFoundError(f"宿主机缺少容器管理入口 {cli}，请先同步宿主机的 ~/ai-infra-dev")
+        raise HostRepoSyncRequired(f"宿主机缺少容器管理入口 {cli}")
     return cli
 
 
@@ -75,17 +84,24 @@ def _recover_stopped(node: dict, container_id: str, *, check_only: bool) -> None
     cli = _host_cli()
     sys.path[:0] = [str(cli.parent), str(cli.parents[2])]
     try:
-        from containers.commands.recovery_and_start import ContainerRebuildRequired, recover_and_start
-    except ImportError as error:
-        raise RuntimeError(f"无法加载 recover-and-start，请同步宿主机的 ~/ai-infra-dev：{error}") from error
+        from containers.commands import recovery_and_start as recovery
+        recover_and_start = recovery.recover_and_start
+        rebuild_required = recovery.ContainerRebuildRequired
+        bindfs_required = getattr(recovery, "BindfsRequired", ())
+    except (ImportError, AttributeError) as error:
+        raise HostRepoSyncRequired(f"无法加载 recover-and-start：{error}") from error
     try:
         recover_and_start(node["container"], expected_stopped_id=container_id, check_only=check_only)
-    except ContainerRebuildRequired as error:
+    except rebuild_required as error:
+        if isinstance(error, bindfs_required) or str(error).startswith("宿主机缺少 bindfs，无法恢复挂载"):
+            raise HostBindfsRequired(str(error) + node.get("rebuild_hint", "")) from error
         raise _incompatible(node, str(error)) from error
 
 
 def _prepare(node: dict, *, check_only: bool = False) -> dict:
     name, reference = node["container"], node["image"]
+    # SSH 非登录 shell 未必加载 ~/.local/bin。
+    os.environ["PATH"] = os.pathsep.join([os.environ.get("PATH", os.defpath), str(Path.home() / ".local/bin")])
     print(f"检查容器 {name}", flush=True)
     container = _inspect("container", name)
     if container is None:
@@ -118,11 +134,6 @@ def _prepare(node: dict, *, check_only: bool = False) -> dict:
         _recover_stopped(node, container["Id"], check_only=check_only)
         return {"action": "recover-and-start"}
 
-    cli = _host_cli()
-    print("检查宿主机 bindfs", flush=True)
-    if not (bindfs := shutil.which("bindfs")):
-        raise ValueError("宿主机缺少 bindfs，无法创建容器；请先安装 bindfs")
-    print(f"宿主机 bindfs：{bindfs}", flush=True)
     required = None
     if image is None:
         print("查询 Docker 镜像存储盘", flush=True)
@@ -134,7 +145,14 @@ def _prepare(node: dict, *, check_only: bool = False) -> dict:
         available = capacity.f_bavail * capacity.f_frsize
         print(f"Docker 存储 {root}：可用 {available} 字节，镜像 {reference} 需要预留 {required} 字节", flush=True)
         if available < required:
-            raise ValueError(f"Docker 存储 {root} 空间不足，缺少 {required - available} 字节")
+            command = [*node.get("ssh_prefix", []), shlex.join(["df", "-h", "--", root])]
+            raise ValueError(f"Docker 存储 {root} 空间不足，缺少 {required - available} 字节\n"
+                             f"查看 Docker 存储盘：\n{shlex.join(command)}")
+    cli = _host_cli()
+    print("检查宿主机 bindfs", flush=True)
+    if not (bindfs := shutil.which("bindfs")):
+        raise HostBindfsRequired("宿主机缺少 bindfs，无法创建容器")
+    print(f"宿主机 bindfs：{bindfs}", flush=True)
     plan = {"action": "create", "pull_min_free_bytes": required}
     if check_only:
         if required is not None:
@@ -165,5 +183,16 @@ if __name__ == "__main__":
         plan = _prepare(args.node, check_only=args.check)
         if args.check:
             print("__PD_CONTAINER_PLAN__" + json.dumps(plan), flush=True)
+    except (HostRepoSyncRequired, HostBindfsRequired) as error:
+        action = "sync-repo" if isinstance(error, HostRepoSyncRequired) else "install-bindfs"
+        print(str(error) + args.node.get(action + "_hint", ""), file=sys.stderr, flush=True)
+        if not args.check:
+            sys.exit(1)
+        print("__PD_CONTAINER_PLAN__" + json.dumps({"action": action}), flush=True)
+    except subprocess.CalledProcessError as error:
+        command = shlex.join(error.cmd)
+        if error.cmd[0] == "docker":
+            command = shlex.join([*args.node.get("ssh_prefix", []), command])
+        sys.exit(f"命令执行失败（{error.returncode}）：\n{command}")
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         sys.exit(str(error))

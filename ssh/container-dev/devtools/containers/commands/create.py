@@ -19,6 +19,7 @@ from ssh_common.container import container_delete_command, container_rebuild_hin
 from ..core.mappings import MappingStore
 from ssh_common.npu_devices import discover_devices
 from ..core.process import run
+from ssh_common.remote import devtools_command
 from ssh_common.terminal import green, yellow
 from ..core.host import require_host
 from ssh_common.images import select_image
@@ -146,7 +147,10 @@ def prepare(
             message += "，且宿主机缺少 bindfs"
         raise ValueError(message + container_rebuild_hint(args.name, host=args.connection_host))
     if not args.no_bindfs and not bindfs:
-        raise ValueError("宿主机缺少 bindfs。使用 --no-bindfs 可直接挂载目录")
+        if host := getattr(args, "connection_host", None):
+            command = shlex.join(devtools_command("binaries", "install-bindfs", host=host))
+            raise ValueError(f"宿主机缺少 bindfs。请先同步：\n{command}")
+        raise ValueError("宿主机缺少 bindfs。可从控制端运行 binaries install-bindfs，或使用 --no-bindfs 直接挂载")
     home = str(Path.home())
     sources = [Path(args.test_home or home).resolve()] + [
         Path(p).resolve() for p in args.share

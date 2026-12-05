@@ -16,19 +16,26 @@ INSTALLER = EXPERIMENT / "vllm-ascend/runtime_prepare.py"
 MANIFEST = EXPERIMENT / "deployment-suzhou-a3-team1-133-135.yaml"
 
 
-def test_prepare_preview_plans_both_a3_worktrees(tmp_path):
+@pytest.mark.parametrize(("manifest", "hosts", "image_platform"), [
+    (MANIFEST.name, ("suzhou-a3-team1-133", "suzhou-a3-team1-135"), "a3"),
+    ("deployment-xiaoqiaoling-a3-24-25.yaml", ("xiaoqiaoling-a3-24", "xiaoqiaoling-a3-25"), "a3"),
+    ("deployment-a5-128-129.yaml", ("lianqiuhu-a5-128", "lianqiuhu-a5-129"), "a5-openeuler"),
+    ("deployment-126-127.yaml", ("lianqiuhu-a5-126", "lianqiuhu-a5-127"), "a5-openeuler"),
+])
+def test_prepare_preview_plans_both_worktrees_with_platform_r223(tmp_path, manifest, hosts, image_platform):
     output = tmp_path / "logs"
     result = subprocess.run(
         [sys.executable, "-B", str(DEV), "multi-machine-pd-experiment", "prepare",
-         "--config", str(MANIFEST), "--output", str(output), "--dry-run"],
-        capture_output=True, text=True, timeout=8,
+         "--config", str(EXPERIMENT / manifest), "--output", str(output), "--dry-run"],
+        check=False, capture_output=True, text=True, timeout=8,
     )
     assert result.returncode == 0, result.stderr
-    assert result.stdout.count("suzhou-a3-team1-133/") == 2
-    assert result.stdout.count("suzhou-a3-team1-135/") == 2
+    for host in hosts:
+        assert result.stdout.count(f"{host}/") == 2
     assert "工作树 vllm-ascend-pd-baseline 的 runtime" in result.stdout
-    assert "工作树 vllm-ascend-p-dcp-d-hisparse-v2-20261205 的 runtime" in result.stdout
-    assert "nightly-ci-main-a3-cann9.3.0_20261203200000-20261204-r223" in result.stdout
+    assert "工作树 vllm-ascend-p-dcp-d-hisparse-v2 的 runtime" in result.stdout
+    image_tag = f"nightly-ci-main-{image_platform}-cann9.3.0_20261203200000-20261204-r223"
+    assert result.stdout.count(image_tag) == 4
     assert "用 bindfs 创建" in result.stdout
     assert "模型配置与分片" in result.stdout
     assert "Python 导入路径" in result.stdout
@@ -132,6 +139,12 @@ def test_prepare_can_retry_after_install_failure_without_reinstalling_a_ready_ru
     model.mkdir()
     (model / "config.json").write_text("{}")
     (model / "model.safetensors.index.json").write_text('{"weight_map":{"weight":"shard.safetensors"}}')
+    worktree = tmp_path / "vllm-ascend"
+    pin = "a" * 40
+    (worktree / ".github").mkdir(parents=True)
+    (worktree / ".github/vllm-main-verified.commit").write_text(pin + "\n")
+    core = worktree.with_name(f"vllm-{pin}")
+    core.mkdir()
     runtime = tmp_path / "runtime"
     python = str(runtime / "bin/python")
     phase = "fail"
@@ -148,7 +161,7 @@ def test_prepare_can_retry_after_install_failure_without_reinstalling_a_ready_ru
             trust = Path(env["XDG_CONFIG_HOME"]) / "git/config"
             assert subprocess.check_output(
                 ["git", "config", "--file", str(trust), "--get-all", "safe.directory"], text=True,
-            ).splitlines() == ["/workspace/vllm-ascend", "/workspace/vllm"]
+            ).splitlines() == [str(worktree), str(core)]
             if phase == "fail":
                 raise subprocess.CalledProcessError(1, command)
             (runtime / "installed").touch()
@@ -156,7 +169,7 @@ def test_prepare_can_retry_after_install_failure_without_reinstalling_a_ready_ru
             raise subprocess.CalledProcessError(1, command)
 
     monkeypatch.setitem(prepare.__globals__, "subprocess", SimpleNamespace(run=run))
-    options = (model, python, "verify import", "/workspace/vllm-ascend", "revision")
+    options = (model, python, "verify import", str(worktree), "revision")
     with pytest.raises(FileNotFoundError, match="shard.safetensors"):
         prepare(*options)
     assert not runtime.exists()
@@ -210,6 +223,7 @@ def test_prepare_shows_remote_diagnostics_and_keeps_them_in_each_log(tmp_path, m
 
 @pytest.mark.parametrize("mode", [
     "check", "apply", "wrong-image", "wrong-network", "missing-bindfs", "dead", "paused", "explicit-address",
+    "repair-bindfs", "repair-repo", "repo-read-only", "repo-sync-failure",
 ])
 def test_ansible_checks_both_hosts_before_creating_or_starting_containers(tmp_path, monkeypatch, capfdbinary, mode):
     if shutil.which("ansible-playbook") is None:
@@ -240,7 +254,8 @@ esac
     monkeypatch.setenv("PD_IMAGE_D", "wrong" if mode == "wrong-image" else "ready")
     monkeypatch.setenv("PD_NETWORK_D", "bridge" if mode in ("wrong-network", "explicit-address") else "host")
     monkeypatch.setenv("PD_STATUS_D", mode if mode in ("dead", "paused") else "exited")
-    monkeypatch.setenv("PD_BIND_FS_D", "missing" if mode == "missing-bindfs" else "ready")
+    if mode in {"missing-bindfs", "repair-bindfs"}:
+        (tmp_path / "bindfs-missing-on-decode").touch()
     monkeypatch.setenv("ANSIBLE_LOCAL_TEMP", str(tmp_path / "ansible-tmp"))
     cli = tmp_path / "ai-infra-dev/ssh/container-dev/devtools/cli.py"
     cli.parent.mkdir(parents=True)
@@ -248,16 +263,18 @@ esac
     recovery = cli.parent / "containers/commands/recovery_and_start.py"
     recovery.parent.mkdir(parents=True)
     recovery.write_text('''\
-import os
 from pathlib import Path
 
 class ContainerRebuildRequired(ValueError):
     pass
 
+class BindfsRequired(ContainerRebuildRequired):
+    pass
+
 def recover_and_start(name, *, expected_stopped_id, check_only):
     assert (name, expected_stopped_id) == ('jiangyinzuo-pd-d', 'decode-id')
-    if os.environ['PD_BIND_FS_D'] == 'missing':
-        raise ContainerRebuildRequired('宿主机缺少 bindfs')
+    if Path.home().joinpath('bindfs-missing-on-decode').exists():
+        raise BindfsRequired('宿主机缺少 bindfs')
     if check_only:
         print('plan recover pd-d', flush=True)
     else:
@@ -279,6 +296,34 @@ def recover_and_start(name, *, expected_stopped_id, check_only):
 
     monkeypatch.setattr(host_prepare, "_inventory", inventory)
     monkeypatch.setattr(host_prepare, "on_host", lambda _host, _python, *args: [sys.executable, *args])
+    original_stream = host_prepare.stream_prepare
+    repairs = []
+    if mode in {"repair-repo", "repo-read-only", "repo-sync-failure"}:
+        recovery.unlink()
+
+    def stream(command, log, **kwargs):
+        if "--no-hints" not in command:
+            return original_stream(command, log, **kwargs)
+        repairs.append(command)
+        assert not any((tmp_path / name).exists() for name in ("pulled", "created", "started"))
+        if mode == "repo-sync-failure":
+            log.write_text("remote checkout has local changes\n")
+            return 2
+        if mode == "repair-bindfs":
+            assert command[-4:] == ["binaries", "install-bindfs", "--host", "pd-decode"]
+            (tmp_path / "bindfs-missing-on-decode").unlink()
+        else:
+            assert command[-5:] == ["git-repo", "update", "--ai-infra-dev-only", "--host", "pd-decode"]
+            recovery.write_text("class ContainerRebuildRequired(ValueError): pass\n"
+                                "def recover_and_start(name, *, expected_stopped_id, check_only):\n"
+                                "    from pathlib import Path\n"
+                                "    if not check_only: Path.home().joinpath('started').touch()\n"
+                                "    print('recovered pd-d')\n")
+        log.write_text("repaired\n")
+        return 0
+
+    monkeypatch.setattr(host_prepare, "stream_prepare", stream)
+    applies = mode in {"apply", "repair-bindfs", "repair-repo"}
     replacements = {
         "wrong-image": "与清单的 image-d 不匹配",
         "wrong-network": "自动发现地址需要 host 网络",
@@ -286,25 +331,32 @@ def recover_and_start(name, *, expected_stopped_id, check_only):
         "dead": "当前为 dead，不能恢复启动",
     }
     blocked = {**replacements, "paused": "当前为 paused，不能自动启动"}
-    if mode in blocked:
+    if mode == "missing-bindfs":
+        with pytest.raises(RuntimeError, match="install-bindfs"):
+            host_prepare.prepare_hosts(config, tmp_path, check_only=True)
+    elif mode in {"repo-read-only", "repo-sync-failure"}:
+        with pytest.raises(RuntimeError, match="sync-repo"):
+            host_prepare.prepare_hosts(config, tmp_path, check_only=mode == "repo-read-only")
+    elif mode in blocked:
         with pytest.raises(RuntimeError, match="宿主机检查失败.*未开始准备操作"):
             host_prepare.prepare_hosts(config, tmp_path)
     else:
-        host_prepare.prepare_hosts(config, tmp_path, check_only=mode != "apply")
+        host_prepare.prepare_hosts(config, tmp_path, check_only=not applies)
     host_log = (tmp_path / "host-prepare.log").read_bytes()
     terminal = capfdbinary.readouterr().out
     assert host_log in terminal
     assert "计划使用 bindfs 创建容器 pd-p".encode() in host_log
-    expected = blocked.get(mode, "plan recover pd-d")
+    expected = ("无法加载 recover-and-start" if mode in {"repair-repo", "repo-read-only", "repo-sync-failure"}
+                else "宿主机缺少 bindfs" if mode == "repair-bindfs" else blocked.get(mode, "plan recover pd-d"))
     assert expected.encode() in host_log
     command = (b'python3 "$HOME/ai-infra-dev/ssh/container-dev/devtools/cli.py" '
                b'containers delete --host pd-decode --name jiangyinzuo-pd-d --keep-bindfs')
-    assert (command in {line.strip() for line in host_log.splitlines()}) == (mode in replacements)
+    assert (command in {line.strip() for line in host_log.splitlines()}) == (mode in replacements or mode == "repair-bindfs")
     assert b"containers delete --host pd-prefill" not in host_log
-    assert (tmp_path / "pulled").is_file() == (mode == "apply")
-    assert (tmp_path / "created").is_file() == (mode == "apply")
-    assert (tmp_path / "started").is_file() == (mode == "apply")
-    if mode == "apply":
+    assert len(repairs) == int(mode in {"repair-bindfs", "repair-repo", "repo-sync-failure"})
+    for name in ("pulled", "created", "started"):
+        assert (tmp_path / name).is_file() == applies
+    if applies:
         action_log = (tmp_path / "prefill-container-prepare.log").read_bytes()
         assert action_log in terminal
         assert action_log.index(b"pulled image-p") < action_log.index(b"bindfs ready")

@@ -17,6 +17,10 @@ class ContainerRebuildRequired(ValueError):
     """The current container configuration cannot be recovered as-is."""
 
 
+class BindfsRequired(ContainerRebuildRequired):
+    """Recovery can proceed once the bindfs executable is installed."""
+
+
 def _container_mounts_match(container_id: str, mounts: dict, host_mounts: dict) -> bool:
     mountinfo = run(
         "docker",
@@ -127,7 +131,7 @@ def _recover(name: str, store: MappingStore, *, expected_stopped_id: Optional[st
     if missing:
         bindfs = shutil.which("bindfs") or ""
         if not bindfs:
-            raise ContainerRebuildRequired("宿主机缺少 bindfs，无法恢复挂载；可先安装 bindfs")
+            raise BindfsRequired("宿主机缺少 bindfs，无法恢复挂载；可先安装 bindfs")
     if check_only:
         for target, source in missing.items():
             print(f"计划恢复 bindfs 映射 {source} -> {target}", flush=True)

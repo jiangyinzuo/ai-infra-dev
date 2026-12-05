@@ -2,11 +2,11 @@
 
 import argparse
 import ctypes
+import subprocess
+import sys
 from importlib import import_module
 from importlib.util import find_spec
 from pathlib import Path
-import subprocess
-import sys
 
 
 def _check_revision(checkout: Path, expected: str) -> None:
@@ -36,10 +36,14 @@ def main() -> int:
     args = parser.parse_args()
     checkout = args.worktree.resolve()
     _check_revision(checkout, args.commit)
-    core = (checkout.parent / "vllm").resolve()
+    legacy = checkout.with_name("vllm").resolve()
     core_commit = (checkout / ".github/vllm-main-verified.commit").read_text(encoding="utf-8").strip()
-    _check_revision(core, core_commit)
+    pinned = checkout.with_name(f"vllm-{core_commit}").resolve()
+    spec = find_spec("vllm")
+    origin = Path(spec.origin).resolve() if spec and spec.origin else None
+    core = pinned if origin is not None and origin.is_relative_to(pinned) else legacy
     _check_import("vllm", core)
+    _check_revision(core, core_commit)
     package = _check_import("vllm_ascend", checkout)
     if args.symbols:
         print(f"检查原生算子 {', '.join(args.symbols)}", flush=True)

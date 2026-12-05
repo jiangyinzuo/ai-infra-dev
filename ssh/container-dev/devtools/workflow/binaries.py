@@ -9,6 +9,7 @@ import tempfile
 from ssh_common.remote import add_host_argument, is_remote_host, is_wsl, run_remote_cli
 from ssh_common.arguments import add_jobs_argument
 from . import sync, binaries_download, nvim_plugins
+from .bindfs import install as install_bindfs
 from .tool_archives import prune_archives, select_archives
 
 from .paths import DATA_ROOT, PLATFORM_DIR
@@ -36,6 +37,9 @@ def register(subparsers):
         )
         command.set_defaults(handler=execute, command_parser=command)
     sync.register(actions)
+    bindfs = actions.add_parser("install-bindfs", help="从本机同步已校验的 bindfs，不覆盖现有文件")
+    add_host_argument(bindfs, required=True)
+    bindfs.set_defaults(handler=install_bindfs)
 
 
 def _extract_tree_sitter(directory):

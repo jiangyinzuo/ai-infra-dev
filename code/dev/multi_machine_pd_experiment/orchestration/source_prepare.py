@@ -1,0 +1,130 @@
+"""Stage the selected Git sources from the controller, never the model directory."""
+
+import re
+import subprocess
+from dataclasses import replace
+from functools import partial
+from pathlib import Path
+
+from container_command import container_exec
+from repositories import PIN_FILE, VLLM
+from ssh_common.git_command import git
+from ssh_common.git_repositories import AI_INFRA_DEV, ASCEND, push_checkout
+from ssh_common.remote import REPO_ROOT
+from worktree_sync import sync_worktree
+
+from pyscript_common.dependency import DependencyWhenExecuteOnRemote
+
+from ..remote_process import checkout_path, container_home, in_container
+
+_WORKSPACE = ASCEND.path.parent.relative_to(AI_INFRA_DEV.path)
+_REVISION = r"[a-f0-9]{40}"
+_PROBE = r'''
+set -e
+export GIT_OPTIONAL_LOCKS=0 GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL=
+path=$1
+if [[ ! -e $path && ! -L $path ]]; then
+    printf '__PD_SOURCE__missing\n'
+    exit 0
+fi
+if [[ -L $path || ! -e $path/.git || $(git -c "safe.directory=$path" -C "$path" rev-parse --show-toplevel) != "$(realpath -- "$path")" ]]; then
+    printf '不是独立的 Git 工作目录：%s\n' "$path" >&2
+    exit 1
+fi
+if ! revision=$(git -c "safe.directory=$path" -C "$path" rev-parse --verify --quiet HEAD); then
+    # Git 接收端可能已初始化，但上次传输中断、尚未收到提交。
+    git -c "safe.directory=$path" -C "$path" symbolic-ref --quiet HEAD >/dev/null
+    revision=missing
+fi
+if [[ $revision != missing ]]; then
+    changes=$(git -c "safe.directory=$path" -C "$path" status --porcelain --untracked-files=no --ignore-submodules=dirty)
+    [[ -z $changes ]] || { printf '存在未提交的源码修改，未覆盖：%s\n' "$path" >&2; exit 1; }
+fi
+printf '__PD_SOURCE__%s\n' "$revision"
+'''
+
+
+def _revision(node: dict, path: Path) -> str | None:
+    print(f"{node['host']}/{node['container']} 检查源码 {path}", flush=True)
+    command = in_container(node["host"], node["container"], "bash", "-c", _PROBE, "pd-source", str(path))
+    result = subprocess.run(command, check=False, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
+    if result.stderr:
+        print(result.stderr, end="", flush=True)
+    if result.returncode:
+        raise RuntimeError(f"{node['host']}/{node['container']} 检查源码失败（{result.returncode}）：{path}")
+    output = result.stdout
+    match = re.search(rf"^__PD_SOURCE__(missing|{_REVISION})\r?$", output, re.MULTILINE)
+    if match is None:
+        raise RuntimeError(f"{node['host']} 未返回源码检查结果：{path}")
+    revision = match[1]
+    print(f"{path}：{'缺失' if revision == 'missing' else revision}", flush=True)
+    return None if revision == "missing" else revision
+
+
+def prepare_sources(config: dict, worktrees: list[str]) -> None:
+    workspace = REPO_ROOT / _WORKSPACE
+    local_ascend = workspace / ASCEND.path.name
+    local_core = REPO_ROOT / VLLM.path.relative_to(AI_INFRA_DEV.path)
+    driver = git(REPO_ROOT, "rev-parse", "--verify", "HEAD", capture=True)
+    branch = AI_INFRA_DEV.branch or "main"
+    selected = {}
+    for name in worktrees:
+        source = workspace / name
+        if not (source / ".git").is_file():
+            raise ValueError(f"未找到本机 vLLM-Ascend 工作树：{source}")
+        revision = git(source, "rev-parse", "--verify", "HEAD", capture=True)
+        if git(source, "status", "--porcelain", "--untracked-files=no", "--ignore-submodules=dirty", capture=True):
+            raise ValueError(f"{source} 有未提交的源码，请提交后再自动准备")
+        pin = git(source, "show", f"{revision}:{PIN_FILE}", capture=True).strip()
+        if not re.fullmatch(_REVISION, pin):
+            raise ValueError(f"{source}/{PIN_FILE} 未指定完整的 Core 提交")
+        selected[name] = revision, pin
+
+    for role in ("prefill", "decode"):
+        node = config[role]
+        host = node["host"]
+        root = checkout_path(node, container_home(node))
+        if not root.is_absolute():
+            raise ValueError(f"{host} 的 repo_dir 必须使用绝对路径或 ~/ 相对容器 HOME 的路径")
+        wrap = partial(container_exec, node["container"], attach_stdin=True)
+        _prepare_node(node, root, wrap, driver, branch, local_ascend, local_core, selected)
+
+
+def _prepare_node(node, root, wrap, driver, branch, local_ascend, local_core, selected):
+    host = node["host"]
+    ascend = root / _WORKSPACE / ASCEND.path.name
+    pending = []
+    for name, (commit, _) in selected.items():
+        path = ascend.with_name(name)
+        actual = _revision(node, path)
+        if actual != commit:
+            pending.append((name, actual))
+
+    def push(repo, path, source, tip=None):
+        print(f"同步 {source} -> {host}/{node['container']}:{path}", flush=True)
+        if status := push_checkout(replace(repo, path=path, parent_checkout=None), source, host, tip=tip, wrap_command=wrap):
+            raise RuntimeError(f"{host}:{path} 同步失败（{status}），未强制覆盖远端内容")
+
+    if _revision(node, root) != driver:
+        push(AI_INFRA_DEV, root, REPO_ROOT, (branch, driver))
+    if pending and _revision(node, ascend) is None:
+        push(ASCEND, ascend, local_ascend)
+    for name, actual in pending:
+        if status := sync_worktree(
+            REPO_ROOT / "code", name, [host], DependencyWhenExecuteOnRemote.REMOTE_HAS_VLLM_ASCEND,
+            remote_main=ascend, wrap_command=wrap, tracked_only=True, expected_remote=actual,
+        ):
+            raise RuntimeError(f"{host}:{ascend.with_name(name)} 工作树同步失败（{status}）")
+
+    legacy = ascend.with_name("vllm")
+    legacy_revision = _revision(node, legacy)
+    for pin in dict.fromkeys(pin for _, pin in selected.values()):
+        if pin == legacy_revision:
+            continue
+        # 不移动已有 Core：不同 Ascend 工作树可要求不同 pin，旧 editable runtime 也仍指向原路径。
+        core = ascend.with_name(f"vllm-{pin}")
+        actual = _revision(node, core)
+        if actual is None:
+            push(VLLM, core, local_core, ("pd-core", pin))
+        elif actual != pin:
+            raise ValueError(f"{host}:{core} 的 HEAD={actual}，预期={pin}；未修改已有源码")

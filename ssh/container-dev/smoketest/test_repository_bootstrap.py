@@ -115,6 +115,43 @@ def test_updates_three_remote_checkouts(tmp_path, monkeypatch, from_github, setu
     assert (home / "setup-runs").read_text().splitlines() == ["setup"]
 
 
+def test_ai_infra_dev_only_push_preserves_untracked_remote_files(tmp_path, monkeypatch):
+    def git(repo, *args):
+        return subprocess.check_output(["git", "-C", str(repo), *args], text=True).strip()
+
+    source = tmp_path / "source"
+    home = tmp_path / "remote home"
+    source.mkdir()
+    home.mkdir()
+    for key, value in {
+        "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": str(tmp_path / "git-config"),
+        "GIT_AUTHOR_NAME": "Smoke", "GIT_AUTHOR_EMAIL": "smoke@example.test",
+        "GIT_COMMITTER_NAME": "Smoke", "GIT_COMMITTER_EMAIL": "smoke@example.test",
+        "GIT_ALLOW_PROTOCOL": "ssh", "TEST_REPO_UPDATE_HOME": str(home),
+    }.items():
+        monkeypatch.setenv(key, value)
+    ssh = tmp_path / "ssh2"
+    ssh.write_text('#!/bin/bash\nexport HOME="$TEST_REPO_UPDATE_HOME"\nexec bash -c "${!#}"\n')
+    ssh.chmod(0o755)
+    monkeypatch.setattr(remote, "SSH_DIR", tmp_path)
+    monkeypatch.setattr(update_git_repo, "REPO_ROOT", source)
+    git(source, "init", "-q", "-b", "main")
+    (source / "tracked").write_text("first\n")
+    git(source, "add", "tracked")
+    git(source, "commit", "-qm", "first")
+    assert run_update("suzhou-test", "--ai-infra-dev-only") == 0
+    checkout = home / "ai-infra-dev"
+    assert (checkout / "tracked").read_text() == "first\n"
+    assert not (home / "vimrc").exists()
+    assert not (checkout / "code").exists()
+    (checkout / "untracked").write_text("keep\n")
+    (source / "tracked").write_text("next\n")
+    git(source, "commit", "-qam", "next")
+    assert run_update("suzhou-test", "--ai-infra-dev-only") != 0
+    assert (checkout / "tracked").read_text() == "first\n"
+    assert (checkout / "untracked").read_text() == "keep\n"
+
+
 def test_remote_debug_preserves_incoming_proxy(tmp_path, monkeypatch):
     proxy = "ssh -o 'ProxyCommand=ncat --proxy 192.0.2.10:3128 --proxy-type http %h %p'"
     home = tmp_path / "home"

@@ -2,25 +2,39 @@
 
 import json
 import os
+import shlex
 import shutil
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from ..remote_process import on_host, stream_prepare
 from ssh_common.config import REMOTE_USER
 from ssh_common.container import container_rebuild_hint
-from ssh_common.remote import SSH_DIR
+from ssh_common.remote import SSH_DIR, devtools_command
+
+from ..remote_process import on_host, stream_prepare
 
 _ROOT = Path(__file__).resolve().parents[1]
 _ROLES = ("prefill", "decode")
 _NODE_KEYS = ("host", "container", "image", "image_pull_min_free_bytes", "bindfs_home")
 
 
+def _repair_command(action: str, host: str) -> list[str]:
+    if action == "sync-repo":
+        return devtools_command("--no-hints", "git-repo", "update", "--ai-infra-dev-only", host=host)
+    return devtools_command("--no-hints", "binaries", "install-bindfs", host=host)
+
+
 def _node_options(node: dict) -> dict:
+    host = node["host"]
+    sync_all = shlex.join(devtools_command("sync-all", host=host))
     return {
         **{key: node[key] for key in _NODE_KEYS if key in node},
         "require_host_network": "address" not in node,
-        "rebuild_hint": container_rebuild_hint(node["container"], host=node["host"]),
+        "rebuild_hint": container_rebuild_hint(node["container"], host=host),
+        "sync-repo_hint": f"\n同步宿主机的 ai-infra-dev：\n{shlex.join(_repair_command('sync-repo', host))}\n"
+                          f"如需完整同步开发环境，从 WSL 执行：\n{sync_all}",
+        "install-bindfs_hint": f"\n从控制端同步 bindfs：\n{shlex.join(_repair_command('install-bindfs', host))}",
+        "ssh_prefix": [str(SSH_DIR / "ssh2"), "-T", f"{REMOTE_USER}@{host}"],
     }
 
 
@@ -42,7 +56,7 @@ def _inventory(config: dict) -> dict:
 def prepare_hosts(config: dict, logs: Path, *, check_only: bool = False) -> None:
     playbook = shutil.which("ansible-playbook")
     if playbook is None:
-        raise RuntimeError("prepare 需要控制端安装 ansible-core（uv tool install ansible-core）")
+        raise RuntimeError("prepare 需要控制端安装 ansible-core：\nuv tool install ansible-core")
     inventory = _inventory(config)
     hosts = inventory["all"]["hosts"]
     log = logs / "host-prepare.log"
@@ -51,16 +65,32 @@ def prepare_hosts(config: dict, logs: Path, *, check_only: bool = False) -> None
         inventory_file = directory / "inventory.json"
         inventory_file.write_text(json.dumps(inventory), encoding="utf-8")
         command = [playbook, "-i", str(inventory_file), str(_ROOT / "container_prepare.yml"), "--forks", "2", "--timeout", "8"]
-        if not check_only:
-            command += ["--extra-vars", json.dumps({"pd_plan_directory": path})]
+        command += ["--extra-vars", json.dumps({"pd_plan_directory": path})]
         print(f"Ansible 并行检查 P/D 宿主机 {', '.join(hosts)}，日志 {log}", flush=True)
         environment = {**os.environ, "ANSIBLE_STDOUT_CALLBACK": "default", "ANSIBLE_CALLBACK_RESULT_FORMAT": "yaml"}
-        if status := stream_prepare(command, log, env=environment):
-            raise RuntimeError(f"宿主机检查失败（{status}），未开始准备操作，日志 {log}")
+        attempted = set()
+        while True:
+            if status := stream_prepare(command, log, env=environment):
+                raise RuntimeError(f"宿主机检查失败（{status}），未开始准备操作，日志 {log}")
+            plans = {role: json.loads((directory / f"{role}.json").read_bytes()) for role in _ROLES}
+            repairs = [(plan["action"], config[role]["host"]) for role, plan in plans.items()
+                       if plan["action"] in {"sync-repo", "install-bindfs"}]
+            if not repairs:
+                break
+            for action, host in repairs:
+                if check_only or (action, host) in attempted:
+                    raise RuntimeError(f"{host} 缺少宿主机依赖（{action}），日志 {log}")
+                command_line = _repair_command(action, host)
+                repair_log = logs / f"{host}-{action}.log"
+                print(f"准备宿主机依赖，日志 {repair_log}\n{shlex.join(command_line)}", flush=True)
+                if status := stream_prepare(command_line, repair_log):
+                    raise RuntimeError(f"{host} {action} 失败（{status}），未开始容器准备，日志 {repair_log}")
+                attempted.add((action, host))
+            log = logs / f"host-prepare-recheck-{len(attempted)}.log"
+            print(f"重新检查两端宿主机，日志 {log}", flush=True)
         if check_only:
-            print("宿主机检查通过，未拉取镜像、创建或启动容器", flush=True)
+            print("宿主机检查通过，未同步仓库、拉取镜像、创建或启动容器", flush=True)
             return
-        plans = {role: json.loads((directory / f"{role}.json").read_bytes()) for role in _ROLES}
 
     source = None
     for role in _ROLES:

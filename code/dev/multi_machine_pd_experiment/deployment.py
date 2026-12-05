@@ -1,5 +1,7 @@
 """Load and merge a chain of YAML deployment manifests."""
 
+import shlex
+import sys
 from pathlib import Path
 
 import yaml
@@ -49,7 +51,9 @@ def load_deployment(path: Path) -> dict:
     except ImportError as error:
         if error.name != "pydantic":
             raise
-        raise ValueError("部署清单校验需要 Pydantic v2，请安装 code/dev/requirements-dev.txt") from error
+        requirements = Path(__file__).resolve().parents[1] / "requirements-dev.txt"
+        command = shlex.join([sys.executable, "-m", "pip", "install", "-r", str(requirements)])
+        raise ValueError(f"部署清单校验需要 Pydantic v2，请安装开发依赖：\n{command}") from error
     try:
         Deployment.model_validate(merged)
     except ValueError as error:

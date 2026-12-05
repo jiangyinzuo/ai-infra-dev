@@ -470,7 +470,8 @@ def main() -> int:
                     image = config[service.role]["image"]
                     runtime = config["runtime_dir"] + "/runtime-<HEAD前12位>"
                     print(f"{service.role}  {service.host}/{service.container}  镜像 {image}，runtime {runtime}")
-                print("prepare 先用 Ansible 检查两端宿主机，容器缺失时拉取缺失镜像并用 bindfs 创建，已停止时恢复并启动")
+                print("prepare 检查两端宿主机，按需同步工具、拉取镜像、用 bindfs 创建或恢复并启动容器")
+                print("按需同步部署脚本和选定工作树及其固定版本的 vLLM Core，不同步模型权重")
                 print("检查 P/D 工作树提交、模型配置与分片、Python 导入路径及清单要求的原生算子")
                 return 0
             if parallel_start:

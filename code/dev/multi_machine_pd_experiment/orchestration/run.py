@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
 import signal
 import subprocess
 import sys
@@ -35,8 +36,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     run = commands.add_parser("run", help="部署 P/D 服务并运行选定的测评")
     prepare = commands.add_parser(
         "prepare", help="准备 P/D 容器和隔离 runtime",
-        description="用 Ansible 检查宿主机，创建缺失的 bindfs 容器或恢复并启动停止的匹配容器，再校验模型和 runtime。"
-        "请先准备部署源码和原生算子。测评数据使用 code/dev aisbench prepare 单独生成。",
+        description="检查 P/D 宿主机，按需同步工具和源码、拉取镜像、创建或启动匹配容器，随后准备 runtime。"
+        "不传输模型权重；测评数据使用 code/dev aisbench prepare 单独生成。",
     )
     for command in (run, prepare):
         command.add_argument("--config", type=Path, default=ROOT / "deployment-a5-128-129.yaml", help="部署清单")
@@ -95,7 +96,15 @@ def _prepare(args: argparse.Namespace, parser: argparse.ArgumentParser, manifest
         print(f"部署清单 {manifest} 校验通过，准备日志 {output}", flush=True)
         from .host_prepare import prepare_hosts
 
-        prepare_hosts(config, output, check_only=args.check)
+        try:
+            prepare_hosts(config, output, check_only=args.check)
+            if args.check:
+                return 0
+            from .source_prepare import prepare_sources
+
+            prepare_sources(config, list(worktrees))
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+            raise RuntimeError(f"{error}\n修复上述问题后，可重新执行：\n{_prepare_retry(args, manifest)}") from error
     for group in worktrees.values():
         command = _script("vllm-ascend/deploy.py", manifest, "--group", group, "--prepare")
         if output is None:
@@ -103,8 +112,20 @@ def _prepare(args: argparse.Namespace, parser: argparse.ArgumentParser, manifest
         else:
             command.extend(["--output", str(output / group)])
         if status := subprocess.run(command, check=False).returncode:
+            if output is not None:
+                print(f"修复 {group} 的 runtime 后，可重新执行：\n{_prepare_retry(args, manifest, group=group)}",
+                      file=sys.stderr, flush=True)
             return status
     return 0
+
+
+def _prepare_retry(args: argparse.Namespace, manifest: Path, *, group: str | None = None) -> str:
+    command = [sys.executable, str(ROOT.parent), "multi-machine-pd-experiment", "prepare", "--config", str(manifest)]
+    if group := group or args.group:
+        command += ["--group", group]
+    if args.check:
+        command.append("--check")
+    return shlex.join(command)
 
 
 def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:

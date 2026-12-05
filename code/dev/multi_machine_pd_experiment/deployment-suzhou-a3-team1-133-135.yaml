@@ -1,6 +1,5 @@
 # 133 做 P、135 做 D。目标容器需使用宿主机网络并挂载 /mnt/weight。
 inherited-from: deployment-a3.yaml
-vllm_ascend_worktree: vllm-ascend-p-dcp-d-hisparse-v2-20261205
 env:
   HCCL_SOCKET_IFNAME: &data_interface data0.172
   GLOO_SOCKET_IFNAME: *data_interface
