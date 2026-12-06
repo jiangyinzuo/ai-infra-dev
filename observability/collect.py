@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Expose existing P/D metrics and AISBench GPQA progress to a WSL Prometheus."""
+"""Expose existing P/D, GPQA, and NPU metrics to a WSL Prometheus."""
 
 import argparse
 import http.server
 import json
 import pathlib
+import re
 import shlex
 import subprocess
 import sys
@@ -36,11 +37,16 @@ def _metrics(node: dict) -> bytes:
     argv = node["command"]
     address = IPv4Address(argv[argv.index("--host") + 1])
     port = int(argv[argv.index("--port") + 1])
+    return _remote_metrics(node["host"], address, port)
+
+
+def _remote_metrics(host: str, address: IPv4Address, port: int, *, timeout: int = 8) -> bytes:
     url = f"http://{address}:{port}/metrics"
-    # 固定为 GET /metrics；监听端不转发用户提供的 URL 或请求体。
+    # 固定为 GET /metrics；慢速 exporter 可加大有界超时，不转发请求体。
     return _read(str(_ROOT / "ssh/ssh2"), "-T", "-oBatchMode=yes", "-oConnectTimeout=5",
-                 f"jiangyinzuo@{node['host']}",
-                 shlex.join(["curl", "--noproxy", "*", "-fsS", "--max-time", "3", url]), timeout=8)
+                 f"jiangyinzuo@{host}",
+                 shlex.join(["curl", "--noproxy", "*", "-fsS", "--max-time", str(timeout - 3), url]),
+                 timeout=timeout)
 
 
 def _progress(unit: str, total: int) -> bytes:
@@ -59,17 +65,17 @@ def _progress(unit: str, total: int) -> bytes:
 
 @dataclass
 class _Scrape:
-    unit: str
-    invocation: str
+    name: str
     fetch: Callable[[], bytes]
     cooldown: int
+    invocation: str | None = None
     lock: threading.Lock = field(default_factory=threading.Lock)
     next_at: float = 0
     result: tuple[int, bytes] = (503, b"not collected\n")
 
     def read(self) -> tuple[int, bytes]:
         with self.lock:
-            if _active_invocation(self.unit) != self.invocation:
+            if self.invocation is not None and _active_invocation(self.name) != self.invocation:
                 return 503, b"experiment invocation ended\n"
             now = time.monotonic()
             if now >= self.next_at:
@@ -77,7 +83,7 @@ class _Scrape:
                 try:
                     self.result = 200, self.fetch()
                 except (OSError, ValueError, subprocess.SubprocessError) as error:
-                    print(f"{self.unit}: {error}", file=sys.stderr, flush=True)
+                    print(f"{self.name}: {error}", file=sys.stderr, flush=True)
                     self.result = 503, b"collection failed\n"
             return self.result
 
@@ -112,21 +118,36 @@ def _register(runs: list[list[str]], listener: str) -> tuple[dict[str, _Scrape],
             raise ValueError(f"experiment is not running: {unit}")
         path = pathlib.Path(launch)
         nodes = json.loads(path.read_bytes())
-        total = int(json.loads(path.with_name("gpqa-input.json").read_bytes())["expected"])
         group = path.parent.name
-        labels = {"platform": platform, "experiment": unit.removesuffix(".service"), "group": group}
+        site = nodes[1]["host"].partition("-")[0]
+        labels = {"platform": platform, "site": site, "experiment": unit.removesuffix(".service"), "group": group}
         for role, node in zip(("prefill", "decode"), nodes[:2], strict=True):
             endpoint = f"/vllm/{index}/{role}"
-            routes[endpoint] = _Scrape(unit, invocation, partial(_metrics, node), 55)
+            routes[endpoint] = _Scrape(unit, partial(_metrics, node), 55, invocation)
             jobs["vllm"].append({"targets": [listener], "labels": {
                 **labels, "endpoint": endpoint, "role": role, "instance": node["host"],
             }})
+        gpqa = path.with_name("gpqa-input.json")
+        if not gpqa.exists():
+            continue  # 仅部署 vLLM 或做短请求测量，不注册 GPQA 目标。
+        total = int(json.loads(gpqa.read_bytes())["expected"])
         endpoint = f"/aisbench/{index}"
-        routes[endpoint] = _Scrape(unit, invocation, partial(_progress, unit, total), 115)
+        routes[endpoint] = _Scrape(unit, partial(_progress, unit, total), 115, invocation)
         jobs["aisbench"].append({"targets": [listener], "labels": {
             **labels, "endpoint": endpoint, "instance": labels["experiment"],
         }})
     return routes, jobs
+
+
+def _register_npu(exporters: list[list[str]], listener: str, routes: dict[str, _Scrape]) -> list[dict]:
+    targets = []
+    for index, (host, address, port) in enumerate(exporters):
+        endpoint = f"/npu/{index}"
+        routes[endpoint] = _Scrape(host, partial(_remote_metrics, host, IPv4Address(address), int(port), timeout=30), 115)
+        targets.append({"targets": [listener], "labels": {
+            "endpoint": endpoint, "site": host.partition("-")[0], "instance": host,
+        }})
+    return targets
 
 
 def main() -> None:
@@ -134,13 +155,29 @@ def main() -> None:
     parser.add_argument("--bind", required=True, type=IPv4Address, help="WSL Docker bridge IPv4")
     parser.add_argument("--port", type=int, default=19120)
     parser.add_argument("--state-dir", type=pathlib.Path, default=_STATE)
-    parser.add_argument("--run", nargs=3, metavar=("PLATFORM", "UNIT", "LAUNCH_JSON"), required=True, action="append")
+    parser.add_argument("--target-suffix", default="", help="为独立采集实例另写发现文件，不覆盖已有实验")
+    parser.add_argument("--run", nargs=3, metavar=("PLATFORM", "UNIT", "LAUNCH_JSON"), default=[], action="append")
+    parser.add_argument("--npu", nargs=3, metavar=("HOST", "IPV4", "PORT"), default=[], action="append",
+                        help="采集已存在的 NPU exporter，地址和端口在对应 SSH 宿主机上访问")
     args = parser.parse_args()
-    routes, jobs = _register(args.run, f"{args.bind}:{args.port}")
+    if not (args.run or args.npu):
+        parser.error("至少指定一个 --run 或 --npu 目标")
+    if args.target_suffix and not re.fullmatch(r"[a-zA-Z0-9_-]+", args.target_suffix):
+        parser.error("--target-suffix 只允许字母、数字、下划线和连字符")
+    suffix = f"-{args.target_suffix}" if args.target_suffix else ""
+    listener = f"{args.bind}:{args.port}"
+    try:
+        if any(not 1 <= int(port) <= 65535 for _, _, port in args.npu):
+            raise ValueError("--npu 端口必须介于 1 和 65535")
+        routes, jobs = _register(args.run, listener) if args.run else ({}, {})
+        if args.npu:
+            jobs["npu"] = _register_npu(args.npu, listener, routes)
+    except ValueError as error:
+        parser.error(str(error))
     with http.server.ThreadingHTTPServer((str(args.bind), args.port), _handler(routes)) as server:
         args.state_dir.mkdir(parents=True, exist_ok=True)
         for job, targets in jobs.items():
-            destination = args.state_dir / f"{job}.json"
+            destination = args.state_dir / f"{job}{suffix}.json"
             staging = destination.with_suffix(".tmp")
             staging.write_text(json.dumps(targets, indent=2) + "\n", encoding="utf-8")
             staging.replace(destination)

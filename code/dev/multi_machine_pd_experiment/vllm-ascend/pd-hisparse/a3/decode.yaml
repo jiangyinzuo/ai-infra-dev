@@ -15,9 +15,13 @@ data-parallel-size: 1
 block-size: 128
 cp-kv-cache-interleave-size: 128
 decode-context-parallel-size: 1
-enforce-eager: true
+# 苏州 A3 133/135，GLM-5.3 W8A8C8，P DCP16 + D HiSparse。
+# 单并发，3072 输入 / 96 输出 token，每种模式 2 条正式请求。
+# 平均 ITL 从 eager 的 378.45 ms 降至 45.04 ms，已确认 ACL Graph replay。
+# 按 ITL 换算，单请求生成速率从 2.64 升至 22.20 token/s（约 8.4 倍）。
+enforce-eager: false
 compilation-config:
-  cudagraph_mode: NONE
+  cudagraph_mode: FULL_DECODE_ONLY
 attention-config:
   indexer_kv_dtype: int8
   hisparse_config:

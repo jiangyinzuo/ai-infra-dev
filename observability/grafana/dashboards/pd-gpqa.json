@@ -1,66 +1,102 @@
 {
   "uid": "pd-gpqa",
-  "title": "Ascend P/D & GPQA",
+  "title": "vLLM Ascend P/D分离 & GPQA",
   "tags": ["vllm", "aisbench"],
   "schemaVersion": 39,
   "time": {"from": "now-1h", "to": "now"},
   "refresh": "1m",
+  "templating": {"list": [
+    {"name": "site", "label": "站点", "type": "query", "datasource": {"type": "prometheus", "uid": "pd-prometheus"}, "query": "label_values(up{job=\"vllm\",site!=\"\"}, site)", "refresh": 2, "multi": true, "includeAll": true, "allValue": ".+", "current": {"text": "All", "value": "$__all"}},
+    {"name": "group", "label": "实验组", "type": "query", "datasource": {"type": "prometheus", "uid": "pd-prometheus"}, "query": "label_values(up{job=\"vllm\",site=~\"${site:regex}\"}, group)", "refresh": 2, "multi": true, "includeAll": true, "allValue": ".+", "current": {"text": "All", "value": "$__all"}}
+  ]},
   "panels": [
     {
-      "id": 1, "type": "stat", "title": "采集状态（1 = 可读）",
+      "id": 1, "type": "table", "title": "采集状态",
       "description": "检查指标读取，不发送推理请求。实验结束后对应采集会停止。",
-      "gridPos": {"x": 0, "y": 0, "w": 24, "h": 4},
+      "gridPos": {"x": 0, "y": 0, "w": 24, "h": 6},
       "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
-      "targets": [{"refId": "A", "expr": "up{job=~\"vllm|aisbench\"}", "instant": true, "range": false, "legendFormat": "{{platform}} {{job}} {{role}}"}]
+      "targets": [{"refId": "A", "expr": "up{job=~\"vllm|aisbench\",site=~\"${site:regex}\",group=~\"${group:regex}\"}", "format": "table", "instant": true, "range": false}],
+      "transformations": [
+        {"id": "organize", "options": {
+          "excludeByName": {"Time": true, "__name__": true, "experiment": true, "platform": true},
+          "indexByName": {"site": 0, "group": 1, "job": 2, "role": 3, "instance": 4, "Value": 5},
+          "renameByName": {"site": "站点", "group": "实验组", "job": "采集源", "role": "角色", "instance": "目标", "Value": "状态"}
+        }}
+      ],
+      "fieldConfig": {
+        "defaults": {"custom": {"minWidth": 80, "wrapText": true}},
+        "overrides": [
+          {"matcher": {"id": "byName", "options": "站点"}, "properties": [{"id": "custom.width", "value": 112}]},
+          {"matcher": {"id": "byName", "options": "实验组"}, "properties": [{"id": "custom.width", "value": 170}]},
+          {"matcher": {"id": "byName", "options": "采集源"}, "properties": [{"id": "custom.width", "value": 88}]},
+          {"matcher": {"id": "byName", "options": "角色"}, "properties": [{"id": "custom.width", "value": 88}]},
+          {"matcher": {"id": "byName", "options": "状态"}, "properties": [
+            {"id": "custom.width", "value": 85},
+            {"id": "custom.cellOptions", "value": {"type": "color-text"}},
+            {"id": "mappings", "value": [{"type": "value", "options": {
+              "0": {"text": "DOWN", "color": "red"},
+              "1": {"text": "UP", "color": "green"}
+            }}]}
+          ]}
+        ]
+      }
     },
     {
       "id": 2, "type": "timeseries", "title": "vLLM：运行中 / 等待中请求",
-      "gridPos": {"x": 0, "y": 4, "w": 12, "h": 8},
+      "gridPos": {"x": 0, "y": 6, "w": 12, "h": 8},
       "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
       "targets": [
-        {"refId": "A", "expr": "sum by(platform, role) (vllm:num_requests_running{job=\"vllm\"})", "legendFormat": "{{platform}} {{role}} running"},
-        {"refId": "B", "expr": "sum by(platform, role) (vllm:num_requests_waiting{job=\"vllm\"})", "legendFormat": "{{platform}} {{role}} waiting"}
+        {"refId": "A", "expr": "sum by(site, group, experiment, role) (vllm:num_requests_running{job=\"vllm\",site=~\"${site:regex}\",group=~\"${group:regex}\"})", "legendFormat": "{{site}} / {{group}} · {{role}} running"},
+        {"refId": "B", "expr": "sum by(site, group, experiment, role) (vllm:num_requests_waiting{job=\"vllm\",site=~\"${site:regex}\",group=~\"${group:regex}\"})", "legendFormat": "{{site}} / {{group}} · {{role}} waiting"}
       ]
     },
     {
-      "id": 3, "type": "timeseries", "title": "vLLM：Prefill 输入 / Decode 输出速率（tokens/s）",
-      "description": "GPQA 测评期间的实时吞吐，不作为性能基准。",
-      "gridPos": {"x": 12, "y": 4, "w": 12, "h": 8},
+      "id": 3, "type": "timeseries", "title": "vLLM：Prefill 输入 / Decode 输出吞吐量（tokens/s）",
+      "description": "按站点、实验组和运行实例分开。曲线包含空闲时间，不替代短测结果。",
+      "gridPos": {"x": 12, "y": 6, "w": 12, "h": 8},
       "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
       "targets": [
-        {"refId": "A", "expr": "sum by(platform) (rate(vllm:prompt_tokens_total{job=\"vllm\",role=\"prefill\"}[5m]))", "legendFormat": "{{platform}} prompt"},
-        {"refId": "B", "expr": "sum by(platform) (rate(vllm:generation_tokens_total{job=\"vllm\",role=\"decode\"}[5m]))", "legendFormat": "{{platform}} generation"}
+        {"refId": "A", "expr": "sum by(site, group, experiment) (rate(vllm:prompt_tokens_total{job=\"vllm\",role=\"prefill\",site=~\"${site:regex}\",group=~\"${group:regex}\"}[5m]))", "legendFormat": "{{site}} / {{group}} · prompt"},
+        {"refId": "B", "expr": "sum by(site, group, experiment) (rate(vllm:generation_tokens_total{job=\"vllm\",role=\"decode\",site=~\"${site:regex}\",group=~\"${group:regex}\"}[5m]))", "legendFormat": "{{site}} / {{group}} · generation"}
       ]
     },
     {
-      "id": 4, "type": "timeseries", "title": "vLLM：各节点峰值设备 KV Cache 使用率",
-      "gridPos": {"x": 0, "y": 12, "w": 12, "h": 8},
+      "id": 4, "type": "timeseries", "title": "vLLM：KV Cache 使用率",
+      "gridPos": {"x": 0, "y": 14, "w": 12, "h": 8},
       "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
       "fieldConfig": {"defaults": {"unit": "percentunit", "min": 0, "max": 1}},
-      "targets": [{"refId": "A", "expr": "max by(platform, role) (vllm:kv_cache_usage_perc{job=\"vllm\"})", "legendFormat": "{{platform}} {{role}}"}]
+      "targets": [{"refId": "A", "expr": "max by(site, group, experiment, role) (vllm:kv_cache_usage_perc{job=\"vllm\",site=~\"${site:regex}\",group=~\"${group:regex}\"})", "legendFormat": "{{site}} / {{group}} · {{role}}"}]
     },
     {
-      "id": 5, "type": "timeseries", "title": "vLLM：Decode TPOT p95",
+      "id": 5, "type": "timeseries", "title": "vLLM：Decode TPOT（每输出 Token 耗时）P95",
       "description": "D 端直采，非 Proxy 端到端延迟；窗口内没有完成的请求时不显示数值。",
-      "gridPos": {"x": 12, "y": 12, "w": 12, "h": 8},
+      "gridPos": {"x": 12, "y": 14, "w": 12, "h": 8},
       "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
       "fieldConfig": {"defaults": {"unit": "s"}},
-      "targets": [{"refId": "A", "expr": "histogram_quantile(0.95, sum by(le, platform) (rate(vllm:request_time_per_output_token_seconds_bucket{job=\"vllm\",role=\"decode\"}[10m])))", "legendFormat": "{{platform}}"}]
+      "targets": [{"refId": "A", "expr": "histogram_quantile(0.95, sum by(le, site, group, experiment) (rate(vllm:request_time_per_output_token_seconds_bucket{job=\"vllm\",role=\"decode\",site=~\"${site:regex}\",group=~\"${group:regex}\"}[10m])))", "legendFormat": "{{site}} / {{group}}"}]
     },
     {
-      "id": 6, "type": "timeseries", "title": "GPQA：已落盘题数",
+      "id": 6, "type": "timeseries", "title": "Graduate-Level Google-Proof Q&A（GPQA）：已落盘题数",
       "description": "包含断点续跑前已复用的预测；完成数包含已有记录的失败题。",
-      "gridPos": {"x": 0, "y": 20, "w": 14, "h": 8},
+      "gridPos": {"x": 0, "y": 22, "w": 14, "h": 8},
       "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
-      "targets": [{"refId": "A", "expr": "aisbench_gpqa_questions{state=~\"total|completed|correct|failed\"}", "legendFormat": "{{platform}} {{state}}"}]
+      "targets": [{"refId": "A", "expr": "aisbench_gpqa_questions{state=~\"total|completed|correct|failed\",site=~\"${site:regex}\",group=~\"${group:regex}\"}", "legendFormat": "{{site}} / {{group}} · {{state}}"}]
     },
     {
-      "id": 7, "type": "stat", "title": "GPQA：阶段准确率（非最终）",
+      "id": 7, "type": "stat", "title": "Graduate-Level Google-Proof Q&A（GPQA）：阶段准确率（非最终）",
       "description": "已落盘正确题 ÷ 已落盘成功题；不把尚未完成的题算错。",
-      "gridPos": {"x": 14, "y": 20, "w": 10, "h": 8},
+      "gridPos": {"x": 14, "y": 22, "w": 10, "h": 8},
       "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
       "fieldConfig": {"defaults": {"unit": "percent", "min": 0, "max": 100}},
-      "targets": [{"refId": "A", "expr": "aisbench_gpqa_accuracy_percent", "instant": true, "range": false, "legendFormat": "{{platform}}"}]
+      "targets": [{"refId": "A", "expr": "aisbench_gpqa_accuracy_percent{site=~\"${site:regex}\",group=~\"${group:regex}\"}", "instant": true, "range": false, "legendFormat": "{{site}} / {{group}}"}]
+    },
+    {
+      "id": 8, "type": "timeseries", "title": "vLLM：Decode ITL（相邻输出 Token 间延迟）均值（ms）",
+      "description": "ITL = Inter-Token Latency。按 5 分钟窗口计算的 Decode 输出 Token 间隔均值，生成期间更新。",
+      "gridPos": {"x": 0, "y": 30, "w": 24, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
+      "fieldConfig": {"defaults": {"unit": "ms"}},
+      "targets": [{"refId": "A", "expr": "1000 * sum by(site, group, experiment) (rate(vllm:inter_token_latency_seconds_sum{job=\"vllm\",role=\"decode\",site=~\"${site:regex}\",group=~\"${group:regex}\"}[5m])) / sum by(site, group, experiment) (rate(vllm:inter_token_latency_seconds_count{job=\"vllm\",role=\"decode\",site=~\"${site:regex}\",group=~\"${group:regex}\"}[5m]) > 0)", "legendFormat": "{{site}} / {{group}}"}]
     }
   ]
 }

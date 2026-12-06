@@ -5,7 +5,7 @@ scrape_configs:
   - job_name: vllm
     scrape_timeout: 15s
     file_sd_configs:
-      - files: [/etc/prometheus/targets/vllm.json]
+      - files: [/etc/prometheus/targets/vllm.json, /etc/prometheus/targets/vllm-*.json]
     relabel_configs: &local_exporter
       - source_labels: [endpoint]
         target_label: __metrics_path__
@@ -16,5 +16,17 @@ scrape_configs:
     scrape_interval: 2m
     scrape_timeout: 40s
     file_sd_configs:
-      - files: [/etc/prometheus/targets/aisbench.json]
+      - files: [/etc/prometheus/targets/aisbench.json, /etc/prometheus/targets/aisbench-*.json]
     relabel_configs: *local_exporter
+
+  - job_name: npu
+    scrape_interval: 2m
+    scrape_timeout: 35s
+    honor_timestamps: false
+    file_sd_configs:
+      - files: [/etc/prometheus/targets/npu*.json]
+    relabel_configs: *local_exporter
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: 'npu_chip_info_(utilization|hbm_used_memory|hbm_total_memory|hbm_bandwidth_utilization|temperature|power|health_status)'
+        action: keep

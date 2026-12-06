@@ -1,0 +1,55 @@
+{
+  "uid": "ascend-npu",
+  "title": "Ascend NPU",
+  "tags": ["npu"],
+  "schemaVersion": 39,
+  "time": {"from": "now-1h", "to": "now"},
+  "refresh": "2m",
+  "templating": {"list": [
+    {"name": "site", "label": "站点", "type": "query", "datasource": {"type": "prometheus", "uid": "pd-prometheus"}, "query": "label_values(up{job=\"npu\"}, site)", "refresh": 2, "multi": true, "includeAll": true, "allValue": ".+", "current": {"text": "All", "value": "$__all"}},
+    {"name": "host", "label": "宿主机", "type": "query", "datasource": {"type": "prometheus", "uid": "pd-prometheus"}, "query": "label_values(up{job=\"npu\",site=~\"${site:regex}\"}, instance)", "refresh": 2, "multi": true, "includeAll": true, "allValue": ".+", "current": {"text": "All", "value": "$__all"}}
+  ]},
+  "panels": [
+    {
+      "id": 1, "type": "stat", "title": "NPU exporter 采集状态",
+      "gridPos": {"x": 0, "y": 0, "w": 24, "h": 4},
+      "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
+      "targets": [{"refId": "A", "expr": "up{job=\"npu\",site=~\"${site:regex}\",instance=~\"${host:regex}\"}", "instant": true, "range": false, "legendFormat": "{{instance}}"}]
+    },
+    {
+      "id": 2, "type": "timeseries", "title": "AI Core 利用率",
+      "gridPos": {"x": 0, "y": 4, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
+      "fieldConfig": {"defaults": {"unit": "percent", "min": 0, "max": 100}},
+      "targets": [{"refId": "A", "expr": "npu_chip_info_utilization{job=\"npu\",site=~\"${site:regex}\",instance=~\"${host:regex}\"}", "legendFormat": "{{instance}} · {{id}}"}]
+    },
+    {
+      "id": 3, "type": "timeseries", "title": "HBM 使用率",
+      "gridPos": {"x": 12, "y": 4, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
+      "fieldConfig": {"defaults": {"unit": "percentunit", "min": 0, "max": 1}},
+      "targets": [{"refId": "A", "expr": "npu_chip_info_hbm_used_memory{job=\"npu\",site=~\"${site:regex}\",instance=~\"${host:regex}\"} / (npu_chip_info_hbm_total_memory{job=\"npu\",site=~\"${site:regex}\",instance=~\"${host:regex}\"} > 0)", "legendFormat": "{{instance}} · {{id}}"}]
+    },
+    {
+      "id": 4, "type": "timeseries", "title": "HBM 带宽利用率",
+      "gridPos": {"x": 0, "y": 12, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
+      "fieldConfig": {"defaults": {"unit": "percent", "min": 0, "max": 100}},
+      "targets": [{"refId": "A", "expr": "npu_chip_info_hbm_bandwidth_utilization{job=\"npu\",site=~\"${site:regex}\",instance=~\"${host:regex}\"}", "legendFormat": "{{instance}} · {{id}}"}]
+    },
+    {
+      "id": 5, "type": "timeseries", "title": "芯片温度",
+      "gridPos": {"x": 12, "y": 12, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
+      "fieldConfig": {"defaults": {"unit": "celsius"}},
+      "targets": [{"refId": "A", "expr": "npu_chip_info_temperature{job=\"npu\",site=~\"${site:regex}\",instance=~\"${host:regex}\"}", "legendFormat": "{{instance}} · {{id}}"}]
+    },
+    {
+      "id": 6, "type": "timeseries", "title": "NPU 功耗",
+      "gridPos": {"x": 0, "y": 20, "w": 24, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
+      "fieldConfig": {"defaults": {"unit": "watt"}},
+      "targets": [{"refId": "A", "expr": "npu_chip_info_power{job=\"npu\",site=~\"${site:regex}\",instance=~\"${host:regex}\"}", "legendFormat": "{{instance}} · {{id}}"}]
+    }
+  ]
+}
