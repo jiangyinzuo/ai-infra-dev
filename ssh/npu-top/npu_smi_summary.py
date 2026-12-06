@@ -15,7 +15,7 @@ import json
 import re
 import sys
 from collections.abc import Callable, Iterable
-from typing import TypedDict
+from typing import NamedTuple, TypedDict
 
 
 class ChipUsage(TypedDict):
@@ -115,8 +115,15 @@ class DeviceTableParser(_CardHealth):
         return None
 
 
-def parse_report(text: str) -> tuple[list[ChipUsage], set[int]]:
-    """按表头解析利用率，并单独保留未必报告利用率的 Critical 卡。"""
+class _Report(NamedTuple):
+    rows: list[ChipUsage]
+    critical_cards: set[int]
+    pids: dict[tuple[int, int | None], set[int]]
+    has_process_table: bool
+    no_process_cards: set[int]
+
+
+def _parse_report(text: str) -> _Report:
     parser: ChipTableParser | DeviceTableParser
     if "NPU Util(%)" in text:
         parser = DeviceTableParser()
@@ -127,7 +134,7 @@ def parse_report(text: str) -> tuple[list[ChipUsage], set[int]]:
     rows: list[ChipUsage] = []
     pids: dict[tuple[int, int | None], set[int]] = {}
     in_processes = False
-    explicitly_idle: set[int] = set()
+    no_process_cards: set[int] = set()
     for line in text.splitlines():
         if "Process id" in line and "Process name" in line:
             in_processes = True
@@ -139,7 +146,7 @@ def parse_report(text: str) -> tuple[list[ChipUsage], set[int]]:
             continue
         no_process = re.fullmatch(r"No running processes found in NPU (\d+)\.?", fields[0])
         if no_process:
-            explicitly_idle.add(int(no_process[1]))
+            no_process_cards.add(int(no_process[1]))
             continue
         if len(fields) < 2 or "Memory-Usage(MB)" in line:
             continue
@@ -161,9 +168,15 @@ def parse_report(text: str) -> tuple[list[ChipUsage], set[int]]:
         raise ValueError("未识别到 NPU 利用率表，请检查 npu-smi info 输出格式。")
     for row in rows:
         key = (row["npu"], row["chip"])
-        if in_processes or row["npu"] in explicitly_idle:
+        if in_processes or row["npu"] in no_process_cards:
             row["processes"] = len(pids.get(key, ()))
-    return rows, parser.critical_cards
+    return _Report(rows, parser.critical_cards, pids, in_processes, no_process_cards)
+
+
+def parse_report(text: str) -> tuple[list[ChipUsage], set[int]]:
+    """按表头解析利用率，并单独保留未必报告利用率的 Critical 卡。"""
+    report = _parse_report(text)
+    return report.rows, report.critical_cards
 
 
 def parse_summary(text: str) -> list[ChipUsage]:
@@ -299,7 +312,7 @@ def rank_hosts(results: dict) -> list[str]:
         ranked.append((host, summary["idle_cards"], summary["total_cards"]))
         critical.extend((host, card) for card in summary.get("critical_cards", ()))
     ranked.sort(key=lambda item: (-len(item[1]), item[0]))
-    lines = ["空闲卡最多的服务器 TOP10（健康、利用率为 0 且无可见进程）"]
+    lines = ["空闲卡最多的服务器 TOP10（无可见进程）"]
     for index, (host, cards, total) in enumerate(ranked[:10], 1):
         ids = ",".join(map(str, cards)) or "-"
         lines.append(f"{index:2}. {host} IdleCards={len(cards)}/{total} NPU=[{ids}]")
@@ -329,24 +342,27 @@ def main() -> int:
             for line in rank_hosts(json.loads(text)):
                 print(line)
             return 0
-        rows, critical_cards = parse_report(text)
-        lines = [format_row(row) for row in rows]
+        report = _parse_report(text)
+        lines = [format_row(row) for row in report.rows]
         if args.json:
+            cards = report.critical_cards | {row["npu"] for row in report.rows}
+            known = cards if report.has_process_table else cards & report.no_process_cards
+            cards_with_processes = {card for card, _ in report.pids}
             print(
                 json.dumps(
                     {
-                        "rows": rows,
+                        "rows": report.rows,
                         "lines": lines,
-                        "idle_cards": idle_cards(row for row in rows if row["npu"] not in critical_cards),
-                        "total_cards": len(critical_cards | {row["npu"] for row in rows}),
-                        "critical_cards": sorted(critical_cards),
+                        "idle_cards": sorted(known - cards_with_processes),
+                        "total_cards": len(cards),
+                        "critical_cards": sorted(report.critical_cards),
                     }
                 )
             )
         else:
             for line in lines:
                 print(line)
-            for card in sorted(critical_cards):
+            for card in sorted(report.critical_cards):
                 print(f"NPU={card} Health=Critical")
     except ValueError as error:
         print(error, file=sys.stderr)

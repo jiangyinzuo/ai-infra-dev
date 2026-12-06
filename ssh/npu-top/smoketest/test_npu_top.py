@@ -95,12 +95,17 @@ def test_success_output(hosts_file):
 | NPU Name | Health | AICore(%) |
 | 0 Ascend | OK | - |
 | 0 | 0000:01:00.0 | 0 0 / 1024 0 / 32768 |
+| 9 Ascend910 | OK | - |
+| 0 | 0000:04:00.0 | 0 0 / 1024 0 / 32768 |
+| 1 | 0000:04:00.1 | 0 0 / 1024 0 / 32768 |
 | NPU Chip | Process id | Process name |
+| 9 1 | 12345 | Worker |
 """)
     result = run(hosts_file, "-e", command)
     assert result.returncode == 0
     assert "NPU=0 Chip=0 AICore=0%" in result.stdout
-    assert "smoke-local IdleCards=1/1 NPU=[0]" in result.stdout
+    assert "空闲卡最多的服务器 TOP10（无可见进程）" in result.stdout
+    assert "smoke-local IdleCards=1/2 NPU=[0]" in result.stdout
     assert "excluded-local" not in result.stdout
     for marker in ("TASK [", "PLAY [", "PLAY RECAP", "ok:", "skipping:"):
         assert marker not in result.stdout
@@ -116,15 +121,15 @@ def test_critical_cards_preserve_metrics_ranking_and_container_output(hosts_file
 | 5 Ascend910 | Critical |
 | 0 | 0000:03:00.0 | - |
 | 8 Ascend910 | OK | - |
-| 0 | 0000:02:00.0 | 0 0 / 1024 0 / 32768 |
+| 0 | 0000:02:00.0 | 37 0 / 1024 0 / 32768 |
 | NPU Chip | Process id | Process name |
 """)
     result = run(hosts_file, "-e", command, "--containers")
     assert result.returncode == 0
     assert "NPU=4 Chip=0 AICore=0%" in result.stdout
     assert "NPU=4 Chip=1 AICore=0%" in result.stdout
-    assert "NPU=8 Chip=0 AICore=0%" in result.stdout
-    assert "smoke-local IdleCards=1/3 NPU=[8]" in result.stdout
+    assert "NPU=8 Chip=0 AICore=37%" in result.stdout
+    assert "smoke-local IdleCards=3/3 NPU=[4,5,8]" in result.stdout
     assert result.stdout.count("smoke-local NPU=4 Health=Critical") == 1
     assert [line for line in result.stdout.splitlines() if "NPU=5" in line] == [
         "smoke-local NPU=5 Health=Critical",
@@ -133,15 +138,19 @@ def test_critical_cards_preserve_metrics_ranking_and_container_output(hosts_file
     assert "FAILED!" not in result.stdout
 
 
-def test_query_succeeds_with_only_a_device_health_record(hosts_file):
+@pytest.mark.parametrize(("process_record", "ranking"), [
+    ("", "IdleCards=0/1 NPU=[-]"),
+    ("| No running processes found in NPU 2 |\n", "IdleCards=1/1 NPU=[2]"),
+])
+def test_query_succeeds_with_only_a_device_health_record(hosts_file, process_record, ranking):
     command = fake_npu_smi(hosts_file, """\
 | NPU ID | Name | Health | NPU Util(%) |
 | 2 | Ascend950DT | CRITICAL |
 |   |             | NA | - |
-""")
+""" + process_record)
     result = run(hosts_file, "-e", command)
     assert result.returncode == 0
-    assert "smoke-local IdleCards=0/1 NPU=[-]" in result.stdout
+    assert f"smoke-local {ranking}" in result.stdout
     assert "smoke-local NPU=2 Health=Critical" in result.stdout
     assert "NPUUtil=" not in result.stdout
     assert "FAILED!" not in result.stdout

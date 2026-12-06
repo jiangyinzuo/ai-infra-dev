@@ -2,7 +2,7 @@
 
 from copy import deepcopy
 
-_BASE_CONFIG = {
+_BASE_CONFIG: dict = {
     "quantization": "ascend",
     "kv-cache-dtype": "fp8",
     "no-enable-prefix-caching": True,
