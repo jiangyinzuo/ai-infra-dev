@@ -2,8 +2,10 @@
 """Expose existing P/D, GPQA, and NPU metrics to a WSL Prometheus."""
 
 import argparse
+import csv
 import http.server
 import json
+import math
 import pathlib
 import re
 import shlex
@@ -63,6 +65,38 @@ def _progress(unit: str, total: int) -> bytes:
     return ("\n".join(rows) + "\n").encode()
 
 
+def _performance_summary(path: pathlib.Path, group: str) -> bytes:
+    samples: dict[str, list[tuple[str, float]]] = {}
+    found = False
+    if path.is_file():
+        with path.open(encoding="utf-8-sig", newline="") as file:
+            for row in csv.DictReader(file):
+                if row.get("group") != group:
+                    continue
+                concurrency = row.get("concurrency", "")
+                if not concurrency.isdecimal():
+                    continue
+                found = True
+                for column, value in row.items():
+                    if column in {"group", "concurrency"} or not value:
+                        continue
+                    if not re.fullmatch(r"[a-zA-Z_:][a-zA-Z0-9_:]*", column):
+                        raise ValueError(f"invalid AISBench summary column: {column!r}")
+                    try:
+                        number = float(value)
+                    except ValueError:
+                        continue
+                    if math.isfinite(number):
+                        samples.setdefault(f"aisbench_perf_{column}", []).append((concurrency, number))
+
+    lines = ["# TYPE aisbench_perf_summary_available gauge", f"aisbench_perf_summary_available {int(found)}"]
+    for metric, values in sorted(samples.items()):
+        lines.append(f"# TYPE {metric} gauge")
+        lines.extend(f'{metric}{{concurrency="{concurrency}"}} {value:.15g}'
+                     for concurrency, value in values)
+    return ("\n".join(lines) + "\n").encode()
+
+
 @dataclass
 class _Scrape:
     name: str
@@ -112,21 +146,45 @@ def _handler(routes: dict[str, _Scrape]) -> type[http.server.BaseHTTPRequestHand
 
 def _register(runs: list[list[str]], listener: str) -> tuple[dict[str, _Scrape], dict[str, list[dict]]]:
     routes = {}
-    jobs = {"vllm": [], "aisbench": []}
+    jobs = {"vllm": [], "aisbench": [], "aisbench_perf": []}
     for index, (platform, unit, launch) in enumerate(runs):
-        if not (invocation := _active_invocation(unit)):
-            raise ValueError(f"experiment is not running: {unit}")
+        invocation = _active_invocation(unit)
         path = pathlib.Path(launch)
         nodes = json.loads(path.read_bytes())
         group = path.parent.name
         site = nodes[1]["host"].partition("-")[0]
         labels = {"platform": platform, "site": site, "experiment": unit.removesuffix(".service"), "group": group}
-        for role, node in zip(("prefill", "decode"), nodes[:2], strict=True):
-            endpoint = f"/vllm/{index}/{role}"
-            routes[endpoint] = _Scrape(unit, partial(_metrics, node), 55, invocation)
-            jobs["vllm"].append({"targets": [listener], "labels": {
-                **labels, "endpoint": endpoint, "role": role, "instance": node["host"],
+        run_root = path.parent.parent
+        summary = run_root / "aisbench-performance-summary.csv"
+        if not invocation and not summary.is_file():
+            raise ValueError(f"experiment is not running and has no performance summary: {unit}")
+
+        if invocation:
+            for role, node in zip(("prefill", "decode"), nodes[:2], strict=True):
+                endpoint = f"/vllm/{index}/{role}"
+                routes[endpoint] = _Scrape(unit, partial(_metrics, node), 55, invocation)
+                jobs["vllm"].append({"targets": [listener], "labels": {
+                    **labels, "endpoint": endpoint, "role": role, "instance": node["host"],
+                }})
+
+        deployment = run_root / "deployment.yaml"
+        performance_enabled = summary.is_file()
+        if invocation and deployment.is_file():
+            import yaml
+
+            benchmark = (yaml.safe_load(deployment.read_bytes()) or {}).get("benchmark", {})
+            performance_enabled = bool(benchmark.get("perf_config") and benchmark.get("perf_concurrency"))
+        if performance_enabled:
+            endpoint = f"/aisbench-perf/{index}"
+            routes[endpoint] = _Scrape(
+                f"performance summary {unit}", partial(_performance_summary, summary, group), 115,
+            )
+            jobs["aisbench_perf"].append({"targets": [listener], "labels": {
+                **labels, "endpoint": endpoint, "instance": labels["experiment"],
             }})
+
+        if not invocation:
+            continue
         gpqa = path.with_name("gpqa-input.json")
         if not gpqa.exists():
             continue  # 仅部署 vLLM 或做短请求测量，不注册 GPQA 目标。

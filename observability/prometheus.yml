@@ -19,6 +19,13 @@ scrape_configs:
       - files: [/etc/prometheus/targets/aisbench.json, /etc/prometheus/targets/aisbench-*.json]
     relabel_configs: *local_exporter
 
+  - job_name: aisbench_perf
+    scrape_interval: 1m
+    scrape_timeout: 15s
+    file_sd_configs:
+      - files: [/etc/prometheus/targets/aisbench_perf.json, /etc/prometheus/targets/aisbench_perf-*.json]
+    relabel_configs: *local_exporter
+
   - job_name: npu
     scrape_interval: 2m
     scrape_timeout: 35s
@@ -28,5 +35,5 @@ scrape_configs:
     relabel_configs: *local_exporter
     metric_relabel_configs:
       - source_labels: [__name__]
-        regex: 'npu_chip_info_(utilization|hbm_used_memory|hbm_total_memory|hbm_bandwidth_utilization|temperature|power|health_status)'
+        regex: 'npu_chip_info_(utilization|hbm_used_memory|hbm_total_memory|hbm_bandwidth_utilization|temperature|power|health_status|hbm_ecc_(single_bit|double_bit|total_single_bit|total_double_bit)_error_cnt)'
         action: keep

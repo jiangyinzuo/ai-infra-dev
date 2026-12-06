@@ -12,44 +12,78 @@
   "panels": [
     {
       "id": 1, "type": "stat", "title": "NPU exporter 采集状态",
-      "gridPos": {"x": 0, "y": 0, "w": 24, "h": 4},
+      "gridPos": {"x": 0, "y": 0, "w": 24, "h": 3},
       "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
       "targets": [{"refId": "A", "expr": "up{job=\"npu\",site=~\"${site:regex}\",instance=~\"${host:regex}\"}", "instant": true, "range": false, "legendFormat": "{{instance}}"}]
     },
     {
+      "id": 7, "type": "table", "title": "每台服务器空闲卡数、健康卡数与数据状态",
+      "gridPos": {"x": 0, "y": 3, "w": 24, "h": 7},
+      "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
+      "fieldConfig": {
+        "defaults": {"custom": {"minWidth": 70, "wrapText": true}},
+        "overrides": [
+          {"matcher": {"id": "byName", "options": "数据缺失"}, "properties": [
+            {"id": "custom.width", "value": 110},
+            {"id": "custom.cellOptions", "value": {"type": "color-text"}},
+            {"id": "mappings", "value": [{"type": "value", "options": {"0": {"text": "否", "color": "green"}, "1": {"text": "是", "color": "red"}}}]}
+          ]},
+          {"matcher": {"id": "byName", "options": "服务器"}, "properties": [{"id": "custom.width", "value": 190}]},
+          {"matcher": {"id": "byName", "options": "空闲卡数"}, "properties": [{"id": "custom.width", "value": 85}]},
+          {"matcher": {"id": "byName", "options": "健康卡数"}, "properties": [{"id": "custom.width", "value": 85}]},
+          {"matcher": {"id": "byName", "options": "不健康卡"}, "properties": [{"id": "custom.width", "value": 85}]},
+          {"matcher": {"id": "byName", "options": "单比特ECC卡"}, "properties": [{"id": "custom.width", "value": 110}]},
+          {"matcher": {"id": "byName", "options": "双比特ECC卡"}, "properties": [{"id": "custom.width", "value": 110}]}
+        ]
+      },
+      "options": {"showHeader": true, "cellHeight": "md"},
+      "transformations": [
+        {"id": "joinByField", "options": {"byField": "instance", "mode": "outer"}},
+        {"id": "organize", "options": {"excludeByName": {"Time": true, "__name__": true, "job": true, "site": true}, "renameByName": {"instance": "服务器", "Value #A": "空闲卡数", "Value #B": "健康卡数", "Value #C": "数据缺失", "Value #D": "不健康卡", "Value #E": "单比特ECC卡", "Value #F": "双比特ECC卡"}}}
+      ],
+      "targets": [
+        {"refId": "A", "expr": "(count by (instance) (npu_chip_info_utilization{job=\"npu\",site=~\"${site:regex}\",instance=~\"${host:regex}\"} == 0)) or on (instance) (count by (instance) (npu_chip_info_utilization{job=\"npu\",site=~\"${site:regex}\",instance=~\"${host:regex}\"}) * 0)", "format": "table", "instant": true},
+        {"refId": "B", "expr": "count by (instance) (npu_chip_info_health_status{job=\"npu\",site=~\"${site:regex}\",instance=~\"${host:regex}\"} == 1) or on (instance) (count by (instance) (npu_chip_info_health_status{job=\"npu\",site=~\"${site:regex}\",instance=~\"${host:regex}\"}) * 0)", "format": "table", "instant": true},
+        {"refId": "C", "expr": "(up{job=\"npu\",site=~\"${site:regex}\",instance=~\"${host:regex}\"} == 1 unless on (instance) ((count by (instance) (npu_chip_info_utilization{job=\"npu\",site=~\"${site:regex}\",instance=~\"${host:regex}\"})) and on (instance) (count by (instance) (npu_chip_info_health_status{job=\"npu\",site=~\"${site:regex}\",instance=~\"${host:regex}\"})) and on (instance) (count by (instance) (npu_chip_info_hbm_ecc_total_single_bit_error_cnt{job=\"npu\",site=~\"${site:regex}\",instance=~\"${host:regex}\"})) and on (instance) (count by (instance) (npu_chip_info_hbm_ecc_total_double_bit_error_cnt{job=\"npu\",site=~\"${site:regex}\",instance=~\"${host:regex}\"})))) or on (instance) (up{job=\"npu\",site=~\"${site:regex}\",instance=~\"${host:regex}\"} * 0)", "format": "table", "instant": true},
+        {"refId": "D", "expr": "count by (instance) (npu_chip_info_health_status{job=\"npu\",site=~\"${site:regex}\",instance=~\"${host:regex}\"} == 0) or on (instance) (count by (instance) (npu_chip_info_health_status{job=\"npu\",site=~\"${site:regex}\",instance=~\"${host:regex}\"}) * 0)", "format": "table", "instant": true},
+        {"refId": "E", "expr": "count by (instance) (npu_chip_info_hbm_ecc_total_single_bit_error_cnt{job=\"npu\",site=~\"${site:regex}\",instance=~\"${host:regex}\"} > 0) or on (instance) (count by (instance) (npu_chip_info_hbm_ecc_total_single_bit_error_cnt{job=\"npu\",site=~\"${site:regex}\",instance=~\"${host:regex}\"}) * 0)", "format": "table", "instant": true},
+        {"refId": "F", "expr": "count by (instance) (npu_chip_info_hbm_ecc_total_double_bit_error_cnt{job=\"npu\",site=~\"${site:regex}\",instance=~\"${host:regex}\"} > 0) or on (instance) (count by (instance) (npu_chip_info_hbm_ecc_total_double_bit_error_cnt{job=\"npu\",site=~\"${site:regex}\",instance=~\"${host:regex}\"}) * 0)", "format": "table", "instant": true}
+      ]
+    },
+    {
       "id": 2, "type": "timeseries", "title": "AI Core 利用率",
-      "gridPos": {"x": 0, "y": 4, "w": 12, "h": 8},
+      "gridPos": {"x": 0, "y": 13, "w": 12, "h": 8},
       "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
       "fieldConfig": {"defaults": {"unit": "percent", "min": 0, "max": 100}},
-      "targets": [{"refId": "A", "expr": "npu_chip_info_utilization{job=\"npu\",site=~\"${site:regex}\",instance=~\"${host:regex}\"}", "legendFormat": "{{instance}} · {{id}}"}]
+      "targets": [{"refId": "A", "expr": "avg by (instance) (npu_chip_info_utilization{job=\"npu\",site=~\"${site:regex}\",instance=~\"${host:regex}\"})", "legendFormat": "{{instance}}"}]
     },
     {
       "id": 3, "type": "timeseries", "title": "HBM 使用率",
-      "gridPos": {"x": 12, "y": 4, "w": 12, "h": 8},
+      "gridPos": {"x": 12, "y": 13, "w": 12, "h": 8},
       "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
       "fieldConfig": {"defaults": {"unit": "percentunit", "min": 0, "max": 1}},
-      "targets": [{"refId": "A", "expr": "npu_chip_info_hbm_used_memory{job=\"npu\",site=~\"${site:regex}\",instance=~\"${host:regex}\"} / (npu_chip_info_hbm_total_memory{job=\"npu\",site=~\"${site:regex}\",instance=~\"${host:regex}\"} > 0)", "legendFormat": "{{instance}} · {{id}}"}]
+      "targets": [{"refId": "A", "expr": "avg by (instance) (npu_chip_info_hbm_used_memory{job=\"npu\",site=~\"${site:regex}\",instance=~\"${host:regex}\"}) / (avg by (instance) (npu_chip_info_hbm_total_memory{job=\"npu\",site=~\"${site:regex}\",instance=~\"${host:regex}\"}) > 0)", "legendFormat": "{{instance}}"}]
     },
     {
       "id": 4, "type": "timeseries", "title": "HBM 带宽利用率",
-      "gridPos": {"x": 0, "y": 12, "w": 12, "h": 8},
+      "gridPos": {"x": 0, "y": 21, "w": 12, "h": 8},
       "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
       "fieldConfig": {"defaults": {"unit": "percent", "min": 0, "max": 100}},
-      "targets": [{"refId": "A", "expr": "npu_chip_info_hbm_bandwidth_utilization{job=\"npu\",site=~\"${site:regex}\",instance=~\"${host:regex}\"}", "legendFormat": "{{instance}} · {{id}}"}]
+      "targets": [{"refId": "A", "expr": "avg by (instance) (npu_chip_info_hbm_bandwidth_utilization{job=\"npu\",site=~\"${site:regex}\",instance=~\"${host:regex}\"})", "legendFormat": "{{instance}}"}]
     },
     {
       "id": 5, "type": "timeseries", "title": "芯片温度",
-      "gridPos": {"x": 12, "y": 12, "w": 12, "h": 8},
+      "gridPos": {"x": 12, "y": 21, "w": 12, "h": 8},
       "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
       "fieldConfig": {"defaults": {"unit": "celsius"}},
-      "targets": [{"refId": "A", "expr": "npu_chip_info_temperature{job=\"npu\",site=~\"${site:regex}\",instance=~\"${host:regex}\"}", "legendFormat": "{{instance}} · {{id}}"}]
+      "targets": [{"refId": "A", "expr": "avg by (instance) (npu_chip_info_temperature{job=\"npu\",site=~\"${site:regex}\",instance=~\"${host:regex}\"})", "legendFormat": "{{instance}}"}]
     },
     {
       "id": 6, "type": "timeseries", "title": "NPU 功耗",
-      "gridPos": {"x": 0, "y": 20, "w": 24, "h": 8},
+      "gridPos": {"x": 0, "y": 29, "w": 24, "h": 8},
       "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
       "fieldConfig": {"defaults": {"unit": "watt"}},
-      "targets": [{"refId": "A", "expr": "npu_chip_info_power{job=\"npu\",site=~\"${site:regex}\",instance=~\"${host:regex}\"}", "legendFormat": "{{instance}} · {{id}}"}]
+      "targets": [{"refId": "A", "expr": "avg by (instance) (npu_chip_info_power{job=\"npu\",site=~\"${site:regex}\",instance=~\"${host:regex}\"})", "legendFormat": "{{instance}}"}]
     }
   ]
 }
