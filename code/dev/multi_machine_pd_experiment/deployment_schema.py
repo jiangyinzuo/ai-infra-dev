@@ -88,9 +88,9 @@ class _Proxy(_ManifestModel):
 class _ProxyCommand(_ManifestModel):
     command: Annotated[list[_Text], Field(min_length=1)]
 
-
 class _Scenario(_ManifestModel):
     config: _Text
+    config_args: dict[str, object] = Field(default_factory=dict)
 
     @field_validator("config")
     @classmethod

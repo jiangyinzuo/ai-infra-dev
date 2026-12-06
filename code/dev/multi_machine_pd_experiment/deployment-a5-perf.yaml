@@ -8,22 +8,28 @@ groups:
       config: vllm-ascend/pd-hisparse/d-hisparse-p-kvoffload-vs-dcp/kvoffload-prefill.yaml
     decode:
       config: vllm-ascend/pd-hisparse/d-hisparse-p-kvoffload-vs-dcp/kvoffload-decode.yaml
-  # Keep eight cards per host: TP=2/4/8 and DP=4/2/1; the factory updates P/D and Mooncake topology together.
+  # Each role uses its own Python factory; config_args are keyword arguments to build_config().
   dcp-2:
     prefill:
-      config: vllm-ascend/pd-hisparse/d-hisparse-p-kvoffload-vs-dcp/dcp-variants.py
+      config: vllm-ascend/pd-hisparse/d-hisparse-p-kvoffload-vs-dcp/dcp-prefill.py
+      config_args: {tp_size: 2, dp_size: 4, dcp_size: 2}
     decode:
-      config: vllm-ascend/pd-hisparse/d-hisparse-p-kvoffload-vs-dcp/dcp-variants.py
+      config: vllm-ascend/pd-hisparse/d-hisparse-p-kvoffload-vs-dcp/dcp-decode.py
+      config_args: {tp_size: 2, dp_size: 4}
   dcp-4:
     prefill:
-      config: vllm-ascend/pd-hisparse/d-hisparse-p-kvoffload-vs-dcp/dcp-variants.py
+      config: vllm-ascend/pd-hisparse/d-hisparse-p-kvoffload-vs-dcp/dcp-prefill.py
+      config_args: {tp_size: 4, dp_size: 2, dcp_size: 4}
     decode:
-      config: vllm-ascend/pd-hisparse/d-hisparse-p-kvoffload-vs-dcp/dcp-variants.py
+      config: vllm-ascend/pd-hisparse/d-hisparse-p-kvoffload-vs-dcp/dcp-decode.py
+      config_args: {tp_size: 4, dp_size: 2}
   dcp-8:
     prefill:
-      config: vllm-ascend/pd-hisparse/d-hisparse-p-kvoffload-vs-dcp/dcp-variants.py
+      config: vllm-ascend/pd-hisparse/d-hisparse-p-kvoffload-vs-dcp/dcp-prefill.py
+      config_args: {tp_size: 8, dp_size: 1, dcp_size: 8}
     decode:
-      config: vllm-ascend/pd-hisparse/d-hisparse-p-kvoffload-vs-dcp/dcp-variants.py
+      config: vllm-ascend/pd-hisparse/d-hisparse-p-kvoffload-vs-dcp/dcp-decode.py
+      config_args: {tp_size: 8, dp_size: 1}
 benchmark:
   perf_config: ../aisbench/perf/config.py
   perf_concurrency: [1, 8, 16, 32, 48, 64]

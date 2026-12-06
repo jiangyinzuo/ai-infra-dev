@@ -43,7 +43,7 @@ def test_prepare_preview_plans_one_shared_runtime_with_platform_r223(tmp_path, m
     assert not output.exists()
 
 
-def test_freeze_materializes_python_scenario_groups(tmp_path, monkeypatch):
+def test_freeze_materializes_parameterized_role_factories(tmp_path, monkeypatch):
     import yaml
 
     monkeypatch.syspath_prepend(str(DEV))
@@ -55,12 +55,15 @@ def test_freeze_materializes_python_scenario_groups(tmp_path, monkeypatch):
     root = tmp_path / "prepared" / "ai-infra-dev"
     root.parent.mkdir()
     files = freeze(root, config, EXPERIMENT, list(variants))
-    factory = Path("code/dev/multi_machine_pd_experiment/vllm-ascend/pd-hisparse/d-hisparse-p-kvoffload-vs-dcp/dcp-variants.py")
-    assert factory in files and (root / factory).is_file()
+    factory_dir = Path("code/dev/multi_machine_pd_experiment/vllm-ascend/pd-hisparse/d-hisparse-p-kvoffload-vs-dcp")
+    assert factory_dir / "dcp-prefill.py" in files
+    assert factory_dir / "dcp-decode.py" in files
 
     for group, (tp, dp, dcp) in variants.items():
         for role in ("prefill", "decode"):
-            reference = Path(config["groups"][group][role]["config"])
+            settings = config["groups"][group][role]
+            assert "config_args" not in settings
+            reference = Path(settings["config"])
             relative = reference.relative_to(root.name)
             assert relative in files
             generated = yaml.safe_load((root.parent / reference).read_text())
@@ -68,6 +71,8 @@ def test_freeze_materializes_python_scenario_groups(tmp_path, monkeypatch):
             assert generated["data-parallel-size"] == dp
             if role == "prefill":
                 assert generated["decode-context-parallel-size"] == dcp
+            else:
+                assert "hisparse_config" in generated["attention-config"]
 
 
 @pytest.mark.parametrize("mixed_core", [False, True])

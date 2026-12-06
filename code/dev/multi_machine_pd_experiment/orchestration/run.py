@@ -100,7 +100,12 @@ def _prepare(args: argparse.Namespace, parser: argparse.ArgumentParser, manifest
 
         for group in groups:
             scenarios = {
-                role: load_scenario((manifest.parent / config["groups"][group][role]["config"]).resolve(), group, role)
+                role: load_scenario(
+                    (manifest.parent / config["groups"][group][role]["config"]).resolve(),
+                    group,
+                    role,
+                    config["groups"][group][role].get("config_args"),
+                )
                 for role in ("prefill", "decode")
             }
             validate_vllm_serve_group(

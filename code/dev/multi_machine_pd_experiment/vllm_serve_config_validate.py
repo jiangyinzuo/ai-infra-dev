@@ -1,7 +1,6 @@
 """Validate vLLM serve mappings and their P/D parallel topology before launch."""
 
 from collections.abc import Mapping
-from copy import deepcopy
 from math import prod
 from pathlib import Path
 
@@ -129,16 +128,3 @@ def validate_vllm_serve_group(configs: Mapping[str, dict], source: Path | str, g
     _check_mooncake_topology(configs, sizes, source, group)
 
 
-def validate_python_config_factory(configs: object, source: Path | str) -> dict[str, dict[str, dict]]:
-    """Validate the build_configs() result and all returned P/D scenario pairs."""
-    if not isinstance(configs, Mapping) or not configs:
-        raise ValueError(f"{source}: build_configs() 必须返回非空 group -> role -> config 映射")
-    result = {}
-    for group, scenarios in configs.items():
-        if not isinstance(group, str):
-            raise TypeError(f"{source}: 配置组名称必须是字符串")
-        if not isinstance(scenarios, Mapping):
-            raise TypeError(f"{source}: {group!r} 必须映射到 prefill/decode 配置")
-        validate_vllm_serve_group(scenarios, source, group)
-        result[group] = {role: deepcopy(scenarios[role]) for role in ("prefill", "decode")}
-    return result

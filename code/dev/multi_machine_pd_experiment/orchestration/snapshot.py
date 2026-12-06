@@ -81,13 +81,16 @@ def freeze(root: Path, config: dict, directory: Path, groups: list[str]) -> set[
         relative = copy_config(source)
         if compile_python and source.suffix == ".py":
             frozen_source = root / relative
-            scenario = load_scenario(frozen_source, group, role)
-            identity = hashlib.sha256(frozen_source.read_bytes() + f"\0{group}\0{role}".encode()).hexdigest()[:16]
+            config_args = settings.get("config_args", {})
+            scenario = load_scenario(frozen_source, group, role, config_args)
+            identity_data = json.dumps(config_args, sort_keys=True, separators=(",", ":")).encode()
+            identity = hashlib.sha256(frozen_source.read_bytes() + identity_data + f"\0{group}\0{role}".encode()).hexdigest()[:16]
             relative = Path("generated-scenarios") / f"{identity}-{group}-{role}.yaml"
             target = root / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(dump_scenario(scenario), encoding="utf-8")
             frozen_files.add(relative)
+            settings.pop("config_args", None)
         settings[key] = (root.name / relative).as_posix()
 
     for group in groups:

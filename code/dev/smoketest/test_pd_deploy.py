@@ -65,48 +65,54 @@ def test_deployment_rejects_invalid_device_lists(devices):
     assert "--devices" in result.stderr
 
 
-def test_deployment_preview_accepts_python_scenario_factory(tmp_path, monkeypatch):
+def test_deployment_preview_passes_role_factory_args_and_supports_zero_args(tmp_path, monkeypatch):
     import yaml
 
     monkeypatch.syspath_prepend(str(ASCEND))
     from deploy import load_deployment, services
 
-    base = load_deployment(A5_MANIFEST)
+    config = load_deployment(A5_MANIFEST)
     group = "p-dcp-d-hisparse"
     scenarios = {
-        role: yaml.safe_load((EXPERIMENT / base["groups"][group][role]["config"]).read_text())
+        role: yaml.safe_load((EXPERIMENT / config["groups"][group][role]["config"]).read_text())
         for role in ("prefill", "decode")
     }
-    factory = tmp_path / "variants.py"
-    factory.write_text(
-        "def build_configs():\n    return {"
-        + repr(group)
-        + ": {"
-        + ", ".join(f"{role!r}: {value!r}" for role, value in scenarios.items())
-        + "}}\n",
+    prefill_factory = tmp_path / "prefill.py"
+    prefill_factory.write_text(
+        "def build_config(max_num_seqs):\n"
+        f"    config = {scenarios['prefill']!r}\n"
+        "    config['max-num-seqs'] = max_num_seqs\n"
+        "    return config\n",
         encoding="utf-8",
     )
-    manifest = tmp_path / "deployment.yaml"
-    manifest.write_text(yaml.safe_dump({
-        "inherited-from": str(A5_MANIFEST),
-        "groups": {group: {role: {"config": str(factory)} for role in ("prefill", "decode")}},
-    }))
-    config = load_deployment(manifest)
-    plan = services(config, group, manifest.parent, dry_run=True)
-    for service, role in zip(plan[:2], ("prefill", "decode"), strict=True):
-        assert yaml.safe_load(service.config_file.read_text()) == scenarios[role]
-        config_index = service.command.index("--config")
-        assert service.command[config_index + 1] == str(service.config_file)
+    decode_factory = tmp_path / "decode.py"
+    decode_factory.write_text(
+        "def build_config():\n"
+        f"    return {scenarios['decode']!r}\n",
+        encoding="utf-8",
+    )
+    config["groups"][group]["prefill"].update(
+        config=str(prefill_factory), config_args={"max_num_seqs": 12},
+    )
+    config["groups"][group]["decode"].update(config=str(decode_factory), config_args={})
+
+    plan = services(config, group, tmp_path, dry_run=True)
+    p_config = yaml.safe_load(plan[0].config_file.read_text())
+    d_config = yaml.safe_load(plan[1].config_file.read_text())
+    assert p_config["max-num-seqs"] == 12
+    assert d_config == scenarios["decode"]
 
 
-def test_dcp_factory_updates_tp_dp_and_mooncake_topology(monkeypatch):
+def test_dcp_role_factories_update_tp_dp_and_mooncake_topology(monkeypatch):
     monkeypatch.syspath_prepend(str(DEV))
     from multi_machine_pd_experiment.scenario_config import load_scenario
 
-    factory = EXPERIMENT / "vllm-ascend/pd-hisparse/d-hisparse-p-kvoffload-vs-dcp/dcp-variants.py"
+    directory = EXPERIMENT / "vllm-ascend/pd-hisparse/d-hisparse-p-kvoffload-vs-dcp"
+    prefill_factory, decode_factory = directory / "dcp-prefill.py", directory / "dcp-decode.py"
     for dcp, tp, dp in ((2, 2, 4), (4, 4, 2), (8, 8, 1)):
-        prefill = load_scenario(factory, f"dcp-{dcp}", "prefill")
-        decode = load_scenario(factory, f"dcp-{dcp}", "decode")
+        prefill = load_scenario(prefill_factory, f"dcp-{dcp}", "prefill",
+                                {"tp_size": tp, "dp_size": dp, "dcp_size": dcp})
+        decode = load_scenario(decode_factory, f"dcp-{dcp}", "decode", {"tp_size": tp, "dp_size": dp})
         assert prefill["tensor-parallel-size"] == decode["tensor-parallel-size"] == tp
         assert prefill["data-parallel-size"] == decode["data-parallel-size"] == dp
         assert prefill["decode-context-parallel-size"] == dcp
@@ -126,13 +132,12 @@ def test_vllm_validator_rejects_stale_mooncake_topology(monkeypatch):
 
     monkeypatch.syspath_prepend(str(DEV))
     from multi_machine_pd_experiment.scenario_config import load_scenario
-    from multi_machine_pd_experiment.vllm_serve_config_validate import (
-        validate_vllm_serve_group,
-    )
+    from multi_machine_pd_experiment.vllm_serve_config_validate import validate_vllm_serve_group
 
-    factory = EXPERIMENT / "vllm-ascend/pd-hisparse/d-hisparse-p-kvoffload-vs-dcp/dcp-variants.py"
-    prefill = load_scenario(factory, "dcp-4", "prefill")
-    decode = load_scenario(factory, "dcp-4", "decode")
+    directory = EXPERIMENT / "vllm-ascend/pd-hisparse/d-hisparse-p-kvoffload-vs-dcp"
+    prefill = load_scenario(directory / "dcp-prefill.py", "dcp-4", "prefill",
+                            {"tp_size": 4, "dp_size": 2, "dcp_size": 4})
+    decode = load_scenario(directory / "dcp-decode.py", "dcp-4", "decode", {"tp_size": 4, "dp_size": 2})
     bad = deepcopy(prefill)
     child = next(
         row for row in bad["kv-transfer-config"]["kv_connector_extra_config"]["connectors"]
@@ -140,7 +145,9 @@ def test_vllm_validator_rejects_stale_mooncake_topology(monkeypatch):
     )
     child["kv_connector_extra_config"]["prefill"]["tp_size"] = 2
     with pytest.raises(ValueError, match="Mooncake prefill.tp_size"):
-        validate_vllm_serve_group({"prefill": bad, "decode": decode}, factory, "dcp-4")
+        validate_vllm_serve_group({"prefill": bad, "decode": decode}, directory, "dcp-4")
+
+
 
 
 def test_device_override_updates_layerwise_mooncake_topology(monkeypatch):

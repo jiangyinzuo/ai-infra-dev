@@ -53,8 +53,9 @@ _PROXY_SCRIPT = "examples/disaggregated_prefill_v1/load_balance_proxy_server_exa
 _PREVIEW_SCENARIOS = None
 
 
-def _scenario_file(path: Path, group: str, role: str, *, dry_run: bool) -> tuple[dict, Path]:
-    scenario = load_scenario(path, group, role)
+def _scenario_file(path: Path, group: str, role: str, *, dry_run: bool,
+                   config_args: dict[str, object] | None = None) -> tuple[dict, Path]:
+    scenario = load_scenario(path, group, role, config_args)
     if path.suffix != ".py":
         return scenario, path
     if not dry_run:
@@ -62,7 +63,10 @@ def _scenario_file(path: Path, group: str, role: str, *, dry_run: bool) -> tuple
     global _PREVIEW_SCENARIOS
     if _PREVIEW_SCENARIOS is None:
         _PREVIEW_SCENARIOS = tempfile.TemporaryDirectory(prefix="multi-machine-scenarios-")
-    digest = hashlib.sha256(path.read_bytes() + f"\0{group}\0{role}".encode()).hexdigest()[:16]
+    digest = hashlib.sha256(
+        path.read_bytes() + f"\0{group}\0{role}\0".encode()
+        + json.dumps(config_args or {}, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()[:16]
     generated = Path(_PREVIEW_SCENARIOS.name) / f"{digest}-{group}-{role}.yaml"
     generated.write_text(dump_scenario(scenario), encoding="utf-8")
     return scenario, generated
@@ -189,7 +193,9 @@ def services(config, group, directory, *, tiny_random=None, devices=None, dry_ru
     scenarios, scenario_files = {}, {}
     for role in ("prefill", "decode"):
         path = (directory / selected[role]["config"]).resolve()
-        scenarios[role], scenario_files[role] = _scenario_file(path, group, role, dry_run=dry_run)
+        scenarios[role], scenario_files[role] = _scenario_file(
+            path, group, role, dry_run=dry_run, config_args=selected[role].get("config_args"),
+        )
     validate_vllm_serve_group(scenarios, directory, group)
     if devices is None:
         device_counts = {role: len(config[role]["devices"]) for role in ("prefill", "decode")}
@@ -396,7 +402,8 @@ def _check_resume(config: dict, group: str, directory: Path, previous: Path) -> 
     scenarios, scenario_configs = {}, {}
     for role in roles:
         path = (directory / config["groups"][group][role]["config"]).resolve()
-        scenario_configs[role], scenarios[role] = _scenario_file(path, group, role, dry_run=True)
+        args = config["groups"][group][role].get("config_args")
+        scenario_configs[role], scenarios[role] = _scenario_file(path, group, role, dry_run=True, config_args=args)
     validate_vllm_serve_group(
         scenario_configs, directory, group,
         {role: len(config[role]["devices"]) for role in roles},
