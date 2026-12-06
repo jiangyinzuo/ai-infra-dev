@@ -65,6 +65,28 @@ def _pd_source(unit: str, output: Path, group: str, *, running: bool) -> RunSour
     return RunSource(unit, Path(directory), (node["host"], node["container"]), group)
 
 
+def _argument_value(argv: list[str], option: str) -> str | None:
+    for index, value in enumerate(argv):
+        if value == option:
+            return argv[index + 1] if index + 1 < len(argv) else None
+        if value.startswith(option + "="):
+            return value.split("=", 1)[1]
+    return None
+
+
+def _running_source(unit: str, props: dict[str, str], cwd: Path, group: str | None = None) -> RunSource | None:
+    try:
+        cmdline = Path(f"/proc/{int(props['MainPID'])}/cmdline").read_bytes()
+    except (OSError, KeyError, ValueError):
+        return None
+    argv = cmdline.decode(errors="surrogateescape").split("\0")
+    output = _output_directory(argv, cwd)
+    group = group or _argument_value(argv, "--group")
+    if output is None or group is None or group in {".", ".."}:
+        return None
+    return _pd_source(unit, output, group, running=True)
+
+
 def _unit_source(systemctl: list[str], journalctl: list[str], unit: str, *, explicit: bool) -> RunSource | None:
     details = subprocess.check_output([
         *systemctl, "show", "-p", "SubState", "-p", "InvocationID", "-p", "MainPID", "-p", "WorkingDirectory",
@@ -75,28 +97,28 @@ def _unit_source(systemctl: list[str], journalctl: list[str], unit: str, *, expl
     running = props.get("SubState") == "running" and bool(invocation)
     if not running and not explicit:
         return None
-    # Transient units can disappear from systemctl after exit. The journal
-    # can still identify their latest invocation without mixing older runs.
+    cwd = Path(workdir) if (workdir := props.get("WorkingDirectory")) else (Path("/") if running else None)
     selector = [f"_SYSTEMD_INVOCATION_ID={invocation}"] if running else ["-u", unit, "-I"]
     journal = subprocess.run([
         *journalctl, "--no-pager", "-o", "cat", "--grep",
         r"Current exp folder: |multi-machine-pd-experiment |^Step [0-9]+ .*/accuracy (started|exit=)",
         *selector,
     ], capture_output=True, text=True, timeout=5)
-    # journalctl --grep returns 1 with no matching messages.
-    if journal.returncode == 1 and not journal.stdout and (
+    no_matches = journal.returncode == 1 and not journal.stdout and (
         not journal.stderr or journal.stderr.startswith("No journal entry found for the invocation")
-    ):
-        return None
+    )
+    if no_matches:
+        return _running_source(unit, props, cwd) if running else None
     journal.check_returncode()
-    cwd = Path(workdir) if (workdir := props.get("WorkingDirectory")) else (Path("/") if running else None)
     if directory := _experiment_directory(journal.stdout):
         if (path := _resolve_path(directory, cwd)) is not None:
             return RunSource(unit, path)
         if not running:
             raise ValueError(f"{unit} 的历史日志使用相对路径，但未找到工作目录，请直接指定结果路径")
     steps = re.findall(r"^Step \d+ ([^/]+)/accuracy (started|exit=\d+)$", journal.stdout, re.MULTILINE)
-    if not steps or (running and steps[-1][1] != "started"):
+    if not steps:
+        return _running_source(unit, props, cwd) if running else None
+    if running and steps[-1][1] != "started":
         return None
     group = steps[-1][0]
     if group in {".", ".."}:
@@ -110,14 +132,7 @@ def _unit_source(systemctl: list[str], journalctl: list[str], unit: str, *, expl
             continue
         if output := _output_directory(argv, cwd):
             return _pd_source(unit, output, group, running=running)
-    if not running:
-        return None
-    try:
-        cmdline = Path(f"/proc/{int(props['MainPID'])}/cmdline").read_bytes()
-    except (OSError, KeyError, ValueError):
-        return None
-    argv = cmdline.decode(errors="surrogateescape").split("\0")
-    return _pd_source(unit, output, group, running=running) if (output := _output_directory(argv, cwd)) else None
+    return _running_source(unit, props, cwd, group) if running else None
 
 
 def discover(unit: str | None, *, system: bool) -> list[RunSource]:

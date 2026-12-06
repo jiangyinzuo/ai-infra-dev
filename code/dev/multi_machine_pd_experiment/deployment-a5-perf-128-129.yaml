@@ -1,0 +1,10 @@
+# A5 128/129 host selection for the shared GLM-5.3 performance workloads.
+inherited-from: deployment-a5-perf.yaml
+prefill:
+  host: lianqiuhu-a5-128
+  container: &container jiangyinzuo-glm53-a5-r223
+  model: /mnt/share/weights/GLM-5.3-w4a4c8-mxfp4
+decode:
+  host: lianqiuhu-a5-129
+  container: *container
+  model: /mnt/share/weights/GLM-5.3-w4a4c8-mxfp4

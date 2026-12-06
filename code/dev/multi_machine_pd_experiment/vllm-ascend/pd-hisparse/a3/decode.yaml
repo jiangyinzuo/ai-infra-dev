@@ -22,6 +22,8 @@ decode-context-parallel-size: 1
 enforce-eager: false
 compilation-config:
   cudagraph_mode: FULL_DECODE_ONLY
+additional-config:
+  enable_fused_mc2: 1
 attention-config:
   indexer_kv_dtype: int8
   hisparse_config:

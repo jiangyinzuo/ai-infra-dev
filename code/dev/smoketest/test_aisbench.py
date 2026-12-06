@@ -184,15 +184,15 @@ def test_pd_progress_reads_output_from_run_snapshot(tmp_path, monkeypatch, capsy
                 assert command[-3:] == ["-u", "custom-pair.service", "-I"]
                 messages = f'python3 /custom/dev multi-machine-pd-experiment --output "{output}"\n'
                 return subprocess.CompletedProcess(command, 0, messages + "Step 3 test-group/accuracy exit=0\n", "")
-            messages = "python3 /custom/dev multi-machine-pd-experiment run --output 'local output'\n"
-            return subprocess.CompletedProcess(command, 0, messages + "Step 3 test-group/accuracy started\n", "")
+            # The live unit redirects stdout to a file, so its journal has no stage marker.
+            return subprocess.CompletedProcess(command, 1, "", "")
         return real_run(command, **kwargs)
 
     def show(command, **kwargs):
         assert command[-1] == "custom-pair.service"
         if stopped:
-            return "SubState=dead\nInvocationID=\nWorkingDirectory=\n"
-        return f"SubState=running\nInvocationID=abc\nWorkingDirectory={tmp_path}\n"
+            return "SubState=dead\nInvocationID=\nMainPID=0\nWorkingDirectory=\n"
+        return f"SubState=running\nInvocationID=abc\nMainPID=4242\nWorkingDirectory={tmp_path}\n"
 
     def transport(host, container, *command):
         assert not stopped, "已结束服务应直接读取本地归档"
@@ -202,6 +202,17 @@ def test_pd_progress_reads_output_from_run_snapshot(tmp_path, monkeypatch, capsy
     monkeypatch.setattr(systemd_source.subprocess, "check_output", show)
     monkeypatch.setattr(systemd_source.subprocess, "run", run)
     monkeypatch.setattr(remote_process, "in_container", transport)
+    real_read_bytes = Path.read_bytes
+
+    def read_bytes(path):
+        if path == Path("/proc/4242/cmdline"):
+            argv = [sys.executable, "-EP", "-B", str(DEV), "multi-machine-pd-experiment", "run",
+                    "--prepared", str(tmp_path / "prepared"), "--group", "test-group",
+                    "--stage", "accuracy", "--output", str(output)]
+            return b"\0".join(os.fsencode(value) for value in argv) + b"\0"
+        return real_read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
     parser = argparse.ArgumentParser()
     progress.add_arguments(parser)
     assert progress.execute(parser.parse_args(["--unit", "custom-pair.service"]), parser) == 0

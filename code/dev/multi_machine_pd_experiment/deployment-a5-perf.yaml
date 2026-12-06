@@ -1,0 +1,16 @@
+# Shared A5 GLM-5.3 performance workloads; no accuracy stage.
+# The three groups compare the control, P-DCP + D-HiSparse, and P layerwise KV offload + D-HiSparse.
+inherited-from: deployment-a5.yaml
+env:
+  MMC_LOCAL_CONFIG_PATH: /task/mmc-local.conf
+groups:
+  d-hisparse-p-kvoffload-vs-dcp:
+    prefill:
+      config: vllm-ascend/pd-hisparse/d-hisparse-p-kvoffload-vs-dcp/prefill.yaml
+    decode:
+      config: vllm-ascend/pd-hisparse/d-hisparse-p-kvoffload-vs-dcp/decode.yaml
+benchmark:
+  perf_config: ../aisbench/perf/config.py
+  perf_concurrency: [1, 8, 16, 32, 48, 64]
+  accuracy_config: null
+  gpqa_dataset: null

@@ -890,6 +890,7 @@ def test_a3_deployment_uses_sdma_with_matched_int8_scenarios(monkeypatch):
         if index % 2:
             assert scenario["compilation-config"]["cudagraph_mode"] == "FULL_DECODE_ONLY"
             assert not scenario.get("enforce-eager", False)
+            assert scenario["additional-config"]["enable_fused_mc2"] == 1
             assert scenario["attention-config"]["hisparse_config"]["eager_host_mirror"] is True
             assert transfer["kv_load_failure_policy"] == "fail"
             children = transfer["kv_connector_extra_config"]["connectors"]
