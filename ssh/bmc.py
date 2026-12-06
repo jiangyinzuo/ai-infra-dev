@@ -11,6 +11,8 @@ enter interactively.
 
 import argparse
 import base64
+from concurrent.futures import ThreadPoolExecutor
+import http.client
 import getpass
 import json
 import os
@@ -21,11 +23,11 @@ import shlex
 import subprocess
 import sys
 import time
+import threading
 from typing import Any, Dict, List, Optional
-import urllib.error
-import urllib.request
 DEFAULT_SSH_CONFIG = Path.home() / ".ssh" / "config"
 
+DEFAULT_CONCURRENCY = 2
 DEFAULT_USER = "Administrator"
 DEFAULT_TIMEOUT = 10
 DEFAULT_WAIT_TIMEOUT = 720
@@ -77,7 +79,7 @@ def confirm_reset(reset_type: str, target: str, bmc_host: str) -> bool:
     return reply.lower() in ("y", "yes")
 
 class BMCClient:
-    """Minimal Huawei iBMC Redfish client that always bypasses HTTP proxies."""
+    """Minimal Huawei iBMC Redfish client with keep-alive reuse (proxy-free)."""
 
     def __init__(
         self,
@@ -86,17 +88,48 @@ class BMCClient:
         password: str,
         timeout: int = DEFAULT_TIMEOUT,
     ) -> None:
-        self.base_url = f"https://{host}"
+        self.host = host
         token = base64.b64encode(f"{user}:{password}".encode("utf-8")).decode("ascii")
         self.auth_header = f"Basic {token}"
         self.timeout = timeout
-        ssl_ctx = ssl.create_default_context()
-        ssl_ctx.check_hostname = False
-        ssl_ctx.verify_mode = ssl.CERT_NONE
-        self.opener = urllib.request.build_opener(
-            urllib.request.ProxyHandler({}),
-            urllib.request.HTTPSHandler(context=ssl_ctx),
-        )
+        self.ssl_ctx = ssl.create_default_context()
+        self.ssl_ctx.check_hostname = False
+        self.ssl_ctx.verify_mode = ssl.CERT_NONE
+        self._local = threading.local()
+        self._conns_lock = threading.Lock()
+        self._conns: List[http.client.HTTPSConnection] = []
+
+    def _get_conn(self) -> http.client.HTTPSConnection:
+        conn = getattr(self._local, "conn", None)
+        if conn is None:
+            conn = http.client.HTTPSConnection(
+                self.host,
+                timeout=self.timeout,
+                context=self.ssl_ctx,
+            )
+            self._local.conn = conn
+            with self._conns_lock:
+                self._conns.append(conn)
+        return conn
+
+    def _reset_conn(self) -> None:
+        conn = getattr(self._local, "conn", None)
+        if conn is not None:
+            try:
+                conn.close()
+            except OSError:
+                pass
+            self._local.conn = None
+
+    def close(self) -> None:
+        with self._conns_lock:
+            conns, self._conns = self._conns, []
+        for conn in conns:
+            try:
+                conn.close()
+            except OSError:
+                pass
+        self._local.conn = None
 
     def _request(
         self,
@@ -104,26 +137,32 @@ class BMCClient:
         path: str,
         payload: Optional[Dict[str, Any]] = None,
     ) -> bytes:
-        data = None
-        headers = {"Authorization": self.auth_header}
+        body = None
+        headers = {
+            "Authorization": self.auth_header,
+            "Connection": "keep-alive",
+        }
         if payload is not None:
-            data = json.dumps(payload).encode("utf-8")
+            body = json.dumps(payload).encode("utf-8")
             headers["Content-Type"] = "application/json"
-        req = urllib.request.Request(
-            f"{self.base_url}{path}",
-            data=data,
-            headers=headers,
-            method=method,
-        )
-        try:
-            with self.opener.open(req, timeout=self.timeout) as resp:
-                return resp.read()
-        except urllib.error.HTTPError as exc:
-            body = exc.read().decode("utf-8", errors="replace").strip()
-            raise RuntimeError(f"HTTP {exc.code} {method} {path}: {body}") from exc
-        except (urllib.error.URLError, TimeoutError) as exc:
-            reason = getattr(exc, "reason", exc)
-            raise RuntimeError(f"Connection failed {path}: {reason}") from exc
+        for attempt in range(2):
+            conn = self._get_conn()
+            try:
+                conn.request(method, path, body=body, headers=headers)
+                resp = conn.getresponse()
+                raw = resp.read()
+                if resp.will_close:
+                    self._reset_conn()
+                if resp.status >= 400:
+                    text = raw.decode("utf-8", errors="replace").strip()
+                    raise RuntimeError(f"HTTP {resp.status} {method} {path}: {text}")
+                return raw
+            except (http.client.HTTPException, OSError, TimeoutError) as exc:
+                self._reset_conn()
+                if attempt == 0 and method == "GET":
+                    continue
+                raise RuntimeError(f"Connection failed {path}: {exc}") from exc
+        raise RuntimeError(f"Connection failed {path}")
 
     def get_json(self, path: str) -> Dict[str, Any]:
         return json.loads(self._request("GET", path).decode("utf-8"))
@@ -162,20 +201,28 @@ class BMCClient:
             "SafePowerOffTimoutSeconds": oem.get("SafePowerOffTimoutSeconds"),
         }
 
+    def _fetch_sel(self, uri: str) -> Dict[str, Any]:
+        item = self.get_json(uri)
+        return {
+            "Id": item.get("Id"),
+            "Created": item.get("Created"),
+            "Severity": item.get("Severity"),
+            "Message": item.get("Message"),
+        }
+
     def iter_recent_sel(self, count: int):
         entries = self.get_json("/redfish/v1/Systems/1/LogServices/Log1/Entries")
-        members = entries.get("Members") or []
-        for member in members[:count]:
-            uri = member.get("@odata.id")
-            if not uri:
-                continue
-            item = self.get_json(uri)
-            yield {
-                "Id": item.get("Id"),
-                "Created": item.get("Created"),
-                "Severity": item.get("Severity"),
-                "Message": item.get("Message"),
-            }
+        uris = [
+            uri
+            for member in (entries.get("Members") or [])[:count]
+            for uri in (member.get("@odata.id") or "",)
+            if uri
+        ]
+        if not uris:
+            return
+        with ThreadPoolExecutor(max_workers=DEFAULT_CONCURRENCY) as pool:
+            yield from pool.map(self._fetch_sel, uris)
+
     def _fetch_npu(self, uri: str) -> Dict[str, Any]:
         item = self.get_json(uri)
         status = item.get("Status") or {}
@@ -195,10 +242,16 @@ class BMCClient:
             processors = self.get_json("/redfish/v1/Systems/1/Processors")
         except RuntimeError:
             return
-        for member in processors.get("Members") or []:
-            uri = member.get("@odata.id") or ""
-            if "/Npu" in uri or "/npu" in uri:
-                yield self._fetch_npu(uri)
+        uris = [
+            uri
+            for member in (processors.get("Members") or [])
+            for uri in (member.get("@odata.id") or "",)
+            if "/Npu" in uri or "/npu" in uri
+        ]
+        if not uris:
+            return
+        with ThreadPoolExecutor(max_workers=DEFAULT_CONCURRENCY) as pool:
+            yield from pool.map(self._fetch_npu, uris)
 
     def reset(self, reset_type: str) -> Dict[str, Any]:
         return self.post_json(
@@ -455,6 +508,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Optional[List[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    client: Optional[BMCClient] = None
     try:
         bmc_host, password, matched_alias = resolve_target(
             args.host,
@@ -506,6 +560,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     except RuntimeError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
+    finally:
+        if client is not None:
+            client.close()
     return 1
 
 
