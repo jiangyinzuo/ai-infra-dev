@@ -278,19 +278,22 @@ def check_running(processes, logs):
             raise RuntimeError(f"{role} 已退出（{code}），日志 {logs / (role + '.log')}")
 
 
-def wait_ready(service, decode, processes, logs, timeout):
+def wait_ready(service, decode, processes, logs, *, stop_at=None):
     path = "/healthcheck" if service.role == "proxy" else "/health"
     url = service.url + path
     probe = in_container(
         decode.host, decode.container, "curl", "--noproxy", "*", "-fsS",
         "--max-time", "2", "-o", "/dev/null", url,
     )
-    deadline = time.monotonic() + timeout
-    while (remaining := deadline - time.monotonic()) > 0:
+    while True:
+        # 权重加载没有总时限；单次探测仍须有界，避免连接卡死。
+        probe_timeout = 8 if stop_at is None else min(8, stop_at - time.time())
+        if probe_timeout <= 0:
+            raise TimeoutError(f"{service.role} 等待就绪时已到停机时间，日志 {logs / (service.role + '.log')}")
         check_running(processes, logs)
         try:
             result = subprocess.run(probe, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                    stderr=subprocess.DEVNULL, timeout=min(remaining, 8), check=False)
+                                    stderr=subprocess.DEVNULL, timeout=probe_timeout, check=False)
             if result.returncode == 0:
                 check_running(processes, logs)
                 print(f"{service.role} 就绪 {url}", flush=True)
@@ -298,7 +301,6 @@ def wait_ready(service, decode, processes, logs, timeout):
         except subprocess.TimeoutExpired:
             pass
         time.sleep(1)
-    raise RuntimeError(f"从 D 容器访问 {url} 超时，日志 {logs / (service.role + '.log')}")
 
 
 def _check_resume(config: dict, group: str, directory: Path, previous: Path) -> None:
@@ -410,7 +412,7 @@ def _check_devices(service: Service) -> None:
 
 
 @contextmanager
-def running_services(plan, timeout, logs, *, stop_at=None, parallel_start=False):
+def running_services(plan, logs, *, stop_at=None, parallel_start=False):
     logs.mkdir(parents=True, exist_ok=True)
     print(f"本次部署日志在 {logs}", flush=True)
     processes = []
@@ -429,9 +431,6 @@ def running_services(plan, timeout, logs, *, stop_at=None, parallel_start=False)
     batches = (states[:2], states[2:]) if parallel_start else ((state,) for state in states)
     with ExitStack() as cleanup:
         for batch in batches:
-            deadline = time.time() + timeout
-            if stop_at is not None:
-                deadline = min(deadline, stop_at)
             for service, identity, reuse in batch:
                 if service.worktree is not None and service.python is not None:
                     print(f"{service.role} {service.host}/{service.container}\n"
@@ -453,7 +452,7 @@ def running_services(plan, timeout, logs, *, stop_at=None, parallel_start=False)
                     cleanup.callback(close_process, process, service.role, log)
                     processes.append((service.role, process))
             for service, _, _ in batch:
-                wait_ready(service, plan[1], processes, logs, deadline - time.time())
+                wait_ready(service, plan[1], processes, logs, stop_at=stop_at)
         yield processes, [(service, identity) for service, identity, reuse in states if reuse]
 
 
@@ -468,7 +467,7 @@ def collect_metrics(plan, logs):
             subprocess.run(command, stdout=output, timeout=12, check=False)
 
 
-def deploy(plan, timeout, logs, *, ready_file=None, stop_at=None, parallel_start=False):
+def deploy(plan, logs, *, ready_file=None, stop_at=None, parallel_start=False):
     logs.mkdir(parents=True, exist_ok=True)
     (logs / "launch.json").write_text(json.dumps([
         {"host": s.host, "container": s.container, "command": s.command, "env": s.environment, "commit": s.commit,
@@ -478,7 +477,7 @@ def deploy(plan, timeout, logs, *, ready_file=None, stop_at=None, parallel_start
         for s in plan
     ], indent=2) + "\n", encoding="utf-8")
     _preflight(plan, logs, stop_at=stop_at)
-    with running_services(plan, timeout, logs, stop_at=stop_at, parallel_start=parallel_start) as (processes, reused):
+    with running_services(plan, logs, stop_at=stop_at, parallel_start=parallel_start) as (processes, reused):
         print(f"请求入口 {plan[2].url}/v1", flush=True)
         if ready_file is not None:
             hold_until_closed(ready_file, lambda: check_running(processes, logs))
@@ -529,7 +528,6 @@ def main() -> int:
             else:
                 _check_resume(config, args.group, directory, args.reuse)
             return 0
-        timeout = config.get("startup_timeout", 600)
         parallel_start = config.get("parallel_start", False)
         logs = None if args.dry_run else args.output or Path(tempfile.mkdtemp(prefix="vllm-pd-"))
         plan = services(
@@ -572,7 +570,7 @@ def main() -> int:
         if args.ready_file is None:
             print("Ctrl-C 停止本次部署", flush=True)
         signal.signal(signal.SIGTERM, interrupt_on_signal)
-        deploy(plan, timeout, logs, ready_file=args.ready_file, stop_at=args.stop_at, parallel_start=parallel_start)
+        deploy(plan, logs, ready_file=args.ready_file, stop_at=args.stop_at, parallel_start=parallel_start)
     except KeyboardInterrupt:
         return 130
     except CleanupError as error:

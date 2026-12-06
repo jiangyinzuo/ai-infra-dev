@@ -314,7 +314,7 @@ def test_runtime_preflight_failure_preserves_diagnostic_and_blocks_launch(tmp_pa
 
     monkeypatch.setattr(deploy, "launch", unexpected_launch)
     with pytest.raises(RuntimeError, match="decode runtime 预检失败"):
-        deploy.deploy(plan, 10, tmp_path)
+        deploy.deploy(plan, tmp_path)
     assert "missing libcust_opapi.so" in (tmp_path / "decode-preflight.log").read_text()
     launches = json.loads((tmp_path / "launch.json").read_text())
     assert [launch["commit"] for launch in launches[:2]] == [commit, commit]
@@ -571,15 +571,15 @@ def test_deployment_reuses_matching_roles_and_refuses_unknown_listener(tmp_path,
     monkeypatch.setattr(deploy, "_service_control", control)
     monkeypatch.setattr(deploy, "_check_devices", lambda service: events.append(("npu", service.role)))
     monkeypatch.setattr(deploy, "launch", launch)
-    monkeypatch.setattr(deploy, "wait_ready", lambda service, *_: events.append(("health", service.role)))
+    monkeypatch.setattr(deploy, "wait_ready", lambda service, *_args, **_kwargs: events.append(("health", service.role)))
     monkeypatch.setattr(deploy, "close_process", lambda _, role, _log: events.append(("stop", role)))
     with pytest.raises(RuntimeError, match="decode.*已占用"):
-        with deploy.running_services(plan, 1, tmp_path):
+        with deploy.running_services(plan, tmp_path):
             pytest.fail("已有未知身份的服务时不能开始测试")
     assert events == [("inspect", "prefill"), ("inspect", "decode")]
     del occupied["decode"]
     events.clear()
-    with deploy.running_services(plan, 1, tmp_path):
+    with deploy.running_services(plan, tmp_path):
         assert events == [
             ("inspect", "prefill"), ("inspect", "decode"), ("inspect", "proxy"),
             ("npu", "decode"),
@@ -628,23 +628,58 @@ def test_parallel_deployment_launches_both_backends_before_probing(tmp_path, mon
     monkeypatch.setattr(deploy, "close_process", lambda _, role, _log: events.append(("stop", role)))
     if fail_role == "busy-decode":
         with pytest.raises(RuntimeError, match="decode 目标 NPU 不可用"):
-            with deploy.running_services(plan, 5, tmp_path, parallel_start=True):
+            with deploy.running_services(plan, tmp_path, parallel_start=True):
                 pytest.fail("D 卡被占用时不能启动 P 或 D")
         assert events == [("npu", "prefill"), ("npu", "decode")]
     elif fail_role is not None:
         with pytest.raises(RuntimeError, match=rf"{fail_role} 已退出"):
-            with deploy.running_services(plan, 5, tmp_path, parallel_start=True):
+            with deploy.running_services(plan, tmp_path, parallel_start=True):
                 pytest.fail("服务退出后不能开始测评")
         assert events == [("npu", "prefill"), ("npu", "decode"), ("launch", "prefill"),
                           ("launch", "decode"), ("stop", "decode"), ("stop", "prefill")]
     else:
-        with deploy.running_services(plan, 5, tmp_path, parallel_start=True):
+        with deploy.running_services(plan, tmp_path, parallel_start=True):
             assert events == [
                 ("npu", "prefill"), ("npu", "decode"),
                 ("launch", "prefill"), ("launch", "decode"),
                 ("health", f"{plan[0].url}/health"), ("health", f"{plan[1].url}/health"),
                 ("launch", "proxy"), ("health", f"{plan[2].url}/healthcheck"),
             ]
+
+
+@pytest.mark.parametrize("stop_at", [None, 3600])
+def test_wait_ready_retries_without_startup_deadline_but_honors_stop_time(tmp_path, monkeypatch, stop_at):
+    from types import SimpleNamespace
+
+    monkeypatch.syspath_prepend(str(ASCEND))
+    import deploy
+
+    now = 0
+    attempts = []
+
+    def sleep(_seconds):
+        nonlocal now
+        now += 1800
+
+    def probe(command, *, timeout, **_kwargs):
+        attempts.append((now, timeout))
+        if now == 0:
+            raise subprocess.TimeoutExpired(command, timeout)
+        return subprocess.CompletedProcess(command, 0 if now > 3600 else 1)
+
+    service = SimpleNamespace(role="prefill", url="http://192.0.2.10:18100")
+    decode = SimpleNamespace(host="decode", container="test")
+    monkeypatch.setattr(deploy, "in_container", lambda _host, _container, *command: command)
+    monkeypatch.setattr(deploy.subprocess, "run", probe)
+    monkeypatch.setattr(deploy, "time", SimpleNamespace(time=lambda: now, monotonic=lambda: now, sleep=sleep))
+
+    if stop_at is None:
+        deploy.wait_ready(service, decode, (), tmp_path)
+        assert attempts == [(0, 8), (1800, 8), (3600, 8), (5400, 8)]
+    else:
+        with pytest.raises(TimeoutError, match="prefill.*已到停机时间"):
+            deploy.wait_ready(service, decode, (), tmp_path, stop_at=stop_at)
+        assert attempts == [(0, 8), (1800, 8)]
 
 
 @pytest.mark.parametrize(("stage", "step", "group"), [

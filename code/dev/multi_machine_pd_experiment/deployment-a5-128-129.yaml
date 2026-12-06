@@ -3,7 +3,6 @@
 # 实跑须传新输出目录，运行方负责设备协调。
 # 部署时从各节点 HCCL_SOCKET_IFNAME 对应网卡读取 IPv4。
 inherited-from: deployment-a5.yaml
-startup_timeout: 1000
 prefill:
   host: lianqiuhu-a5-128
   container: &container jiangyinzuo-glm53-a5-r223

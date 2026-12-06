@@ -134,7 +134,6 @@ class Deployment(_ManifestModel):
     groups: Annotated[dict[_Name, _Group], Field(min_length=1)]
     benchmark: _Benchmark
     served_model: _Text
-    startup_timeout: _Positive = 600
     parallel_start: bool = False
     env: dict[str, str] = Field(default_factory=dict)
     setup: str | None = None
