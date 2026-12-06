@@ -1,14 +1,29 @@
-# Shared A5 GLM-5.3 performance workloads; no accuracy stage.
-# The three groups compare the control, P-DCP + D-HiSparse, and P layerwise KV offload + D-HiSparse.
-inherited-from: deployment-a5.yaml
+# A5 GLM-5.3 performance comparison: kvoffload is the control; dcp is the experiment.
+inherited-from: deployment-a5-common.yaml
 env:
   MMC_LOCAL_CONFIG_PATH: /task/mmc-local.conf
 groups:
-  d-hisparse-p-kvoffload-vs-dcp:
+  kvoffload:
     prefill:
-      config: vllm-ascend/pd-hisparse/d-hisparse-p-kvoffload-vs-dcp/prefill.yaml
+      config: vllm-ascend/pd-hisparse/d-hisparse-p-kvoffload-vs-dcp/kvoffload-prefill.yaml
     decode:
-      config: vllm-ascend/pd-hisparse/d-hisparse-p-kvoffload-vs-dcp/decode.yaml
+      config: vllm-ascend/pd-hisparse/d-hisparse-p-kvoffload-vs-dcp/kvoffload-decode.yaml
+  # Keep eight cards per host: TP=2/4/8 and DP=4/2/1; the factory updates P/D and Mooncake topology together.
+  dcp-2:
+    prefill:
+      config: vllm-ascend/pd-hisparse/d-hisparse-p-kvoffload-vs-dcp/dcp-variants.py
+    decode:
+      config: vllm-ascend/pd-hisparse/d-hisparse-p-kvoffload-vs-dcp/dcp-variants.py
+  dcp-4:
+    prefill:
+      config: vllm-ascend/pd-hisparse/d-hisparse-p-kvoffload-vs-dcp/dcp-variants.py
+    decode:
+      config: vllm-ascend/pd-hisparse/d-hisparse-p-kvoffload-vs-dcp/dcp-variants.py
+  dcp-8:
+    prefill:
+      config: vllm-ascend/pd-hisparse/d-hisparse-p-kvoffload-vs-dcp/dcp-variants.py
+    decode:
+      config: vllm-ascend/pd-hisparse/d-hisparse-p-kvoffload-vs-dcp/dcp-variants.py
 benchmark:
   perf_config: ../aisbench/perf/config.py
   perf_concurrency: [1, 8, 16, 32, 48, 64]

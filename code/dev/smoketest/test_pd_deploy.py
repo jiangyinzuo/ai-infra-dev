@@ -65,6 +65,105 @@ def test_deployment_rejects_invalid_device_lists(devices):
     assert "--devices" in result.stderr
 
 
+def test_deployment_preview_accepts_python_scenario_factory(tmp_path, monkeypatch):
+    import yaml
+
+    monkeypatch.syspath_prepend(str(ASCEND))
+    from deploy import load_deployment, services
+
+    base = load_deployment(A5_MANIFEST)
+    group = "p-dcp-d-hisparse"
+    scenarios = {
+        role: yaml.safe_load((EXPERIMENT / base["groups"][group][role]["config"]).read_text())
+        for role in ("prefill", "decode")
+    }
+    factory = tmp_path / "variants.py"
+    factory.write_text(
+        "def build_configs():\n    return {"
+        + repr(group)
+        + ": {"
+        + ", ".join(f"{role!r}: {value!r}" for role, value in scenarios.items())
+        + "}}\n",
+        encoding="utf-8",
+    )
+    manifest = tmp_path / "deployment.yaml"
+    manifest.write_text(yaml.safe_dump({
+        "inherited-from": str(A5_MANIFEST),
+        "groups": {group: {role: {"config": str(factory)} for role in ("prefill", "decode")}},
+    }))
+    config = load_deployment(manifest)
+    plan = services(config, group, manifest.parent, dry_run=True)
+    for service, role in zip(plan[:2], ("prefill", "decode"), strict=True):
+        assert yaml.safe_load(service.config_file.read_text()) == scenarios[role]
+        config_index = service.command.index("--config")
+        assert service.command[config_index + 1] == str(service.config_file)
+
+
+def test_dcp_factory_updates_tp_dp_and_mooncake_topology(monkeypatch):
+    monkeypatch.syspath_prepend(str(DEV))
+    from multi_machine_pd_experiment.scenario_config import load_scenario
+
+    factory = EXPERIMENT / "vllm-ascend/pd-hisparse/d-hisparse-p-kvoffload-vs-dcp/dcp-variants.py"
+    for dcp, tp, dp in ((2, 2, 4), (4, 4, 2), (8, 8, 1)):
+        prefill = load_scenario(factory, f"dcp-{dcp}", "prefill")
+        decode = load_scenario(factory, f"dcp-{dcp}", "decode")
+        assert prefill["tensor-parallel-size"] == decode["tensor-parallel-size"] == tp
+        assert prefill["data-parallel-size"] == decode["data-parallel-size"] == dp
+        assert prefill["decode-context-parallel-size"] == dcp
+        assert "hisparse_config" in decode["attention-config"]
+        for scenario in (prefill, decode):
+            mooncake = next(
+                connector for connector in scenario["kv-transfer-config"]["kv_connector_extra_config"]["connectors"]
+                if connector["kv_connector"] == "MooncakeConnectorV2"
+            )["kv_connector_extra_config"]
+            assert mooncake["prefill"]["tp_size"] == mooncake["decode"]["tp_size"] == tp
+            assert mooncake["prefill"]["dp_size"] == mooncake["decode"]["dp_size"] == dp
+            assert mooncake["decode"]["dcp_size"] == 1
+
+
+def test_vllm_validator_rejects_stale_mooncake_topology(monkeypatch):
+    from copy import deepcopy
+
+    monkeypatch.syspath_prepend(str(DEV))
+    from multi_machine_pd_experiment.scenario_config import load_scenario
+    from multi_machine_pd_experiment.vllm_serve_config_validate import (
+        validate_vllm_serve_group,
+    )
+
+    factory = EXPERIMENT / "vllm-ascend/pd-hisparse/d-hisparse-p-kvoffload-vs-dcp/dcp-variants.py"
+    prefill = load_scenario(factory, "dcp-4", "prefill")
+    decode = load_scenario(factory, "dcp-4", "decode")
+    bad = deepcopy(prefill)
+    child = next(
+        row for row in bad["kv-transfer-config"]["kv_connector_extra_config"]["connectors"]
+        if row["kv_connector"] == "MooncakeConnectorV2"
+    )
+    child["kv_connector_extra_config"]["prefill"]["tp_size"] = 2
+    with pytest.raises(ValueError, match="Mooncake prefill.tp_size"):
+        validate_vllm_serve_group({"prefill": bad, "decode": decode}, factory, "dcp-4")
+
+
+def test_device_override_updates_layerwise_mooncake_topology(monkeypatch):
+    import json
+
+    monkeypatch.syspath_prepend(str(ASCEND))
+    from deploy import load_deployment, services
+
+    manifest = EXPERIMENT / "deployment-a5-perf-128-129.yaml"
+    config = load_deployment(manifest)
+    plan = services(
+        config, "kvoffload", manifest.parent,
+        devices={"prefill": [0, 1], "decode": [0, 1]}, dry_run=True,
+    )
+    for service in plan[:2]:
+        transfer = json.loads(service.command[service.command.index("--kv-transfer-config") + 1])
+        mooncake = next(
+            row for row in transfer["kv_connector_extra_config"]["connectors"]
+            if row["kv_connector"] == "MooncakeConnectorV2"
+        )["kv_connector_extra_config"]
+        assert mooncake["prefill"]["dp_size"] == mooncake["decode"]["dp_size"] == 1
+
+
 def test_dummy_process_reuses_source_config_and_tokenizer(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(ASCEND))
     from deploy import load_deployment, services
@@ -227,6 +326,7 @@ def test_deployment_rejects_nonleaf_worktree_paths(tmp_path, monkeypatch, name):
     ({"vllm_worktree": "../core"}, "vllm_worktree"),
     ({"vllm_worktree": "vllm-ascend-p-dcp-d-hisparse-v2"}, "vllm_worktree 需要与 vllm_ascend_worktree 分别指定不同目录"),
     ({"groups": {"p-dcp-d": {"prefill": {"serve_overrides": {}}}}}, "groups.p-dcp-d.prefill.serve_overrides"),
+    ({"groups": {"p-dcp-d": {"prefill": {"config": "scenario.json"}}}}, "只支持 .yaml、.yml 或 .py"),
 ])
 def test_invalid_manifest_is_rejected_before_remote_setup(tmp_path, overrides, field):
     import yaml
@@ -717,7 +817,7 @@ def test_benchmark_preflight_checks_only_selected_inputs(tmp_path, monkeypatch, 
 
     config = load_deployment(A5_MANIFEST)
     config["decode"]["home"] = str(tmp_path)
-    cache = benchmark.gpqa_cache(config["benchmark"], tmp_path)
+    cache = benchmark.gpqa_cache(config, tmp_path)
     dataset = cache / config["benchmark"]["gpqa_dataset"]
     dataset.parent.mkdir(parents=True)
     if missing != "dataset":
@@ -783,7 +883,7 @@ def test_gpqa_reuses_successes_and_checks_native_artifacts(tmp_path, monkeypatch
     manifest.write_text(yaml.safe_dump(config, sort_keys=False))
     settings = config["benchmark"]
     group = "p-dcp-d-hisparse"
-    artifacts = tmp_path / settings["artifacts_dir"]
+    artifacts = benchmark.gpqa_cache(config, tmp_path).parent
     dataset = artifacts / "aisbench-inputs" / settings["gpqa_dataset"]
     dataset.parent.mkdir(parents=True)
     with dataset.open("w", newline="") as file:

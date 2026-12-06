@@ -1,0 +1,18 @@
+# A5 GLM-5.3 host, runtime and hardware defaults shared by accuracy/performance manifests.
+inherited-from: deployment-common.yaml
+parallel_start: true
+runtime_dir: ~/trace-python-log/glm53-hisparse-pd
+env:
+  HCCL_BUFFSIZE: "400"
+  HCCL_SOCKET_IFNAME: data0.3001
+  GLOO_SOCKET_IFNAME: data0.3001
+  TP_SOCKET_IFNAME: data0.3001
+  ASCEND_LOCAL_COMM_RES: '{"version":"1.3"}'
+prefill:
+  image: &image harbor.computing.lab.rnd.huawei.com/hisecr/vllm-ascend:nightly-ci-main-a5-openeuler-cann9.3.0_20261203200000-20261204-r223
+  image_pull_min_free_bytes: &pull_budget 42000000000
+  devices: &devices [0, 1, 2, 3, 4, 5, 6, 7]
+decode:
+  image: *image
+  image_pull_min_free_bytes: *pull_budget
+  devices: *devices

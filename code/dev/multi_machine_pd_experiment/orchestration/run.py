@@ -68,6 +68,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 
 def _prepare(args: argparse.Namespace, parser: argparse.ArgumentParser, manifest: Path, config: dict) -> int:
     from tempfile import mkdtemp
+
     import yaml
     from ssh_common.terminal import title
 
@@ -93,6 +94,19 @@ def _prepare(args: argparse.Namespace, parser: argparse.ArgumentParser, manifest
         return 0
 
     groups = [] if args.check else [args.group] if args.group is not None else list(config["groups"])
+    if groups and not args.dry_run:
+        from ..scenario_config import load_scenario
+        from ..vllm_serve_config_validate import validate_vllm_serve_group
+
+        for group in groups:
+            scenarios = {
+                role: load_scenario((manifest.parent / config["groups"][group][role]["config"]).resolve(), group, role)
+                for role in ("prefill", "decode")
+            }
+            validate_vllm_serve_group(
+                scenarios, manifest, group,
+                {role: len(config[role]["devices"]) for role in ("prefill", "decode")},
+            )
     # 不同组可以只改启动参数，也可以切换源码。Ascend 和 Core 的 worktree 选择都相同才复用 runtime；
     # 任一选择不同就分别准备，避免切组时用错源码。run 仍按组加载各自的配置。
     worktrees = {}

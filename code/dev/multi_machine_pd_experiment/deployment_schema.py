@@ -1,10 +1,18 @@
 """Validate the resolved control-plane manifest before contacting P or D."""
 
 from ipaddress import IPv4Address
+from pathlib import Path
 from typing import Annotated, Self
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
-
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 
 _Name = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")]
 _Text = Annotated[str, StringConstraints(min_length=1)]
@@ -84,6 +92,13 @@ class _ProxyCommand(_ManifestModel):
 class _Scenario(_ManifestModel):
     config: _Text
 
+    @field_validator("config")
+    @classmethod
+    def _supported_config_file(cls, value: str) -> str:
+        if Path(value).suffix not in (".yaml", ".yml", ".py"):
+            raise ValueError("场景 config 只支持 .yaml、.yml 或 .py 文件")
+        return value
+
 
 class _Group(_ManifestModel):
     prefill: _Scenario
@@ -101,7 +116,6 @@ class _Group(_ManifestModel):
 
 
 class _Benchmark(_ManifestModel):
-    artifacts_dir: _Text
     perf_config: _Text | None = None
     perf_concurrency: list[_Positive] = Field(default_factory=list)
     accuracy_config: _Text | None = None
@@ -137,7 +151,7 @@ class Deployment(_ManifestModel):
     parallel_start: bool = False
     env: dict[str, str] = Field(default_factory=dict)
     setup: str | None = None
-    runtime_dir: _Text | None = None
+    runtime_dir: _Text
     required_op_symbols: list[_Text] = Field(default_factory=list)
     vllm_ascend_worktree: _Worktree | None = None
     vllm_worktree: _Worktree | None = None
@@ -160,8 +174,6 @@ class Deployment(_ManifestModel):
             core = group.vllm_worktree if "vllm_worktree" in group.model_fields_set else self.vllm_worktree
             if core is not None and (worktree is None or core == worktree):
                 raise ValueError(f"{name} 的 vllm_worktree 需要与 vllm_ascend_worktree 分别指定不同目录")
-            if worktree is not None and self.runtime_dir is None:
-                raise ValueError(f"{name} 配置 vllm_ascend_worktree 时需要 runtime_dir")
             if worktree is None and group.proxy is None:
                 raise ValueError(f"{name} 请指定 proxy.command 或 vllm_ascend_worktree")
         return self

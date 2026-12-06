@@ -43,6 +43,33 @@ def test_prepare_preview_plans_one_shared_runtime_with_platform_r223(tmp_path, m
     assert not output.exists()
 
 
+def test_freeze_materializes_python_scenario_groups(tmp_path, monkeypatch):
+    import yaml
+
+    monkeypatch.syspath_prepend(str(DEV))
+    from multi_machine_pd_experiment.deployment import load_deployment
+    from multi_machine_pd_experiment.orchestration.snapshot import freeze
+
+    config = load_deployment(EXPERIMENT / "deployment-a5-perf-128-129.yaml")
+    variants = {"dcp-2": (2, 4, 2), "dcp-4": (4, 2, 4), "dcp-8": (8, 1, 8)}
+    root = tmp_path / "prepared" / "ai-infra-dev"
+    root.parent.mkdir()
+    files = freeze(root, config, EXPERIMENT, list(variants))
+    factory = Path("code/dev/multi_machine_pd_experiment/vllm-ascend/pd-hisparse/d-hisparse-p-kvoffload-vs-dcp/dcp-variants.py")
+    assert factory in files and (root / factory).is_file()
+
+    for group, (tp, dp, dcp) in variants.items():
+        for role in ("prefill", "decode"):
+            reference = Path(config["groups"][group][role]["config"])
+            relative = reference.relative_to(root.name)
+            assert relative in files
+            generated = yaml.safe_load((root.parent / reference).read_text())
+            assert generated["tensor-parallel-size"] == tp
+            assert generated["data-parallel-size"] == dp
+            if role == "prefill":
+                assert generated["decode-context-parallel-size"] == dcp
+
+
 @pytest.mark.parametrize("mixed_core", [False, True])
 @pytest.mark.parametrize("failed", [False, True])
 def test_prepare_publishes_ready_only_after_frozen_runtime_passes(tmp_path, monkeypatch, failed, mixed_core, capsys):
@@ -607,7 +634,7 @@ def test_prepare_reuse_checks_the_selected_archive_without_provisioning(tmp_path
     def read_dataset(_host, _container, program, delimiter, path):
         assert (program, delimiter) == ("cat", "--")
         content = dataset.replace(b"Right", b"Different") if problem == "dataset" else dataset
-        source = tmp_path / settings["artifacts_dir"] / "aisbench-inputs" / settings["gpqa_dataset"]
+        source = benchmark.gpqa_cache(config, tmp_path) / settings["gpqa_dataset"]
         assert Path(path) == source
         return [sys.executable, "-c", f"import sys; sys.stdout.buffer.write({content!r})"]
 

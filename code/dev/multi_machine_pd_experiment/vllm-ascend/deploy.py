@@ -18,7 +18,11 @@ from pathlib import Path
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from multi_machine_pd_experiment.deployment import ascend_worktree, core_worktree, load_deployment
+from multi_machine_pd_experiment.deployment import (
+    ascend_worktree,
+    core_worktree,
+    load_deployment,
+)
 from multi_machine_pd_experiment.network import deployment_addresses
 from multi_machine_pd_experiment.remote_process import (
     CLEANUP_FAILED,
@@ -35,12 +39,33 @@ from multi_machine_pd_experiment.remote_process import (
     stream_prepare,
     synced_path,
 )
+from multi_machine_pd_experiment.scenario_config import dump_scenario, load_scenario
+from multi_machine_pd_experiment.vllm_serve_config_validate import (
+    validate_vllm_serve_group,
+)
 from serve_resources import load_npu_summary, parse_npu_ids
 from ssh_common.terminal import title
 
 _CACHE_DIRS = ("TRITON_CACHE_DIR", "PROMETHEUS_MULTIPROC_DIR")
 _WORKSPACE = Path("code/vllm-ascend-workspace")
 _PROXY_SCRIPT = "examples/disaggregated_prefill_v1/load_balance_proxy_server_example.py"
+
+_PREVIEW_SCENARIOS = None
+
+
+def _scenario_file(path: Path, group: str, role: str, *, dry_run: bool) -> tuple[dict, Path]:
+    scenario = load_scenario(path, group, role)
+    if path.suffix != ".py":
+        return scenario, path
+    if not dry_run:
+        raise ValueError("Python 场景配置须先通过 multi-machine-pd-experiment prepare 生成并固化")
+    global _PREVIEW_SCENARIOS
+    if _PREVIEW_SCENARIOS is None:
+        _PREVIEW_SCENARIOS = tempfile.TemporaryDirectory(prefix="multi-machine-scenarios-")
+    digest = hashlib.sha256(path.read_bytes() + f"\0{group}\0{role}".encode()).hexdigest()[:16]
+    generated = Path(_PREVIEW_SCENARIOS.name) / f"{digest}-{group}-{role}.yaml"
+    generated.write_text(dump_scenario(scenario), encoding="utf-8")
+    return scenario, generated
 
 
 @dataclass(frozen=True)
@@ -94,6 +119,38 @@ def _bind_kv_transfer(transfer, port: int, *, tiny: bool) -> None:
         _bind_kv_transfer(child, port, tiny=tiny)
 
 
+def _sync_mooncake_topology(scenarios: dict[str, dict]) -> None:
+    prefill, decode = (scenarios[role] for role in ("prefill", "decode"))
+    topology = {
+        "prefill": {
+            "tp_size": prefill.get("tensor-parallel-size", 1),
+            "dp_size": prefill.get("data-parallel-size", 1),
+            "pcp_size": prefill.get("prefill-context-parallel-size", 1),
+            "pp_size": prefill.get("pipeline-parallel-size", 1),
+        },
+        "decode": {
+            "tp_size": decode.get("tensor-parallel-size", 1),
+            "dp_size": decode.get("data-parallel-size", 1),
+            "dcp_size": decode.get("decode-context-parallel-size", 1),
+            "pp_size": decode.get("pipeline-parallel-size", 1),
+        },
+    }
+    for scenario in scenarios.values():
+        transfer = scenario["kv-transfer-config"]
+        extra = transfer.get("kv_connector_extra_config", {})
+        connectors = extra.get("connectors", []) if transfer["kv_connector"] == "MultiConnector" else [transfer]
+        for connector in connectors:
+            if connector["kv_connector"] != "MooncakeConnectorV2":
+                continue
+            settings = connector.get("kv_connector_extra_config") or {}
+            if not isinstance(settings, dict):
+                continue
+            for side, values in topology.items():
+                metadata = settings.get(side)
+                if isinstance(metadata, dict):
+                    metadata.update(values)
+
+
 def _parse_devices(value: str) -> dict[str, list[int]]:
     prefill, separator, decode = value.partition(":")
     try:
@@ -128,10 +185,29 @@ def _node_revision(node: dict, home: Path, worktree: str, *, report: bool = Fals
 def services(config, group, directory, *, tiny_random=None, devices=None, dry_run=False, prepare=False,
              script_dirs=None, expected_commit=None, expected_core_commit=None):
     p, d = config["prefill"], config["decode"]
+    selected = config["groups"][group]
+    scenarios, scenario_files = {}, {}
+    for role in ("prefill", "decode"):
+        path = (directory / selected[role]["config"]).resolve()
+        scenarios[role], scenario_files[role] = _scenario_file(path, group, role, dry_run=dry_run)
+    validate_vllm_serve_group(scenarios, directory, group)
+    if devices is None:
+        device_counts = {role: len(config[role]["devices"]) for role in ("prefill", "decode")}
+    else:
+        for role in ("prefill", "decode"):
+            rank_size = prod(scenarios[role].get(key, 1) for key in (
+                "tensor-parallel-size", "pipeline-parallel-size", "prefill-context-parallel-size",
+            ))
+            dp, remainder = divmod(len(devices[role]), rank_size)
+            if remainder:
+                raise ValueError(f"{role} 的 --devices 数量必须是 TP×PP×PCP（{rank_size}）的整数倍")
+            scenarios[role]["data-parallel-size"] = dp
+        _sync_mooncake_topology(scenarios)
+        device_counts = {role: len(devices[role]) for role in ("prefill", "decode")}
+    validate_vllm_serve_group(scenarios, directory, group, device_counts)
     p_ip, d_ip = deployment_addresses(config, preview=dry_run or prepare)
     direct = "127.0.0.1,localhost" if prepare else f"127.0.0.1,localhost,{p_ip},{d_ip}"
     no_proxy = {"NO_PROXY": direct, "no_proxy": direct}
-    selected = config["groups"][group]
     worktree = ascend_worktree(config, group)
     core_name = core_worktree(config, group)
     runtime_dir = config.get("runtime_dir")
@@ -183,10 +259,8 @@ def services(config, group, directory, *, tiny_random=None, devices=None, dry_ru
             **node.get("env", {}),
             **({} if prepare else {"VLLM_HOST_IP": address, "HCCL_IF_IP": address}),
         }
-        settings = selected[role]
-        config_file = (directory / settings["config"]).resolve()
-        with config_file.open(encoding="utf-8") as file:
-            scenario = yaml.safe_load(file)
+        scenario = scenarios[role]
+        config_file = scenario_files[role]
         transfer = scenario["kv-transfer-config"]
         # CLI 覆盖完整连接器配置，使 MultiConnector 的子端口随部署变化。
         _bind_kv_transfer(transfer, node["kv_port"], tiny=tiny_random is not None)
@@ -213,7 +287,7 @@ def services(config, group, directory, *, tiny_random=None, devices=None, dry_ru
         prefix = [*entrypoint, "serve", model]
         temp_dirs = _CACHE_DIRS
         if tiny_random is not None:
-            # vLLM 从模型目录读配置，Ascend 也从这里自动探测 ModelSlim。只复制启动所需的元数据。
+            # vLLM 读取模型元数据，Ascend 也从这里自动探测 ModelSlim；只复制启动所需的文件。
             prefix = [model]
             temp_dirs += ("VLLM_TINY_MODEL_DIR",)
             shell_exec = f'''\
@@ -304,15 +378,29 @@ def wait_ready(service, decode, processes, logs, *, stop_at=None):
 
 
 def _check_resume(config: dict, group: str, directory: Path, previous: Path) -> None:
-    from multi_machine_pd_experiment.orchestration.benchmark import gpqa_cache, read_gpqa
-    from multi_machine_pd_experiment.orchestration.results import check_resume_config, gpqa_questions, resume_predictions
+    from multi_machine_pd_experiment.orchestration.benchmark import (
+        gpqa_cache,
+        read_gpqa,
+    )
+    from multi_machine_pd_experiment.orchestration.results import (
+        check_resume_config,
+        gpqa_questions,
+        resume_predictions,
+    )
 
     print(f"检查 GPQA 续跑归档 {previous / 'aisbench-results.tar.gz'}", flush=True)
     if not (previous / "aisbench-results.tar.gz").is_file():
         raise ValueError(f"未找到 GPQA 续跑归档：{previous / 'aisbench-results.tar.gz'}")
     settings = config["benchmark"]
     roles = ("prefill", "decode")
-    scenarios = {role: directory / config["groups"][group][role]["config"] for role in roles}
+    scenarios, scenario_configs = {}, {}
+    for role in roles:
+        path = (directory / config["groups"][group][role]["config"]).resolve()
+        scenario_configs[role], scenarios[role] = _scenario_file(path, group, role, dry_run=True)
+    validate_vllm_serve_group(
+        scenario_configs, directory, group,
+        {role: len(config[role]["devices"]) for role in roles},
+    )
     task_config = directory / settings["accuracy_config"]
     tokenizer = settings.get("tokenizer_path", config["decode"]["model"])
     model = {"served": config["served_model"], "tokenizer": tokenizer, **{role: config[role]["model"] for role in roles}}
@@ -329,7 +417,7 @@ def _check_resume(config: dict, group: str, directory: Path, previous: Path) -> 
     commits = [_node_revision(config[role], homes[role], worktree, report=True) for role in roles]
     core = core_worktree(config, group)
     core_commits = [_node_revision(config[role], homes[role], core, report=True) if core else None for role in roles]
-    cache = gpqa_cache(settings, homes["decode"])
+    cache = gpqa_cache(config, homes["decode"])
     print(f"读取并核对 D 容器 GPQA 数据集 {cache / settings['gpqa_dataset']}", flush=True)
     content = read_gpqa(config, cache)
     questions = gpqa_questions(content)

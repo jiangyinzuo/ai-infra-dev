@@ -12,6 +12,7 @@ from pathlib import Path
 from ssh_common.remote import REPO_ROOT
 
 from ..remote_process import container_home, expand_home, in_container
+from ..scenario_config import dump_scenario, load_scenario
 
 PD_DIR = Path("code/dev/multi_machine_pd_experiment")
 _ROLES = ("prefill", "decode")
@@ -61,29 +62,43 @@ def freeze(root: Path, config: dict, directory: Path, groups: list[str]) -> set[
         if source.is_file() and not source.is_symlink():
             _copy(source, root / path)
 
-    configs = {}
+    copied_configs = {}
+    frozen_files = set()
 
-    def freeze_config(settings: dict, key: str) -> None:
-        source = (directory / settings[key]).resolve()
-        if source not in configs:
+    def copy_config(source: Path) -> Path:
+        if source not in copied_configs:
             relative = (source.relative_to(REPO_ROOT) if source.is_relative_to(REPO_ROOT)
-                        else Path("run-configs") / str(len(configs)) / source.name)
+                        else Path("run-configs") / str(len(copied_configs)) / source.name)
             target = root / relative
             if not target.is_file():
                 _copy(source, target)
-            configs[source] = relative
-        settings[key] = (root.name / configs[source]).as_posix()
+            copied_configs[source] = relative
+            frozen_files.add(relative)
+        return copied_configs[source]
+
+    def freeze_config(settings: dict, key: str, group: str, role: str, *, compile_python: bool = False) -> None:
+        source = (directory / settings[key]).resolve()
+        relative = copy_config(source)
+        if compile_python and source.suffix == ".py":
+            frozen_source = root / relative
+            scenario = load_scenario(frozen_source, group, role)
+            identity = hashlib.sha256(frozen_source.read_bytes() + f"\0{group}\0{role}".encode()).hexdigest()[:16]
+            relative = Path("generated-scenarios") / f"{identity}-{group}-{role}.yaml"
+            target = root / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(dump_scenario(scenario), encoding="utf-8")
+            frozen_files.add(relative)
+        settings[key] = (root.name / relative).as_posix()
 
     for group in groups:
         for role in _ROLES:
-            # YAML anchors can share the same role mapping across groups.
             scenario = config["groups"][group][role].copy()
-            freeze_config(scenario, "config")
+            freeze_config(scenario, "config", group, role, compile_python=True)
             config["groups"][group][role] = scenario
     for key in ("perf_config", "accuracy_config"):
         if config["benchmark"].get(key):
-            freeze_config(config["benchmark"], key)
-    return _REMOTE_FILES | set(configs.values())
+            freeze_config(config["benchmark"], key, "benchmark", key)
+    return _REMOTE_FILES | frozen_files
 
 
 def _copy(source: Path, target: Path) -> None:

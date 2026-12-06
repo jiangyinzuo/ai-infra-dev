@@ -125,10 +125,11 @@ def _archive_and_check(config, results: Path, group_dir: Path, logs: Path) -> in
     return int(any(not result["complete"] for result in report.values()))
 
 
-def gpqa_cache(settings: dict, home: Path) -> Path:
+def gpqa_cache(config: dict, home: Path) -> Path:
+    settings = config["benchmark"]
     if "dataset_cache" in settings:
         return Path(expand_home(settings["dataset_cache"], home))
-    return home / settings["artifacts_dir"].removeprefix("~/") / "aisbench-inputs"
+    return Path(expand_home(config["runtime_dir"], home)) / "aisbench-inputs"
 
 
 def read_gpqa(config: dict, cache: Path) -> bytes:
@@ -174,7 +175,7 @@ def check_inputs(config: dict, directory: Path, checkout: Path, keys: set[str]) 
     """在启动模型前只读检查选中的任务，不执行 AISBench 或发送推理请求。"""
     decode, settings = config["decode"], config["benchmark"]
     home = container_home(decode)
-    cache = gpqa_cache(settings, home)
+    cache = gpqa_cache(config, home)
     files = [synced_path((directory / settings[key]).resolve(), checkout) for key in sorted(keys)]
     command = ["env", "ASCEND_RT_VISIBLE_DEVICES=", "HF_HUB_OFFLINE=1", "TRANSFORMERS_OFFLINE=1",
                f"AIS_BENCH_DATASETS_CACHE={cache}", "python3", "-B", "-c", _CHECK_INPUTS, *map(str, files)]
@@ -263,8 +264,8 @@ def main() -> int:
     if args.mode == "archive" and not any(args.output.glob("perf-c*.log")) and not (args.output / "accuracy.log").is_file():
         return 0
     home = container_home(decode, dry_run=dry_run)
-    artifacts = home / settings["artifacts_dir"].removeprefix("~/")
-    results = artifacts / "results"
+    runtime_root = Path(expand_home(config["runtime_dir"], home))
+    results = runtime_root / "results"
     if args.mode == "archive":
         return _archive_and_check(config, results, group_dir, args.output)
     directory = args.config_dir or args.config.resolve().parent
@@ -291,7 +292,7 @@ def main() -> int:
     environment = {
         "NO_PROXY": no_proxy, "no_proxy": no_proxy, "ASCEND_RT_VISIBLE_DEVICES": "",
         "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1",
-        "AIS_BENCH_DATASETS_CACHE": str(gpqa_cache(settings, home)),
+        "AIS_BENCH_DATASETS_CACHE": str(gpqa_cache(config, home)),
     }
     status = {}
     for step, label, config_file, command in commands:

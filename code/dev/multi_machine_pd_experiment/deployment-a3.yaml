@@ -30,5 +30,4 @@ groups:
       config: vllm-ascend/pd-hisparse/a3/prefill-dcp16.yaml
     decode: *decode_scenario
 benchmark:
-  artifacts_dir: ai-infra-dev-runtime-data/glm53-a3-hisparse-pd
   gpqa_dataset: ais_bench/datasets/gpqa/gpqa_diamond.csv
