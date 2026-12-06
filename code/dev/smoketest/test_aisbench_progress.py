@@ -1,0 +1,209 @@
+import argparse
+import json
+import os
+import shlex
+import subprocess
+import sys
+import tarfile
+from pathlib import Path
+
+DEV = Path(__file__).resolve().parents[1]
+
+
+def _cli(path, *args):
+    return subprocess.run([sys.executable, '-B', str(DEV), 'aisbench', 'progress', str(path), *args],
+                          cwd=path.parent, text=True, capture_output=True, timeout=8, check=False)
+
+
+def _report(path, *args):
+    result = _cli(path, *args)
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout)
+
+
+def _status(run, pid, dataset, *, received, failed):
+    folder = run / 'status_tmp'
+    folder.mkdir(exist_ok=True, parents=True)
+    path = folder / f'tmp_{pid}.json'
+    path.write_text(json.dumps({'task_name': dataset, 'process_id': pid, 'status': 'inferencing', 'start_time': 1,
+                                'total_count': 113, 'finish_count': 83, 'other_kwargs': {
+                                    'POST': 17, 'RECV': received, 'FINISH': received + failed, 'FAIL': failed}}))
+    return path
+
+
+def test_multitask_progress_uses_request_counters_and_partial_snapshots(tmp_path):
+    run = tmp_path / 'native run'
+    _status(run, 53, 'first model/corpus-a', received=10, failed=1)
+    other = _status(run, 54, 'second model/corpus-b', received=11, failed=0)
+    configs = run / 'configs'
+    configs.mkdir()
+    (configs / 'run.py').write_text("cli_args = dict(batch_size=7, mode='perf')\nraise AssertionError('must not execute')\n")
+    report = _report(run)
+    assert (report['mode'], report['concurrency'], report['total'], report['posted'], report['received'],
+            report['completed'], report['successful'], report['failed']) == ('perf', 7, 226, 34, 21, 22, 21, 1)
+    assert {(t['model'], t['dataset']) for t in report['tasks']} == {('first model', 'corpus-a'), ('second model', 'corpus-b')}
+    for incomplete in ('', '{"task_name":'):
+        other.write_text(incomplete)
+        report = _report(run, '--mode', 'perf')
+        assert report['completed'] is None
+        assert [(t['task_name'], t['completed']) for t in report['tasks']] == [('first model/corpus-a', 11)]
+
+
+def test_final_summary_and_saved_details_are_read_per_task(tmp_path):
+    run = tmp_path / 'run'
+    model = run / 'performances' / 'arbitrary model'
+    (model / 'tmp').mkdir(parents=True)
+    (model / 'east.json').write_text(json.dumps({key: {'total': count} for key, count in (
+        ('Total Requests', 8), ('Success Requests', 7), ('Failed Requests', 1))}))
+    (model / 'east_details.jsonl').write_text('unused')
+    detail = {'id': 5, 'success': True, 'data_abbr': 'west'}
+    (model / 'west_details.jsonl').write_text(json.dumps(detail) + '\n')
+    (model / 'tmp' / 'tmp_3.jsonl').write_text('\n'.join(map(json.dumps, (detail, {**detail, 'id': 6, 'success': False}))) + '\n{"id":')
+    report = _report(run)
+    assert (report['completed'], report['successful'], report['failed'], report['posted']) == (10, 8, 2, None)
+    east, west = report['tasks']
+    assert east['dataset'] == 'east' and east['total'] == 8
+    assert west['dataset'] == 'west' and west['total'] is None
+
+
+def test_pd_wrapper_resolves_current_group_and_stage(tmp_path, monkeypatch, capsys):
+    monkeypatch.syspath_prepend(str(DEV))
+    from aisbench import progress, systemd_source
+    from multi_machine_pd_experiment import remote_process
+
+    output = tmp_path / 'output root'
+    group = output / 'custom group'
+    group.mkdir(parents=True)
+    (output / 'deployment.yaml').write_text('groups: {custom group: {}}\ndecode: {host: test-host, container: decode-box}\n')
+    (group / 'launch.json').write_text('[]')
+    starting = _report(group, '--mode', 'perf')
+    assert (starting['group'], starting['status'], starting['total'], starting['completed']) == ('custom group', 'starting', None, None)
+    parser = argparse.ArgumentParser()
+    progress.add_arguments(parser)
+    run = tmp_path / 'remote archive store' / 'timestamp'
+    _status(run, 42, 'another-model/long-requests', received=9, failed=2)
+    command = ['ais_bench', '--mode', 'perf', '--batch-size=7', '--num-prompts', '113', '--work-dir', str(run.parent), 'other.py']
+    (group / 'perf-c02.log').write_text('completed previous stage\n')
+    (group / 'benchmark-exits.json').write_text('{"perf-c02":0}')
+    (group / 'perf-c07.log').write_text(f'{shlex.join(command)}\n[ais_bench] Current exp folder: {run}\n')
+
+    def transport(host, container, *args):
+        assert (host, container) == ('test-host', 'decode-box')
+        return args
+
+    monkeypatch.setattr(remote_process, 'in_container', transport)
+    monkeypatch.setattr(systemd_source, '_main_argv', lambda props: ['python', 'wrapper.py', '--output', str(output)])
+    real_check_output = subprocess.check_output
+
+    def check_output(command, **kwargs):
+        if command[0] == 'systemctl':
+            if 'list-units' in command:
+                return 'unrelated-name.service loaded active running\n'
+            return f'SubState=running\nInvocationID=test\nWorkingDirectory={tmp_path}\n'
+        return real_check_output(command, **kwargs)
+
+    monkeypatch.setattr(subprocess, 'check_output', check_output)
+    for args in ([], ['--unit', 'unrelated-name.service'], [str(group), '--mode', 'perf']):
+        assert progress.execute(parser.parse_args(args), parser) == 0
+        value = json.loads(capsys.readouterr().out)
+        report = value[0] if isinstance(value, list) else value
+        assert (report['group'], report['stage'], report['concurrency'], report['total'], report['completed']) == (
+            'custom group', 'perf-c07', 7, 113, 11)
+        assert report['tasks'][0]['task_name'] == 'another-model/long-requests'
+    model = run / 'performances' / 'another-model'
+    model.mkdir(parents=True)
+    (model / 'long-requests.json').write_text(json.dumps({key: {'total': count} for key, count in (
+        ('Total Requests', 113), ('Success Requests', 111), ('Failed Requests', 2))}))
+    with tarfile.open(group / 'aisbench-results.tar.gz', 'w:gz') as archive:
+        archive.add(run, arcname=f'run-id/{group.name}/perf-c07/{run.name}')
+    (group / 'benchmark-exits.json').write_text('{"perf-c02":0,"perf-c07":0}')
+    for log in (group / 'perf-c02.log', group / 'perf-c07.log'):
+        os.utime(log, ns=(1_700_000_000_000_000_000, 1_700_000_000_000_000_000))
+    finished = _report(group, '--mode', 'perf')
+    assert (finished['stage'], finished['status'], finished['completed'], finished['successful'], finished['failed']) == (
+        'perf-c07', 'failed', 113, 111, 2)
+
+
+def test_unknown_result_directory_is_rejected(tmp_path):
+    result = _cli(tmp_path, '--mode', 'perf')
+    assert result.returncode != 0 and 'AISBench' in result.stderr
+
+
+def test_commandless_wrapper_reports_group_from_its_journal(tmp_path, monkeypatch, capsys):
+    import re
+
+    monkeypatch.syspath_prepend(str(DEV))
+    from aisbench import progress, systemd_source
+
+    group = tmp_path / 'group with spaces'
+    group.mkdir()
+    (group / 'launch.json').write_text('[]')
+    def journal(command, **kwargs):
+        text = f'本次部署日志在 {group}'
+        match = re.search(command[command.index('--grep') + 1], text)
+        return subprocess.CompletedProcess(command, 0 if match else 1, text if match else '', '')
+
+    monkeypatch.setattr(systemd_source, '_main_argv', lambda _: ['runner', '--after-unit', 'preparation.service'])
+    monkeypatch.setattr(subprocess, 'run', journal)
+    monkeypatch.setattr(subprocess, 'check_output', lambda *_, **__: 'SubState=running\nInvocationID=abc\n')
+    parser = argparse.ArgumentParser()
+    progress.add_arguments(parser)
+    assert progress.execute(parser.parse_args(['--unit', 'custom.service']), parser) == 0
+    row = json.loads(capsys.readouterr().out)
+    assert (row['group'], row['mode'], row['status'], row['source']) == (group.name, 'perf', 'starting', str(group))
+    # The same journal now belongs to the most recent failed invocation.
+    monkeypatch.setattr(subprocess, 'check_output', lambda *_, **__: 'SubState=failed\nResult=exit-code\nExecMainStatus=1\n')
+    assert progress.execute(parser.parse_args(['--unit', 'custom.service', '--mode', 'perf']), parser) == 0
+    row = json.loads(capsys.readouterr().out)
+    assert (row['group'], row['status'], row['stage'], row['tasks']) == (group.name, 'failed', None, [])
+    assert all(row[key] is None for key in ('total', 'completed', 'successful', 'failed', 'posted', 'received'))
+
+    (group / 'perf-c07.log').write_text('ais_bench --batch-size 7 config.py\n')
+    (group / 'benchmark-exits.json').write_text('{"perf-c07":0}')
+    model = tmp_path / 'model'
+    model.mkdir()
+    (model / 'dataset.json').write_text('{"Total Requests":{"total":9},"Success Requests":{"total":9},"Failed Requests":{"total":0}}')
+    with tarfile.open(group / 'aisbench-results.tar.gz', 'w:gz') as archive:
+        archive.add(model, arcname=f'id/{group.name}/perf-c07/run/performances/model')
+    assert progress.execute(parser.parse_args(['--unit', 'custom.service', '--mode', 'perf']), parser) == 0
+    row = json.loads(capsys.readouterr().out)
+    assert (row['stage'], row['status'], row['completed']) == ('perf-c07', 'finished', 9)
+
+
+def test_zero_exit_needs_native_counts(tmp_path):
+    group = tmp_path / 'deployment group'
+    group.mkdir()
+    (group / 'benchmark-exits.json').write_text('{"perf-c03":0}')
+    (group / 'perf-c03.log').write_text('ais_bench --batch-size 3 --num-prompts 113 config.py\n')
+    assert _report(group)['status'] == 'completed_without_results'
+    model = tmp_path / 'performances' / 'model'
+    model.mkdir(parents=True)
+    for completed, status in ((40, 'incomplete'), (113, 'finished')):
+        (model / 'dataset.json').write_text(json.dumps({key: {'total': count} for key, count in (
+            ('Total Requests', 113), ('Success Requests', completed), ('Failed Requests', 0))}))
+        with tarfile.open(group / 'aisbench-results.tar.gz', 'w:gz') as archive:
+            archive.add(model, arcname=f'run-id/{group.name}/perf-c03/run/performances/model')
+        row = _report(group)
+        assert (row['status'], row['completed']) == (status, completed)
+
+
+def test_standalone_stage_prefers_native_batch_size(tmp_path):
+    stage = tmp_path / 'trial' / 'perf-c64'
+    native = stage / 'timestamp'
+    _status(native, 12, 'model/corpus', received=8, failed=0)
+    configs = native / 'configs'
+    configs.mkdir()
+    (configs / 'run.py').write_text("cli_args = dict(mode='perf', batch_size=5, num_prompts=113)\n")
+    report = _report(tmp_path)
+    assert (report['group'], report['stage'], report['total'], report['concurrency']) == ('trial', 'perf-c64', 113, 5)
+
+
+def test_snapshot_rejects_missing_and_unrelated_directories(tmp_path, monkeypatch):
+    import pytest
+
+    monkeypatch.syspath_prepend(str(DEV))
+    from aisbench.perf.progress import snapshot
+
+    for path in (tmp_path, tmp_path / 'absent'):
+        with pytest.raises(ValueError, match='AISBench'):
+            snapshot(path)

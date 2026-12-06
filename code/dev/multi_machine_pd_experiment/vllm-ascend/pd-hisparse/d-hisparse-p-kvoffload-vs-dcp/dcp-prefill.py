@@ -31,7 +31,7 @@ _BASE_CONFIG: dict = {
                     "kv_role": "kv_producer",
                     "kv_connector_extra_config": {
                         "transfer_backend": "memfabric",
-                        "use_layerwise": True,
+                        # HiSparse Push 要求 P/D 的 DCP 都为 1，实验组走 Pull。
                         "prefill": {"dp_size": 4, "tp_size": 2, "pcp_size": 1, "pp_size": 1},
                         "decode": {"tp_size": 2, "dp_size": 4, "dcp_size": 1},
                     },

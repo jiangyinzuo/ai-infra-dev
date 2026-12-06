@@ -382,7 +382,7 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             print(color(f"{index}. {group}", "1;94"), flush=True)
             try:
                 # 断点续跑进入首组、或切换实验组时检查部署依赖；同组测评共用这次检查。
-                print(title(f"【run 2/4】检查目标 NPU 并启动或复用服务 · {group}"), flush=True)
+                print(title(f"【run 2/4】检查 NPU 进程占用并启动或复用服务 · {group}"), flush=True)
                 with hold_script(deployment_command(group, *options), check=deadline.check) as deployment:
                     print(title(f"【run 3/4】运行选定的 AISBench 测评 · {group}"), flush=True)
                     benchmark = benchmark_command(group, *options, "--run-id", run_id)

@@ -21,7 +21,7 @@ scrape_configs:
 
   - job_name: aisbench_perf
     scrape_interval: 1m
-    scrape_timeout: 15s
+    scrape_timeout: 40s
     file_sd_configs:
       - files: [/etc/prometheus/targets/aisbench_perf.json, /etc/prometheus/targets/aisbench_perf-*.json]
     relabel_configs: *local_exporter

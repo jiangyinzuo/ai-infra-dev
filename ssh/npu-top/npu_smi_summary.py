@@ -56,13 +56,16 @@ def usage_row(npu: int, chip: int | None, metrics: str, health: str) -> ChipUsag
 
 
 class _CardHealth:
-    def __init__(self):
+    def __init__(self, include_usage: bool):
         self.card: int | None = None
         self.health = ""
+        self.include_usage = include_usage
+        self.card_health: dict[int, str] = {}
         self.critical_cards: set[int] = set()
 
     def set_card(self, card: int, health: str) -> None:
         self.card, self.health = card, health
+        self.card_health[card] = health
         if health.casefold() == "critical":
             self.critical_cards.add(card)
 
@@ -80,7 +83,7 @@ class ChipTableParser(_CardHealth):
         if len(ids) >= 2 and not ids[1].isdigit():
             self.set_card(int(ids[0]), fields[1])
             return None
-        if len(fields) < 3 or not BUS_ID.fullmatch(fields[1]):
+        if not self.include_usage or len(fields) < 3 or not BUS_ID.fullmatch(fields[1]):
             return None
         if self.card is None:
             raise ValueError("Chip 利用率行之前缺少 NPU 编号")
@@ -103,7 +106,7 @@ class DeviceTableParser(_CardHealth):
         if len(fields) >= 3 and fields[0].isdigit():
             self.set_card(int(fields[0]), fields[2])
             return None
-        if fields[0] or len(fields) < 4:
+        if not self.include_usage or fields[0] or len(fields) < 4:
             return None
         if self.card is None:
             raise ValueError("设备利用率行之前缺少 NPU ID")
@@ -121,14 +124,16 @@ class _Report(NamedTuple):
     pids: dict[tuple[int, int | None], set[int]]
     has_process_table: bool
     no_process_cards: set[int]
+    card_health: dict[int, str]
+    device_level: bool
 
 
-def _parse_report(text: str) -> _Report:
+def _parse_report(text: str, *, include_usage: bool = True) -> _Report:
     parser: ChipTableParser | DeviceTableParser
     if "NPU Util(%)" in text:
-        parser = DeviceTableParser()
+        parser = DeviceTableParser(include_usage)
     elif "AICore(%)" in text:
-        parser = ChipTableParser()
+        parser = ChipTableParser(include_usage)
     else:
         raise ValueError("未识别到 NPU 利用率表，请检查 npu-smi info 输出格式。")
     rows: list[ChipUsage] = []
@@ -148,29 +153,29 @@ def _parse_report(text: str) -> _Report:
         if no_process:
             no_process_cards.add(int(no_process[1]))
             continue
-        if len(fields) < 2 or "Memory-Usage(MB)" in line:
+        if "Memory-Usage(MB)" in line:
             continue
         if in_processes:
-            if len(fields) < 3:
+            if not fields[0][:1].isdigit():
                 continue
             key = parser.process_key(fields)
-            if key is None and fields[0][:1].isdigit():
+            if key is None:
                 raise ValueError(f"无法识别进程所属设备：{fields[0]}")
-            if key is not None:
-                if not fields[1].isdigit():
-                    raise ValueError(f"NPU 进程信息不完整：{fields[0]}")
-                pids.setdefault(key, set()).add(int(fields[1]))
-        else:
+            if len(fields) < 3 or not fields[1].isdigit():
+                raise ValueError(f"NPU 进程信息不完整：{fields[0]}")
+            pids.setdefault(key, set()).add(int(fields[1]))
+        elif len(fields) >= 2:
             row = parser.parse_usage(fields)
             if row is not None:
                 rows.append(row)
-    if not rows and not parser.critical_cards:
+    if include_usage and not rows and not parser.critical_cards:
         raise ValueError("未识别到 NPU 利用率表，请检查 npu-smi info 输出格式。")
     for row in rows:
         key = (row["npu"], row["chip"])
         if in_processes or row["npu"] in no_process_cards:
             row["processes"] = len(pids.get(key, ()))
-    return _Report(rows, parser.critical_cards, pids, in_processes, no_process_cards)
+    return _Report(rows, parser.critical_cards, pids, in_processes, no_process_cards,
+                   parser.card_health, isinstance(parser, DeviceTableParser))
 
 
 def parse_report(text: str) -> tuple[list[ChipUsage], set[int]]:
@@ -269,32 +274,35 @@ def runtime_inventory(query: Callable[..., str]):
     return reported, mapping
 
 
-def require_idle_devices(query: Callable[..., str], devices: Iterable[int]) -> list[str]:
-    """检查目标 runtime ID 所在物理卡；不等待，也不更改设备状态。"""
-    reported, mapping = runtime_inventory(query)
-    idle = set(idle_cards(reported.values()))
-    for key in mapping.values():
-        if key not in reported:
-            idle.discard(key[0])
+def require_unoccupied_devices(query: Callable[..., str], devices: Iterable[int]) -> list[str]:
+    """以可见进程判断占用；健康状态、利用率和内存指标只用于观测。"""
+    try:
+        report = _parse_report(query(), include_usage=False)
+    except ValueError as exc:
+        raise RuntimeError(f"Cannot parse NPU occupancy: {exc}") from exc
+    mapping = ({card: (card, None) for card in report.card_health}
+               if report.device_level else parse_mapping(query("-m")))
+    pids_by_card: dict[int, set[int]] = {}
+    for (card, _), pids in report.pids.items():
+        pids_by_card.setdefault(card, set()).update(pids)
+
     checked, errors = [], []
     for device in devices:
         if device not in mapping:
             errors.append(f"Runtime={device} 未报告该设备")
             continue
-        card, _ = mapping[device]
-        if card not in idle:
-            keys = sorted(
-                (chip for key_card, chip in reported.keys() | set(mapping.values()) if key_card == card),
-                key=lambda chip: -1 if chip is None else chip,
-            )
-            details = "; ".join(
-                f"{format_row(row)} Health={row['health']}" if (row := reported.get((card, chip))) is not None
-                else f"NPU={card} Chip={chip} 缺少利用率/进程信息"
-                for chip in keys
-            )
-            errors.append(f"Runtime={device} 不可用：{details}")
+        card, chip = mapping[device]
+        label = f"Runtime={device} NPU={card}"
+        if chip is not None:
+            label += f" Chip={chip}"
+        # 任一 sibling chip 有进程，就视为同一张物理卡已占用。
+        if pids := pids_by_card.get(card):
+            errors.append(f"{label} 已占用，PID={','.join(map(str, sorted(pids)))}")
+        elif not report.has_process_table and card not in report.no_process_cards:
+            errors.append(f"{label} 缺少进程信息")
         else:
-            checked.append(f"Runtime={device} {format_row(reported[mapping[device]])}")
+            health = report.card_health.get(card)
+            checked.append(f"{label} Processes=0" + (f" Health={health}" if health else ""))
     if errors:
         raise RuntimeError("\n".join(errors))
     return checked

@@ -12,13 +12,15 @@ SUMMARY = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(SUMMARY)
 
 
-def test_a5_checks_only_selected_devices_and_rejects_zero_utilization_with_worker():
+@pytest.mark.parametrize("health", ["OK", "Warning", "Critical"])
+@pytest.mark.parametrize("metrics", ["37 0 / 0 5000 / 98304", "-"])
+def test_a5_checks_selected_processes_independently_of_health_and_utilization(health, metrics):
     table = "\n".join((
         "| NPU ID | Name | Health | NPU Util(%) |",
         "| 0 | Ascend950DT | OK | - |",
         "|   | NA | 0 | 0 | 0 / 0 90000 / 98304 |",
-        "| 1 | Ascend950DT | OK | - |",
-        "|   | NA | 0 | 0 | 0 / 0 5000 / 98304 |",
+        f"| 1 | Ascend950DT | {health} | - |",
+        f"|   |   | NA | {metrics} |",
         "| NPU ID | Process id | Process name |",
         "| 0 | 46428 | Worker |",
     ))
@@ -27,36 +29,54 @@ def test_a5_checks_only_selected_devices_and_rejects_zero_utilization_with_worke
         assert not args  # A5 does not support -m.
         return table
 
-    assert "Runtime=1 NPU=1" in SUMMARY.require_idle_devices(query, [1])[0]
-    with pytest.raises(RuntimeError, match="Runtime=0.*Processes=1"):
-        SUMMARY.require_idle_devices(query, [0])
+    assert SUMMARY.require_unoccupied_devices(query, [1]) == [f"Runtime=1 NPU=1 Processes=0 Health={health}"]
+    with pytest.raises(RuntimeError, match="Runtime=0.*已占用.*PID=46428"):
+        SUMMARY.require_unoccupied_devices(query, [0])
     with pytest.raises(RuntimeError, match="Runtime=2.*未报告"):
-        SUMMARY.require_idle_devices(query, [2])
+        SUMMARY.require_unoccupied_devices(query, [2])
 
 
-@pytest.mark.parametrize(("sibling", "health", "process_table", "message"), [
-    (True, "OK", "| NPU Chip | Process id | Process name |", None),
-    (False, "OK", "| NPU Chip | Process id | Process name |", "缺少利用率"),
-    (True, "Alarm", "| No running processes found in NPU 8 |", "Health=Alarm"),
-    (True, "OK", "", "ChipProcesses=N/A"),
-    (True, "OK", "| No running processes found in NPU 8 |", None),
+@pytest.mark.parametrize(("process_table", "message"), [
+    ("| NPU Chip | Process id | Process name |", None),
+    ("| No running processes found in NPU 8 |", None),
+    ("| No running processes found in NPU 9 |", "缺少进程信息"),
+    ("| NPU Chip | Process id | Process name |\n| 8 1 | 1932 | Worker |", "PID=1932"),
+    ("| NPU Chip | Process id | Process name |\n| 8 1 | 1932 |", "进程信息不完整"),
 ])
-def test_a3_mapping_requires_healthy_and_fully_reported_siblings(sibling, health, process_table, message):
+def test_a3_checks_sibling_processes_even_without_utilization_rows(process_table, message):
     mapping = "NPU ID  Chip ID  Chip Logic ID\n8 0 2\n8 1 3"
-    table = "\n".join((
-        "| NPU Name | Health | AICore(%) |", f"| 8 Ascend | {health} | - |",
-        "| 0 | 0000:01:00.0 | 0 0 / 1024 0 / 32768 |",
-        "| 1 | 0000:01:00.1 | 0 0 / 1024 0 / 32768 |" if sibling else "", process_table,
-    ))
+    table = "\n".join(("| NPU Name | Health | AICore(%) |", "| 8 Ascend | Warning | - |", process_table))
 
     def query(*args):
         return mapping if args == ("-m",) else table
 
     if message:
         with pytest.raises(RuntimeError, match=message):
-            SUMMARY.require_idle_devices(query, [2])
+            SUMMARY.require_unoccupied_devices(query, [2])
     else:
-        assert "Runtime=2 NPU=8 Chip=0" in SUMMARY.require_idle_devices(query, [2])[0]
+        assert "Runtime=2 NPU=8 Chip=0" in SUMMARY.require_unoccupied_devices(query, [2])[0]
+
+
+@pytest.mark.parametrize("record", [
+    "",
+    "| No running processes found in NPU 9 |",
+    "| NPU ID | Process id | Process name |\n| 2 | N/A | Worker |",
+])
+def test_a5_requires_known_process_visibility(record):
+    table = "| NPU ID | Name | Health | NPU Util(%) |\n| 2 | Ascend950DT | Critical |\n" + record
+    with pytest.raises(RuntimeError, match="进程信息"):
+        SUMMARY.require_unoccupied_devices(lambda: table, [2])
+
+
+def test_a5_accepts_explicit_no_process_record_without_usage_rows():
+    table = "\n".join((
+        "| NPU ID | Name | Health | NPU Util(%) |",
+        "| 2 | Ascend950DT | Critical |",
+        "| No running processes found in NPU 2 |",
+    ))
+    assert SUMMARY.require_unoccupied_devices(lambda: table, [2]) == [
+        "Runtime=2 NPU=2 Processes=0 Health=Critical",
+    ]
 
 
 def test_missing_metrics_without_critical_health_are_still_invalid():

@@ -35,7 +35,6 @@ _BASE_CONFIG = {
                     "kv_role": "kv_consumer",
                     "kv_connector_extra_config": {
                         "transfer_backend": "memfabric",
-                        "use_layerwise": True,
                         "prefill": {"dp_size": 4, "tp_size": 2, "pcp_size": 1, "pp_size": 1},
                         "decode": {"tp_size": 2, "dp_size": 4, "dcp_size": 1},
                     },

@@ -97,6 +97,33 @@ def _performance_summary(path: pathlib.Path, group: str) -> bytes:
     return ("\n".join(lines) + "\n").encode()
 
 
+def _performance_progress(unit: str, group: str) -> bytes:
+    reports = json.loads(_read(sys.executable, "-B", str(_ROOT / "code/dev"), "aisbench", "progress",
+                               "--unit", unit, "--mode", "perf", timeout=35))
+    if isinstance(reports, dict):
+        reports = [reports]
+    lines = ["# TYPE aisbench_perf_stage_info gauge", "# TYPE aisbench_perf_requests gauge",
+             "# TYPE aisbench_perf_observed_timestamp_seconds gauge"]
+    for report in reports:
+        if report.get("group") != group:
+            continue
+        labels = {"stage": report.get("stage") or "", "concurrency": str(report.get("concurrency") or "")}
+        context = ",".join(f"{key}={json.dumps(value, ensure_ascii=False)}" for key, value in labels.items())
+        status = json.dumps(report["status"], ensure_ascii=False)
+        lines.append(f"aisbench_perf_stage_info{{{context},status={status}}} 1")
+        for state in ("total", "completed", "successful", "failed", "posted", "received"):
+            if (value := report.get(state)) is not None:
+                lines.append(f'aisbench_perf_requests{{{context},state="{state}"}} {int(value)}')
+        if timestamp := report.get("observed_at"):
+            value = datetime.fromisoformat(timestamp).timestamp()
+            lines.append(f"aisbench_perf_observed_timestamp_seconds{{{context}}} {value}")
+    return ("\n".join(lines) + "\n").encode()
+
+
+def _performance_metrics(unit: str, summary: pathlib.Path, group: str) -> bytes:
+    return _performance_summary(summary, group) + _performance_progress(unit, group)
+
+
 @dataclass
 class _Scrape:
     name: str
@@ -109,7 +136,7 @@ class _Scrape:
 
     def read(self) -> tuple[int, bytes]:
         with self.lock:
-            if self.invocation is not None and _active_invocation(self.name) != self.invocation:
+            if self.invocation is not None and (not self.invocation or _active_invocation(self.name) != self.invocation):
                 return 503, b"experiment invocation ended\n"
             now = time.monotonic()
             if now >= self.next_at:
@@ -147,54 +174,61 @@ def _handler(routes: dict[str, _Scrape]) -> type[http.server.BaseHTTPRequestHand
 def _register(runs: list[list[str]], listener: str) -> tuple[dict[str, _Scrape], dict[str, list[dict]]]:
     routes = {}
     jobs = {"vllm": [], "aisbench": [], "aisbench_perf": []}
-    for index, (platform, unit, launch) in enumerate(runs):
+    for platform, unit, launch in runs:
         invocation = _active_invocation(unit)
-        path = pathlib.Path(launch)
-        nodes = json.loads(path.read_bytes())
-        group = path.parent.name
-        site = nodes[1]["host"].partition("-")[0]
-        labels = {"platform": platform, "site": site, "experiment": unit.removesuffix(".service"), "group": group}
-        run_root = path.parent.parent
-        summary = run_root / "aisbench-performance-summary.csv"
-        if not invocation and not summary.is_file():
-            raise ValueError(f"experiment is not running and has no performance summary: {unit}")
+        source = pathlib.Path(launch)
+        paths = [source] if source.suffix == ".json" else sorted(source.glob("*/launch.json"))
+        latest = max(paths, key=lambda path: path.stat().st_mtime_ns, default=None)
+        for path in paths:
+            index = len(jobs["aisbench_perf"]) + len(jobs["vllm"])
+            _register_run(routes, jobs, listener, platform, unit, path, invocation if path == latest else "", index)
+    return routes, jobs
 
-        if invocation:
-            for role, node in zip(("prefill", "decode"), nodes[:2], strict=True):
-                endpoint = f"/vllm/{index}/{role}"
-                routes[endpoint] = _Scrape(unit, partial(_metrics, node), 55, invocation)
-                jobs["vllm"].append({"targets": [listener], "labels": {
-                    **labels, "endpoint": endpoint, "role": role, "instance": node["host"],
-                }})
 
-        deployment = run_root / "deployment.yaml"
-        performance_enabled = summary.is_file()
-        if invocation and deployment.is_file():
-            import yaml
+def _register_run(routes, jobs, listener, platform, unit, path, invocation, index):
+    nodes = json.loads(path.read_bytes())
+    group = path.parent.name
+    site = nodes[1]["host"].partition("-")[0]
+    labels = {
+        "platform": platform, "site": site, "experiment": unit.removesuffix(".service"), "group": group,
+        "prefill_host": nodes[0]["host"], "decode_host": nodes[1]["host"],
+    }
+    run_root = path.parent.parent
+    summary = run_root / "aisbench-performance-summary.csv"
+    for role, node in zip(("prefill", "decode"), nodes[:2], strict=True):
+        endpoint = f"/vllm/{index}/{role}"
+        routes[endpoint] = _Scrape(unit, partial(_metrics, node), 55, invocation)
+        jobs["vllm"].append({"targets": [listener], "labels": {
+            **labels, "endpoint": endpoint, "role": role, "instance": node["host"],
+        }})
 
-            benchmark = (yaml.safe_load(deployment.read_bytes()) or {}).get("benchmark", {})
-            performance_enabled = bool(benchmark.get("perf_config") and benchmark.get("perf_concurrency"))
-        if performance_enabled:
-            endpoint = f"/aisbench-perf/{index}"
-            routes[endpoint] = _Scrape(
-                f"performance summary {unit}", partial(_performance_summary, summary, group), 115,
-            )
-            jobs["aisbench_perf"].append({"targets": [listener], "labels": {
-                **labels, "endpoint": endpoint, "instance": labels["experiment"],
-            }})
+    deployment = run_root / "deployment.yaml"
+    performance_enabled = summary.is_file()
+    if deployment.is_file():
+        import yaml
 
-        if not invocation:
-            continue
-        gpqa = path.with_name("gpqa-input.json")
-        if not gpqa.exists():
-            continue  # 仅部署 vLLM 或做短请求测量，不注册 GPQA 目标。
-        total = int(json.loads(gpqa.read_bytes())["expected"])
-        endpoint = f"/aisbench/{index}"
-        routes[endpoint] = _Scrape(unit, partial(_progress, unit, total), 115, invocation)
-        jobs["aisbench"].append({"targets": [listener], "labels": {
+        benchmark = (yaml.safe_load(deployment.read_bytes()) or {}).get("benchmark", {})
+        performance_enabled |= bool(benchmark.get("perf_config") and benchmark.get("perf_concurrency"))
+    if performance_enabled:
+        endpoint = f"/aisbench-perf/{index}"
+        routes[endpoint] = _Scrape(
+            f"performance {unit}", partial(_performance_metrics, unit, summary, group), 30,
+        )
+        jobs["aisbench_perf"].append({"targets": [listener], "labels": {
             **labels, "endpoint": endpoint, "instance": labels["experiment"],
         }})
-    return routes, jobs
+
+    if not invocation:
+        return
+    gpqa = path.with_name("gpqa-input.json")
+    if not gpqa.exists():
+        return  # 仅部署 vLLM 或做性能测量，不注册 GPQA 目标。
+    total = int(json.loads(gpqa.read_bytes())["expected"])
+    endpoint = f"/aisbench/{index}"
+    routes[endpoint] = _Scrape(unit, partial(_progress, unit, total), 115, invocation)
+    jobs["aisbench"].append({"targets": [listener], "labels": {
+        **labels, "endpoint": endpoint, "instance": labels["experiment"],
+    }})
 
 
 def _register_npu(exporters: list[list[str]], listener: str, routes: dict[str, _Scrape]) -> list[dict]:
@@ -208,13 +242,21 @@ def _register_npu(exporters: list[list[str]], listener: str, routes: dict[str, _
     return targets
 
 
+def _write_targets(directory: pathlib.Path, name: str, targets: list[dict]) -> None:
+    destination = directory / f"{name}.json"
+    staging = destination.with_suffix(".tmp")
+    staging.write_text(json.dumps(targets, indent=2) + "\n", encoding="utf-8")
+    staging.replace(destination)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bind", required=True, type=IPv4Address, help="WSL Docker bridge IPv4")
     parser.add_argument("--port", type=int, default=19120)
     parser.add_argument("--state-dir", type=pathlib.Path, default=_STATE)
     parser.add_argument("--target-suffix", default="", help="为独立采集实例另写发现文件，不覆盖已有实验")
-    parser.add_argument("--run", nargs=3, metavar=("PLATFORM", "UNIT", "LAUNCH_JSON"), default=[], action="append")
+    parser.add_argument("--run", nargs=3, metavar=("PLATFORM", "UNIT", "RUN_PATH"), default=[], action="append",
+                        help="运行的 launch.json 或输出根目录；目录下的新实验组会自动接入")
     parser.add_argument("--npu", nargs=3, metavar=("HOST", "IPV4", "PORT"), default=[], action="append",
                         help="采集已存在的 NPU exporter，地址和端口在对应 SSH 宿主机上访问")
     args = parser.parse_args()
@@ -228,6 +270,7 @@ def main() -> None:
         if any(not 1 <= int(port) <= 65535 for _, _, port in args.npu):
             raise ValueError("--npu 端口必须介于 1 和 65535")
         routes, jobs = _register(args.run, listener) if args.run else ({}, {})
+        run_endpoints = set(routes)
         if args.npu:
             jobs["npu"] = _register_npu(args.npu, listener, routes)
     except ValueError as error:
@@ -235,11 +278,28 @@ def main() -> None:
     with http.server.ThreadingHTTPServer((str(args.bind), args.port), _handler(routes)) as server:
         args.state_dir.mkdir(parents=True, exist_ok=True)
         for job, targets in jobs.items():
-            destination = args.state_dir / f"{job}{suffix}.json"
-            staging = destination.with_suffix(".tmp")
-            staging.write_text(json.dumps(targets, indent=2) + "\n", encoding="utf-8")
-            staging.replace(destination)
+            _write_targets(args.state_dir, f"{job}{suffix}", targets)
         print(f"Serving {len(routes)} read-only metrics routes on {args.bind}:{args.port}", flush=True)
+        if args.run:
+            def refresh() -> None:
+                current = jobs
+                invocations = {path: routes[path].invocation for path in run_endpoints}
+                while True:
+                    time.sleep(15)
+                    try:
+                        updated_routes, updated_jobs = _register(args.run, listener)
+                        updated_invocations = {path: scrape.invocation for path, scrape in updated_routes.items()}
+                        if updated_jobs == {key: current[key] for key in updated_jobs} and updated_invocations == invocations:
+                            continue
+                        routes.update(updated_routes)
+                        for path in set(invocations) - set(updated_routes):
+                            routes.pop(path, None)
+                        for job, targets in updated_jobs.items():
+                            _write_targets(args.state_dir, f"{job}{suffix}", targets)
+                        current, invocations = updated_jobs, updated_invocations
+                    except (OSError, ValueError, subprocess.SubprocessError) as error:
+                        print(f"refresh: {error}", file=sys.stderr, flush=True)
+            threading.Thread(target=refresh, daemon=True).start()
         server.serve_forever()
 
 

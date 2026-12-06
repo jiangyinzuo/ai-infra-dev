@@ -1,0 +1,100 @@
+"""Report AISBench progress from a directory, a service or all active services."""
+
+import argparse
+import json
+import subprocess
+import tarfile
+from pathlib import Path
+
+from .gpqa import progress as accuracy
+from .perf import progress as perf
+from .run_source import RunSource, native_source, pd_sources, standalone_sources
+
+
+def add_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("source", nargs="?", help="单次 AISBench 运行目录或实验输出目录，也支持 GPQA 预测 JSONL、tar 归档和 -")
+    parser.add_argument("--mode", choices=("auto", "accuracy", "perf"), default="auto", help="默认自动识别 GPQA 精度或性能测评")
+    parser.add_argument("--unit", help="查询指定 systemd 服务最后一次运行，默认列出所有正在运行的组")
+    parser.add_argument("--system", action="store_true", help="查询系统服务，默认查询 systemd 用户服务")
+    accuracy.add_arguments(parser)
+
+
+def _performance(source: RunSource) -> dict:
+    directory = source.directory
+    if source.archive and source.stage:
+        data = perf.archived_snapshot(source.archive, source.group, source.stage, directory.name if directory else None)
+    elif source.decode:
+        from multi_machine_pd_experiment.remote_process import in_container
+
+        # Run the same dependency-free reader beside the files; transfer only counts.
+        command = in_container(*source.decode, "python3", "-I", "-c", Path(perf.__file__).read_text(),
+                               str(directory), "pressure" if source.pressure else "perf")
+        data = json.loads(subprocess.check_output(command, timeout=30))
+    elif directory:
+        data = perf.snapshot(directory, pressure=source.pressure)
+    else:
+        data = {**dict.fromkeys(perf.COUNTS), "tasks": [], "observed_at": None, "concurrency": None,
+                "status": "waiting" if source.stage else "starting"}
+        if source.startup_failed:
+            data["status"] = "failed"
+    if source.exit_code is not None:
+        data["status"] = "failed" if source.exit_code else perf.terminal_status(data)
+    if source.concurrency is not None:
+        data["concurrency"] = source.concurrency
+    path = source.archive or directory or source.group_dir
+    return {"mode": "perf", "source": str(path) if path else None, "unit": source.unit,
+            "group": source.group, "stage": source.stage, **data}
+
+
+def _inputs(args):
+    if args.source is None:
+        from .systemd_source import discover
+
+        return discover(args.unit, system=args.system, mode=args.mode)
+    path = Path(args.source).expanduser()
+    if path.is_dir():
+        if groups := pd_sources(path, mode=args.mode):
+            return groups
+        native = native_source(path)
+        if not native.mode and not (path / "predictions").is_dir() and (standalone := standalone_sources(path, mode=args.mode)):
+            return standalone
+        return [native]
+    if args.source != "-" and not path.is_file():
+        raise ValueError(f"AISBench 结果路径不存在：{path}")
+    return [RunSource(None, path, mode="accuracy")]
+
+
+def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    if args.source is not None and (args.unit or args.system):
+        parser.error("有显式输入时无需指定 --unit 或 --system")
+    accuracy.validate(args, parser)
+    automatic = args.source is None and args.unit is None
+    errors = (OSError, ValueError, subprocess.SubprocessError, tarfile.TarError)
+    reports = []
+    failed = False
+    try:
+        for source in _inputs(args):
+            try:
+                if args.mode == "perf" and source.mode is None:
+                    if automatic:
+                        continue
+                    raise ValueError(f"{source.directory} 中没有 AISBench 性能状态、汇总或实验元数据")
+                if source.mode and args.mode not in ("auto", source.mode):
+                    if automatic:
+                        continue
+                    raise ValueError(f"测评模式为 {source.mode}，与 --mode {args.mode} 不匹配")
+                report = _performance(source) if source.mode == "perf" else accuracy.report(args, source)
+            except accuracy._NoPredictions:
+                if automatic:
+                    continue
+                raise
+            except errors as error:
+                if not automatic:
+                    raise
+                failed = True
+                report = {"unit": source.unit, "group": source.group, "error": str(error)}
+            reports.append(report)
+    except errors as error:
+        parser.error(str(error))
+    print(json.dumps(reports if automatic or len(reports) != 1 else reports[0], ensure_ascii=False, indent=2))
+    return int(failed)

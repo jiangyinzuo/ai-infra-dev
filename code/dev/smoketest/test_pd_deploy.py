@@ -125,6 +125,7 @@ def test_dcp_role_factories_update_tp_dp_and_mooncake_topology(monkeypatch):
             assert mooncake["prefill"]["tp_size"] == mooncake["decode"]["tp_size"] == tp
             assert mooncake["prefill"]["dp_size"] == mooncake["decode"]["dp_size"] == dp
             assert mooncake["decode"]["dcp_size"] == 1
+            assert not mooncake.get("use_layerwise", False)
 
 
 def test_vllm_validator_rejects_stale_mooncake_topology(monkeypatch):
@@ -162,6 +163,7 @@ def test_device_override_updates_layerwise_mooncake_topology(monkeypatch):
         config, "kvoffload", manifest.parent,
         devices={"prefill": [0, 1], "decode": [0, 1]}, dry_run=True,
     )
+    assert Path(plan[2].command[1]).name == "load_balance_proxy_layerwise_server_example.py"
     for service in plan[:2]:
         transfer = json.loads(service.command[service.command.index("--kv-transfer-config") + 1])
         mooncake = next(
@@ -694,6 +696,31 @@ def test_deployment_reuses_matching_roles_and_refuses_unknown_listener(tmp_path,
             ("launch", "proxy"), ("health", "proxy"),
         ]
     assert events[-3:] == [("stop", "proxy"), ("stop", "decode"), ("stop", "prefill")]
+
+
+@pytest.mark.parametrize("health", ["OK", "Warning", "Critical"])
+@pytest.mark.parametrize("busy", [False, True])
+def test_deployment_checks_processes_without_rejecting_health_or_utilization(monkeypatch, capsys, health, busy):
+    from types import SimpleNamespace
+
+    monkeypatch.syspath_prepend(str(ASCEND))
+    import deploy
+
+    service = SimpleNamespace(role="decode", host="test-host", environment={"ASCEND_RT_VISIBLE_DEVICES": "1"})
+    table = "\n".join((
+        "| NPU ID | Name | Health | NPU Util(%) |",
+        f"| 1 | Ascend950DT | {health} | - |",
+        "|   | NA | 0 | 0 | 37 0 / 0 5000 / 98304 |",
+        "| NPU ID | Process id | Process name |",
+        "| 1 | 46428 | Worker |" if busy else "",
+    ))
+    monkeypatch.setattr(deploy.subprocess, "check_output", lambda *_args, **_kwargs: table)
+    if busy:
+        with pytest.raises(RuntimeError, match="decode test-host.*目标 NPU 不可用"):
+            deploy._check_devices(service)
+    else:
+        deploy._check_devices(service)
+        assert f"Runtime=1 NPU=1 Processes=0 Health={health}" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("fail_role", [None, "prefill", "decode", "busy-decode"])

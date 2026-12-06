@@ -163,7 +163,7 @@ def test_pd_progress_reads_output_from_run_snapshot(tmp_path, monkeypatch, capsy
     import argparse
 
     monkeypatch.syspath_prepend(str(DEV))
-    from aisbench.gpqa import progress, systemd_source
+    from aisbench import progress, systemd_source
     from multi_machine_pd_experiment import remote_process
 
     directory = tmp_path / "remote results" / "native timestamp"

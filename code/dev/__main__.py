@@ -19,7 +19,7 @@ from ssh_common.git_repositories import ASCEND, add_update_arguments, update_hos
 from ssh_common.remote import add_host_argument, checked_command, host_alias, is_remote_host, is_wsl, ssh_command
 from ssh_common.container import is_container
 from aisbench import prepare as aisbench_prepare, run as aisbench_run, summary as aisbench_summary
-from aisbench.gpqa import progress as gpqa_progress
+from aisbench import progress as aisbench_progress
 from container_command import container_exec
 from multi_machine_pd_experiment.orchestration import run as pd_experiment
 
@@ -89,7 +89,7 @@ def parse_args(argv=None):
         ("prepare", aisbench_prepare, "在当前环境按 AISBench 任务配置准备数据"),
         ("run", aisbench_run, "在当前环境启动 AISBench，测评现有推理端点并生成性能汇总"),
         ("summary", aisbench_summary, "在当前环境从本地原始结果生成性能汇总"),
-        ("progress", gpqa_progress, "只读查看 GPQA 进度和阶段准确率；可读取远端实验结果，不启动测评"),
+        ("progress", aisbench_progress, "只读查看 AISBench 性能测评进度或 GPQA 阶段准确率，支持本地和远端实验"),
     ):
         action = actions.add_parser(name, help=help_text, description=help_text)
         helper.add_arguments(action)

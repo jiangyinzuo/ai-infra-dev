@@ -49,6 +49,7 @@ from ssh_common.terminal import title
 _CACHE_DIRS = ("TRITON_CACHE_DIR", "PROMETHEUS_MULTIPROC_DIR")
 _WORKSPACE = Path("code/vllm-ascend-workspace")
 _PROXY_SCRIPT = "examples/disaggregated_prefill_v1/load_balance_proxy_server_example.py"
+_LAYERWISE_PROXY_SCRIPT = "examples/disaggregated_prefill_v1/load_balance_proxy_layerwise_server_example.py"
 
 _PREVIEW_SCENARIOS = None
 
@@ -121,6 +122,13 @@ def _bind_kv_transfer(transfer, port: int, *, tiny: bool) -> None:
         extra["host_pool_gib"] = min(extra["host_pool_gib"], 4)
     for child in extra.get("connectors", []):
         _bind_kv_transfer(child, port, tiny=tiny)
+
+
+def _uses_layerwise_mooncake(transfer: dict) -> bool:
+    extra = transfer.get("kv_connector_extra_config") or {}
+    if transfer["kv_connector"] == "MultiConnector":
+        return any(_uses_layerwise_mooncake(child) for child in extra["connectors"])
+    return transfer["kv_connector"] == "MooncakeConnectorV2" and extra.get("use_layerwise", False)
 
 
 def _sync_mooncake_topology(scenarios: dict[str, dict]) -> None:
@@ -336,7 +344,9 @@ exec {shlex.join(entrypoint)} serve "$VLLM_TINY_MODEL_DIR" --tokenizer "$1" "${{
     if "proxy" in selected:
         proxy_command = [expand_home(arg, d_home) for arg in selected["proxy"]["command"]]
     else:
-        proxy_command = ["python3", str(decode.worktree / _PROXY_SCRIPT)]
+        layerwise = _uses_layerwise_mooncake(scenarios["decode"]["kv-transfer-config"])
+        script = _LAYERWISE_PROXY_SCRIPT if layerwise else _PROXY_SCRIPT
+        proxy_command = ["python3", str(decode.worktree / script)]
     command = [
         *proxy_command,
         "--host", decode.address, "--port", str(proxy["port"]),
@@ -491,7 +501,7 @@ def _service_control(service: Service, action: str, identity: str) -> str:
 def _check_devices(service: Service) -> None:
     ids = service.environment["ASCEND_RT_VISIBLE_DEVICES"]
     devices = parse_npu_ids(ids, "ASCEND_RT_VISIBLE_DEVICES")
-    print(f"{service.role} {service.host} 检查目标 NPU [{ids}]（宿主机 npu-smi）", flush=True)
+    print(f"{service.role} {service.host} 检查目标 NPU [{ids}] 的进程占用（宿主机 npu-smi）", flush=True)
 
     def query(*args: str) -> str:
         return subprocess.check_output(
@@ -500,7 +510,7 @@ def _check_devices(service: Service) -> None:
         )
 
     try:
-        for line in load_npu_summary().require_idle_devices(query, devices):
+        for line in load_npu_summary().require_unoccupied_devices(query, devices):
             print(f"  {line}", flush=True)
     except (OSError, RuntimeError, subprocess.SubprocessError) as error:
         raise RuntimeError(f"{service.role} {service.host} 目标 NPU 不可用，未启动本组服务：\n{error}") from error
