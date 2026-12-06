@@ -21,6 +21,10 @@ _DATASET = "GPQA_diamond"
 _ANSWER = re.compile(r"(?i)ANSWER\s*:\s*\$?([A-D])\$?")
 
 
+class _NoPredictions(ValueError):
+    """The run has not produced any GPQA prediction files."""
+
+
 def _read_predictions(stream: Iterable[bytes], source: str, outcomes: dict[str, bool | None]) -> None:
     failure_file = Path(source).name == f"{_DATASET}_failed.jsonl"
     for line_number, line in enumerate(stream, start=1):
@@ -65,7 +69,7 @@ def _model_directory(path: Path) -> Path | None:
 
 def _single_model(files_by_model, source):
     if not files_by_model:
-        raise ValueError(f"{source} 中没有 GPQA 预测文件")
+        raise _NoPredictions(f"{source} 中没有 GPQA 预测文件")
     if len(files_by_model) > 1:
         raise ValueError(f"{source} 中有多个预测目录，请指定一个模型的目录或单个文件")
     return next(iter(files_by_model.values()))
@@ -104,6 +108,7 @@ def _remote_snapshot(source: "RunSource") -> tuple[dict[str, bool | None], datet
     from multi_machine_pd_experiment.remote_process import in_container
 
     assert source.decode is not None
+    assert source.directory is not None
     command = in_container(*source.decode, "tar", "--ignore-failed-read", "-C", str(source.directory),
                            "--exclude=*.db*", "-cf", "-", "--", "predictions")
     with tempfile.TemporaryFile() as output:
@@ -151,7 +156,8 @@ def _timestamp(value: str) -> datetime:
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("source", nargs="?", help="预测 JSONL、单次运行目录、tar 归档或 -；默认定位运行中的 systemd 服务")
+    parser.add_argument("source", nargs="?",
+                        help="预测 JSONL、单次运行目录、tar 归档或 -；默认以 JSON 数组显示所有正在运行的 GPQA 组")
     parser.add_argument("--unit", help="查询指定 systemd 服务最后一次运行的结果，支持已结束的服务")
     parser.add_argument("--system", action="store_true", help="自动定位系统服务，默认查询 systemd 用户服务")
     parser.add_argument("--total", type=int, default=198, help="题目总数，默认 198")
@@ -162,50 +168,43 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--previous-at", type=_timestamp, help="较早快照的原始时间，用于复制文件后校正时间")
 
 
-def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
-    if args.source is not None and (args.unit or args.system):
-        parser.error("有显式输入时无需指定 --unit 或 --system")
-    if args.total < 1 or (args.target_correct is not None and not 1 <= args.target_correct <= args.total):
-        parser.error("题目总数须为正数，正确题数目标须介于 1 和题目总数之间")
-    if args.previous and (args.previous == "-" or args.start is None or args.target_correct is None):
-        parser.error("--previous 需要文件或目录，并须指定 --start 和 --target-correct")
-    if args.previous_at and not args.previous:
-        parser.error("--previous-at 需要 --previous")
+def _report(args: argparse.Namespace, source: "RunSource | None" = None) -> dict:
     input_path, unit = args.source, None
-    try:
-        if args.source is None:
-            from aisbench.gpqa.systemd_source import discover
-
-            source = discover(args.unit, system=args.system)
-            input_path, unit = str(source.directory), source.unit
-            if source.decode is None:
-                rows, observed_at = _snapshot(str(source.directory), args.at)
-            else:
-                rows, write_time = _remote_snapshot(source)
-                observed_at = args.at or write_time
+    if source is None:
+        rows, observed_at = _snapshot(args.source, args.at)
+    else:
+        unit = source.unit
+        input_path = str(source.directory) if source.directory is not None else None
+        if input_path is None:
+            rows, observed_at = {}, args.at
+        elif source.decode is None:
+            rows, observed_at = _snapshot(input_path, args.at)
         else:
-            rows, observed_at = _snapshot(args.source, args.at)
-        if len(rows) > args.total:
-            raise ValueError("预测题数超过 --total，请核对输入")
-        if args.start and observed_at and observed_at < args.start:
-            raise ValueError("快照时间早于开始时间，请核对时区或指定 --at")
-        lower_bound = upper_bound = None
-        if args.previous:
-            earlier, previous_at = _snapshot(args.previous, args.previous_at)
-            if observed_at is None:
-                raise ValueError("从标准输入读取当前快照时，请用 --at 指定其时间")
-            if not args.start <= previous_at < observed_at:
-                raise ValueError("较早快照的时间须介于开始和当前快照之间")
-            if any(question not in rows or (grade is not None and rows[question] != grade)
-                   for question, grade in earlier.items()):
-                raise ValueError("较早快照的预测与当前快照不一致")
-            previous_elapsed = (previous_at - args.start).total_seconds()
-            if sum(grade is True for grade in earlier.values()) < args.target_correct:
-                lower_bound = previous_elapsed
-            else:
-                upper_bound = previous_elapsed
-    except (OSError, ValueError, subprocess.SubprocessError, tarfile.TarError) as error:
-        parser.error(str(error))
+            try:
+                rows, write_time = _remote_snapshot(source)
+            except _NoPredictions:
+                # AISBench 已启动，但首条回答可能仍在生成。
+                rows, write_time = {}, None
+            observed_at = args.at or write_time
+    if len(rows) > args.total:
+        raise ValueError("预测题数超过 --total，请核对输入")
+    if args.start and observed_at and observed_at < args.start:
+        raise ValueError("快照时间早于开始时间，请核对时区或指定 --at")
+    lower_bound = upper_bound = None
+    if args.previous:
+        earlier, previous_at = _snapshot(args.previous, args.previous_at)
+        if observed_at is None:
+            raise ValueError("当前快照暂无时间，请用 --at 指定")
+        if not args.start <= previous_at < observed_at:
+            raise ValueError("较早快照的时间须介于开始和当前快照之间")
+        if any(question not in rows or (grade is not None and rows[question] != grade)
+               for question, grade in earlier.items()):
+            raise ValueError("较早快照的预测与当前快照不一致")
+        previous_elapsed = (previous_at - args.start).total_seconds()
+        if sum(grade is True for grade in earlier.values()) < args.target_correct:
+            lower_bound = previous_elapsed
+        else:
+            upper_bound = previous_elapsed
 
     correct = sum(grade is True for grade in rows.values())
     failed = sum(grade is None for grade in rows.values())
@@ -217,6 +216,8 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         "correct": correct, "accuracy_percent": round(100 * correct / successful, 2) if successful else None,
         "observed_at": observed_at.isoformat() if observed_at else None, "elapsed_seconds": elapsed,
     }
+    if source is not None:
+        result["group"] = source.group
     if args.target_correct is not None:
         reached = correct >= args.target_correct
         result["target"] = {
@@ -224,8 +225,49 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             "lower_bound_seconds": lower_bound if reached else elapsed,
             "upper_bound_seconds": (elapsed if upper_bound is None else upper_bound) if reached else None,
         }
+    return result
+
+
+def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    if args.source is not None and (args.unit or args.system):
+        parser.error("有显式输入时无需指定 --unit 或 --system")
+    if args.total < 1 or (args.target_correct is not None and not 1 <= args.target_correct <= args.total):
+        parser.error("题目总数须为正数，正确题数目标须介于 1 和题目总数之间")
+    if args.previous and (args.previous == "-" or args.start is None or args.target_correct is None):
+        parser.error("--previous 需要文件或目录，并须指定 --start 和 --target-correct")
+    if args.previous_at and not args.previous:
+        parser.error("--previous-at 需要 --previous")
+    automatic = args.source is None and args.unit is None
+    if automatic and args.previous:
+        parser.error("--previous 只比较同一次运行，请指定 --unit 或预测文件、目录或归档")
+
+    errors = (OSError, ValueError, subprocess.SubprocessError, tarfile.TarError)
+    failed = False
+    try:
+        if args.source is not None:
+            result = _report(args)
+        else:
+            from aisbench.gpqa.systemd_source import discover
+
+            sources = discover(args.unit, system=args.system)
+            if automatic:
+                result = []
+                for source in sources:
+                    try:
+                        report = _report(args, source)
+                    except _NoPredictions:
+                        # 独立 AISBench 进程未必在跑 GPQA；有预测后才纳入。
+                        continue
+                    except errors as error:
+                        failed = True
+                        report = {"unit": source.unit, "group": source.group, "error": str(error)}
+                    result.append(report)
+            else:
+                result = _report(args, sources[0])
+    except errors as error:
+        parser.error(str(error))
     print(json.dumps(result, ensure_ascii=False, indent=2))
-    return 0
+    return int(failed)
 
 
 if __name__ == "__main__":

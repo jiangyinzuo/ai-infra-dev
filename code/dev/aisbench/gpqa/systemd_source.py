@@ -10,8 +10,9 @@ from pathlib import Path
 @dataclass(frozen=True)
 class RunSource:
     unit: str
-    directory: Path
+    directory: Path | None
     decode: tuple[str, str] | None = None
+    group: str | None = None
 
 
 def _output_directory(argv: list[str], cwd: Path | None) -> Path | None:
@@ -46,22 +47,22 @@ def _experiment_directory(text: str) -> str | None:
     return entries[-1].strip() if entries else None
 
 
-def _pd_source(unit: str, output: Path, group: str) -> RunSource | None:
+def _pd_source(unit: str, output: Path, group: str, *, running: bool) -> RunSource | None:
     group_dir = output / group
     archive = group_dir / "aisbench-results.tar.gz"
     if archive.is_file():
-        return RunSource(unit, archive)
+        return RunSource(unit, archive, group=group)
     log = group_dir / "accuracy.log"
     try:
         directory = _experiment_directory(log.read_text(encoding="utf-8", errors="replace"))
     except FileNotFoundError:
-        return None
+        directory = None
     if directory is None:
-        return None
+        return RunSource(unit, None, group=group) if running else None
     import yaml
 
     node = yaml.safe_load((output / "deployment.yaml").read_bytes())["decode"]
-    return RunSource(unit, Path(directory), (node["host"], node["container"]))
+    return RunSource(unit, Path(directory), (node["host"], node["container"]), group)
 
 
 def _unit_source(systemctl: list[str], journalctl: list[str], unit: str, *, explicit: bool) -> RunSource | None:
@@ -108,7 +109,7 @@ def _unit_source(systemctl: list[str], journalctl: list[str], unit: str, *, expl
         except ValueError:
             continue
         if output := _output_directory(argv, cwd):
-            return _pd_source(unit, output, group)
+            return _pd_source(unit, output, group, running=running)
     if not running:
         return None
     try:
@@ -116,10 +117,10 @@ def _unit_source(systemctl: list[str], journalctl: list[str], unit: str, *, expl
     except (OSError, KeyError, ValueError):
         return None
     argv = cmdline.decode(errors="surrogateescape").split("\0")
-    return _pd_source(unit, output, group) if (output := _output_directory(argv, cwd)) else None
+    return _pd_source(unit, output, group, running=running) if (output := _output_directory(argv, cwd)) else None
 
 
-def discover(unit: str | None, *, system: bool) -> RunSource:
+def discover(unit: str | None, *, system: bool) -> list[RunSource]:
     scope = [] if system else ["--user"]
     systemctl = ["systemctl", *scope]
     journalctl = ["journalctl", *scope] if not system else ["journalctl", "--system"]
@@ -132,10 +133,6 @@ def discover(unit: str | None, *, system: bool) -> RunSource:
         units = [line.split()[0] for line in running.splitlines() if line.strip()]
     sources = [source for name in units
                if (source := _unit_source(systemctl, journalctl, name, explicit=unit is not None)) is not None]
-    if not sources:
-        if unit:
-            raise ValueError(f"未从 {unit} 最后一次运行定位到 AISBench 结果，请指定预测文件、目录或归档")
-        raise ValueError("当前 systemd 实例中未定位到 AISBench 结果，请指定预测文件、目录或归档")
-    if len(sources) > 1:
-        raise ValueError("找到多个 AISBench 服务，请用 --unit 选择：" + ", ".join(source.unit for source in sources))
-    return sources[0]
+    if unit and not sources:
+        raise ValueError(f"未从 {unit} 最后一次运行定位到 AISBench 结果，请指定预测文件、目录或归档")
+    return sources

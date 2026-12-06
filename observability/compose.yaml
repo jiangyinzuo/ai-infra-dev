@@ -1,0 +1,21 @@
+services:
+  prometheus:
+    image: prom/prometheus
+    ports: ["127.0.0.1:9090:9090"]
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+      - ${OBSERVABILITY_STATE_DIR:-${HOME}/ai-infra-dev-runtime-data/observability}:/etc/prometheus/targets:ro
+
+  grafana:
+    image: grafana/grafana
+    ports: ["127.0.0.1:3000:3000"]
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./grafana/provisioning/datasources/prometheus.yaml:/etc/grafana/provisioning/datasources/pd-prometheus.yaml:ro
+      - ./grafana/provisioning/dashboards/pd.yaml:/etc/grafana/provisioning/dashboards/pd.yaml:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+
+volumes:
+  prometheus-data:
+  grafana-data:

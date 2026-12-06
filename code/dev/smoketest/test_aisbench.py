@@ -107,17 +107,20 @@ def test_native_arguments_are_forwarded_verbatim_with_native_exit_code(tmp_path)
     assert json.loads(run.stdout) == arguments
 
 
-def test_progress_auto_discovers_running_local_service_and_resolves_ambiguity(tmp_path):
+def test_progress_discovers_all_active_services_and_preserves_explicit_selection(tmp_path):
     results = tmp_path / "arbitrary path" / "predictions" / "model"
     results.mkdir(parents=True)
     (results / "GPQA_diamond.jsonl").write_text(_prediction(0))
+    other = tmp_path / "another run" / "predictions" / "model"
+    other.mkdir(parents=True)
+    (other / "GPQA_diamond.jsonl").write_text(_prediction(0, "Answer: B") + _prediction(1))
     systemctl = tmp_path / "systemctl"
     systemctl.write_text(f"#!{sys.executable}\n" + '''
 import os, sys
 if 'list-units' in sys.argv:
     print('unrelated.service loaded active running')
-    print('custom.service loaded active running')
-    if os.environ.get('TEST_MULTIPLE'):
+    if not os.environ.get('TEST_EMPTY'):
+        print('custom.service loaded active running')
         print('another.service loaded active running')
 else:
     print('SubState=running')
@@ -129,21 +132,28 @@ else:
 import sys
 if sys.argv[-1].endswith('unrelated.service'):
     sys.exit(1)
-print('[ais_bench] Current exp folder: arbitrary path')
+print('[ais_bench] Current exp folder: ' + ('another run' if sys.argv[-1].endswith('another.service') else 'arbitrary path'))
 ''')
     for executable in (systemctl, journal):
         executable.chmod(0o755)
     env = {**os.environ, "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"]}
     found = _cli("progress", env=env, cwd=tmp_path)
     assert found.returncode == 0, found.stderr
-    report = json.loads(found.stdout)
-    assert (report["unit"], report["source"], report["correct"]) == (
-        "custom.service", str(results.parent.parent), 1,
-    )
-    env["TEST_MULTIPLE"] = "1"
-    ambiguous = _cli("progress", env=env, cwd=tmp_path)
-    assert ambiguous.returncode == 2
-    assert "custom.service, another.service" in ambiguous.stderr
+    reports = {row["unit"]: row for row in json.loads(found.stdout)}
+    assert {unit: (report["completed"], report["correct"]) for unit, report in reports.items()} == {
+        "custom.service": (1, 1), "another.service": (2, 1),
+    }
+    assert reports["custom.service"]["source"] == str(results.parent.parent)
+    empty = _cli("progress", env={**env, "TEST_EMPTY": "1"}, cwd=tmp_path)
+    assert empty.returncode == 0, empty.stderr
+    assert json.loads(empty.stdout) == []
+    (other / "GPQA_diamond.jsonl").write_text("{bad json}\n")
+    partial = _cli("progress", env=env, cwd=tmp_path)
+    assert partial.returncode == 1
+    reports = {row["unit"]: row for row in json.loads(partial.stdout)}
+    assert reports["custom.service"]["correct"] == 1
+    assert "JSON 无效" in reports["another.service"]["error"]
+    (other / "GPQA_diamond.jsonl").write_text(_prediction(1))
     selected = _cli("progress", "--unit", "another.service", env=env, cwd=tmp_path)
     assert selected.returncode == 0, selected.stderr
     assert json.loads(selected.stdout)["unit"] == "another.service"
@@ -196,7 +206,12 @@ def test_pd_progress_reads_output_from_run_snapshot(tmp_path, monkeypatch, capsy
     progress.add_arguments(parser)
     assert progress.execute(parser.parse_args(["--unit", "custom-pair.service"]), parser) == 0
     report = json.loads(capsys.readouterr().out)
+    assert report["group"] == "test-group"
     assert (report["unit"], report["source"], report["correct"]) == ("custom-pair.service", str(directory), 1)
+    (group / "accuracy.log").unlink()
+    assert progress.execute(parser.parse_args(["--unit", "custom-pair.service"]), parser) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert (report["group"], report["source"], report["completed"]) == ("test-group", None, 0)
 
     stopped = True
     archive_path = group / "aisbench-results.tar.gz"

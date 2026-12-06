@@ -1,0 +1,66 @@
+{
+  "uid": "pd-gpqa",
+  "title": "Ascend P/D & GPQA",
+  "tags": ["vllm", "aisbench"],
+  "schemaVersion": 39,
+  "time": {"from": "now-1h", "to": "now"},
+  "refresh": "1m",
+  "panels": [
+    {
+      "id": 1, "type": "stat", "title": "采集状态（1 = 可读）",
+      "description": "检查指标读取，不发送推理请求。实验结束后对应采集会停止。",
+      "gridPos": {"x": 0, "y": 0, "w": 24, "h": 4},
+      "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
+      "targets": [{"refId": "A", "expr": "up{job=~\"vllm|aisbench\"}", "instant": true, "range": false, "legendFormat": "{{platform}} {{job}} {{role}}"}]
+    },
+    {
+      "id": 2, "type": "timeseries", "title": "vLLM：运行中 / 等待中请求",
+      "gridPos": {"x": 0, "y": 4, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
+      "targets": [
+        {"refId": "A", "expr": "sum by(platform, role) (vllm:num_requests_running{job=\"vllm\"})", "legendFormat": "{{platform}} {{role}} running"},
+        {"refId": "B", "expr": "sum by(platform, role) (vllm:num_requests_waiting{job=\"vllm\"})", "legendFormat": "{{platform}} {{role}} waiting"}
+      ]
+    },
+    {
+      "id": 3, "type": "timeseries", "title": "vLLM：Prefill 输入 / Decode 输出速率（tokens/s）",
+      "description": "GPQA 测评期间的实时吞吐，不作为性能基准。",
+      "gridPos": {"x": 12, "y": 4, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
+      "targets": [
+        {"refId": "A", "expr": "sum by(platform) (rate(vllm:prompt_tokens_total{job=\"vllm\",role=\"prefill\"}[5m]))", "legendFormat": "{{platform}} prompt"},
+        {"refId": "B", "expr": "sum by(platform) (rate(vllm:generation_tokens_total{job=\"vllm\",role=\"decode\"}[5m]))", "legendFormat": "{{platform}} generation"}
+      ]
+    },
+    {
+      "id": 4, "type": "timeseries", "title": "vLLM：各节点峰值设备 KV Cache 使用率",
+      "gridPos": {"x": 0, "y": 12, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
+      "fieldConfig": {"defaults": {"unit": "percentunit", "min": 0, "max": 1}},
+      "targets": [{"refId": "A", "expr": "max by(platform, role) (vllm:kv_cache_usage_perc{job=\"vllm\"})", "legendFormat": "{{platform}} {{role}}"}]
+    },
+    {
+      "id": 5, "type": "timeseries", "title": "vLLM：Decode TPOT p95",
+      "description": "D 端直采，非 Proxy 端到端延迟；窗口内没有完成的请求时不显示数值。",
+      "gridPos": {"x": 12, "y": 12, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
+      "fieldConfig": {"defaults": {"unit": "s"}},
+      "targets": [{"refId": "A", "expr": "histogram_quantile(0.95, sum by(le, platform) (rate(vllm:request_time_per_output_token_seconds_bucket{job=\"vllm\",role=\"decode\"}[10m])))", "legendFormat": "{{platform}}"}]
+    },
+    {
+      "id": 6, "type": "timeseries", "title": "GPQA：已落盘题数",
+      "description": "包含断点续跑前已复用的预测；完成数包含已有记录的失败题。",
+      "gridPos": {"x": 0, "y": 20, "w": 14, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
+      "targets": [{"refId": "A", "expr": "aisbench_gpqa_questions{state=~\"total|completed|correct|failed\"}", "legendFormat": "{{platform}} {{state}}"}]
+    },
+    {
+      "id": 7, "type": "stat", "title": "GPQA：阶段准确率（非最终）",
+      "description": "已落盘正确题 ÷ 已落盘成功题；不把尚未完成的题算错。",
+      "gridPos": {"x": 14, "y": 20, "w": 10, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
+      "fieldConfig": {"defaults": {"unit": "percent", "min": 0, "max": 100}},
+      "targets": [{"refId": "A", "expr": "aisbench_gpqa_accuracy_percent", "instant": true, "range": false, "legendFormat": "{{platform}}"}]
+    }
+  ]
+}
