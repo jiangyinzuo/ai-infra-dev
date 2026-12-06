@@ -96,15 +96,16 @@ SSH argv 统一由 `ssh_common.remote.ssh_arguments()` 构造，rsync 传输入�
 ## npu-top: 查看npu使用率
 
 ```bash
-./npu-top/cli.py --group suzhou --host-glob '*-130'
-./npu-top/cli.py --group xiaoqiaoling --containers
-./npu-top/cli.py --group hidevlab --containers
+python3 npu-top/ query --group suzhou --host-glob '*-130'
+python3 npu-top/ query --group xiaoqiaoling --containers
+python3 npu-top/ query --group hidevlab --containers
 # -f、--limit、--become 等参数直接传给 Ansible
-./npu-top/cli.py --group lianqiuhu -f 20
+python3 npu-top/ query --group lianqiuhu -f 20
 # 自定义 inventory
-./npu-top/cli.py -i /path/to/inventory --containers
+python3 npu-top/ query -i /path/to/inventory --containers
 ```
 
+## BMC管理：bmc.py
 ## createuser: 批量创建用户
 
 ## container-dev: 初始化容器开发环境

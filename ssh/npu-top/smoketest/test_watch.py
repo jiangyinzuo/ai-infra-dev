@@ -10,6 +10,7 @@ import pytest
 def watcher(monkeypatch):
     root = Path(__file__).resolve().parents[1]
     monkeypatch.syspath_prepend(str(root))
+    monkeypatch.syspath_prepend(str(root.parent))
     spec = importlib.util.spec_from_file_location("npu_watch_test", root / "watch.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -53,3 +54,14 @@ def test_incomplete_or_invalid_sample_never_counts(watcher, monkeypatch, usage, 
     monkeypatch.setattr(watcher.subprocess, "run", lambda *a, **kw: SimpleNamespace(stdout=table))
     with pytest.raises(ValueError, match=message):
         watcher._sample("a", expected_cards)
+
+
+def test_critical_card_without_metrics_does_not_count(watcher, monkeypatch):
+    table = """| NPU Name | Health | AICore(%) |
+| 0 Ascend910 | OK | - |
+| 0 | 0000:01:00.0 | 0 0 / 1024 0 / 32768 |
+| 1 Ascend910 | Critical | - |
+"""
+    monkeypatch.setattr(watcher.subprocess, "run", lambda *a, **kw: SimpleNamespace(stdout=table))
+    with pytest.raises(ValueError, match="缺失值"):
+        watcher._sample("a", None)

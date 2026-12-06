@@ -60,16 +60,10 @@ _complete_values() {
 }
 
 _profile_cli_complete() {
-    local current=${COMP_WORDS[COMP_CWORD]} previous=${COMP_WORDS[COMP_CWORD-1]}
-    local group command=${_cli_completion_command:-${COMP_WORDS[0]}}
+    local profile=$1 current=${COMP_WORDS[COMP_CWORD]} previous=${COMP_WORDS[COMP_CWORD-1]}
+    local group
     local -a options=(-h --help --group --host-glob)
-    # ./cli.py 按当前目录区分；带路径调用按入口目录区分。
-    case $command in
-        */*) command=${command%/*} ;;
-        *) command=$PWD ;;
-    esac
-    [[ $command != . ]] || command=$PWD
-    case ${command##*/} in
+    case $profile in
         createuser) options+=(--apply --check --workers) ;;
         npu-top) options+=(-i --inventory --containers -f --forks --limit --become) ;;
         *) COMPREPLY=(); return ;;
@@ -222,7 +216,7 @@ _build_complete() {
     elif [[ $resource == multi-machine-pd-experiment ]]; then
         local action=${COMP_WORDS[start+1]:-}
         if ((COMP_CWORD == start + 1)); then
-            _complete_values -h --help run prepare
+            _complete_values -h --help run prepare return-time
             return
         fi
         case $previous in
@@ -234,11 +228,12 @@ _build_complete() {
                 mapfile -t COMPREPLY < <(compgen -d -- "$current")
                 compopt -o filenames 2>/dev/null || true
                 ;;
-            --step|--group|--stage) return ;;
+            --step|--group|--stage|--at|--return-at) return ;;
             *)
                 case $action in
                     prepare) _complete_values -h --help --config --group --check --reuse --output --dry-run ;;
-                    run) _complete_values -h --help --prepared --config --step --group --stage --reuse --output --dry-run ;;
+                    run) _complete_values -h --help --prepared --config --step --group --stage --reuse --output --return-at --dry-run ;;
+                    return-time) _complete_values -h --help --output --at ;;
                 esac
                 ;;
         esac
@@ -279,6 +274,76 @@ _build_complete() {
     fi
 }
 
+_npu_top_complete() {
+    local start=${_cli_completion_start:-1} action=${COMP_WORDS[${_cli_completion_start:-1}]:-}
+    COMPREPLY=()
+    if ((COMP_CWORD == start)); then
+        _complete_values -h --help query watch
+    elif [[ $action == query ]]; then
+        _profile_cli_complete npu-top
+    elif [[ $action == watch ]]; then
+        case ${COMP_WORDS[COMP_CWORD-1]} in
+            --host) _ssh_usg_complete "$HOME/.ssh/config" ;;
+            --below|--minutes|--interval|--cards-per-host) return ;;
+            *) _complete_values -h --help --host --below --minutes --interval --cards-per-host ;;
+        esac
+    fi
+}
+
+_bmc_complete() {
+    local start=${_cli_completion_start:-1} current=${COMP_WORDS[COMP_CWORD]}
+    local prev=${COMP_WORDS[COMP_CWORD-1]} i word subcmd= host_seen=0
+    COMPREPLY=()
+    case $prev in
+        -u|--user|-p|--password|--timeout|-n|--count|--ssh-bin|--wait-timeout|--wait-interval|--initial-delay|--wait)
+            return
+            ;;
+        --ssh-config|-o|--output)
+            mapfile -t COMPREPLY < <(compgen -f -- "$current")
+            compopt -o filenames 2>/dev/null || true
+            return
+            ;;
+        --type)
+            _complete_values On ForceOff GracefulShutdown ForceRestart Nmi PowerCycle ForcePowerCycle
+            return
+            ;;
+        --wait-ssh)
+            _ssh_usg_complete "$HOME/.ssh/config"
+            return
+            ;;
+    esac
+    for ((i = start; i < COMP_CWORD; i++)); do
+        word=${COMP_WORDS[i]}
+        case $word in
+            -u|--user|-p|--password|--timeout|--ssh-config|-n|--count|--type|--wait-ssh|--ssh-bin|--wait-timeout|--wait-interval|--initial-delay|-o|--output|--wait)
+                ((i++))
+                continue
+                ;;
+            -*)
+                continue
+                ;;
+        esac
+        if ((host_seen == 0)); then
+            host_seen=1
+        elif [[ -z $subcmd ]]; then
+            subcmd=$word
+        fi
+    done
+    if [[ $current == -* ]]; then
+        case $subcmd in
+            sel) _complete_values -h --help -n --count ;;
+            reset) _complete_values -h --help --type --yes --wait-ssh --ssh-bin --wait-timeout --wait-interval --initial-delay --no-npu-check ;;
+            screenshot) _complete_values -h --help -o --output --wait ;;
+            status) _complete_values -h --help ;;
+            *) _complete_values -h --help -u --user -p --password --timeout --ssh-config ;;
+        esac
+    elif ((host_seen == 0)); then
+        _ssh_usg_complete "$HOME/.ssh/config"
+    elif [[ -z $subcmd ]]; then
+        _complete_values status sel reset screenshot
+    fi
+}
+
 _cli_complete() {
     local command=${_cli_completion_command:-${COMP_WORDS[0]}} directory
     case $command in
@@ -288,7 +353,8 @@ _cli_complete() {
     [[ $directory != . ]] || directory=$PWD
     case ${directory##*/} in
         devtools) _devtools_cli_complete ;;
-        createuser|npu-top) _profile_cli_complete ;;
+        createuser) _profile_cli_complete createuser ;;
+        npu-top) _npu_top_complete ;;
         *) COMPREPLY=() ;;
     esac
 }
@@ -301,9 +367,16 @@ _cli_python_complete() {
     if ((COMP_CWORD > 1)) && { [[ ${_cli_completion_command##*/} == dev ]] || [[ $_cli_completion_command == */dev/__main__.py ]]; }; then
         _build_complete; return
     fi
+    if ((COMP_CWORD > 1)) && { [[ ${_cli_completion_command##*/} == npu-top ]] || [[ $_cli_completion_command == */npu-top/__main__.py ]] ||
+        [[ ${_cli_completion_command##*/} == __main__.py && ${directory##*/} == npu-top ]]; }; then
+        _npu_top_complete; return
+    fi
+    if ((COMP_CWORD > 1)) && { [[ ${_cli_completion_command##*/} == bmc.py ]] && [[ ${directory##*/} == ssh ]]; }; then
+        _bmc_complete; return
+    fi
     if ((COMP_CWORD > 1)) && [[ ${_cli_completion_command##*/} == cli.py ]]; then
         case ${directory##*/} in
-            devtools|createuser|npu-top) _cli_complete; return ;;
+            devtools|createuser) _cli_complete; return ;;
         esac
     fi
     if [[ -n ${_cli_python_original_function:-} ]]; then
@@ -318,7 +391,9 @@ _cli_python_complete() {
 
 complete -F _cli_complete cli.py
 complete -F _build_complete "${_ssh_completion_dir%/ssh}/code/dev/__main__.py"
-for _completion_cli in npu-top createuser container-dev/devtools; do
+complete -F _npu_top_complete ./ssh/npu-top/__main__.py ssh/npu-top/__main__.py "$_ssh_completion_dir/npu-top/__main__.py"
+complete -F _bmc_complete ./ssh/bmc.py ssh/bmc.py ./bmc.py bmc.py "$_ssh_completion_dir/bmc.py"
+for _completion_cli in createuser container-dev/devtools; do
     complete -F _cli_complete "./$_completion_cli/cli.py" "$_completion_cli/cli.py" "$_ssh_completion_dir/$_completion_cli/cli.py"
 done
 complete -F _cli_complete ./devtools/cli.py devtools/cli.py "$HOME/ai-infra-dev/ssh/container-dev/devtools/cli.py"

@@ -58,4 +58,4 @@ python3 code/dev vllm-ascend install --worktree ...
 
 ## 查询空余NPU
 
-~/ai-infra-dev/ssh/npu-top/cli.py 可以用于查询NPU使用情况。查询时最好指定--group缩小查询范围。
+`python3 ~/ai-infra-dev/ssh/npu-top/ query` 可以用于查询NPU使用情况。查询时最好指定--group缩小查询范围。

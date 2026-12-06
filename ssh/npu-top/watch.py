@@ -1,18 +1,15 @@
-#!/usr/bin/env python3
 """只读监测多台宿主机；所有 NPU 持续低于阈值时打印一次通知并退出。"""
+
+from __future__ import annotations
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 import math
-from pathlib import Path
 import subprocess
-import sys
 import time
 
-from npu_smi_summary import parse_summary
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from npu_smi_summary import parse_report
 from ssh_common.remote import add_host_argument, ssh_arguments
 
 _QUERY_TIMEOUT = 15
@@ -24,21 +21,21 @@ def _sample(host: str, expected_cards: int | None) -> tuple[set[tuple[int, int |
     command[1:1] = ["-oBatchMode=yes", "-oConnectTimeout=5"]
     result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True,
                             text=True, timeout=_QUERY_TIMEOUT, check=True)
-    rows = parse_summary(result.stdout)
+    rows, critical_cards = parse_report(result.stdout)
     devices = {(row["npu"], row["chip"]) for row in rows}
     if len(devices) != len(rows):
         raise ValueError("NPU 利用率记录重复")
-    cards = len({card for card, _ in devices})
-    if expected_cards is not None and cards != expected_cards:
-        raise ValueError(f"NPU 数量不符：报告 {cards} 张，预期 {expected_cards} 张")
+    cards = {card for card, _ in devices}
+    if expected_cards is not None and len(cards) != expected_cards:
+        raise ValueError(f"NPU 数量不符：报告 {len(cards)} 张，预期 {expected_cards} 张")
     usage = [row["aicore"] for row in rows]
-    if any(value in ("NA", "N/A") for value in usage):
+    if critical_cards - cards or any(value in ("NA", "N/A") for value in usage):
         raise ValueError("NPU 利用率有缺失值")
     # 比较全部芯片；不能用主机平均值掩盖某张忙卡。
     peak = max(map(float, usage))
     if peak > 100:
         raise ValueError(f"NPU 利用率超出范围：{peak:g}%")
-    return devices, cards, peak
+    return devices, len(cards), peak
 
 
 def watch(hosts: list[str], threshold: float, duration: float, interval: float,
@@ -77,14 +74,15 @@ def watch(hosts: list[str], threshold: float, duration: float, interval: float,
             time.sleep(interval)
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+def add_arguments(parser: argparse.ArgumentParser) -> None:
     add_host_argument(parser, required=True, multiple=True)
     parser.add_argument("--below", type=float, required=True, metavar="PERCENT", help="严格低于此利用率（%%）")
     parser.add_argument("--minutes", type=float, required=True, help="连续达标时间，单位分钟")
     parser.add_argument("--interval", type=float, default=30, help="采样间隔秒数（默认 30）")
     parser.add_argument("--cards-per-host", type=int, help="每台主机应报告的卡数，少卡时不计时")
-    args = parser.parse_args()
+
+
+def run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     if len(set(args.host)) != len(args.host):
         parser.error("--host 不能重复")
     if not 0 < args.below <= 100:
@@ -98,7 +96,3 @@ def main() -> int:
     except KeyboardInterrupt:
         return 130
     return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())

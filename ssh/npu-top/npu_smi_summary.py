@@ -8,6 +8,8 @@ ChipProcesses 是每个 (NPU, Chip) 的可见唯一 PID 数，不是 AI Core 数
 npu-smi 的进程显示上限和容器可见范围可能使计数低于实际值。
 """
 
+from __future__ import annotations
+
 import argparse
 import json
 import re
@@ -34,9 +36,13 @@ METRICS = re.compile(
 )
 
 
-def usage_row(npu: int, chip: int | None, metrics: str, health: str) -> ChipUsage:
+def usage_row(npu: int, chip: int | None, metrics: str, health: str) -> ChipUsage | None:
     match = METRICS.fullmatch(metrics)
     if match is None:
+        if health.casefold() == "critical" and all(
+            value in ("-", "N/A", "NA", "/") for value in metrics.split()
+        ):
+            return None
         raise ValueError(f"无法解析利用率和内存：{metrics}")
     return {
         "npu": npu,
@@ -49,25 +55,32 @@ def usage_row(npu: int, chip: int | None, metrics: str, health: str) -> ChipUsag
     }
 
 
-class ChipTableParser:
+class _CardHealth:
+    def __init__(self):
+        self.card: int | None = None
+        self.health = ""
+        self.critical_cards: set[int] = set()
+
+    def set_card(self, card: int, health: str) -> None:
+        self.card, self.health = card, health
+        if health.casefold() == "critical":
+            self.critical_cards.add(card)
+
+
+class ChipTableParser(_CardHealth):
     """
     NPU / Chip / AICore(%) 表，进程按 (NPU, Chip) 计数。
     Ascend 910采用这种格式。
     """
-
-    def __init__(self):
-        self.card: int | None = None
-        self.health = ""
 
     def parse_usage(self, fields: list[str]) -> ChipUsage | None:
         ids = fields[0].split()
         if not ids or not ids[0].isdigit():
             return None
         if len(ids) >= 2 and not ids[1].isdigit():
-            self.card = int(ids[0])
-            self.health = fields[1]
+            self.set_card(int(ids[0]), fields[1])
             return None
-        if not BUS_ID.fullmatch(fields[1]):
+        if len(fields) < 3 or not BUS_ID.fullmatch(fields[1]):
             return None
         if self.card is None:
             raise ValueError("Chip 利用率行之前缺少 NPU 编号")
@@ -80,20 +93,15 @@ class ChipTableParser:
         return None
 
 
-class DeviceTableParser:
+class DeviceTableParser(_CardHealth):
     """
     NPU ID / NPU Util(%) 表，进程按设备计数，无 Chip 列。
     Ascend 950PR采用这种格式。
     """
 
-    def __init__(self):
-        self.card: int | None = None
-        self.health = ""
-
     def parse_usage(self, fields: list[str]) -> ChipUsage | None:
-        if fields[0].isdigit():
-            self.card = int(fields[0])
-            self.health = fields[2]
+        if len(fields) >= 3 and fields[0].isdigit():
+            self.set_card(int(fields[0]), fields[2])
             return None
         if fields[0] or len(fields) < 4:
             return None
@@ -107,8 +115,8 @@ class DeviceTableParser:
         return None
 
 
-def parse_summary(text: str) -> list[ChipUsage]:
-    """按表头选择解析器，不依赖版本号或型号。"""
+def parse_report(text: str) -> tuple[list[ChipUsage], set[int]]:
+    """按表头解析利用率，并单独保留未必报告利用率的 Critical 卡。"""
     parser: ChipTableParser | DeviceTableParser
     if "NPU Util(%)" in text:
         parser = DeviceTableParser()
@@ -133,9 +141,11 @@ def parse_summary(text: str) -> list[ChipUsage]:
         if no_process:
             explicitly_idle.add(int(no_process[1]))
             continue
-        if len(fields) < 3 or "Memory-Usage(MB)" in line:
+        if len(fields) < 2 or "Memory-Usage(MB)" in line:
             continue
         if in_processes:
+            if len(fields) < 3:
+                continue
             key = parser.process_key(fields)
             if key is None and fields[0][:1].isdigit():
                 raise ValueError(f"无法识别进程所属设备：{fields[0]}")
@@ -147,12 +157,20 @@ def parse_summary(text: str) -> list[ChipUsage]:
             row = parser.parse_usage(fields)
             if row is not None:
                 rows.append(row)
-    if not rows:
+    if not rows and not parser.critical_cards:
         raise ValueError("未识别到 NPU 利用率表，请检查 npu-smi info 输出格式。")
     for row in rows:
         key = (row["npu"], row["chip"])
         if in_processes or row["npu"] in explicitly_idle:
             row["processes"] = len(pids.get(key, ()))
+    return rows, parser.critical_cards
+
+
+def parse_summary(text: str) -> list[ChipUsage]:
+    """返回供 runtime 预检使用的实测利用率；仅有健康状态不能用于预检。"""
+    rows, _ = parse_report(text)
+    if not rows:
+        raise ValueError("未识别到 NPU 利用率表，请检查 npu-smi info 输出格式。")
     return rows
 
 
@@ -272,12 +290,14 @@ def require_idle_devices(query: Callable[..., str], devices: Iterable[int]) -> l
 def rank_hosts(results: dict) -> list[str]:
     ranked = []
     failed = []
+    critical = []
     for host, result in results.items():
         if result.get("rc") != 0:
             failed.append(host)
             continue
         summary = json.loads(result["stdout"])
         ranked.append((host, summary["idle_cards"], summary["total_cards"]))
+        critical.extend((host, card) for card in summary.get("critical_cards", ()))
     ranked.sort(key=lambda item: (-len(item[1]), item[0]))
     lines = ["空闲卡最多的服务器 TOP10（健康、利用率为 0 且无可见进程）"]
     for index, (host, cards, total) in enumerate(ranked[:10], 1):
@@ -285,6 +305,9 @@ def rank_hosts(results: dict) -> list[str]:
         lines.append(f"{index:2}. {host} IdleCards={len(cards)}/{total} NPU=[{ids}]")
     if not ranked:
         lines.append("无成功查询的服务器")
+    if critical:
+        lines.append("Critical NPU 健康告警（物理卡）")
+        lines.extend(f"{host} NPU={card} Health=Critical" for host, card in sorted(critical))
     if failed:
         lines.append("查询失败或未获得有效汇总：" + ", ".join(sorted(failed)))
     return lines
@@ -306,7 +329,7 @@ def main() -> int:
             for line in rank_hosts(json.loads(text)):
                 print(line)
             return 0
-        rows = parse_summary(text)
+        rows, critical_cards = parse_report(text)
         lines = [format_row(row) for row in rows]
         if args.json:
             print(
@@ -314,14 +337,17 @@ def main() -> int:
                     {
                         "rows": rows,
                         "lines": lines,
-                        "idle_cards": idle_cards(rows),
-                        "total_cards": len({row["npu"] for row in rows}),
+                        "idle_cards": idle_cards(row for row in rows if row["npu"] not in critical_cards),
+                        "total_cards": len(critical_cards | {row["npu"] for row in rows}),
+                        "critical_cards": sorted(critical_cards),
                     }
                 )
             )
         else:
             for line in lines:
                 print(line)
+            for card in sorted(critical_cards):
+                print(f"NPU={card} Health=Critical")
     except ValueError as error:
         print(error, file=sys.stderr)
         return 1

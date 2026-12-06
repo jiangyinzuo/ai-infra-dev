@@ -34,6 +34,8 @@ def _run_source() -> dict:
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
+    from .deadline import parse_return_at
+
     commands = parser.add_subparsers(dest="experiment_action", required=True)
     run = commands.add_parser("run", help="部署 P/D 服务并运行选定的测评")
     prepare = commands.add_parser(
@@ -52,6 +54,13 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     selection.add_argument("--step", type=int, help="从第 N 条 AISBench 测评开始，编号见 --dry-run")
     selection.add_argument("--stage", help="只跑指定测评，如 accuracy 或 perf-c64，编号见 --dry-run")
     run.add_argument("--reuse", type=Path, metavar="RUN_DIR", help="从先前实验的本地输出目录续跑 GPQA")
+    run.add_argument("--return-at", type=parse_return_at, metavar="TIME",
+                     help="归还时间（带时区的 ISO 8601）；提前 6 分钟停测以归档和回收")
+    deadline = commands.add_parser("return-time", help="查询或在线调整正在运行的实验归还时间")
+    deadline.add_argument("--output", required=True, type=Path, metavar="RUN_DIR", help="run --output 指定的结果目录")
+    deadline.add_argument("--at", type=parse_return_at, metavar="TIME",
+                          help="新归还时间；省略则只查询。仅调整 run，不续租；离归还不足 6 分钟则立即开始停测")
+    deadline.set_defaults(command_parser=deadline)
     checks = prepare.add_mutually_exclusive_group()
     checks.add_argument("--check", action="store_true", help="只读检查宿主机容器、镜像和 Docker 空间，不执行准备操作")
     checks.add_argument("--reuse", type=Path, metavar="RUN_DIR", help="只读校验指定组与已有 GPQA 归档是否兼容")
@@ -187,6 +196,8 @@ def _enter_snapshot(args: argparse.Namespace, prepared: Path, script_root: Path)
     for key in ("group", "step", "stage", "reuse", "output"):
         if (value := getattr(args, key)) is not None:
             command.extend(("--" + key, str(value)))
+    if args.return_at is not None:
+        command.extend(("--return-at", args.return_at.isoformat()))
     if args.dry_run:
         command.append("--dry-run")
     # Preserve the PID and signal handling of the experiment entry point.
@@ -194,6 +205,12 @@ def _enter_snapshot(args: argparse.Namespace, prepared: Path, script_root: Path)
 
 
 def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    from .deadline import ReturnDeadline, ReturnTimeReached, return_time
+
+    if args.experiment_action == "return-time":
+        return_time(args.output, args.at)
+        return 0
+
     import yaml
     from aisbench.summary import SUMMARY_NAME, write_summary
     from ssh_common.terminal import color, title
@@ -296,6 +313,8 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             print(f"  {role} {config[role]['host']}/{config[role]['container']}：{path}", flush=True)
     if args.dry_run:
         print(title("【run 计划】检查测评输入 → 检查 NPU 并启动 P/D → 执行测评 → 归档结果"), flush=True)
+        if args.return_at is not None:
+            print(f"  归还时间：{args.return_at.isoformat()}（提前 6 分钟停测）", flush=True)
         for index, group in selected:
             print(color(f"{index}. {group}", "1;94"), flush=True)
             subprocess.run(deployment_command(group, "--dry-run"), check=True)
@@ -327,13 +346,17 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     (logs / "run-source.json").write_text(json.dumps({**source, "prepared_dir": str(prepared)}, indent=2) + "\n",
                                          encoding="utf-8")
     signal.signal(signal.SIGTERM, interrupt_on_signal)
+    deadline = ReturnDeadline(logs, args.return_at)
     failed = False
     try:
+        deadline.check()
         print(title("【run 1/4】检查所选 AISBench 任务与输入"), flush=True)
         keys = {key for _, group in selected for n, (label, key, _) in steps[group].items()
                 if n >= step and (args.stage is None or label == args.stage)}
         check_inputs(config, manifest.parent, roots["decode"], keys)
+        # 检查只在控制端执行，不把可变时间写入远端启动参数或冻结清单。
         for index, group in selected:
+            deadline.check()
             group_logs = logs / group
             group_logs.mkdir()
             options = ["--output", group_logs]
@@ -341,10 +364,10 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             try:
                 # 断点续跑进入首组、或切换实验组时检查部署依赖；同组测评共用这次检查。
                 print(title(f"【run 2/4】检查目标 NPU 并启动或复用服务 · {group}"), flush=True)
-                with hold_script(deployment_command(group, *options)) as deployment:
+                with hold_script(deployment_command(group, *options), check=deadline.check) as deployment:
                     print(title(f"【run 3/4】运行选定的 AISBench 测评 · {group}"), flush=True)
                     benchmark = benchmark_command(group, *options, "--run-id", run_id)
-                    failed = run_script(benchmark, active=(deployment,)) != 0
+                    failed = run_script(benchmark, active=(deployment,), check=deadline.check) != 0
             except CleanupError:
                 raise
             except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
@@ -358,11 +381,16 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                     "--run-id", run_id, "--output", group_logs, root=script_root,
                 )
                 failed |= subprocess.run(archive, check=False).returncode != 0
+            deadline.check()
             if failed:
                 break
+    except ReturnTimeReached as error:
+        print(title(f"【run 停测】{error}"), flush=True)
+        return 124
     except KeyboardInterrupt:
         return 130
     finally:
+        deadline.finish()
         summary = logs / SUMMARY_NAME
         if write_summary(logs, summary):
             print(summary, flush=True)

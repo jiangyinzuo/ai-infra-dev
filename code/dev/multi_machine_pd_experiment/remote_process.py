@@ -235,8 +235,11 @@ def _finish_script(process: subprocess.Popen[bytes]) -> None:
 @contextmanager
 def hold_script(
     command: list[str], *, active: Sequence[subprocess.Popen[bytes]] = (),
+    check: Callable[[], None] | None = None,
 ) -> Iterator[subprocess.Popen[bytes]]:
     """等待子脚本创建就绪文件，关闭其 stdin 后等待回收。"""
+    if check is not None:
+        check()
     _check_scripts(active)
     with tempfile.TemporaryDirectory(prefix="multi-machine-") as directory:
         ready = Path(directory, "ready")
@@ -245,6 +248,8 @@ def hold_script(
         starting = (*active, process)
         try:
             while True:
+                if check is not None:
+                    check()
                 _check_scripts(starting)
                 if ready.is_file():
                     break
@@ -258,11 +263,16 @@ def hold_script(
             raise subprocess.CalledProcessError(process.returncode, command)
 
 
-def run_script(command: list[str], *, active: Sequence[subprocess.Popen[bytes]]) -> int:
+def run_script(command: list[str], *, active: Sequence[subprocess.Popen[bytes]],
+               check: Callable[[], None] | None = None) -> int:
+    if check is not None:
+        check()
     _check_scripts(active)
     process = subprocess.Popen(command, stdin=subprocess.DEVNULL, start_new_session=True)
     try:
         while True:
+            if check is not None:
+                check()
             _check_scripts(active)
             try:
                 return process.wait(timeout=2)

@@ -332,7 +332,8 @@ def test_experiment_help_exposes_selection_and_reuse():
 
 
 @pytest.mark.parametrize(("options", "diagnostic"), [
-    ([], "{run,prepare}"), (["--dry-run"], "{run,prepare}"), (["prepare", "--stage", "accuracy"], "--stage accuracy"),
+    ([], "{run,prepare,return-time}"), (["--dry-run"], "{run,prepare,return-time}"),
+    (["prepare", "--stage", "accuracy"], "--stage accuracy"),
 ])
 def test_experiment_requires_an_explicit_action_and_rejects_mixed_options(options, diagnostic):
     result = subprocess.run(
@@ -367,14 +368,16 @@ def test_experiment_rejects_step_outside_measurement_plan(step):
     assert "--step 必须在 1 到 14 之间" in result.stderr
 
 
-@pytest.mark.parametrize("inputs_ok", [True, False])
-def test_resume_checks_each_group_before_running_its_measurements(tmp_path, monkeypatch, capsys, inputs_ok):
+@pytest.mark.parametrize("outcome", ["complete", "missing-inputs", "deadline"])
+def test_resume_checks_each_group_before_running_its_measurements(tmp_path, monkeypatch, capsys, outcome):
     from contextlib import contextmanager
+    from datetime import datetime, timedelta, timezone
 
     monkeypatch.syspath_prepend(str(DEV))
     from multi_machine_pd_experiment import remote_process
     from multi_machine_pd_experiment.deployment import load_deployment
     from multi_machine_pd_experiment.orchestration import benchmark, run, snapshot as freezing
+    from multi_machine_pd_experiment.orchestration.deadline import return_time
     import yaml
 
     events = []
@@ -402,23 +405,30 @@ def test_resume_checks_each_group_before_running_its_measurements(tmp_path, monk
     frozen_pd = root / freezing.PD_DIR
 
     @contextmanager
-    def hold(command):
+    def hold(command, *, check):
+        check()
         group = command[command.index("--group") + 1]
         assert Path(command[3]).is_relative_to(frozen_pd)
         assert command[command.index("--expected-commit") + 1] == commit
         snapshot = load_deployment(Path(command[4]))
         assert [snapshot[role]["address"] for role in ("prefill", "decode")] == list(discovered.values())
         events.append(("check", group))
-        yield group
-        original_task.unlink(missing_ok=True)
-        events.append(("release", group))
+        try:
+            yield group
+        finally:
+            original_task.unlink(missing_ok=True)
+            events.append(("release", group))
 
-    def run_group(command, *, active):
+    def run_group(command, *, active, check):
+        check()
         group, = active
         step = int(command[command.index("--step") + 1])
         assert Path(command[3]).is_relative_to(frozen_pd)
         monkeypatch.setattr(sys, "argv", command[3:])
         assert step == 6
+        if outcome == "deadline":
+            return_time(tmp_path / "logs", datetime.now(timezone.utc) + timedelta(minutes=1))
+            check()
         return benchmark.main()
 
     def run_measurement(_host, _container, command, log, *, checkout, config_file, **_kwargs):
@@ -437,7 +447,7 @@ def test_resume_checks_each_group_before_running_its_measurements(tmp_path, monk
     def check_inputs(_config, directory, checkout, keys):
         assert directory == prepared and checkout == remote_d
         events.append(("inputs", keys))
-        if not inputs_ok:
+        if outcome == "missing-inputs":
             raise RuntimeError("GPQA input is missing")
 
     monkeypatch.setattr(benchmark, "check_inputs", check_inputs)
@@ -458,11 +468,17 @@ def test_resume_checks_each_group_before_running_its_measurements(tmp_path, monk
     run.add_arguments(parser)
     args = parser.parse_args(["run", "--prepared", str(prepared), "--step", "6", "--output", str(tmp_path / "logs")])
     input_check = ("inputs", {"perf_config", "accuracy_config"})
-    if not inputs_ok:
+    if outcome == "missing-inputs":
         with pytest.raises(RuntimeError, match="GPQA input is missing"):
             run.execute(args, parser)
         assert events == [input_check]
         assert not archive_groups
+        return
+    if outcome == "deadline":
+        assert run.execute(args, parser) == 124
+        assert events == [input_check, ("check", "p-dcp-d"), ("release", "p-dcp-d")]
+        assert archive_groups == ["p-dcp-d"]
+        assert json.loads((tmp_path / "logs/return-time.json").read_bytes())["status"] == "stopped"
         return
     assert run.execute(args, parser) == 0
     stdout = capsys.readouterr().out

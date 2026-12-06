@@ -139,15 +139,19 @@ def test_platform_and_localhost(tmp_path):
 
 
 @pytest.mark.parametrize("python", [False, True])
-@pytest.mark.parametrize(
-    "directory,option", [("createuser", "--workers"), ("npu-top", "--inventory")]
-)
-def test_profile_completions_preserved(tmp_path, python, directory, option):
-    words = [f"{directory}/cli.py", "--"]
+def test_profile_completions_preserved(tmp_path, python):
+    words = ["createuser/cli.py", "--"]
     if python:
         words.insert(0, "python3")
-    assert option in complete(tmp_path, words)
+    assert "--workers" in complete(tmp_path, words)
 
+
+@pytest.mark.parametrize("entry", ["ssh/npu-top/", "ssh/npu-top/__main__.py"])
+def test_npu_top_completes_new_subcommands(tmp_path, entry):
+    prefix = ["python3", entry]
+    assert set(complete(tmp_path, [*prefix, ""])) == {"-h", "--help", "query", "watch"}
+    assert "--inventory" in complete(tmp_path, [*prefix, "query", "--"])
+    assert complete(tmp_path, [*prefix, "watch", "--host", "server-t"]) == ["server-two"]
 
 def test_bare_cli_in_devtools(tmp_path):
     directory = tmp_path / "devtools"
@@ -274,11 +278,11 @@ def test_multi_machine_pd_experiment_completion(tmp_path):
     prefix = ["python3", str(SSH.parent / "code/dev")]
     assert complete(tmp_path, [*prefix, "multi-machine-pd"]) == ["multi-machine-pd-experiment"]
     experiment = [*prefix, "multi-machine-pd-experiment"]
-    assert set(complete(tmp_path, [*experiment, ""])) == {"-h", "--help", "run", "prepare"}
+    assert set(complete(tmp_path, [*experiment, ""])) == {"-h", "--help", "run", "prepare", "return-time"}
     run = [*experiment, "run"]
     assert set(complete(tmp_path, [*run, "--"])) == {
         "--help", "--prepared", "--config", "--step", "--group", "--stage", "--reuse",
-        "--output", "--dry-run",
+        "--output", "--dry-run", "--return-at",
     }
     (tmp_path / "site deployment.yaml").touch()
     assert complete(tmp_path, [*run, "--config", "site"]) == ["site deployment.yaml"]
@@ -286,6 +290,7 @@ def test_multi_machine_pd_experiment_completion(tmp_path):
     assert complete(tmp_path, [*run, "--reuse", "prev"]) == ["previous results"]
     assert complete(tmp_path, [*run, "--prepared", "prev"]) == ["previous results"]
     assert complete(tmp_path, [*run, "--step", "2", "--d"]) == ["--dry-run"]
+    assert complete(tmp_path, [*experiment, "return-time", "--a"]) == ["--at"]
     assert complete(tmp_path, [*experiment, "pre"]) == ["prepare"]
     assert set(complete(tmp_path, [*experiment, "prepare", "--"])) == {
         "--help", "--config", "--group", "--check", "--reuse", "--output", "--dry-run",
