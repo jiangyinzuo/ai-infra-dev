@@ -1,0 +1,3 @@
+amends "../p-dcp-d/prefill.pkl"
+
+serve { `decode-context-parallel-size` = 2 }

@@ -222,7 +222,11 @@ _build_complete() {
             return
         fi
         case $previous in
-            --config|--output|--reuse)
+            --config)
+                mapfile -t COMPREPLY < <(compgen -f -X '!*.pkl' -- "$current"; compgen -d -- "$current")
+                compopt -o filenames 2>/dev/null || true
+                ;;
+            --output|--reuse)
                 mapfile -t COMPREPLY < <(compgen -f -- "$current")
                 compopt -o filenames 2>/dev/null || true
                 ;;

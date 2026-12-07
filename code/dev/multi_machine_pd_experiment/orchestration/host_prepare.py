@@ -28,8 +28,8 @@ def _node_options(node: dict) -> dict:
     host = node["host"]
     sync_all = shlex.join(devtools_command("sync-all", host=host))
     return {
-        **{key: node[key] for key in _NODE_KEYS if key in node},
-        "require_host_network": "address" not in node,
+        **{key: node[key] for key in _NODE_KEYS if node.get(key) is not None},
+        "require_host_network": node.get("address") is None,
         "rebuild_hint": container_rebuild_hint(node["container"], host=host),
         "sync-repo_hint": f"\n同步宿主机的 ai-infra-dev：\n{shlex.join(_repair_command('sync-repo', host))}\n"
                           f"如需完整同步开发环境，从 WSL 执行：\n{sync_all}",

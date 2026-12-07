@@ -40,16 +40,18 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     run = commands.add_parser("run", help="部署 P/D 服务并运行选定的测评")
     prepare = commands.add_parser(
         "prepare", help="同步源码、固化实验目录并安装隔离 runtime",
-        description="先准备 P/D 容器并同步 HOME 下的工作区，再固化脚本和源码，安装隔离 runtime。"
+        description="控制端需要 Pkl CLI（https://pkl-lang.org/）。"
+        "先读取部署清单，再准备 P/D 容器、同步 HOME 下的工作区并固化脚本和源码，安装隔离 runtime。"
         "按需在冻结目录补建 Ascend 扩展，不全量编译算子，不传输模型权重；测评数据单独准备。",
     )
     for command in (run, prepare):
-        command.add_argument("--config", type=Path, help="部署清单" if command is prepare else "仅供 --dry-run 的部署清单")
+        command.add_argument("--config", type=Path, metavar="FILE.pkl",
+                             help="Pkl 部署清单" if command is prepare else "仅供 --dry-run 的部署清单（需要 Pkl CLI）")
         command.add_argument("--group", help="仅处理指定的部署组")
         command.add_argument("--output", type=Path, help="新建的实验准备目录" if command is prepare else "新建的测评结果目录")
         command.add_argument("--dry-run", action="store_true", help="打印执行计划，无需连接远端")
         command.set_defaults(command_parser=command)
-    run.add_argument("--prepared", type=Path, metavar="DIR", help="prepare --output 生成的就绪目录")
+    run.add_argument("--prepared", type=Path, metavar="DIR", help="prepare 生成的就绪目录，不需要 Pkl CLI")
     selection = run.add_mutually_exclusive_group()
     selection.add_argument("--step", type=int, help="从第 N 条 AISBench 测评开始，编号见 --dry-run")
     selection.add_argument("--stage", help="只跑指定测评，如 accuracy 或 perf-c64，编号见 --dry-run")
@@ -94,24 +96,18 @@ def _prepare(args: argparse.Namespace, parser: argparse.ArgumentParser, manifest
         return 0
 
     groups = [] if args.check else [args.group] if args.group is not None else list(config["groups"])
-    if groups and not args.dry_run:
-        from ..scenario_config import load_scenario
+    if groups:
         from ..vllm_serve_config_validate import validate_vllm_serve_group
 
         for group in groups:
-            scenarios = {
-                role: load_scenario(
-                    (manifest.parent / config["groups"][group][role]["config"]).resolve(),
-                    group,
-                    role,
-                    config["groups"][group][role].get("config_args"),
+            roles = ("prefill", "decode")
+            try:
+                validate_vllm_serve_group(
+                    {role: config["groups"][group][role]["config"] for role in roles}, manifest, group,
+                    {role: len(config[role]["devices"]) for role in roles},
                 )
-                for role in ("prefill", "decode")
-            }
-            validate_vllm_serve_group(
-                scenarios, manifest, group,
-                {role: len(config[role]["devices"]) for role in ("prefill", "decode")},
-            )
+            except (TypeError, ValueError) as error:
+                parser.error(str(error))
     # 不同组可以只改启动参数，也可以切换源码。Ascend 和 Core 的 worktree 选择都相同才复用 runtime；
     # 任一选择不同就分别准备，避免切组时用错源码。run 仍按组加载各自的配置。
     worktrees = {}
@@ -159,7 +155,7 @@ def _prepare(args: argparse.Namespace, parser: argparse.ArgumentParser, manifest
 
         frozen = output / "ai-infra-dev"
         print(title(f"【prepare 3/4】固化本地脚本和配置 · {frozen}"), flush=True)
-        files = freeze(frozen, config, manifest.parent, groups)
+        files = freeze(frozen, config, manifest.parent)
         preparation_id = _new_id()
         roots, digest = publish(frozen, config, preparation_id, files, revisions, core_revisions)
         snapshot = output / "deployment.yaml"
@@ -234,7 +230,12 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     from aisbench.summary import SUMMARY_NAME, write_summary
     from ssh_common.terminal import color, title
 
-    from ..deployment import ascend_worktree, core_worktree, load_deployment
+    from ..deployment import (
+        ascend_worktree,
+        core_worktree,
+        load_deployment,
+        load_snapshot,
+    )
     from ..remote_process import (
         CleanupError,
         hold_script,
@@ -254,7 +255,7 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     script_root = ROOT
     roots = None
     if prepared is None:
-        manifest = (args.config or ROOT / "deployment-a5-128-129.yaml").expanduser().resolve()
+        manifest = (args.config or ROOT / "deployment-a5-128-129.pkl").expanduser().resolve()
     else:
         manifest = prepared / "deployment.yaml"
         try:
@@ -271,8 +272,8 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             parser.error(f"未找到有效的 prepare 就绪记录：{prepared}：{error}")
         _enter_snapshot(args, prepared, script_root)
     try:
-        config = load_deployment(manifest)
-    except (OSError, ValueError, yaml.YAMLError) as error:
+        config = load_deployment(manifest) if prepared is None else load_snapshot(manifest)
+    except (OSError, TypeError, ValueError, yaml.YAMLError) as error:
         parser.error(str(error))
     groups = list(config["groups"])
     if source is not None:
@@ -352,10 +353,9 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     from copy import deepcopy
 
     recorded_config = deepcopy(config)
-    for group in source["prepared_groups"]:
+    for group in recorded_config["groups"].values():
         for role in ("prefill", "decode"):
-            scenario = recorded_config["groups"][group][role]
-            scenario["config"] = str(prepared / scenario["config"])
+            group[role]["config"] = str(prepared / group[role]["config"])
     for key in ("perf_config", "accuracy_config"):
         if recorded_config["benchmark"].get(key):
             recorded_config["benchmark"][key] = str(prepared / recorded_config["benchmark"][key])

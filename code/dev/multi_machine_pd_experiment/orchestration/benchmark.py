@@ -16,7 +16,7 @@ import yaml
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from aisbench.run import build_command
-from multi_machine_pd_experiment.deployment import load_deployment
+from multi_machine_pd_experiment.deployment import load_deployment, load_snapshot
 from multi_machine_pd_experiment.network import service_address
 from multi_machine_pd_experiment.orchestration.results import (
     Accuracy,
@@ -71,7 +71,7 @@ def group_steps(config, group: str) -> dict[int, tuple[str, str, int | None]]:
 def _commands(config, directory: Path, checkout: Path, home: Path, results_dir: Path, steps, address: str):
     settings = config["benchmark"]
     decode = config["decode"]
-    tokenizer = settings["tokenizer_path"] if "tokenizer_path" in settings else decode["model"]
+    tokenizer = settings.get("tokenizer_path") or decode["model"]
     for step, (label, key, concurrency) in steps.items():
         config_file = (directory / settings[key]).resolve()
         yield step, label, config_file, build_command(
@@ -127,8 +127,8 @@ def _archive_and_check(config, results: Path, group_dir: Path, logs: Path) -> in
 
 def gpqa_cache(config: dict, home: Path) -> Path:
     settings = config["benchmark"]
-    if "dataset_cache" in settings:
-        return Path(expand_home(settings["dataset_cache"], home))
+    if path := settings.get("dataset_cache"):
+        return Path(expand_home(path, home))
     return Path(expand_home(config["runtime_dir"], home)) / "aisbench-inputs"
 
 
@@ -237,7 +237,7 @@ with path.open('xb') as file:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("config", type=Path, help="部署清单")
+    parser.add_argument("config", type=Path, help="Pkl 部署清单或 prepare 生成的 deployment.yaml")
     modes = parser.add_subparsers(dest="mode", required=True)
     run = modes.add_parser("run", help="执行一组性能和精度测评")
     run.add_argument("--group", required=True)
@@ -254,7 +254,7 @@ def main() -> int:
     archive.add_argument("--run-id", required=True)
     archive.add_argument("--output", type=Path, required=True, help="本组的本地测评日志目录")
     args = parser.parse_args()
-    config = load_deployment(args.config)
+    config = load_snapshot(args.config) if args.config.suffix == ".yaml" else load_deployment(args.config)
     decode = config["decode"]
     settings = config["benchmark"]
     group_dir = Path(args.run_id or "dry-run") / args.group
@@ -328,6 +328,6 @@ if __name__ == "__main__":
     except CleanupError as error:
         print(error, file=sys.stderr)
         sys.exit(CLEANUP_FAILED)
-    except (OSError, KeyError, ValueError, RuntimeError, subprocess.SubprocessError, tarfile.TarError, yaml.YAMLError) as error:
+    except (OSError, KeyError, TypeError, ValueError, RuntimeError, subprocess.SubprocessError, tarfile.TarError, yaml.YAMLError) as error:
         print(error, file=sys.stderr)
         sys.exit(1)

@@ -2,9 +2,9 @@
 
 我们的机器资源有限，通常需要提前预约，且预约时长有限。为了充分利用宝贵的NPU使用时间，我们可以在正式测试前提前把环境准备好。
 
-NOTE: 我们需要逐步把可以自动化的命令迁移到`python3 code/dev/ multi-machine-pd-experiment prepare`
+在控制端安装 `pkl`，再用 `.pkl` 部署清单执行 `prepare`。远端和 `run --prepared` 不需要安装 `pkl`。
 ```bash
-python3 code/dev/ multi-machine-pd-experiment prepare --config ./code/dev/multi_machine_pd_experiment/deployment-xiaoqiaoling-a3-24-25.yaml
+python3 code/dev/ multi-machine-pd-experiment prepare --config ./code/dev/multi_machine_pd_experiment/deployment-xiaoqiaoling-a3-24-25.pkl
 ```
 
 ## sync ai-infra-dev, vllm-ascend（主仓和worktree）
@@ -83,9 +83,11 @@ REMOTE
 
 由 agent 通过 MindIE 工具为两台机器申请 NPU 租约并在窗口内持有；脚本只负责部署、测评和到点回收。
 
+把 `PREPARED_DIR` 设为 `prepare` 打印的 `【prepare 就绪】` 目录。
+
 ```bash
-python3 code/dev/ multi-machine-pd-experiment run \
-  --output "$HOME/trace-python-log/glm53-hisparse-pd/20261204-0200"
+python3 code/dev multi-machine-pd-experiment run \
+  --prepared "$PREPARED_DIR" --output "$PREPARED_DIR/run"
 ```
 
-默认顺序执行 `p-dcp-d` 和 `p-dcp-d-hisparse`。单独重跑实验组加 `--group p-dcp-d-hisparse`。
+使用 A5 精度清单时，默认依次执行 `p-dcp-d` 和 `p-dcp-d-hisparse`；单跑后者用 `--group p-dcp-d-hisparse`。

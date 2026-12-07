@@ -76,7 +76,12 @@ def parse_args(argv=None):
     worktree.add_argument("--container", help="配合 --replace-head，在指定容器内覆盖工作树")
     worktree.add_argument("--remote-home", type=Path, help="配合 --replace-head，指定远端 HOME 绝对路径")
     worktree.set_defaults(command_parser=worktree)
-    experiment = resources.add_parser("multi-machine-pd-experiment", help="按部署组执行双机 P/D 实验")
+    experiment = resources.add_parser(
+        "multi-machine-pd-experiment",
+        help="按部署组执行双机 P/D 实验（读取清单依赖 Pkl CLI：https://pkl-lang.org/）",
+        description="读取 .pkl 部署清单需要控制端安装 Pkl CLI（https://pkl-lang.org/）；"
+                    "run --prepared 和远端容器不需要 Pkl。",
+    )
     pd_experiment.add_arguments(experiment)
     aisbench_parser = resources.add_parser(
         "aisbench", help="在当前环境运行 AISBench 或处理测评结果",

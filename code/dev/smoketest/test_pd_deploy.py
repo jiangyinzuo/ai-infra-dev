@@ -10,7 +10,8 @@ import pytest
 DEV = Path(__file__).resolve().parents[1]
 EXPERIMENT = DEV / "multi_machine_pd_experiment"
 ASCEND = EXPERIMENT / "vllm-ascend"
-A5_MANIFEST = EXPERIMENT / "deployment-a5-128-129.yaml"
+A5_MANIFEST = EXPERIMENT / "deployment-a5-128-129.pkl"
+PERF_MANIFEST = EXPERIMENT / "deployment-a5-perf-128-129.pkl"
 
 
 def _preview(*options):
@@ -65,54 +66,35 @@ def test_deployment_rejects_invalid_device_lists(devices):
     assert "--devices" in result.stderr
 
 
-def test_deployment_preview_passes_role_factory_args_and_supports_zero_args(tmp_path, monkeypatch):
+def test_deployment_preview_uses_pkl_role_override(tmp_path, monkeypatch):
     import yaml
 
     monkeypatch.syspath_prepend(str(ASCEND))
     from deploy import load_deployment, services
 
-    config = load_deployment(A5_MANIFEST)
-    group = "p-dcp-d-hisparse"
-    scenarios = {
-        role: yaml.safe_load((EXPERIMENT / config["groups"][group][role]["config"]).read_text())
-        for role in ("prefill", "decode")
-    }
-    prefill_factory = tmp_path / "prefill.py"
-    prefill_factory.write_text(
-        "def build_config(max_num_seqs):\n"
-        f"    config = {scenarios['prefill']!r}\n"
-        "    config['max-num-seqs'] = max_num_seqs\n"
-        "    return config\n",
-        encoding="utf-8",
-    )
-    decode_factory = tmp_path / "decode.py"
-    decode_factory.write_text(
-        "def build_config():\n"
-        f"    return {scenarios['decode']!r}\n",
-        encoding="utf-8",
-    )
-    config["groups"][group]["prefill"].update(
-        config=str(prefill_factory), config_args={"max_num_seqs": 12},
-    )
-    config["groups"][group]["decode"].update(config=str(decode_factory), config_args={})
-
-    plan = services(config, group, tmp_path, dry_run=True)
-    p_config = yaml.safe_load(plan[0].config_file.read_text())
-    d_config = yaml.safe_load(plan[1].config_file.read_text())
-    assert p_config["max-num-seqs"] == 12
-    assert d_config == scenarios["decode"]
+    manifest = tmp_path / "custom deployment.pkl"
+    manifest.write_text(f'''amends "{A5_MANIFEST.as_uri()}"
+groups {{
+  ["p-dcp-d-hisparse"] {{
+    prefill {{ `max-num-seqs` = 12 }}
+  }}
+}}
+''')
+    config = load_deployment(manifest)
+    prefill, decode, _ = services(config, "p-dcp-d-hisparse", manifest.parent, dry_run=True)
+    assert yaml.safe_load(prefill.config_file)["max-num-seqs"] == 12
+    assert yaml.safe_load(decode.config_file)["max-num-seqs"] == 20
 
 
-def test_dcp_role_factories_update_tp_dp_and_mooncake_topology(monkeypatch):
+def test_dcp_parameters_update_tp_dp_and_mooncake_topology(monkeypatch):
     monkeypatch.syspath_prepend(str(DEV))
-    from multi_machine_pd_experiment.scenario_config import load_scenario
+    from multi_machine_pd_experiment.deployment import load_deployment
 
-    directory = EXPERIMENT / "vllm-ascend/pd-hisparse/d-hisparse-p-kvoffload-vs-dcp"
-    prefill_factory, decode_factory = directory / "dcp-prefill.py", directory / "dcp-decode.py"
+    groups = load_deployment(PERF_MANIFEST)["groups"]
     for dcp, tp, dp in ((2, 2, 4), (4, 4, 2), (8, 8, 1)):
-        prefill = load_scenario(prefill_factory, f"dcp-{dcp}", "prefill",
-                                {"tp_size": tp, "dp_size": dp, "dcp_size": dcp})
-        decode = load_scenario(decode_factory, f"dcp-{dcp}", "decode", {"tp_size": tp, "dp_size": dp})
+        group = groups[f"dcp-{dcp}"]
+        prefill, decode = (group[role]["config"] for role in ("prefill", "decode"))
+        assert decode.get("decode-context-parallel-size", 1) == 1
         assert prefill["tensor-parallel-size"] == decode["tensor-parallel-size"] == tp
         assert prefill["data-parallel-size"] == decode["data-parallel-size"] == dp
         assert prefill["decode-context-parallel-size"] == dcp
@@ -128,39 +110,63 @@ def test_dcp_role_factories_update_tp_dp_and_mooncake_topology(monkeypatch):
             assert not mooncake.get("use_layerwise", False)
 
 
-def test_vllm_validator_rejects_stale_mooncake_topology(monkeypatch):
-    from copy import deepcopy
-
+def test_kvoffload_and_dcp_use_matched_serve_options(monkeypatch):
     monkeypatch.syspath_prepend(str(DEV))
-    from multi_machine_pd_experiment.scenario_config import load_scenario
-    from multi_machine_pd_experiment.vllm_serve_config_validate import validate_vllm_serve_group
+    from multi_machine_pd_experiment.deployment import load_deployment
 
-    directory = EXPERIMENT / "vllm-ascend/pd-hisparse/d-hisparse-p-kvoffload-vs-dcp"
-    prefill = load_scenario(directory / "dcp-prefill.py", "dcp-4", "prefill",
-                            {"tp_size": 4, "dp_size": 2, "dcp_size": 4})
-    decode = load_scenario(directory / "dcp-decode.py", "dcp-4", "decode", {"tp_size": 4, "dp_size": 2})
-    bad = deepcopy(prefill)
+    groups = load_deployment(PERF_MANIFEST)["groups"]
+    tested, control = (groups[group] for group in ("dcp-8", "kvoffload"))
+    shared = (
+        "quantization", "kv-cache-dtype", "no-enable-prefix-caching", "enable-expert-parallel",
+        "api-server-count", "max-model-len", "max-num-batched-tokens", "max-num-seqs",
+        "gpu-memory-utilization", "reasoning-parser", "model-loader-extra-config",
+        "block-size", "cp-kv-cache-interleave-size",
+    )
+    for role in ("prefill", "decode"):
+        assert {key: control[role]["config"][key] for key in shared} == {
+            key: tested[role]["config"][key] for key in shared
+        }
+
+    p_connectors = control["prefill"]["config"]["kv-transfer-config"]["kv_connector_extra_config"]["connectors"]
+    assert [connector["kv_connector"] for connector in p_connectors] == [
+        "MooncakeConnectorV2", "AscendStoreConnector",
+    ]
+    assert p_connectors[0]["kv_connector_extra_config"]["use_layerwise"] is True
+    assert p_connectors[1]["kv_connector_extra_config"]["layerwise_num_shared_buffers"] == 3
+    assert p_connectors[1]["kv_connector_extra_config"]["layerwise_independent_layers"] == [0]
+
+    d_connectors = control["decode"]["config"]["kv-transfer-config"]["kv_connector_extra_config"]["connectors"]
+    assert [connector["kv_connector"] for connector in d_connectors] == [
+        "HiSparseConnector", "MooncakeConnectorV2",
+    ]
+    assert d_connectors[1]["kv_connector_extra_config"]["use_layerwise"] is True
+
+
+def test_vllm_validator_rejects_stale_mooncake_topology(monkeypatch):
+    monkeypatch.syspath_prepend(str(DEV))
+    from multi_machine_pd_experiment.deployment import load_deployment
+    from multi_machine_pd_experiment.vllm_serve_config_validate import (
+        validate_vllm_serve_group,
+    )
+
+    group = load_deployment(PERF_MANIFEST)["groups"]["dcp-4"]
+    bad, decode = (group[role]["config"] for role in ("prefill", "decode"))
     child = next(
         row for row in bad["kv-transfer-config"]["kv_connector_extra_config"]["connectors"]
         if row["kv_connector"] == "MooncakeConnectorV2"
     )
     child["kv_connector_extra_config"]["prefill"]["tp_size"] = 2
     with pytest.raises(ValueError, match="Mooncake prefill.tp_size"):
-        validate_vllm_serve_group({"prefill": bad, "decode": decode}, directory, "dcp-4")
-
-
+        validate_vllm_serve_group({"prefill": bad, "decode": decode}, PERF_MANIFEST, "dcp-4")
 
 
 def test_device_override_updates_layerwise_mooncake_topology(monkeypatch):
-    import json
-
     monkeypatch.syspath_prepend(str(ASCEND))
     from deploy import load_deployment, services
 
-    manifest = EXPERIMENT / "deployment-a5-perf-128-129.yaml"
-    config = load_deployment(manifest)
+    config = load_deployment(PERF_MANIFEST)
     plan = services(
-        config, "kvoffload", manifest.parent,
+        config, "kvoffload", PERF_MANIFEST.parent,
         devices={"prefill": [0, 1], "decode": [0, 1]}, dry_run=True,
     )
     assert Path(plan[2].command[1]).name == "load_balance_proxy_layerwise_server_example.py"
@@ -173,10 +179,12 @@ def test_device_override_updates_layerwise_mooncake_topology(monkeypatch):
         assert mooncake["prefill"]["dp_size"] == mooncake["decode"]["dp_size"] == 1
 
 
-def test_dummy_process_reuses_source_config_and_tokenizer(tmp_path, monkeypatch):
+def test_standalone_deployment_passes_yaml_and_reuses_the_dummy_tokenizer(tmp_path, monkeypatch):
+    import yaml
+
     monkeypatch.syspath_prepend(str(ASCEND))
     from deploy import load_deployment, services
-
+    from multi_machine_pd_experiment import remote_process
     source = tmp_path / "full model"
     source.mkdir()
     (source / "config.json").write_text('{"model_type": "glm_moe_dsa"}')
@@ -193,6 +201,7 @@ parser.add_argument('verb')
 parser.add_argument('model', type=Path)
 parser.add_argument('--tokenizer')
 parser.add_argument('--load-format')
+parser.add_argument('--config', type=Path)
 args, _ = parser.parse_known_args()
 print(json.dumps({
     'verb': args.verb,
@@ -201,6 +210,8 @@ print(json.dumps({
     'config': json.loads((args.model / 'config.json').read_bytes()),
     'generation': json.loads((args.model / 'generation_config.json').read_bytes()),
     'tokenizer': args.tokenizer,
+    'serve_config': args.config.read_text(),
+    'serve_config_path': str(args.config),
     'load_format': args.load_format,
 }))
 ''')
@@ -210,21 +221,27 @@ print(json.dumps({
     config["prefill"]["model"] = str(source)
     group = "p-dcp-d-hisparse"
     selected = config["groups"][group]
-    del config["vllm_ascend_worktree"]
+    selected["vllm_ascend_worktree"] = None
     selected["proxy"] = {"command": ["proxy"]}
     monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
     prefill, _, _ = services(
         config, group, EXPERIMENT, tiny_random=DEV / "tinyrandom_model/glm-5.3.json", dry_run=True,
     )
-    command = [
-        sys.executable, "-B", str(EXPERIMENT / "remote_process.py"), "", "", "", "",
-        " ".join(prefill.temp_dirs), *prefill.command,
-    ]
-    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
-        process.wait(timeout=5)
-        output, error = process.communicate()
-    assert process.returncode == 0, error.decode()
-    observed = json.loads(output)
+    root = EXPERIMENT.parents[2]
+    monkeypatch.setattr(remote_process, "in_container", lambda _host, _box, _shell, _mode, command, **_: ("bash", "-c", command))
+    log = tmp_path / "prefill.log"
+    process = remote_process.launch(
+        prefill.host, prefill.container, prefill.command, log,
+        checkout=root, environment=prefill.environment, config_file=prefill.config_file, temp_dirs=prefill.temp_dirs,
+    )
+    try:
+        assert process.wait(timeout=5) == 0, log.read_text()
+    finally:
+        remote_process.close_process(process, prefill.role, log)
+    observed = json.loads(log.read_text())
+    assert observed["serve_config"] == log.with_suffix(".yaml").read_text()
+    assert yaml.safe_load(observed["serve_config"])["decode-context-parallel-size"] == 2
+    assert not Path(observed["serve_config_path"]).exists()
     assert observed["verb"] == "serve" and observed["load_format"] == "dummy"
     assert observed["files"] == ["config.json", "generation_config.json"]
     assert observed["config"] == {"model_type": "glm_moe_dsa"}
@@ -233,12 +250,12 @@ print(json.dumps({
     assert not Path(observed["model"]).exists()
 
 
-@pytest.mark.parametrize("manifest", [A5_MANIFEST.name, "deployment-126-127.yaml"])
+@pytest.mark.parametrize("manifest", [A5_MANIFEST.name, "deployment-126-127.pkl"])
 def test_experiment_preview_shares_worktree_but_keeps_group_configs(manifest):
     result = subprocess.run(
         [sys.executable, "-B", str(DEV), "multi-machine-pd-experiment", "run", "--dry-run",
          "--config", str(EXPERIMENT / manifest)],
-        capture_output=True, text=True, timeout=20,
+        capture_output=True, text=True, timeout=20, check=False,
     )
     assert result.returncode == 0, result.stderr
     assert "1. p-dcp-d" in result.stdout and "2. p-dcp-d-hisparse" in result.stdout
@@ -246,36 +263,35 @@ def test_experiment_preview_shares_worktree_but_keeps_group_configs(manifest):
     assert result.stdout.count(f"{workspace}/vllm-ascend-p-dcp-d-hisparse-v2/") == 2
     for group in ("p-dcp-d", "p-dcp-d-hisparse"):
         for role in ("prefill", "decode"):
-            assert f"/pd-hisparse/{group}/{role}.yaml" in result.stdout
+            assert f"<generated>/{group}-{role}.yaml" in result.stdout
     assert result.stdout.count("runtime-<HEAD前12位>/bin/python") == 4
     assert "--prefiller-hosts '<prefill IPv4 on data0.3001>'" in result.stdout
     assert "--host-ip '<decode IPv4 on data0.3001>'" in result.stdout
 
 
-def test_deployment_resolves_nested_parents_and_applies_overrides(tmp_path, monkeypatch):
+def test_deployment_amends_nested_defaults_and_can_replace_lists(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(DEV))
-    import yaml
-
     from multi_machine_pd_experiment.deployment import load_deployment
 
-    common = tmp_path / "common.yaml"
-    config = load_deployment(A5_MANIFEST)
-    config["env"].update(common="1", overridden="root")
-    config["prefill"].update(port=8000, devices=[1, 2])
-    common.write_text(yaml.safe_dump(config))
-    intermediate = tmp_path / "site" / "a5.yaml"
+    intermediate = tmp_path / "site" / "a5.pkl"
     intermediate.parent.mkdir()
-    intermediate.write_text("inherited-from: ../common.yaml\nenv: {overridden: site}\nprefill: {devices: [3]}\n")
-    leaf = tmp_path / "experiment.yaml"
-    leaf.write_text(
-        "inherited-from: site/a5.yaml\nenv: {overridden: leaf}\n"
-        "prefill: {port: 9000, model: /p/weights}\ndecode: {model: /d/weights}\n"
-    )
+    intermediate.write_text(f'''amends "{A5_MANIFEST.as_uri()}"
+env {{ ["overridden"] = "site" }}
+prefill {{ devices = new {{ 3 }} }}
+''')
+    leaf = tmp_path / "experiment.pkl"
+    leaf.write_text('''amends "site/a5.pkl"
+env { ["overridden"] = "leaf" }
+prefill { port = 9000; model = "/p/weights" }
+decode { model = "/d/weights" }
+''')
 
     config = load_deployment(leaf)
-    assert config["env"]["common"] == "1"
+    assert config["env"]["HF_HUB_OFFLINE"] == "1"
     assert config["env"]["overridden"] == "leaf"
-    assert config["prefill"] | {"port": 9000, "devices": [3], "model": "/p/weights"} == config["prefill"]
+    assert config["prefill"]["port"] == 9000
+    assert config["prefill"]["devices"] == [3]
+    assert config["prefill"]["model"] == "/p/weights"
     assert config["decode"]["model"] == "/d/weights"
 
 
@@ -283,73 +299,86 @@ def test_deployment_rejects_an_inheritance_cycle_through_an_alias(tmp_path, monk
     monkeypatch.syspath_prepend(str(DEV))
     from multi_machine_pd_experiment.deployment import load_deployment
 
-    leaf = tmp_path / "deployment.yaml"
-    leaf.write_text("inherited-from: base.yaml\n")
-    (tmp_path / "base.yaml").write_text("inherited-from: alias.yaml\n")
-    (tmp_path / "alias.yaml").symlink_to(leaf)
+    leaf = tmp_path / "deployment.pkl"
+    leaf.write_text('amends "base.pkl"\n')
+    (tmp_path / "base.pkl").write_text('amends "alias.pkl"\n')
+    (tmp_path / "alias.pkl").symlink_to(leaf)
 
-    with pytest.raises(ValueError, match=r"inherited-from 循环.*deployment\.yaml.*base\.yaml.*deployment\.yaml"):
+    with pytest.raises(ValueError, match="Pkl 求值失败"):
         load_deployment(leaf)
 
 
-@pytest.mark.parametrize("reference", ["null", "''", "[base.yaml]"])
-def test_deployment_requires_one_parent_yaml_path(tmp_path, monkeypatch, reference):
-    monkeypatch.syspath_prepend(str(DEV))
-    from multi_machine_pd_experiment.deployment import load_deployment
+@pytest.mark.parametrize("extension", ["yaml", "py"])
+def test_prepare_rejects_legacy_authored_formats(tmp_path, extension):
+    manifest = tmp_path / f"deployment.{extension}"
+    manifest.write_text("{}")
+    result = subprocess.run(
+        [sys.executable, "-B", str(DEV), "multi-machine-pd-experiment", "prepare",
+         "--config", str(manifest), "--dry-run"], capture_output=True, text=True, timeout=5, check=False,
+    )
+    assert result.returncode == 2 and "部署清单须为 .pkl" in result.stderr
 
-    leaf = tmp_path / "deployment.yaml"
-    leaf.write_text(f"inherited-from: {reference}\n")
-    with pytest.raises(ValueError, match="inherited-from 必须是单个 YAML 文件路径"):
-        load_deployment(leaf)
+
+def test_prepare_explains_missing_pkl_before_provisioning(tmp_path):
+    output = tmp_path / "prepared"
+    result = subprocess.run(
+        [sys.executable, "-B", str(DEV), "multi-machine-pd-experiment", "prepare", "--output", str(output)],
+        env={**os.environ, "PATH": str(tmp_path)}, capture_output=True, text=True, timeout=5, check=False,
+    )
+    assert result.returncode == 2 and "控制端 PATH 中未找到 pkl" in result.stderr
+    assert not output.exists()
 
 
 @pytest.mark.parametrize("name", ["../other", "/tmp/worktree", "nested/worktree", ".git"])
 def test_deployment_rejects_nonleaf_worktree_paths(tmp_path, monkeypatch, name):
-    import yaml
-
     monkeypatch.syspath_prepend(str(DEV))
     from multi_machine_pd_experiment.deployment import load_deployment
 
-    manifest = tmp_path / "deployment.yaml"
-    manifest.write_text(yaml.safe_dump({
-        "inherited-from": str(A5_MANIFEST),
-        "groups": {"p-dcp-d": {"vllm_ascend_worktree": name}},
-    }))
-    with pytest.raises(ValueError, match=r"groups\.p-dcp-d\.vllm_ascend_worktree[\s\S]*单层目录名"):
+    manifest = tmp_path / "deployment.pkl"
+    manifest.write_text(f'amends "{A5_MANIFEST.as_uri()}"\ngroups {{ ["p-dcp-d"] {{ vllm_ascend_worktree = {json.dumps(name)} }} }}\n')
+    with pytest.raises(ValueError, match="vllm_ascend_worktree"):
         load_deployment(manifest)
 
 
 @pytest.mark.parametrize(("overrides", "field"), [
-    ({"decode": {"port": "18200"}}, "decode.port"),
-    ({"decode": {"port": 65536}}, "decode.port"),
-    ({"prefill": {"devices": [0, 0]}}, "prefill.devices"),
-    ({"prefill": {"image": None}}, "prefill.image"),
-    ({"decode": {"image": " "}}, "decode.image"),
-    ({"decode": {"image_pull_min_free_bytes": 0}}, "decode.image_pull_min_free_bytes"),
-    ({"prefill": {"native_artifacts_dir": "relative"}}, "prefill.native_artifacts_dir"),
-    ({"prefill": {"repo_dir": "~/old-deploy"}}, "prefill.repo_dir"),
-    ({"parallel_start": "false"}, "parallel_start"),
-    ({"prefill": {"address": "127.0.0.1"}}, "prefill.address"),
-    ({"proxy": {"port": 18200}}, "Proxy 与 D 共用容器"),
-    ({"prefill": {"env": {"HCCL_SOCKET_IFNAME": ""}}}, "prefill 请设置单一网卡名"),
-    ({"vllm_worktree": "../core"}, "vllm_worktree"),
-    ({"vllm_worktree": "vllm-ascend-p-dcp-d-hisparse-v2"}, "vllm_worktree 需要与 vllm_ascend_worktree 分别指定不同目录"),
-    ({"groups": {"p-dcp-d": {"prefill": {"serve_overrides": {}}}}}, "groups.p-dcp-d.prefill.serve_overrides"),
-    ({"groups": {"p-dcp-d": {"prefill": {"config": "scenario.json"}}}}, "只支持 .yaml、.yml 或 .py"),
+    ('decode { port = "18200" }', 'port'),
+    ('decode { port = 65536 }', 'port'),
+    ('prefill { devices = new { 0; 0 } }', 'devices'),
+    ('prefill { image = null }', 'image'),
+    ('decode { image = " " }', 'image'),
+    ('decode { image_pull_min_free_bytes = 0 }', 'image_pull_min_free_bytes'),
+    ('prefill { native_artifacts_dir = "relative" }', 'native_artifacts_dir'),
+    ('prefill { repo_dir = "~/old-deploy" }', 'repo_dir'),
+    ('parallel_start = "false"', 'parallel_start'),
+    ('prefill { address = "127.0.0.1" }', '必须可供 P/D 节点互访'),
+    ('proxy { port = 18200 }', 'Proxy 与 D 共用容器'),
+    ('prefill { env { ["HCCL_SOCKET_IFNAME"] = "" } }', 'prefill 请设置单一网卡名'),
+    ('vllm_worktree = "../core"', 'vllm_worktree'),
+    ('vllm_worktree = "vllm-ascend-p-dcp-d-hisparse-v2"', 'vllm_worktree 需要与 vllm_ascend_worktree 分别指定不同目录'),
+    ('groups { ["p-dcp-d"] { prefill { `decode-context-parallel-size` = 3 } } }', '必须能被 DCP=3 整除'),
+    ('prefill { model = read("env:HOME").text }', 'resource allowlist'),
 ])
-def test_invalid_manifest_is_rejected_before_remote_setup(tmp_path, overrides, field):
-    import yaml
+def test_invalid_manifest_is_rejected_before_remote_setup(tmp_path, monkeypatch, capsys, overrides, field):
+    import argparse
 
-    manifest = tmp_path / "deployment.yaml"
-    manifest.write_text(yaml.safe_dump({"inherited-from": str(A5_MANIFEST), **overrides}))
+    monkeypatch.syspath_prepend(str(DEV))
+    from multi_machine_pd_experiment.orchestration import host_prepare, run
+
+    def forbid_remote(*args, **kwargs):
+        pytest.fail("清单无效时不应准备远端宿主机")
+
+    monkeypatch.setattr(host_prepare, "prepare_hosts", forbid_remote)
+    manifest = tmp_path / "deployment.pkl"
+    manifest.write_text(f'amends "{A5_MANIFEST.as_uri()}"\n{overrides}\n')
     output = tmp_path / "logs"
-    result = subprocess.run(
-        [sys.executable, "-B", str(DEV), "multi-machine-pd-experiment", "prepare", "--config", str(manifest),
-         "--output", str(output)],
-        capture_output=True, text=True, timeout=5,
-    )
-    assert result.returncode == 2, result.stderr
-    assert str(manifest) in result.stderr and field in result.stderr
+    parser = argparse.ArgumentParser()
+    run.add_arguments(parser)
+    args = parser.parse_args(["prepare", "--config", str(manifest), "--output", str(output)])
+    with pytest.raises(SystemExit) as error:
+        run.execute(args, parser)
+    assert error.value.code == 2
+    diagnostic = capsys.readouterr().err
+    assert str(manifest) in diagnostic and field in diagnostic
     assert not output.exists()
 
 
@@ -386,12 +415,12 @@ def test_explicit_core_worktree_selects_runtime_and_rejects_commit_drift(monkeyp
     import deploy
 
     config = deploy.load_deployment(A5_MANIFEST)
-    config["vllm_worktree"] = "core-dev"
+    group = "p-dcp-d"
+    config["groups"][group]["vllm_worktree"] = "core-dev"
     for role, address in (("prefill", "192.0.2.10"), ("decode", "192.0.2.11")):
         config[role].update(home=f"/home/{role}", address=address)
     heads = {node["host"]: "b" * 40 for node in (config["prefill"], config["decode"])}
     monkeypatch.setattr(deploy, "_remote_revision", lambda node, path: heads[node["host"]] if path.name == "core-dev" else "a" * 40)
-    group = "p-dcp-d"
     for service in deploy.services(config, group, EXPERIMENT, expected_core_commit="b" * 40)[:2]:
         assert service.python.parent.parent.name == f"runtime-{'a' * 12}-core-{'b' * 12}"
     heads[config["decode"]["host"]] = "c" * 40
@@ -440,6 +469,16 @@ def test_experiment_help_exposes_selection_and_reuse():
     assert "coordinator" not in result.stdout
 
 
+@pytest.mark.parametrize("options", [[], ["multi-machine-pd-experiment"], ["multi-machine-pd-experiment", "prepare"]])
+def test_cli_help_links_to_pkl_without_requiring_it(tmp_path, options):
+    result = subprocess.run(
+        [sys.executable, "-B", str(DEV), *options, "-h"],
+        env={**os.environ, "PATH": str(tmp_path)}, capture_output=True, text=True, timeout=5, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "Pkl CLI" in result.stdout and "https://pkl-lang.org/" in result.stdout
+
+
 @pytest.mark.parametrize(("options", "diagnostic"), [
     ([], "{run,prepare,return-time}"), (["--dry-run"], "{run,prepare,return-time}"),
     (["prepare", "--stage", "accuracy"], "--stage accuracy"),
@@ -482,12 +521,14 @@ def test_resume_checks_each_group_before_running_its_measurements(tmp_path, monk
     from contextlib import contextmanager
     from datetime import datetime, timedelta, timezone
 
+    import yaml
+
     monkeypatch.syspath_prepend(str(DEV))
     from multi_machine_pd_experiment import remote_process
-    from multi_machine_pd_experiment.deployment import load_deployment
-    from multi_machine_pd_experiment.orchestration import benchmark, run, snapshot as freezing
+    from multi_machine_pd_experiment.deployment import load_deployment, load_snapshot
+    from multi_machine_pd_experiment.orchestration import benchmark, run
+    from multi_machine_pd_experiment.orchestration import snapshot as freezing
     from multi_machine_pd_experiment.orchestration.deadline import return_time
-    import yaml
 
     events = []
     discovered = {"lianqiuhu-a5-128": "192.0.2.10", "lianqiuhu-a5-129": "192.0.2.11"}
@@ -502,7 +543,7 @@ def test_resume_checks_each_group_before_running_its_measurements(tmp_path, monk
         config[role].update(address=discovered[config[role]["host"]], home=str(tmp_path))
     commit = "a" * 40
     remote_p, remote_d = (tmp_path / role / "ai-infra-dev" for role in ("prefill", "decode"))
-    frozen_files = freezing.freeze(root, config, EXPERIMENT, list(config["groups"]))
+    frozen_files = freezing.freeze(root, config, EXPERIMENT)
     (prepared / "deployment.yaml").write_text(yaml.safe_dump(config, sort_keys=False))
     (prepared / "prepared.json").write_text(json.dumps({
         "ai_infra_dev_commit": "frozen-driver", "prepared_groups": list(config["groups"]),
@@ -519,7 +560,7 @@ def test_resume_checks_each_group_before_running_its_measurements(tmp_path, monk
         group = command[command.index("--group") + 1]
         assert Path(command[3]).is_relative_to(frozen_pd)
         assert command[command.index("--expected-commit") + 1] == commit
-        snapshot = load_deployment(Path(command[4]))
+        snapshot = load_snapshot(Path(command[4]))
         assert [snapshot[role]["address"] for role in ("prefill", "decode")] == list(discovered.values())
         events.append(("check", group))
         try:
@@ -598,7 +639,6 @@ def test_resume_checks_each_group_before_running_its_measurements(tmp_path, monk
     snapshot = yaml.safe_load((tmp_path / "logs/deployment.yaml").read_bytes())
     assert snapshot["prefill"]["port"] == 18100
     assert snapshot["env"]["VLLM_USE_V2_MODEL_RUNNER"] == "1"
-    assert "inherited-from" not in snapshot
     source = json.loads((tmp_path / "logs/run-source.json").read_bytes())
     assert source["ai_infra_dev_commit"] == "frozen-driver"
     assert source["prepared_dir"] == str(prepared)
@@ -631,7 +671,7 @@ def test_prepared_preview_uses_frozen_cli_when_original_task_is_gone(tmp_path, m
     config["benchmark"]["accuracy_config"] = str(task)
     for role, address in (("prefill", "192.0.2.20"), ("decode", "192.0.2.21")):
         config[role].update(home=f"/original-home/{role}", address=address)
-    freeze(prepared / "ai-infra-dev", config, EXPERIMENT, [group])
+    freeze(prepared / "ai-infra-dev", config, EXPERIMENT)
     (prepared / "deployment.yaml").write_text(yaml.safe_dump(config, sort_keys=False))
     task.unlink()
     command = [sys.executable, "-B", str(DEV), "multi-machine-pd-experiment", "run", "--dry-run",
@@ -646,7 +686,8 @@ def test_prepared_preview_uses_frozen_cli_when_original_task_is_gone(tmp_path, m
         "core_revisions": {"core-dev": "b" * 40} if explicit_core else {},
         "script_snapshot": {"remote": roots},
     }))
-    result = subprocess.run(command, check=False, text=True, capture_output=True, timeout=8)
+    result = subprocess.run(command, check=False, text=True, capture_output=True, timeout=8,
+                            env={**os.environ, "PATH": str(tmp_path)})
     assert result.returncode == 0, result.stderr
     assert "使用已固化的实验目录" in result.stdout
     for role, root in roots.items():
@@ -735,7 +776,7 @@ def test_parallel_deployment_launches_both_backends_before_probing(tmp_path, mon
         def poll(self):
             return 1 if self.role == fail_role else None
 
-    config = deploy.load_deployment(EXPERIMENT / "deployment-126-127.yaml")
+    config = deploy.load_deployment(EXPERIMENT / "deployment-126-127.pkl")
     plan = deploy.services(config, "p-dcp-d-hisparse", EXPERIMENT, dry_run=True)
     events = []
 
@@ -1001,7 +1042,7 @@ def test_a3_deployment_uses_sdma_with_matched_int8_scenarios(monkeypatch):
     monkeypatch.syspath_prepend(str(ASCEND))
     import deploy
 
-    config = deploy.load_deployment(EXPERIMENT / "deployment-suzhou-a3-team1-133-135.yaml")
+    config = deploy.load_deployment(EXPERIMENT / "deployment-suzhou-a3-team1-133-135.pkl")
     a5 = deploy.load_deployment(A5_MANIFEST)
     launches = []
     for group, a5_group in (("p-dcp1-d-hisparse", "p-dcp-d"), ("p-dcp16-d-hisparse", "p-dcp-d-hisparse")):
@@ -1012,9 +1053,7 @@ def test_a3_deployment_uses_sdma_with_matched_int8_scenarios(monkeypatch):
         launches.extend((prefill, decode))
     for index, service in enumerate(launches):
         argv = service.command
-        assert service.config_file.parent == ASCEND / "pd-hisparse" / "a3"
-        assert argv[argv.index("--config") + 1].endswith(f"/pd-hisparse/a3/{service.config_file.name}")
-        scenario = yaml.safe_load(service.config_file.read_bytes())
+        scenario = yaml.safe_load(service.config_file)
         assert scenario["tensor-parallel-size"] == 16
         assert scenario["data-parallel-size"] == 1
         assert scenario["kv-cache-dtype"] == "int8"
@@ -1041,7 +1080,7 @@ def test_a3_deployment_uses_sdma_with_matched_int8_scenarios(monkeypatch):
 def test_a3_device_override_requires_cards_for_effective_tp():
     result = subprocess.run(
         [sys.executable, "-B", str(ASCEND / "deploy.py"),
-         str(EXPERIMENT / "deployment-suzhou-a3-team1-133-135.yaml"),
+         str(EXPERIMENT / "deployment-suzhou-a3-team1-133-135.pkl"),
          "--group", "p-dcp16-d-hisparse", "--devices", "0,1", "--dry-run"],
         capture_output=True, text=True, timeout=5,
     )

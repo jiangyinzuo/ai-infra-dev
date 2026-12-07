@@ -9,6 +9,8 @@ import tarfile
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
+import yaml
+
 _ARCHIVE = "aisbench-results.tar.gz"
 _GPQA = "GPQA_diamond"
 _CHOICES = "ABCD"
@@ -120,11 +122,14 @@ def gpqa_questions(content: bytes) -> list[tuple[str, str]]:
     return questions
 
 
-def check_resume_config(previous: Path, config_file: Path, scenarios: dict[str, Path], model: dict[str, str]) -> str | None:
+def check_resume_config(previous: Path, config_file: Path, scenarios: dict[str, Path | bytes], model: dict[str, str]) -> str | None:
     if (previous / "accuracy.py").read_bytes() != config_file.read_bytes():
         raise ValueError("续跑要求 AISBench 精度配置一致")
     for role, scenario in scenarios.items():
-        if (previous / f"{role}.yaml").read_bytes() != scenario.read_bytes():
+        saved = (previous / f"{role}.yaml").read_bytes()
+        current = scenario.read_bytes() if isinstance(scenario, Path) else scenario
+        # 配置由 Pkl 生成后，格式和字段顺序可以不同，但值及其类型必须相同。
+        if saved != current and json.dumps(yaml.safe_load(saved), sort_keys=True) != json.dumps(yaml.safe_load(current), sort_keys=True):
             raise ValueError(f"续跑要求部署配置一致：{role}.yaml")
     checkpoint = previous / "gpqa-input.json"
     if checkpoint.is_file():
@@ -147,7 +152,7 @@ def check_resume_config(previous: Path, config_file: Path, scenarios: dict[str, 
     return digest
 
 
-def resume_predictions(previous: Path, config_file: Path, scenarios: dict[str, Path], model: dict[str, str],
+def resume_predictions(previous: Path, config_file: Path, scenarios: dict[str, Path | bytes], model: dict[str, str],
                        commits: list[str | None], dataset_sha256: str, questions: list[tuple[str, str]], *,
                        core_commits: list[str | None]) -> Accuracy:
     digest = check_resume_config(previous, config_file, scenarios, model)

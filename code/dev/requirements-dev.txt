@@ -4,4 +4,3 @@ pylint
 ruff
 ty
 PyYAML>=6.0
-pydantic>=2,<3

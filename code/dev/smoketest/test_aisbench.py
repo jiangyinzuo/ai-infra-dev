@@ -175,6 +175,8 @@ def test_pd_progress_reads_output_from_run_snapshot(tmp_path, monkeypatch, capsy
     group.mkdir(parents=True)
     (output / "deployment.yaml").write_text("decode: {host: custom-decode, container: local-test}\n")
     (group / "accuracy.log").write_text(f"[ais_bench] Current exp folder: {directory}\n")
+    decode_log = group / "decode.log"
+    decode_log.touch()
     real_run = subprocess.run
     stopped = False
 
@@ -219,10 +221,12 @@ def test_pd_progress_reads_output_from_run_snapshot(tmp_path, monkeypatch, capsy
     report = json.loads(capsys.readouterr().out)
     assert report["group"] == "test-group"
     assert (report["unit"], report["source"], report["correct"]) == ("custom-pair.service", str(directory), 1)
+    assert report["log_paths"] == {"aisbench": [str(group / "accuracy.log")], "decode": str(decode_log)}
     (group / "accuracy.log").unlink()
     assert progress.execute(parser.parse_args(["--unit", "custom-pair.service"]), parser) == 0
     report = json.loads(capsys.readouterr().out)
     assert (report["group"], report["source"], report["completed"]) == ("test-group", None, 0)
+    assert report["log_paths"] == {"decode": str(decode_log)}
 
     stopped = True
     archive_path = group / "aisbench-results.tar.gz"

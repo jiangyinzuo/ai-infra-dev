@@ -4,8 +4,6 @@ from collections.abc import Mapping
 from math import prod
 from pathlib import Path
 
-import yaml
-
 _PARALLEL_KEYS = {
     "tensor-parallel-size": 1,
     "data-parallel-size": 1,
@@ -58,20 +56,6 @@ def _connector_rows(config: Mapping, context: str) -> list[Mapping]:
     return connectors
 
 
-def validate_vllm_serve_config(config: object, source: Path | str, group: str, role: str) -> dict:
-    """Validate one YAML-serializable vLLM serve config without importing vLLM."""
-    context = _context(source, group, role)
-    if not isinstance(config, dict) or not config:
-        raise ValueError(f"{context}: 场景配置必须是非空 YAML 映射")
-    try:
-        yaml.safe_dump(config, sort_keys=False)
-    except yaml.YAMLError as error:
-        raise ValueError(f"{context}: 配置不能序列化为 YAML：{error}") from error
-    _parallelism(config, context)
-    _connector_rows(config, context)
-    return config
-
-
 def _check_mooncake_topology(configs: Mapping[str, dict], sizes: Mapping[str, dict], source: Path | str,
                              group: str) -> None:
     prefill = sizes["prefill"]
@@ -112,10 +96,12 @@ def validate_vllm_serve_group(configs: Mapping[str, dict], source: Path | str, g
     """Validate P/D configs, card counts, and any declared Mooncake topology metadata."""
     if not isinstance(configs, Mapping) or set(configs) != {"prefill", "decode"}:
         raise ValueError(f"{source} [{group}]: 必须同时提供 prefill 和 decode 配置")
-    sizes = {
-        role: _parallelism(validate_vllm_serve_config(configs[role], source, group, role), _context(source, group, role))
-        for role in ("prefill", "decode")
-    }
+    sizes = {}
+    for role, config in configs.items():
+        context = _context(source, group, role)
+        if not isinstance(config, dict) or not config:
+            raise ValueError(f"{context}: 场景配置必须是非空映射")
+        sizes[role] = _parallelism(config, context)
     if device_counts is not None:
         for role, count in device_counts.items():
             parallel = sizes[role]

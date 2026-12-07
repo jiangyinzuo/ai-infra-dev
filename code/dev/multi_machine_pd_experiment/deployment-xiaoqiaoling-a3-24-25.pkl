@@ -1,0 +1,21 @@
+amends "deployment-a3.pkl"
+
+local dataInterface = "enp162s0f0"
+local containerName = "jiangyinzuo-glm53-a3-r223"
+local modelPath = "/mnt/weight/GLM-5.3-w8a8c8"
+
+env {
+  ["HCCL_SOCKET_IFNAME"] = dataInterface
+  ["GLOO_SOCKET_IFNAME"] = dataInterface
+  ["TP_SOCKET_IFNAME"] = dataInterface
+}
+prefill {
+  host = "xiaoqiaoling-a3-24"
+  container = containerName
+  model = modelPath
+}
+decode {
+  host = "xiaoqiaoling-a3-25"
+  container = containerName
+  model = modelPath
+}

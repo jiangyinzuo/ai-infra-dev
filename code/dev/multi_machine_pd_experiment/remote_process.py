@@ -11,7 +11,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, suppress
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -39,11 +39,11 @@ def synced_path(path: Path, checkout: Path) -> Path:
     return path
 
 
-def _run_in_container(address, port, stop_at, config_digest, temp_dirs, *command) -> int:
+def _run_in_container(address, port, stop_at, config_digest, config_size, temp_dirs, *command) -> int:
     deadline = float(stop_at) if stop_at else None
     if deadline is not None and time.time() >= deadline:
         raise TimeoutError("Service deadline has elapsed")
-    if config_digest:
+    if config_digest and not config_size:
         path = Path(command[-1])
         with path.open("rb") as config:
             if hashlib.file_digest(config, "sha256").hexdigest() != config_digest:
@@ -67,6 +67,13 @@ def _run_in_container(address, port, stop_at, config_digest, temp_dirs, *command
         signal.signal(signal.SIGTERM, stop)
         state = record(int(port), identity)
     with state, tempfile.TemporaryDirectory(prefix="multi-machine-") as directory:
+        if config_size:
+            content = sys.stdin.buffer.read(int(config_size))
+            if hashlib.sha256(content).hexdigest() != config_digest:
+                raise ValueError("传入的 vLLM 配置不完整（SHA-256 不一致）")
+            path = Path(directory, "serve.yaml")
+            path.write_bytes(content)
+            command = (*command[:-1], str(path))
         environment = dict(os.environ)
         for key in temp_dirs.split():
             path = Path(directory, key)
@@ -128,8 +135,8 @@ def stream_prepare(transport: list[str], log: Path, *, env: dict[str, str] | Non
 
 
 def container_home(node, *, dry_run: bool = False) -> Path:
-    if "home" in node:
-        return Path(node["home"])
+    if (home := node.get("home")) is not None:
+        return Path(home)
     if dry_run:
         return Path("~")
     # 与服务启动使用同一个容器用户和登录 shell，NUL 分隔符隔开登录输出。
@@ -151,25 +158,28 @@ def launch(
     *,
     checkout: Path,
     environment: dict[str, str],
-    config_file: Path | None = None,
+    config_file: Path | bytes | None = None,
     bind: tuple[str, int] | None = None,
     stop_at: float | None = None,
     temp_dirs: tuple[str, ...] = (),
     service_id: str | None = None,
     cwd: Path | None = None,
 ) -> subprocess.Popen[bytes]:
-    """从同步的 checkout 启动命令，归档本次使用的场景配置。"""
+    """启动远端命令；冻结配置核验 SHA-256，独立部署随 stdin 传入 YAML。"""
     config_digest = ""
+    generated = isinstance(config_file, bytes)
+    content = b""
     if config_file is not None:
-        content = config_file.read_bytes()
-        log.with_suffix(config_file.suffix).write_bytes(content)
+        content = config_file if generated else config_file.read_bytes()
+        suffix = ".yaml" if generated else config_file.suffix
+        log.with_suffix(suffix).write_bytes(content)
         config_digest = hashlib.sha256(content).hexdigest()
     address, port = bind or ("", "")
     identity = ["env", f"AI_INFRA_PD_SERVICE_ID={service_id}"] if service_id else []
     remote = [
         *identity,
         "python3", str(synced_path(Path(__file__).resolve(), checkout)), address, str(port),
-        "" if stop_at is None else str(stop_at), config_digest, " ".join(temp_dirs),
+        "" if stop_at is None else str(stop_at), config_digest, str(len(content)) if generated else "", " ".join(temp_dirs),
         "env", *(f"{name}={value}" for name, value in environment.items()), *command,
     ]
     shell = "exec " + shlex.join(remote)
@@ -177,15 +187,25 @@ def launch(
         shell = f"cd -- {shlex.quote(str(cwd))} && {shell}"
     transport = in_container(host, container, "bash", "-lc", shell, attach_stdin=True)
     with log.open("ab") as output:
-        return subprocess.Popen(
+        process = subprocess.Popen(
             transport, stdin=subprocess.PIPE, stdout=output, stderr=subprocess.STDOUT,
             start_new_session=True,
         )
+    if generated:
+        assert process.stdin is not None
+        try:
+            process.stdin.write(content)
+            process.stdin.flush()
+        except (OSError, KeyboardInterrupt):
+            close_process(process, "vLLM", log)
+            raise
+    return process
 
 
 def close_process(process: subprocess.Popen[bytes], name: str, log: Path) -> None:
     assert process.stdin is not None
-    process.stdin.close()
+    with suppress(BrokenPipeError):
+        process.stdin.close()
     try:
         process.wait(timeout=15)
     except subprocess.TimeoutExpired:

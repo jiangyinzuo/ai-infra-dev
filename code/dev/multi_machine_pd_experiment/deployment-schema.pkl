@@ -1,0 +1,72 @@
+module Deployment
+
+typealias Name = String(matches(Regex("[A-Za-z0-9][A-Za-z0-9_.-]*")))
+typealias Text = String(!isEmpty)
+typealias Port = Int(this >= 1, this <= 65535)
+typealias Positive = Int(this > 0)
+typealias Worktree = String(!isBlank, this != ".", this != "..", this != ".git", !contains("/"), !contains("\\"))
+
+class Node {
+  host: Name
+  container: Name
+  image: String(matches(Regex("[A-Za-z0-9][A-Za-z0-9_./:@-]*")))
+  image_pull_min_free_bytes: Positive?
+  bindfs_home: Text?
+  model: Text
+  devices: Listing<Int(this >= 0)>(!isEmpty, isDistinct)
+  port: Port
+  rpc_port: Port
+  kv_port: Port
+  address: Text?
+  home: Text?
+  native_artifacts_dir: String(startsWith("/") || startsWith("~/"))?
+  env: Mapping<String, String>
+}
+
+class Proxy {
+  port: Port
+}
+
+class ProxyCommand {
+  command: Listing<Text>(!isEmpty)
+}
+
+class Group {
+  prefill: Dynamic
+  decode: Dynamic
+  vllm_ascend_worktree: Worktree?
+  vllm_worktree: Worktree?
+  proxy: ProxyCommand?
+}
+
+class Benchmark {
+  perf_config: Text?
+  perf_concurrency: Listing<Positive>(isDistinct)
+  accuracy_config: Text?
+  tokenizer_path: Text?
+  dataset_cache: Text?
+  gpqa_dataset: Text?
+}
+
+prefill: Node
+decode: Node
+proxy: Proxy
+// 新组用 ["名称"] { ... } 继承顶层 worktree；显式 null 才改用镜像内安装。
+groups: Mapping<Name, Group>(!isEmpty) = new {
+  default = (_) -> new Group {
+    vllm_ascend_worktree = module.vllm_ascend_worktree
+    vllm_worktree = module.vllm_worktree
+  }
+}
+benchmark: Benchmark
+served_model: Text
+parallel_start: Boolean = false
+env: Mapping<String, String>
+setup: String?
+runtime_dir: Text
+required_op_symbols: Listing<Text>
+vllm_ascend_worktree: Worktree?
+vllm_worktree: Worktree?
+
+// Omitting null here would erase a group's explicit choice to use the image's Core.
+function render(config: module): String = new JsonRenderer { omitNullProperties = false }.renderDocument(config)

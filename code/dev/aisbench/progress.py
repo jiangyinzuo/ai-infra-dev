@@ -64,6 +64,24 @@ def _inputs(args):
     return [RunSource(None, path, mode="accuracy")]
 
 
+def _log_paths(source: RunSource) -> dict[str, str | list[str]]:
+    paths: dict[str, str | list[str]] = {}
+    if source.stage_log is not None:
+        paths["aisbench"] = [str(source.stage_log.absolute())]
+    if source.group_dir is not None:
+        for role in ("prefill", "decode", "proxy"):
+            path = source.group_dir / f"{role}.log"
+            if path.is_file():
+                paths[role] = str(path.absolute())
+    elif source.directory is not None:
+        logs = source.directory / "logs"
+        files = sorted(str(path.absolute()) for path in logs.rglob("*")
+                       if path.suffix in {".out", ".log"} and path.is_file())
+        if files:
+            paths["aisbench"] = files
+    return paths
+
+
 def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     if args.source is not None and (args.unit or args.system):
         parser.error("有显式输入时无需指定 --unit 或 --system")
@@ -93,6 +111,8 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                     raise
                 failed = True
                 report = {"unit": source.unit, "group": source.group, "error": str(error)}
+            if paths := _log_paths(source):
+                report["log_paths"] = paths
             reports.append(report)
     except errors as error:
         parser.error(str(error))

@@ -1,0 +1,26 @@
+amends "deployment-a5-common.pkl"
+import "vllm-ascend/pd-hisparse/d-hisparse-p-kvoffload-vs-dcp/kvoffload-prefill.pkl" as kvoffloadPrefill
+import "vllm-ascend/pd-hisparse/d-hisparse-p-kvoffload-vs-dcp/kvoffload-decode.pkl" as kvoffloadDecode
+import "vllm-ascend/pd-hisparse/d-hisparse-p-kvoffload-vs-dcp/dcp-prefill.pkl" as dcpPrefill
+import "vllm-ascend/pd-hisparse/d-hisparse-p-kvoffload-vs-dcp/dcp-decode.pkl" as dcpDecode
+
+env { ["MMC_LOCAL_CONFIG_PATH"] = "/task/mmc-local.conf" }
+groups {
+  ["kvoffload"] {
+    prefill = kvoffloadPrefill.serve
+    decode = kvoffloadDecode.serve
+  }
+  ["dcp-2"] {
+    prefill = ((dcpPrefill) { tp_size = 2; dp_size = 4; dcp_size = 2 }).serve
+    decode = ((dcpDecode) { tp_size = 2; dp_size = 4 }).serve
+  }
+  ["dcp-4"] {
+    prefill = ((dcpPrefill) { tp_size = 4; dp_size = 2; dcp_size = 4 }).serve
+    decode = ((dcpDecode) { tp_size = 4; dp_size = 2 }).serve
+  }
+  ["dcp-8"] {
+    prefill = ((dcpPrefill) { tp_size = 8; dp_size = 1; dcp_size = 8 }).serve
+    decode = ((dcpDecode) { tp_size = 8; dp_size = 1 }).serve
+  }
+}
+benchmark { accuracy_config = null }

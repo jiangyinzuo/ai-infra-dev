@@ -142,7 +142,10 @@ def snapshot(directory: Path, *, pressure=False) -> dict:
             with stream:
                 if path.parent.name == "status_tmp":
                     row = _json(stream)
-                    if not row or not row.get("task_name"):
+                    # AISBench 的状态队列属于单个任务，最后一条是该任务的最新快照。
+                    if isinstance(row, list):
+                        row = row[-1] if row else None
+                    if not isinstance(row, dict) or not row.get("task_name"):
                         partial = True
                         continue
                     tasks[row["task_name"]] = _status(row, pressure)

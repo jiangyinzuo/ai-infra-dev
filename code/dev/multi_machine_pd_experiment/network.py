@@ -45,9 +45,7 @@ def _interface_address(host: str, container: str, interface: str) -> str:
 
 def service_address(config: dict, role: str, *, preview: bool = False) -> str:
     node = config[role]
-    if "address" in node:
-        address = node["address"]
-    else:
+    if (address := node.get("address")) is None:
         interface = node.get("env", {}).get("HCCL_SOCKET_IFNAME", config.get("env", {}).get("HCCL_SOCKET_IFNAME"))
         if not isinstance(interface, str) or not interface or any(char.isspace() for char in interface):
             raise ValueError(f"{role} 请设置单一网卡名 HCCL_SOCKET_IFNAME 或显式指定 address")

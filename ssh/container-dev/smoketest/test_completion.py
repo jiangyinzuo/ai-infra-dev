@@ -284,8 +284,11 @@ def test_multi_machine_pd_experiment_completion(tmp_path):
         "--help", "--prepared", "--config", "--step", "--group", "--stage", "--reuse",
         "--output", "--dry-run", "--return-at",
     }
+    (tmp_path / "site deployment.pkl").touch()
     (tmp_path / "site deployment.yaml").touch()
-    assert complete(tmp_path, [*run, "--config", "site"]) == ["site deployment.yaml"]
+    assert complete(tmp_path, [*run, "--config", "site"]) == ["site deployment.pkl"]
+    (tmp_path / "site configs").mkdir()
+    assert complete(tmp_path, [*run, "--config", "site c"]) == ["site configs"]
     (tmp_path / "previous results").mkdir()
     assert complete(tmp_path, [*run, "--reuse", "prev"]) == ["previous results"]
     assert complete(tmp_path, [*run, "--prepared", "prev"]) == ["previous results"]

@@ -1,0 +1,44 @@
+amends "deployment-schema.pkl"
+
+served_model = "glm"
+// 只填容器内 ~/ai-infra-dev/code/vllm-ascend-workspace/ 下的目录名。各组可覆盖，两端 HEAD 须一致。
+vllm_ascend_worktree = "vllm-ascend-p-dcp-d-hisparse-v2"
+// vllm_worktree = "vllm"  // null 表示复用容器内的 vLLM Core。
+// 切换工作树后须使用匹配的 ACLNN 库和 Python 扩展。可在节点下配置 native_artifacts_dir，
+// 目录布局为 <完整 Ascend SHA>/vllm_ascend/。
+required_op_symbols {
+  "aclnnAddRmsNormBias"
+  "aclnnAddRmsNormBiasGetWorkspaceSize"
+}
+setup = #"""
+  set -e
+  source /usr/local/Ascend/ascend-toolkit/set_env.sh
+  # CANN_VERSION 可能不含补丁后缀，使用 toolkit 脚本导出的实际安装目录。
+  source "${ASCEND_HOME_PATH:?toolkit 未设置 ASCEND_HOME_PATH}/share/info/ascendnpu-ir/bin/set_env.sh"
+  source /usr/local/Ascend/nnal/atb/set_env.sh --cxx_abi="${ATB_CXX_ABI:-1}"
+
+  """#
+env {
+  ["VLLM_USE_V2_MODEL_RUNNER"] = "1"
+  ["HF_HUB_OFFLINE"] = "1"
+  ["PYTORCH_NPU_ALLOC_CONF"] = "expandable_segments:True"
+  ["TASK_QUEUE_ENABLE"] = "1"
+  ["HCCL_OP_EXPANSION_MODE"] = "AIV"
+}
+prefill {
+  port = 18100
+  rpc_port = 19550
+  kv_port = 23600
+}
+decode {
+  port = 18200
+  rpc_port = 19551
+  kv_port = 23700
+}
+proxy { port = 18000 }
+benchmark {
+  // AISBench 原生任务文件的相对路径以 --config 指定的清单为基准。
+  perf_config = "../aisbench/perf/config.py"
+  perf_concurrency = new { 1; 8; 16; 32; 48; 64 }
+  accuracy_config = "../aisbench/gpqa/config.py"
+}

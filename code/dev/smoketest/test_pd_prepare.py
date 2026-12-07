@@ -13,14 +13,14 @@ import pytest
 DEV = Path(__file__).resolve().parents[1]
 EXPERIMENT = DEV / "multi_machine_pd_experiment"
 INSTALLER = EXPERIMENT / "vllm-ascend/runtime_prepare.py"
-MANIFEST = EXPERIMENT / "deployment-suzhou-a3-team1-133-135.yaml"
+MANIFEST = EXPERIMENT / "deployment-suzhou-a3-team1-133-135.pkl"
 
 
 @pytest.mark.parametrize(("manifest", "hosts", "image_platform"), [
     (MANIFEST.name, ("suzhou-a3-team1-133", "suzhou-a3-team1-135"), "a3"),
-    ("deployment-xiaoqiaoling-a3-24-25.yaml", ("xiaoqiaoling-a3-24", "xiaoqiaoling-a3-25"), "a3"),
-    ("deployment-a5-128-129.yaml", ("lianqiuhu-a5-128", "lianqiuhu-a5-129"), "a5-openeuler"),
-    ("deployment-126-127.yaml", ("lianqiuhu-a5-126", "lianqiuhu-a5-127"), "a5-openeuler"),
+    ("deployment-xiaoqiaoling-a3-24-25.pkl", ("xiaoqiaoling-a3-24", "xiaoqiaoling-a3-25"), "a3"),
+    ("deployment-a5-128-129.pkl", ("lianqiuhu-a5-128", "lianqiuhu-a5-129"), "a5-openeuler"),
+    ("deployment-126-127.pkl", ("lianqiuhu-a5-126", "lianqiuhu-a5-127"), "a5-openeuler"),
 ])
 def test_prepare_preview_plans_one_shared_runtime_with_platform_r223(tmp_path, manifest, hosts, image_platform):
     output = tmp_path / "logs"
@@ -43,26 +43,21 @@ def test_prepare_preview_plans_one_shared_runtime_with_platform_r223(tmp_path, m
     assert not output.exists()
 
 
-def test_freeze_materializes_parameterized_role_factories(tmp_path, monkeypatch):
+def test_freeze_materializes_each_pkl_variant_as_native_yaml(tmp_path, monkeypatch):
     import yaml
 
     monkeypatch.syspath_prepend(str(DEV))
     from multi_machine_pd_experiment.deployment import load_deployment
     from multi_machine_pd_experiment.orchestration.snapshot import freeze
 
-    config = load_deployment(EXPERIMENT / "deployment-a5-perf-128-129.yaml")
+    config = load_deployment(EXPERIMENT / "deployment-a5-perf-128-129.pkl")
     variants = {"dcp-2": (2, 4, 2), "dcp-4": (4, 2, 4), "dcp-8": (8, 1, 8)}
     root = tmp_path / "prepared" / "ai-infra-dev"
     root.parent.mkdir()
-    files = freeze(root, config, EXPERIMENT, list(variants))
-    factory_dir = Path("code/dev/multi_machine_pd_experiment/vllm-ascend/pd-hisparse/d-hisparse-p-kvoffload-vs-dcp")
-    assert factory_dir / "dcp-prefill.py" in files
-    assert factory_dir / "dcp-decode.py" in files
-
+    files = freeze(root, config, EXPERIMENT)
     for group, (tp, dp, dcp) in variants.items():
         for role in ("prefill", "decode"):
             settings = config["groups"][group][role]
-            assert "config_args" not in settings
             reference = Path(settings["config"])
             relative = reference.relative_to(root.name)
             assert relative in files
@@ -80,12 +75,14 @@ def test_freeze_materializes_parameterized_role_factories(tmp_path, monkeypatch)
 def test_prepare_publishes_ready_only_after_frozen_runtime_passes(tmp_path, monkeypatch, failed, mixed_core, capsys):
     import argparse
 
-    import yaml
-
     monkeypatch.syspath_prepend(str(DEV))
     from multi_machine_pd_experiment import network
-    from multi_machine_pd_experiment.deployment import load_deployment
-    from multi_machine_pd_experiment.orchestration import host_prepare, run, snapshot, source_prepare
+    from multi_machine_pd_experiment.orchestration import (
+        host_prepare,
+        run,
+        snapshot,
+        source_prepare,
+    )
 
     output = tmp_path / "prepared"
     ready = output / "prepared.json"
@@ -95,23 +92,23 @@ def test_prepare_publishes_ready_only_after_frozen_runtime_passes(tmp_path, monk
     cores = {"core-dev": "b" * 40} if mixed_core else {}
     manifest = MANIFEST
     if mixed_core:
-        manifest = tmp_path / "deployment.yaml"
-        baseline = "p-dcp1-d-hisparse"
-        config = load_deployment(MANIFEST)
-        config["vllm_worktree"] = "core-dev"
-        config["groups"][group]["vllm_worktree"] = None
-        for settings in config["groups"].values():
-            for role in ("prefill", "decode"):
-                settings[role]["config"] = str(EXPERIMENT / settings[role]["config"])
-        for key in ("perf_config", "accuracy_config"):
-            config["benchmark"][key] = str(EXPERIMENT / config["benchmark"][key])
-        manifest.write_text(yaml.safe_dump(config, sort_keys=False))
+        manifest = tmp_path / "deployment.pkl"
+        manifest.write_text(f'''amends "{MANIFEST.as_uri()}"
+vllm_worktree = "core-dev"
+groups {{ ["{group}"] {{ vllm_worktree = null }} }}
+benchmark {{
+  perf_config = "{EXPERIMENT.parent}/aisbench/perf/config.py"
+  accuracy_config = "{EXPERIMENT.parent}/aisbench/gpqa/config.py"
+}}
+''')
+    baseline = "p-dcp1-d-hisparse"
     expected_groups = [baseline, group] if mixed_core else [group]
     prepared_groups = []
     roots = {role: tmp_path / role / "ai-infra-dev" for role in ("prefill", "decode")}
     monkeypatch.setattr(host_prepare, "prepare_hosts", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(source_prepare, "prepare_sources", lambda *_: (revisions, cores))
-    monkeypatch.setattr(network, "deployment_addresses", lambda _: ("192.0.2.10", "192.0.2.11"))
+    addresses = {"suzhou-a3-team1-133": "192.0.2.10", "suzhou-a3-team1-135": "192.0.2.11"}
+    monkeypatch.setattr(network, "_interface_address", lambda host, _box, _nic: addresses[host])
 
     def publish(root, config, _preparation_id, files, selected, selected_cores):
         assert selected == revisions
@@ -121,7 +118,7 @@ def test_prepare_publishes_ready_only_after_frozen_runtime_passes(tmp_path, monk
         return roots, "digest"
 
     def run_runtime(command, **kwargs):
-        if command[0] == "git":
+        if command[0] in {"git", "pkl"}:
             return real_run(command, **kwargs)
         assert Path(command[3]).is_relative_to(output / "ai-infra-dev")
         name = command[command.index("--group") + 1]
@@ -598,12 +595,15 @@ def recover_and_start(name, *, expected_stopped_id, check_only):
 
 @pytest.mark.parametrize(("problem", "diagnostic"), [
     (None, "可复用 1/1 条成功预测"),
+    ("scenario", "续跑要求部署配置一致：prefill.yaml"),
     ("model", "续跑要求模型和 tokenizer 一致"),
     ("revision", "续跑要求 P/D 工作树提交一致"),
     ("core", "续跑要求 P/D 的 Core 工作树提交一致"),
     ("dataset", "续跑要求 GPQA 数据集一致"),
 ])
 def test_prepare_reuse_checks_the_selected_archive_without_provisioning(tmp_path, monkeypatch, capsys, problem, diagnostic):
+    import yaml
+
     monkeypatch.syspath_prepend(str(EXPERIMENT / "vllm-ascend"))
     monkeypatch.syspath_prepend(str(DEV))
     import deploy
@@ -621,7 +621,10 @@ def test_prepare_reuse_checks_the_selected_archive_without_provisioning(tmp_path
         archive.add(predictions, arcname=f"old/{group}/accuracy/time/predictions/model/{predictions.name}")
     (tmp_path / "accuracy.py").write_bytes((EXPERIMENT / settings["accuracy_config"]).read_bytes())
     for role in ("prefill", "decode"):
-        (tmp_path / f"{role}.yaml").write_bytes((EXPERIMENT / config["groups"][group][role]["config"]).read_bytes())
+        scenario = config["groups"][group][role]["config"].copy()
+        if problem == "scenario" and role == "prefill":
+            scenario["max-num-seqs"] += 1
+        (tmp_path / f"{role}.yaml").write_text("# original YAML\n" + yaml.safe_dump(scenario))
     launch = {"commit": "a" * 40}
     if problem == "core":
         launch["core_commit"] = "b" * 40
@@ -633,7 +636,7 @@ def test_prepare_reuse_checks_the_selected_archive_without_provisioning(tmp_path
     }))
 
     def container_home(_node):
-        assert problem != "model", "模型路径不兼容时应在 SSH 前失败"
+        assert problem not in ("model", "scenario"), "配置不兼容时应在 SSH 前失败"
         return tmp_path
 
     def read_dataset(_host, _container, program, delimiter, path):

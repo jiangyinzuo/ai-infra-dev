@@ -22,6 +22,7 @@ from multi_machine_pd_experiment.deployment import (
     ascend_worktree,
     core_worktree,
     load_deployment,
+    load_snapshot,
 )
 from multi_machine_pd_experiment.network import deployment_addresses
 from multi_machine_pd_experiment.remote_process import (
@@ -39,7 +40,7 @@ from multi_machine_pd_experiment.remote_process import (
     stream_prepare,
     synced_path,
 )
-from multi_machine_pd_experiment.scenario_config import dump_scenario, load_scenario
+from multi_machine_pd_experiment.scenario_config import scenario_file
 from multi_machine_pd_experiment.vllm_serve_config_validate import (
     validate_vllm_serve_group,
 )
@@ -50,27 +51,6 @@ _CACHE_DIRS = ("TRITON_CACHE_DIR", "PROMETHEUS_MULTIPROC_DIR")
 _WORKSPACE = Path("code/vllm-ascend-workspace")
 _PROXY_SCRIPT = "examples/disaggregated_prefill_v1/load_balance_proxy_server_example.py"
 _LAYERWISE_PROXY_SCRIPT = "examples/disaggregated_prefill_v1/load_balance_proxy_layerwise_server_example.py"
-
-_PREVIEW_SCENARIOS = None
-
-
-def _scenario_file(path: Path, group: str, role: str, *, dry_run: bool,
-                   config_args: dict[str, object] | None = None) -> tuple[dict, Path]:
-    scenario = load_scenario(path, group, role, config_args)
-    if path.suffix != ".py":
-        return scenario, path
-    if not dry_run:
-        raise ValueError("Python 场景配置须先通过 multi-machine-pd-experiment prepare 生成并固化")
-    global _PREVIEW_SCENARIOS
-    if _PREVIEW_SCENARIOS is None:
-        _PREVIEW_SCENARIOS = tempfile.TemporaryDirectory(prefix="multi-machine-scenarios-")
-    digest = hashlib.sha256(
-        path.read_bytes() + f"\0{group}\0{role}\0".encode()
-        + json.dumps(config_args or {}, sort_keys=True, separators=(",", ":")).encode()
-    ).hexdigest()[:16]
-    generated = Path(_PREVIEW_SCENARIOS.name) / f"{digest}-{group}-{role}.yaml"
-    generated.write_text(dump_scenario(scenario), encoding="utf-8")
-    return scenario, generated
 
 
 @dataclass(frozen=True)
@@ -83,7 +63,7 @@ class Service:
     command: list[str]
     environment: dict[str, str]
     checkout: Path
-    config_file: Path | None = None
+    config_file: Path | bytes | None = None
     temp_dirs: tuple[str, ...] = _CACHE_DIRS
     preflight: tuple[str, ...] = ()
     commit: str | None = None
@@ -200,10 +180,7 @@ def services(config, group, directory, *, tiny_random=None, devices=None, dry_ru
     selected = config["groups"][group]
     scenarios, scenario_files = {}, {}
     for role in ("prefill", "decode"):
-        path = (directory / selected[role]["config"]).resolve()
-        scenarios[role], scenario_files[role] = _scenario_file(
-            path, group, role, dry_run=dry_run, config_args=selected[role].get("config_args"),
-        )
+        scenarios[role], scenario_files[role] = scenario_file(selected[role]["config"], directory)
     validate_vllm_serve_group(scenarios, directory, group)
     if devices is None:
         device_counts = {role: len(config[role]["devices"]) for role in ("prefill", "decode")}
@@ -328,7 +305,8 @@ exec {shlex.join(entrypoint)} serve "$VLLM_TINY_MODEL_DIR" --tokenizer "$1" "${{
             environment["ASCEND_RT_VISIBLE_DEVICES"] = ",".join(map(str, selected_ids))
             command.extend(["--data-parallel-size", str(dp), "--data-parallel-size-local", str(dp)])
         command.extend([
-            "--kv-transfer-config", json.dumps(transfer), "--config", str(synced_path(config_file, script_dir)),
+            "--kv-transfer-config", json.dumps(transfer), "--config",
+            str(synced_path(config_file, script_dir)) if isinstance(config_file, Path) else f"<generated>/{group}-{role}.yaml",
         ])
         if setup or tiny_random is not None:
             command = ["bash", "-c", setup + "\n" + shell_exec, "vllm", *command]
@@ -341,8 +319,8 @@ exec {shlex.join(entrypoint)} serve "$VLLM_TINY_MODEL_DIR" --tokenizer "$1" "${{
     prefill = vllm("prefill", p, p_ip, p_home, p_scripts)
     decode = vllm("decode", d, d_ip, d_home, d_scripts)
     proxy = config["proxy"]
-    if "proxy" in selected:
-        proxy_command = [expand_home(arg, d_home) for arg in selected["proxy"]["command"]]
+    if proxy_spec := selected.get("proxy"):
+        proxy_command = [expand_home(arg, d_home) for arg in proxy_spec["command"]]
     else:
         layerwise = _uses_layerwise_mooncake(scenarios["decode"]["kv-transfer-config"])
         script = _LAYERWISE_PROXY_SCRIPT if layerwise else _PROXY_SCRIPT
@@ -358,7 +336,7 @@ exec {shlex.join(entrypoint)} serve "$VLLM_TINY_MODEL_DIR" --tokenizer "$1" "${{
         {**no_proxy, "ASCEND_RT_VISIBLE_DEVICES": ""},
         decode.checkout,
         commit=commit,
-        worktree=decode.worktree if script_dirs and "proxy" not in selected else None,
+        worktree=decode.worktree if script_dirs and proxy_spec is None else None,
     )
 
 
@@ -411,15 +389,13 @@ def _check_resume(config: dict, group: str, directory: Path, previous: Path) -> 
     roles = ("prefill", "decode")
     scenarios, scenario_configs = {}, {}
     for role in roles:
-        path = (directory / config["groups"][group][role]["config"]).resolve()
-        args = config["groups"][group][role].get("config_args")
-        scenario_configs[role], scenarios[role] = _scenario_file(path, group, role, dry_run=True, config_args=args)
+        scenario_configs[role], scenarios[role] = scenario_file(config["groups"][group][role]["config"], directory)
     validate_vllm_serve_group(
         scenario_configs, directory, group,
         {role: len(config[role]["devices"]) for role in roles},
     )
     task_config = directory / settings["accuracy_config"]
-    tokenizer = settings.get("tokenizer_path", config["decode"]["model"])
+    tokenizer = settings.get("tokenizer_path") or config["decode"]["model"]
     model = {"served": config["served_model"], "tokenizer": tokenizer, **{role: config[role]["model"] for role in roles}}
     # 绝对路径和普通参数可先与归档比较，容器 HOME 只在确实需要时读取。
     print("核对 AISBench 精度配置、P/D 场景与模型路径", flush=True)
@@ -483,7 +459,7 @@ def _service_id(service: Service) -> str:
         sort_keys=True,
     ).encode())
     if service.config_file is not None:
-        digest.update(service.config_file.read_bytes())
+        digest.update(service.config_file.read_bytes() if isinstance(service.config_file, Path) else service.config_file)
     return digest.hexdigest()
 
 
@@ -598,8 +574,8 @@ def deploy(plan, logs, *, ready_file=None, stop_at=None, parallel_start=False):
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("config", type=Path, help="部署 deployment.yaml 文件")
-    parser.add_argument("--group", required=True, help="deployment.yaml 中的部署组")
+    parser.add_argument("config", type=Path, help="Pkl 部署清单")
+    parser.add_argument("--group", required=True, help="部署清单中的部署组")
     parser.add_argument("--tiny-random", type=Path, help="用 JSON 配方和各容器内的模型配置及 tokenizer 初始化随机权重")
     parser.add_argument(
         "--devices", type=_parse_devices, metavar="P_IDS[:D_IDS]",
@@ -619,7 +595,7 @@ def main() -> int:
     parser.add_argument("--stop-at", type=float, help="停止服务的 Unix 时间戳")
     args = parser.parse_args()
     try:
-        config = load_deployment(args.config)
+        config = load_snapshot(args.config) if args.script_dirs else load_deployment(args.config)
         directory = args.config_dir or args.config.resolve().parent
         worktree = ascend_worktree(config, args.group)
         if args.prepare and not worktree:

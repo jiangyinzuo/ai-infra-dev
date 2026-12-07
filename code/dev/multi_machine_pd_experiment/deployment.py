@@ -1,64 +1,67 @@
-"""Load and merge a chain of YAML deployment manifests."""
+"""Evaluate an authored Pkl deployment or read a prepared YAML snapshot."""
 
-import shlex
-import sys
+import json
+import subprocess
 from pathlib import Path
 
 import yaml
 
 
-def _mapping(path: Path) -> dict:
-    data = yaml.safe_load(path.read_bytes())
-    if not isinstance(data, dict):
-        raise ValueError(f"{path} 必须是 YAML 映射")
-    return data
-
-
-def _overlay(base: dict, overrides: dict) -> dict:
-    merged = base.copy()
-    for key, value in overrides.items():
-        previous = merged.get(key)
-        merged[key] = _overlay(previous, value) if isinstance(previous, dict) and isinstance(value, dict) else value
-    return merged
-
-
 def load_deployment(path: Path) -> dict:
-    """Merge ancestors and validate the resulting deployment at the leaf."""
-    manifest = path.resolve()
-    layers: dict[Path, dict] = {}
-    while True:
-        path = path.resolve()
-        if path in layers:
-            chain = " -> ".join(map(str, (*layers, path)))
-            raise ValueError(f"部署清单存在 inherited-from 循环：{chain}")
-        config = _mapping(path)
-        if "defaults" in config:
-            raise ValueError(f"{path} 请将 defaults 改为 inherited-from")
-        layers[path] = config
-        if "inherited-from" not in config:
-            break
-        parent = config.pop("inherited-from")
-        if not isinstance(parent, str) or not parent.strip():
-            raise ValueError(f"{path} 的 inherited-from 必须是单个 YAML 文件路径")
-        path = path.parent / parent
-
-    configs = iter(reversed(layers.values()))
-    merged = next(configs)
-    for config in configs:
-        merged = _overlay(merged, config)
+    """Evaluate the entire deployment (including its role modules) on the controller."""
+    if path.suffix != ".pkl":
+        raise ValueError(f"部署清单须为 .pkl：{path}")
+    manifest = path.expanduser().resolve()
+    schema = Path(__file__).resolve().with_name("deployment-schema.pkl").as_uri()
+    command = [
+        "pkl", "eval", "--no-project", "--allowed-modules=pkl:,file:.*\\.pkl$,^repl:text$",
+        "--allowed-resources=^$", "--expression", f"import({json.dumps(schema)}).render(module)",
+        "--", manifest.as_uri(),
+    ]
     try:
-        from .deployment_schema import Deployment
-    except ImportError as error:
-        if error.name != "pydantic":
-            raise
-        requirements = Path(__file__).resolve().parents[1] / "requirements-dev.txt"
-        command = shlex.join([sys.executable, "-m", "pip", "install", "-r", str(requirements)])
-        raise ValueError(f"部署清单校验需要 Pydantic v2，请安装开发依赖：\n{command}") from error
+        result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10, check=False)
+    except FileNotFoundError as error:
+        raise ValueError("控制端 PATH 中未找到 pkl；请安装：https://github.com/apple/pkl/releases") from error
+    except subprocess.TimeoutExpired as error:
+        raise ValueError(f"{manifest}：Pkl 求值超时") from error
+    if result.returncode:
+        raise ValueError(f"{manifest}：Pkl 求值失败\n{result.stderr.strip()}")
+    config = json.loads(result.stdout)
     try:
-        Deployment.model_validate(merged)
+        _check_deployment(config)
     except ValueError as error:
-        raise ValueError(f"{manifest}\n{error}") from error
-    return merged
+        raise ValueError(f"{manifest}：{error}") from error
+    for group in config["groups"].values():
+        for role in ("prefill", "decode"):
+            group[role] = {"config": group[role]}
+    return config
+
+
+def load_snapshot(path: Path) -> dict:
+    """Read the resolved manifest produced by prepare, without evaluating Pkl."""
+    config = yaml.safe_load(path.read_bytes())
+    if not isinstance(config, dict):
+        raise TypeError(f"{path} 必须是展开后的部署清单")
+    return config
+
+
+def _check_deployment(config: dict) -> None:
+    from .network import deployment_addresses
+
+    deployment_addresses(config, preview=True)
+    if config["proxy"]["port"] == config["decode"]["port"]:
+        raise ValueError("Proxy 与 D 共用容器，需要不同的 HTTP 端口")
+    benchmark = config["benchmark"]
+    if bool(benchmark["perf_config"]) != bool(benchmark["perf_concurrency"]):
+        raise ValueError("perf_config 与非空的 perf_concurrency 须一起指定")
+    if not (benchmark["perf_concurrency"] or benchmark["accuracy_config"]):
+        raise ValueError("至少配置一项测评")
+    for name, group in config["groups"].items():
+        ascend, core = ascend_worktree(config, name), core_worktree(config, name)
+        if core is not None and (ascend is None or core == ascend):
+            raise ValueError(f"{name} 的 vllm_worktree 需要与 vllm_ascend_worktree 分别指定不同目录")
+        if ascend is None and group["proxy"] is None:
+            raise ValueError(f"{name} 请指定 proxy.command 或 vllm_ascend_worktree")
 
 
 def ascend_worktree(config: dict, group: str) -> str | None:

@@ -35,6 +35,9 @@ def test_multitask_progress_uses_request_counters_and_partial_snapshots(tmp_path
     run = tmp_path / 'native run'
     _status(run, 53, 'first model/corpus-a', received=10, failed=1)
     other = _status(run, 54, 'second model/corpus-b', received=11, failed=0)
+    latest = json.loads(other.read_bytes())
+    earlier = {**latest, 'other_kwargs': {'POST': 17, 'RECV': 1, 'FINISH': 1, 'FAIL': 0}}
+    other.write_text(json.dumps([earlier, latest]))
     configs = run / 'configs'
     configs.mkdir()
     (configs / 'run.py').write_text("cli_args = dict(batch_size=7, mode='perf')\nraise AssertionError('must not execute')\n")
@@ -42,7 +45,7 @@ def test_multitask_progress_uses_request_counters_and_partial_snapshots(tmp_path
     assert (report['mode'], report['concurrency'], report['total'], report['posted'], report['received'],
             report['completed'], report['successful'], report['failed']) == ('perf', 7, 226, 34, 21, 22, 21, 1)
     assert {(t['model'], t['dataset']) for t in report['tasks']} == {('first model', 'corpus-a'), ('second model', 'corpus-b')}
-    for incomplete in ('', '{"task_name":'):
+    for incomplete in ('', '{"task_name":', '[]'):
         other.write_text(incomplete)
         report = _report(run, '--mode', 'perf')
         assert report['completed'] is None
@@ -76,8 +79,12 @@ def test_pd_wrapper_resolves_current_group_and_stage(tmp_path, monkeypatch, caps
     group.mkdir(parents=True)
     (output / 'deployment.yaml').write_text('groups: {custom group: {}}\ndecode: {host: test-host, container: decode-box}\n')
     (group / 'launch.json').write_text('[]')
+    backend_logs = {role: str(group / f'{role}.log') for role in ('prefill', 'decode')}
+    for path in backend_logs.values():
+        Path(path).touch()
     starting = _report(group, '--mode', 'perf')
     assert (starting['group'], starting['status'], starting['total'], starting['completed']) == ('custom group', 'starting', None, None)
+    assert starting['log_paths'] == backend_logs
     parser = argparse.ArgumentParser()
     progress.add_arguments(parser)
     run = tmp_path / 'remote archive store' / 'timestamp'
@@ -86,6 +93,9 @@ def test_pd_wrapper_resolves_current_group_and_stage(tmp_path, monkeypatch, caps
     (group / 'perf-c02.log').write_text('completed previous stage\n')
     (group / 'benchmark-exits.json').write_text('{"perf-c02":0}')
     (group / 'perf-c07.log').write_text(f'{shlex.join(command)}\n[ais_bench] Current exp folder: {run}\n')
+    proxy = group / 'proxy.log'
+    proxy.touch()
+    expected_logs = {**backend_logs, 'proxy': str(proxy), 'aisbench': [str(group / 'perf-c07.log')]}
 
     def transport(host, container, *args):
         assert (host, container) == ('test-host', 'decode-box')
@@ -110,6 +120,7 @@ def test_pd_wrapper_resolves_current_group_and_stage(tmp_path, monkeypatch, caps
         assert (report['group'], report['stage'], report['concurrency'], report['total'], report['completed']) == (
             'custom group', 'perf-c07', 7, 113, 11)
         assert report['tasks'][0]['task_name'] == 'another-model/long-requests'
+        assert report['log_paths'] == expected_logs
     model = run / 'performances' / 'another-model'
     model.mkdir(parents=True)
     (model / 'long-requests.json').write_text(json.dumps({key: {'total': count} for key, count in (
@@ -122,6 +133,7 @@ def test_pd_wrapper_resolves_current_group_and_stage(tmp_path, monkeypatch, caps
     finished = _report(group, '--mode', 'perf')
     assert (finished['stage'], finished['status'], finished['completed'], finished['successful'], finished['failed']) == (
         'perf-c07', 'failed', 113, 111, 2)
+    assert finished['log_paths'] == expected_logs
 
 
 def test_unknown_result_directory_is_rejected(tmp_path):
@@ -194,8 +206,12 @@ def test_standalone_stage_prefers_native_batch_size(tmp_path):
     configs = native / 'configs'
     configs.mkdir()
     (configs / 'run.py').write_text("cli_args = dict(mode='perf', batch_size=5, num_prompts=113)\n")
+    log = native / 'logs' / 'infer' / 'model' / 'corpus.out'
+    log.parent.mkdir(parents=True)
+    log.touch()
     report = _report(tmp_path)
     assert (report['group'], report['stage'], report['total'], report['concurrency']) == ('trial', 'perf-c64', 113, 5)
+    assert report['log_paths'] == {'aisbench': [str(log)]}
 
 
 def test_snapshot_rejects_missing_and_unrelated_directories(tmp_path, monkeypatch):

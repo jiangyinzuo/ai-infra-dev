@@ -23,6 +23,7 @@ class RunSource:
     group_dir: Path | None = None
     pressure: bool = False
     startup_failed: bool = False
+    stage_log: Path | None = None
 
 
 def argument(argv: list[str], option: str) -> str | None:
@@ -112,7 +113,7 @@ def _group_source(directory, config, unit, mode, stage):
     if stage_mode == "accuracy" and archive:
         native = archive
     return RunSource(unit, native, decode, directory.name, stage, stage_mode, concurrency,
-                     exits.get(stage), archive, directory, argument(argv, "--mode") == "pressure")
+                     exits.get(stage), archive, directory, argument(argv, "--mode") == "pressure", stage_log=log)
 
 
 def _group_marker(directory):

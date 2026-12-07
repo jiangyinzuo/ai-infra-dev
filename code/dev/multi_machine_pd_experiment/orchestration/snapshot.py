@@ -12,7 +12,7 @@ from pathlib import Path
 from ssh_common.remote import REPO_ROOT
 
 from ..remote_process import container_home, expand_home, in_container
-from ..scenario_config import dump_scenario, load_scenario
+from ..scenario_config import render_scenario
 
 PD_DIR = Path("code/dev/multi_machine_pd_experiment")
 _ROLES = ("prefill", "decode")
@@ -51,7 +51,7 @@ except BaseException:
 '''
 
 
-def freeze(root: Path, config: dict, directory: Path, groups: list[str]) -> set[Path]:
+def freeze(root: Path, config: dict, directory: Path) -> set[Path]:
     names = subprocess.check_output([
         "git", "-C", str(REPO_ROOT), "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", *_CONTROL,
     ], timeout=10)
@@ -76,31 +76,20 @@ def freeze(root: Path, config: dict, directory: Path, groups: list[str]) -> set[
             frozen_files.add(relative)
         return copied_configs[source]
 
-    def freeze_config(settings: dict, key: str, group: str, role: str, *, compile_python: bool = False) -> None:
-        source = (directory / settings[key]).resolve()
-        relative = copy_config(source)
-        if compile_python and source.suffix == ".py":
-            frozen_source = root / relative
-            config_args = settings.get("config_args", {})
-            scenario = load_scenario(frozen_source, group, role, config_args)
-            identity_data = json.dumps(config_args, sort_keys=True, separators=(",", ":")).encode()
-            identity = hashlib.sha256(frozen_source.read_bytes() + identity_data + f"\0{group}\0{role}".encode()).hexdigest()[:16]
-            relative = Path("generated-scenarios") / f"{identity}-{group}-{role}.yaml"
-            target = root / relative
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(dump_scenario(scenario), encoding="utf-8")
-            frozen_files.add(relative)
-            settings.pop("config_args", None)
-        settings[key] = (root.name / relative).as_posix()
-
-    for group in groups:
+    # Freeze every role config so group ordering and step numbers stay stable when only one runtime is prepared.
+    generated = root / "generated-scenarios"
+    generated.mkdir()
+    for group, settings in config["groups"].items():
         for role in _ROLES:
-            scenario = config["groups"][group][role].copy()
-            freeze_config(scenario, "config", group, role, compile_python=True)
-            config["groups"][group][role] = scenario
+            target = generated / f"{group}-{role}.yaml"
+            target.write_bytes(render_scenario(settings[role]["config"]))
+            relative = target.relative_to(root)
+            frozen_files.add(relative)
+            settings[role] = {"config": (root.name / relative).as_posix()}
     for key in ("perf_config", "accuracy_config"):
         if config["benchmark"].get(key):
-            freeze_config(config["benchmark"], key, "benchmark", key)
+            relative = copy_config((directory / config["benchmark"][key]).resolve())
+            config["benchmark"][key] = (root.name / relative).as_posix()
     return _REMOTE_FILES | frozen_files
 
 
