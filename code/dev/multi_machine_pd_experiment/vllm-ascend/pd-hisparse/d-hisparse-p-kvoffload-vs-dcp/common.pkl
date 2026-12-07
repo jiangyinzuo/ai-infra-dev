@@ -16,7 +16,89 @@ base: Dynamic = new {
   `attention-config` { indexer_kv_dtype = "fp8" }
 }
 
-decode = (base) {
+function decode(
+  tpSize: Int(this > 0),
+  dpSize: Int(this > 0),
+  kvOffload: Boolean,
+): Dynamic = (base) {
   `compilation-config` { cudagraph_mode = "FULL_DECODE_ONLY" }
   `attention-config` { hisparse_config {} }
+  `tensor-parallel-size` = tpSize
+  `data-parallel-size` = dpSize
+  `kv-transfer-config` {
+    kv_connector = "MultiConnector"
+    kv_role = "kv_consumer"
+    kv_connector_extra_config {
+      connectors = new Listing {
+        new Dynamic {
+          kv_connector = "HiSparseConnector"
+          kv_role = "kv_consumer"
+          kv_connector_extra_config { host_pool_gib = 64; transfer_backend = "memfabric" }
+        }
+        new Dynamic {
+          kv_connector = "MooncakeConnectorV2"
+          kv_role = "kv_consumer"
+          kv_connector_extra_config {
+            transfer_backend = "memfabric"
+            when (kvOffload) {
+              use_layerwise = true
+            }
+            prefill { tp_size = tpSize; dp_size = dpSize; pcp_size = 1; pp_size = 1 }
+            decode { tp_size = tpSize; dp_size = dpSize; dcp_size = 1 }
+          }
+        }
+      }
+    }
+  }
+}
+
+function prefill(
+  tpSize: Int(this > 0),
+  dpSize: Int(this > 0),
+  dcpSize: Int(this > 0)?,
+  kvOffload: Boolean,
+): Dynamic = (base) {
+  `tensor-parallel-size` = tpSize
+  `data-parallel-size` = dpSize
+  when (dcpSize != null) {
+    `decode-context-parallel-size` = dcpSize
+  }
+  `enforce-eager` = true
+  `kv-transfer-config` {
+    kv_connector = "MultiConnector"
+    kv_role = "kv_producer"
+    kv_connector_extra_config {
+      connectors = new Listing {
+        new Dynamic {
+          kv_connector = "MooncakeConnectorV2"
+          kv_role = "kv_producer"
+          kv_connector_extra_config {
+            transfer_backend = "memfabric"
+            when (kvOffload) {
+              use_layerwise = true
+            }
+            prefill { tp_size = tpSize; dp_size = dpSize; pcp_size = 1; pp_size = 1 }
+            decode { tp_size = tpSize; dp_size = dpSize; dcp_size = 1 }
+          }
+        }
+        new Dynamic {
+          kv_connector = "AscendStoreConnector"
+          kv_role = "kv_producer"
+          kv_connector_extra_config {
+            backend = "memcache"
+            lookup_rpc_port = "520"
+            // use_layerwise=true可以实现预取，掩盖I/O
+            use_layerwise = true
+            // layerwise_num_shared_buffers, layerwise_independent_layers实现真正的
+            // 显存复用, KV offload
+            when (kvOffload) {
+              // 所有层轮流复用3块
+              layerwise_num_shared_buffers = 3
+              layerwise_independent_layers = List(0)
+            }
+          }
+        }
+      }
+    }
+  }
 }

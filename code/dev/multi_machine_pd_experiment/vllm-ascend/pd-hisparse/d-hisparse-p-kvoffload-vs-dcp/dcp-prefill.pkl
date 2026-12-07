@@ -4,29 +4,7 @@ tp_size: Int(this > 0)
 dp_size: Int(this > 0)
 dcp_size: Int(this > 0)
 
-serve = (common.base) {
-  `tensor-parallel-size` = module.tp_size
-  `data-parallel-size` = module.dp_size
-  `decode-context-parallel-size` = module.dcp_size
-  `enforce-eager` = true
-  `kv-transfer-config` {
-    kv_connector = "MultiConnector"
-    kv_role = "kv_producer"
-    kv_connector_extra_config {
-      connectors = new Listing {
-        new Dynamic {
-          kv_connector = "MooncakeConnectorV2"
-          kv_role = "kv_producer"
-          kv_connector_extra_config {
-            transfer_backend = "memfabric"
-            prefill { tp_size = module.tp_size; dp_size = module.dp_size; pcp_size = 1; pp_size = 1 }
-            decode { tp_size = module.tp_size; dp_size = module.dp_size; dcp_size = 1 }
-          }
-        }
-      }
-    }
-  }
-}
+serve = common.prefill(tp_size, dp_size, dcp_size, false)
 
 // 调试时先用 amends 填好模板参数，再用 pkl eval --format yaml 查看 vLLM 启动参数。
 output { value = serve }

@@ -1,32 +1,6 @@
 import "common.pkl"
 
-serve = (common.decode) {
-  `tensor-parallel-size` = 2
-  `data-parallel-size` = 4
-  `kv-transfer-config` {
-    kv_connector = "MultiConnector"
-    kv_role = "kv_consumer"
-    kv_connector_extra_config {
-      connectors = new Listing {
-        new Dynamic {
-          kv_connector = "HiSparseConnector"
-          kv_role = "kv_consumer"
-          kv_connector_extra_config { host_pool_gib = 64; transfer_backend = "memfabric" }
-        }
-        new Dynamic {
-          kv_connector = "MooncakeConnectorV2"
-          kv_role = "kv_consumer"
-          kv_connector_extra_config {
-            transfer_backend = "memfabric"
-            use_layerwise = true
-            prefill { tp_size = 2; dp_size = 4; pcp_size = 1; pp_size = 1 }
-            decode { tp_size = 2; dp_size = 4; dcp_size = 1 }
-          }
-        }
-      }
-    }
-  }
-}
+serve = common.decode(2, 4, true)
 
 // 单独调试时，pkl eval --format yaml 只输出 vLLM 启动参数。
 output { value = serve }

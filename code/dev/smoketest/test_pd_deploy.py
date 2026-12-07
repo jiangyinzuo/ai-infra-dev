@@ -107,7 +107,14 @@ def test_dcp_parameters_update_tp_dp_and_mooncake_topology(monkeypatch):
             assert mooncake["prefill"]["tp_size"] == mooncake["decode"]["tp_size"] == tp
             assert mooncake["prefill"]["dp_size"] == mooncake["decode"]["dp_size"] == dp
             assert mooncake["decode"]["dcp_size"] == 1
-            assert not mooncake.get("use_layerwise", False)
+            assert mooncake.get("use_layerwise", False) is False
+        store = next(
+            connector for connector in prefill["kv-transfer-config"]["kv_connector_extra_config"]["connectors"]
+            if connector["kv_connector"] == "AscendStoreConnector"
+        )["kv_connector_extra_config"]
+        assert store["backend"] == "memcache"
+        assert store["use_layerwise"] is True
+        assert "layerwise_num_shared_buffers" not in store
 
 
 def test_kvoffload_and_dcp_use_matched_serve_options(monkeypatch):
