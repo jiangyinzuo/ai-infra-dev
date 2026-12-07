@@ -14,6 +14,14 @@ source /usr/local/Ascend/cann/set_env.sh
 
 另开终端运行 `watch -n 1 npu-smi info` 查看整机负载，或者用 `npu-smi info -t usages -i 0` 查看 950DT 第 0 张卡的 `Aicore Usage Rate` 和 `HBM Usage Rate`。程序没有运行时限。`Ctrl-C` 或 `kill -TERM <PID>` 会让各卡跑完已提交的任务，释放 stream 和 HBM 后退出。如果任一卡初始化或计算失败，程序报错并停止所有卡。
 
+## 周期休息
+
+```bash
+./build/npu_stress --cycle 45 5
+```
+
+两个参数分别为每轮满载和休息的秒数，均为正整数。程序等全部可见 NPU 预热和 HBM 分配完成后，一起满载 45 秒、休息 5 秒，再重复。休息时暂停提交计算，保留已分配的 HBM，仍可用 `Ctrl-C` 或 `kill -TERM <PID>` 停止。省略 `--cycle` 时持续满载。
+
 需要断开 SSH 后继续跑时，用 `nohup` 启动并保留日志：
 
 ```bash

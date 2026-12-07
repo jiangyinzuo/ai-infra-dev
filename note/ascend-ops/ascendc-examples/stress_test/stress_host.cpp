@@ -3,10 +3,15 @@
 
 #include <algorithm>
 #include <atomic>
+#include <charconv>
+#include <chrono>
+#include <condition_variable>
 #include <csignal>
 #include <cstdio>
+#include <mutex>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 #include <unistd.h>
@@ -34,6 +39,51 @@ void HandleSignal(int signal)
 bool Stopping()
 {
     return failed.load(std::memory_order_relaxed) || stopSignal.load(std::memory_order_relaxed) != 0;
+}
+
+using Clock = std::chrono::steady_clock;
+constexpr auto stopPollInterval = std::chrono::milliseconds(50);
+
+struct Cycle {
+    std::chrono::seconds run{0};
+    std::chrono::seconds rest{0};
+
+    Clock::time_point Start(uint32_t devices)
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        if (++ready == devices) {
+            start = Clock::now();
+            condition.notify_all();
+        }
+        while (ready < devices && !Stopping()) {
+            condition.wait_for(lock, stopPollInterval);
+        }
+        return start;
+    }
+
+private:
+    std::mutex mutex;
+    std::condition_variable condition;
+    uint32_t ready = 0;
+    Clock::time_point start;
+};
+
+bool ParseSeconds(std::string_view text, std::chrono::seconds& duration)
+{
+    uint32_t value = 0;
+    const char* end = text.data() + text.size();
+    const auto result = std::from_chars(text.data(), end, value);
+    if (result.ec != std::errc{} || result.ptr != end || value == 0) {
+        return false;
+    }
+    duration = std::chrono::seconds(value);
+    return true;
+}
+
+void PrintUsage(const char* program)
+{
+    std::fprintf(stderr, "Usage: %s [--cycle RUN_SECONDS REST_SECONDS]\n"
+                         "Both durations must be positive integers. Without --cycle, run continuously.\n", program);
 }
 
 void Check(aclError result, const char* operation)
@@ -152,7 +202,7 @@ void Warmup(Device& device, uint32_t cores)
     }
 }
 
-void RunDevice(uint32_t id)
+void RunDevice(uint32_t id, uint32_t devices, Cycle& cycle)
 {
     Device device{id};
     try {
@@ -180,11 +230,38 @@ void RunDevice(uint32_t id)
         }
         std::fprintf(stderr, "NPU %u: %lld Cube cores, HBM %zu/%zu MiB (%.2f%%), running\n", id,
                      static_cast<long long>(cores), usage.used / MiB, usage.total / MiB, 100.0 * usage.used / usage.total);
-        while (!Stopping()) {
+        const auto runBatch = [&] {
             for (unsigned i = 0; i < kernelsPerBatch && !Stopping(); ++i) {
                 Submit(device, cores);
             }
             Check(aclrtSynchronizeStream(device.stream), "aclrtSynchronizeStream (stress)");
+        };
+        if (cycle.run.count() == 0) {
+            while (!Stopping()) {
+                runBatch();
+            }
+            return;
+        }
+
+        auto runStart = cycle.Start(devices);
+        while (!Stopping()) {
+            const auto runEnd = runStart + cycle.run;
+            const auto restEnd = runEnd + cycle.rest;
+            if (id == 0) {
+                std::fprintf(stderr, "Cycle: running for %lld seconds\n", static_cast<long long>(cycle.run.count()));
+            }
+            while (!Stopping() && Clock::now() < runEnd) {
+                runBatch();
+            }
+            if (id == 0 && !Stopping()) {
+                std::fprintf(stderr, "Cycle: resting for %lld seconds\n", static_cast<long long>(cycle.rest.count()));
+            }
+            auto now = Clock::now();
+            while (!Stopping() && now < restEnd) {
+                std::this_thread::sleep_until(std::min(restEnd, now + stopPollInterval));
+                now = Clock::now();
+            }
+            runStart = restEnd;
         }
     } catch (const std::exception& error) {
         failed.store(true, std::memory_order_relaxed);
@@ -193,8 +270,19 @@ void RunDevice(uint32_t id)
 }
 }  // namespace
 
-int main()
+int main(int argc, char* argv[])
 {
+    Cycle cycle;
+    if (argc == 2 && std::string_view(argv[1]) == "--help") {
+        PrintUsage(argv[0]);
+        return 0;
+    }
+    if (argc != 1 && (argc != 4 || std::string_view(argv[1]) != "--cycle" ||
+                      !ParseSeconds(argv[2], cycle.run) || !ParseSeconds(argv[3], cycle.rest))) {
+        PrintUsage(argv[0]);
+        return 2;
+    }
+
     struct sigaction handler {};
     handler.sa_handler = HandleSignal;
     sigemptyset(&handler.sa_mask);
@@ -220,7 +308,7 @@ int main()
         std::fprintf(stderr, "PID %ld: starting stress on %u visible NPU(s)\n", static_cast<long>(getpid()), devices);
         workers.reserve(devices);
         for (uint32_t id = 0; id < devices && !Stopping(); ++id) {
-            workers.emplace_back(RunDevice, id);
+            workers.emplace_back([&, id, devices] { RunDevice(id, devices, cycle); });
         }
     } catch (const std::exception& error) {
         failed.store(true, std::memory_order_relaxed);
