@@ -236,6 +236,10 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         load_deployment,
         load_snapshot,
     )
+    from ..memcache_meta_service import (
+        hold_memcache_meta_service,
+        managed_memcache_meta_service,
+    )
     from ..remote_process import (
         CleanupError,
         hold_script,
@@ -332,9 +336,17 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         for role, path in roots.items():
             print(f"  {role} {config[role]['host']}/{config[role]['container']}：{path}", flush=True)
     if args.dry_run:
-        print(title("【run 计划】检查测评输入 → 检查 NPU 并启动 P/D → 执行测评 → 归档结果"), flush=True)
+        print(title("【run 计划】检查测评输入 → 管理池化服务（如配置）→ 检查 NPU 并启动 P/D → 执行测评 → 归档结果"), flush=True)
         if args.return_at is not None:
             print(f"  归还时间：{args.return_at.isoformat()}（提前 6 分钟停测）", flush=True)
+        service = managed_memcache_meta_service(config, [group for _, group in selected], manifest.parent)
+        if service is not None:
+            node = config[service["role"]]
+            print(
+                f"  MemCache MetaService：{node['host']}/{node['container']} "
+                f"配置 {service['config']} 端口 {','.join(map(str, service['ports']))}",
+                flush=True,
+            )
         for index, group in selected:
             print(color(f"{index}. {group}", "1;94"), flush=True)
             subprocess.run(deployment_command(group, "--dry-run"), check=True)
@@ -374,35 +386,40 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                 if n >= step and (args.stage is None or label == args.stage)}
         check_inputs(config, manifest.parent, roots["decode"], keys)
         # 检查只在控制端执行，不把可变时间写入远端启动参数或冻结清单。
-        for index, group in selected:
-            deadline.check()
-            group_logs = logs / group
-            group_logs.mkdir()
-            options = ["--output", group_logs]
-            print(color(f"{index}. {group}", "1;94"), flush=True)
-            try:
-                # 断点续跑进入首组、或切换实验组时检查部署依赖；同组测评共用这次检查。
-                print(title(f"【run 2/4】检查 NPU 进程占用并启动或复用服务 · {group}"), flush=True)
-                with hold_script(deployment_command(group, *options), check=deadline.check) as deployment:
-                    print(title(f"【run 3/4】运行选定的 AISBench 测评 · {group}"), flush=True)
-                    benchmark = benchmark_command(group, *options, "--run-id", run_id)
-                    failed = run_script(benchmark, active=(deployment,), check=deadline.check) != 0
-            except CleanupError:
-                raise
-            except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
-                failed = True
-                (group_logs / "error.txt").write_text(str(error) + "\n", encoding="utf-8")
-                print(f"{group} {error}", file=sys.stderr, flush=True)
-            finally:
-                print(title(f"【run 4/4】归档本组已有测评结果 · {group}"), flush=True)
-                archive = _script(
-                    "orchestration/benchmark.py", manifest, "archive", "--group", group,
-                    "--run-id", run_id, "--output", group_logs, root=script_root,
-                )
-                failed |= subprocess.run(archive, check=False).returncode != 0
-            deadline.check()
-            if failed:
-                break
+        # One MetaService spans selected groups so a shared pool survives vLLM restarts between groups.
+        with hold_memcache_meta_service(
+            config, [group for _, group in selected], roots, logs, directory=manifest.parent, check=deadline.check,
+        ) as memcache_meta:
+            for index, group in selected:
+                deadline.check()
+                group_logs = logs / group
+                group_logs.mkdir()
+                options = ["--output", group_logs]
+                print(color(f"{index}. {group}", "1;94"), flush=True)
+                try:
+                    # 断点续跑进入首组、或切换实验组时检查部署依赖；同组测评共用这次检查。
+                    print(title(f"【run 2/4】检查 NPU 进程占用并启动或复用服务 · {group}"), flush=True)
+                    with hold_script(deployment_command(group, *options), check=deadline.check) as deployment:
+                        print(title(f"【run 3/4】运行选定的 AISBench 测评 · {group}"), flush=True)
+                        benchmark = benchmark_command(group, *options, "--run-id", run_id)
+                        active = (deployment, memcache_meta) if memcache_meta is not None else (deployment,)
+                        failed = run_script(benchmark, active=active, check=deadline.check) != 0
+                except CleanupError:
+                    raise
+                except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+                    failed = True
+                    (group_logs / "error.txt").write_text(str(error) + "\n", encoding="utf-8")
+                    print(f"{group} {error}", file=sys.stderr, flush=True)
+                finally:
+                    print(title(f"【run 4/4】归档本组已有测评结果 · {group}"), flush=True)
+                    archive = _script(
+                        "orchestration/benchmark.py", manifest, "archive", "--group", group,
+                        "--run-id", run_id, "--output", group_logs, root=script_root,
+                    )
+                    failed |= subprocess.run(archive, check=False).returncode != 0
+                deadline.check()
+                if failed:
+                    break
     except ReturnTimeReached as error:
         print(title(f"【run 停测】{error}"), flush=True)
         return 124

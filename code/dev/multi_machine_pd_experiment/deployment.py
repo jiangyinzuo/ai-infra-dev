@@ -28,7 +28,7 @@ def load_deployment(path: Path) -> dict:
         raise ValueError(f"{manifest}：Pkl 求值失败\n{result.stderr.strip()}")
     config = json.loads(result.stdout)
     try:
-        _check_deployment(config)
+        _check_deployment(config, manifest.parent)
     except ValueError as error:
         raise ValueError(f"{manifest}：{error}") from error
     for group in config["groups"].values():
@@ -45,7 +45,8 @@ def load_snapshot(path: Path) -> dict:
     return config
 
 
-def _check_deployment(config: dict) -> None:
+def _check_deployment(config: dict, directory: Path) -> None:
+    from .memcache_meta_service import validate_memcache_meta_service
     from .network import deployment_addresses
 
     deployment_addresses(config, preview=True)
@@ -62,6 +63,7 @@ def _check_deployment(config: dict) -> None:
             raise ValueError(f"{name} 的 vllm_worktree 需要与 vllm_ascend_worktree 分别指定不同目录")
         if ascend is None and group["proxy"] is None:
             raise ValueError(f"{name} 请指定 proxy.command 或 vllm_ascend_worktree")
+    validate_memcache_meta_service(config, directory)
 
 
 def ascend_worktree(config: dict, group: str) -> str | None:

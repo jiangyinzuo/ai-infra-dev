@@ -5,6 +5,15 @@ import "vllm-ascend/pd-hisparse/d-hisparse-p-kvoffload-vs-dcp/dcp-prefill.pkl" a
 import "vllm-ascend/pd-hisparse/d-hisparse-p-kvoffload-vs-dcp/dcp-decode.pkl" as dcpDecode
 
 env { ["MMC_LOCAL_CONFIG_PATH"] = "/task/mmc-local.conf" }
+
+// The experiment owns one MemCache MetaService for the full group sequence.
+// Its lifetime must span group changes so pooled prefixes survive vLLM restarts.
+memcache_meta_service {
+  role = "prefill"
+  config = "/task/mmc-meta.conf"
+  ports = new { 18650; 18651; 18652 }
+  startup_timeout_seconds = 30
+}
 groups {
   ["kvoffload"] {
     prefill = kvoffloadPrefill.serve
