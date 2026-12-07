@@ -465,13 +465,18 @@ def test_runtime_preflight_failure_preserves_diagnostic_and_blocks_launch(tmp_pa
     assert [launch["commit"] for launch in launches[:2]] == [commit, commit]
 
 
-def test_experiment_help_exposes_selection_and_reuse():
+def test_experiment_help_distinguishes_orchestration_and_native_reuse():
     result = subprocess.run(
         [sys.executable, "-B", str(DEV / "__main__.py"), "multi-machine-pd-experiment", "run", "--help"],
         capture_output=True, text=True, timeout=20,
     )
     assert result.returncode == 0
-    assert "--stage" in result.stdout and "--reuse" in result.stdout
+    orchestration, native = result.stdout.split("\nAISBench 原生参数\n", 1)
+    assert "双机实验编排参数:" in orchestration
+    assert "--stage" in orchestration and "--reuse RUN_DIR" in orchestration
+    assert "本地旧实验输出目录" in orchestration
+    assert "--reuse TIMESTAMP" in native and "--work-dir" in native
+    assert "--dry-run" in native and "accuracy.log" in native
     assert "--window-start" not in result.stdout and "--window-end" not in result.stdout
     assert "coordinator" not in result.stdout
 

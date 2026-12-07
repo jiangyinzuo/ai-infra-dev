@@ -37,27 +37,41 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     from .deadline import parse_return_at
 
     commands = parser.add_subparsers(dest="experiment_action", required=True)
-    run = commands.add_parser("run", help="部署 P/D 服务并运行选定的测评")
+    run = commands.add_parser(
+        "run",
+        help="部署 P/D 服务并运行选定的测评",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "AISBench 原生参数\n"
+            "  用 --dry-run 查看计划中的 ais_bench 命令（--mode、--work-dir、--batch-size 等）。\n"
+            "  实跑命令见本地 accuracy.log 或 perf-cNN.log 的首行。\n"
+            "  在 Decode 容器手动续跑 GPQA 时，沿用原 ais_bench 命令和 AIS_BENCH_DATASETS_CACHE，\n"
+            "  用 --reuse TIMESTAMP 指定原 --work-dir 下的时间戳目录。"
+        ),
+    )
     prepare = commands.add_parser(
         "prepare", help="同步源码、固化实验目录并安装隔离 runtime",
         description="控制端需要 Pkl CLI（https://pkl-lang.org/）。"
         "准备 P/D 容器、同步工作区并固化脚本和源码，检查 Decode 的 AISBench 输入，再安装隔离 runtime。"
         "测评数据可用 aisbench prepare 单独生成。按需补建 Ascend 扩展，不全量编译算子，不传输模型权重。",
     )
-    for command in (run, prepare):
-        command.add_argument("--config", type=Path, metavar="FILE.pkl",
+    run_options = run.add_argument_group("双机实验编排参数")
+    for command, options in ((run, run_options), (prepare, prepare)):
+        options.add_argument("--config", type=Path, metavar="FILE.pkl",
                              help="Pkl 部署清单" if command is prepare else "仅供 --dry-run 的部署清单（需要 Pkl CLI）")
-        command.add_argument("--group", help="仅处理指定的部署组")
-        command.add_argument("--output", type=Path, help="新建的实验准备目录" if command is prepare else "新建的测评结果目录")
-        command.add_argument("--dry-run", action="store_true", help="打印执行计划，无需连接远端")
+        options.add_argument("--group", help="仅处理指定的部署组")
+        options.add_argument("--output", type=Path,
+                             help="新建的实验准备目录" if command is prepare else "本地测评结果目录（新目录或空目录）")
+        options.add_argument("--dry-run", action="store_true", help="打印执行计划，无需连接远端")
         command.set_defaults(command_parser=command)
-    run.add_argument("--prepared", type=Path, metavar="DIR", help="prepare 生成的就绪目录，不需要 Pkl CLI")
-    selection = run.add_mutually_exclusive_group()
-    selection.add_argument("--step", type=int, help="从第 N 条 AISBench 测评开始，编号见 --dry-run")
+    run_options.add_argument("--prepared", type=Path, metavar="DIR", help="prepare 生成的就绪目录，不需要 Pkl CLI")
+    selection = run_options.add_mutually_exclusive_group()
+    selection.add_argument("--step", type=int, help="从第 N 条测评开始，性能档位整档重跑（编号见 --dry-run）")
     selection.add_argument("--stage", help="只跑指定测评，如 accuracy 或 perf-c64，编号见 --dry-run")
-    run.add_argument("--reuse", type=Path, metavar="RUN_DIR", help="从先前实验的本地输出目录续跑 GPQA")
-    run.add_argument("--return-at", type=parse_return_at, metavar="TIME",
-                     help="归还时间（带时区的 ISO 8601）；提前 6 分钟停测以归档和回收")
+    run_options.add_argument("--reuse", type=Path, metavar="RUN_DIR",
+                             help="从本地旧实验输出目录校验并复用 GPQA 预测（配合 --group 和 --stage accuracy）")
+    run_options.add_argument("--return-at", type=parse_return_at, metavar="TIME",
+                             help="归还时间（带时区的 ISO 8601），提前 6 分钟停测以归档和回收")
     deadline = commands.add_parser("return-time", help="查询或在线调整正在运行的实验归还时间")
     deadline.add_argument("--output", required=True, type=Path, metavar="RUN_DIR", help="run --output 指定的结果目录")
     deadline.add_argument("--at", type=parse_return_at, metavar="TIME",

@@ -16,6 +16,7 @@ DASHBOARD_FILES = ("performance_statistics.json", "query_statistics.json")
 def download_dashboard(version, filename, datasource_name):
     base = f"https://raw.githubusercontent.com/vllm-project/vllm/{quote(version, safe='')}"
     url = f"{base}/examples/observability/dashboards/grafana/{filename}"
+    print(f"Downloading JSON {url}", flush=True)
     with urlopen(url, timeout=30) as response:
         dashboard = json.load(response)
 
@@ -43,6 +44,7 @@ def import_dashboards(grafana_url, user, version):
         if payload is not None:
             request.data = json.dumps(payload).encode()
             request.add_header("Content-Type", "application/json")
+            print(f"  {request.get_method()} {request.full_url}", flush=True)
         with opener.open(request, timeout=30) as response:
             return json.load(response)
 
@@ -51,7 +53,7 @@ def import_dashboards(grafana_url, user, version):
         raise ValueError(f"Grafana datasource {DATASOURCE_UID} must be Prometheus")
     # Download both before updating either dashboard.
     dashboards = [download_dashboard(version, name, datasource["name"]) for name in DASHBOARD_FILES]
-    for dashboard in dashboards:
+    for filename, dashboard in zip(DASHBOARD_FILES, dashboards, strict=True):
         payload = {"dashboard": dashboard, "overwrite": True}
         try:
             existing = api(f"/api/dashboards/uid/{quote(dashboard['uid'], safe='')}")
@@ -63,6 +65,11 @@ def import_dashboards(grafana_url, user, version):
             # Without folderUid, Grafana moves the dashboard to General.
             if folder := existing["meta"].get("folderUid"):
                 payload["folderUid"] = folder
+        print(
+            f"Importing JSON {filename} (uid={dashboard['uid']}, datasource={DATASOURCE_UID}, "
+            f"overwrite={json.dumps(payload['overwrite'])}, folder={payload.get('folderUid', 'General')})",
+            flush=True,
+        )
         result = api("/api/dashboards/db", payload)
         print(f"{dashboard['title']}: {urljoin(grafana_url + '/', result['url'])}")
 
