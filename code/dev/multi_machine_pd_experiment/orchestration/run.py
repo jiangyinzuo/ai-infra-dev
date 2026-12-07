@@ -35,6 +35,7 @@ def _run_source() -> dict:
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     from .deadline import parse_return_at
+    from .status import add_arguments as add_status_arguments
 
     commands = parser.add_subparsers(dest="experiment_action", required=True)
     run = commands.add_parser(
@@ -77,6 +78,9 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     deadline.add_argument("--at", type=parse_return_at, metavar="TIME",
                           help="新归还时间；省略则只查询。仅调整 run，不续租；离归还不足 6 分钟则立即开始停测")
     deadline.set_defaults(command_parser=deadline)
+    status = commands.add_parser("status", help="查看实验状态、AISBench 进度和本地服务日志路径")
+    add_status_arguments(status)
+    status.set_defaults(command_parser=status)
     checks = prepare.add_mutually_exclusive_group()
     checks.add_argument("--check", action="store_true", help="只读检查宿主机容器、镜像和 Docker 空间，不执行准备操作")
     checks.add_argument("--reuse", type=Path, metavar="RUN_DIR", help="只读校验指定组与已有 GPQA 归档是否兼容")
@@ -238,6 +242,11 @@ def _enter_snapshot(args: argparse.Namespace, prepared: Path, script_root: Path)
 
 
 def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    if args.experiment_action == "status":
+        from .status import execute as show_status
+
+        return show_status(args, parser)
+
     from .deadline import ReturnDeadline, ReturnTimeReached, return_time
 
     if args.experiment_action == "return-time":

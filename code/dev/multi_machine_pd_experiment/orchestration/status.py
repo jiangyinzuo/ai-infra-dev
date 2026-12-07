@@ -1,18 +1,20 @@
-"""Report AISBench progress from a directory, a service or all active services."""
+"""Report deployment logs and AISBench status for P/D experiments."""
 
 import argparse
 import json
 import subprocess
 import tarfile
+import tempfile
 from pathlib import Path
 
-from .gpqa import progress as accuracy
-from .perf import progress as perf
+from aisbench.gpqa import progress as accuracy
+from aisbench.perf import progress as perf
+
 from .run_source import RunSource, native_source, pd_sources, standalone_sources
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("source", nargs="?", help="单次 AISBench 运行目录或实验输出目录，也支持 GPQA 预测 JSONL、tar 归档和 -")
+    parser.add_argument("source", nargs="?", help="实验输出目录，也支持 AISBench 运行目录、GPQA 预测 JSONL、tar 归档和 -")
     parser.add_argument("--mode", choices=("auto", "accuracy", "perf"), default="auto", help="默认自动识别 GPQA 精度或性能测评")
     parser.add_argument("--unit", help="查询指定 systemd 服务最后一次运行，默认列出所有正在运行的组")
     parser.add_argument("--system", action="store_true", help="查询系统服务，默认查询 systemd 用户服务")
@@ -24,7 +26,7 @@ def _performance(source: RunSource) -> dict:
     if source.archive and source.stage:
         data = perf.archived_snapshot(source.archive, source.group, source.stage, directory.name if directory else None)
     elif source.decode:
-        from multi_machine_pd_experiment.remote_process import in_container
+        from ..remote_process import in_container
 
         # Run the same dependency-free reader beside the files; transfer only counts.
         command = in_container(*source.decode, "python3", "-I", "-c", Path(perf.__file__).read_text(),
@@ -44,6 +46,37 @@ def _performance(source: RunSource) -> dict:
     path = source.archive or directory or source.group_dir
     return {"mode": "perf", "source": str(path) if path else None, "unit": source.unit,
             "group": source.group, "stage": source.stage, **data}
+
+
+def _remote_accuracy(decode: tuple[str, str], directory: str):
+    from ..remote_process import in_container
+
+    command = in_container(*decode, "tar", "--ignore-failed-read", "-C", directory,
+                           "--exclude=*.db*", "-cf", "-", "--", "predictions")
+    with tempfile.TemporaryFile() as output:
+        subprocess.run(command, stdout=output, timeout=30, check=True)
+        output.seek(0)
+        with tarfile.open(fileobj=output, mode="r|") as archive:
+            try:
+                return accuracy.archive_snapshot(archive, directory)
+            except accuracy.NoPredictions:
+                # The first prediction may still be in flight.
+                return {}, None
+
+
+def _accuracy(args: argparse.Namespace, source: RunSource) -> dict:
+    directory = str(source.directory) if source.directory is not None else None
+    if directory is None:
+        rows, observed_at = {}, args.at
+    elif source.decode is not None:
+        rows, write_time = _remote_accuracy(source.decode, directory)
+        observed_at = args.at or write_time
+    else:
+        rows, observed_at = accuracy.snapshot(directory, args.at)
+    report = {"source": directory, "unit": source.unit, **accuracy.report(args, rows, observed_at)}
+    if source.unit or source.group:
+        report["group"] = source.group
+    return report
 
 
 def _inputs(args):
@@ -87,6 +120,8 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         parser.error("有显式输入时无需指定 --unit 或 --system")
     accuracy.validate(args, parser)
     automatic = args.source is None and args.unit is None
+    if automatic and args.previous:
+        parser.error("--previous 只比较同一次运行，请指定 --unit 或预测文件、目录或归档")
     errors = (OSError, ValueError, subprocess.SubprocessError, tarfile.TarError)
     reports = []
     failed = False
@@ -101,8 +136,8 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                     if automatic:
                         continue
                     raise ValueError(f"测评模式为 {source.mode}，与 --mode {args.mode} 不匹配")
-                report = _performance(source) if source.mode == "perf" else accuracy.report(args, source)
-            except accuracy._NoPredictions:
+                report = _performance(source) if source.mode == "perf" else _accuracy(args, source)
+            except accuracy.NoPredictions:
                 if automatic:
                     continue
                 raise

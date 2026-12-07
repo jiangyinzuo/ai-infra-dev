@@ -52,8 +52,8 @@ def _remote_metrics(host: str, address: IPv4Address, port: int, *, timeout: int 
 
 
 def _progress(unit: str, total: int) -> bytes:
-    report = json.loads(_read(sys.executable, "-B", str(_ROOT / "code/dev"), "aisbench", "progress",
-                              "--unit", unit, "--total", str(total), timeout=35))
+    report = json.loads(_read(sys.executable, "-B", str(_ROOT / "code/dev"), "multi-machine-pd-experiment", "status",
+                              "--unit", unit, "--mode", "accuracy", "--total", str(total), timeout=35))
     states = ("total", "completed", "successful", "correct", "failed")
     rows = ["# TYPE aisbench_gpqa_questions gauge"]
     rows.extend(f'aisbench_gpqa_questions{{state="{state}"}} {int(report[state])}' for state in states)
@@ -98,7 +98,7 @@ def _performance_summary(path: pathlib.Path, group: str) -> bytes:
 
 
 def _performance_progress(unit: str, group: str) -> bytes:
-    reports = json.loads(_read(sys.executable, "-B", str(_ROOT / "code/dev"), "aisbench", "progress",
+    reports = json.loads(_read(sys.executable, "-B", str(_ROOT / "code/dev"), "multi-machine-pd-experiment", "status",
                                "--unit", unit, "--mode", "perf", timeout=35))
     if isinstance(reports, dict):
         reports = [reports]

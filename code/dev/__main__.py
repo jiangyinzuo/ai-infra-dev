@@ -19,7 +19,6 @@ from ssh_common.git_repositories import ASCEND, add_update_arguments, update_hos
 from ssh_common.remote import add_host_argument, checked_command, host_alias, is_remote_host, is_wsl, ssh_command
 from ssh_common.container import is_container
 from aisbench import prepare as aisbench_prepare, run as aisbench_run, summary as aisbench_summary
-from aisbench import progress as aisbench_progress
 from container_command import container_exec
 from multi_machine_pd_experiment.orchestration import run as pd_experiment
 
@@ -85,8 +84,7 @@ def parse_args(argv=None):
     pd_experiment.add_arguments(experiment)
     aisbench_parser = resources.add_parser(
         "aisbench", help="在当前环境运行 AISBench 或处理测评结果",
-        description="在当前环境运行 AISBench 或处理测评结果。run 和原生参数透传不会通过 SSH 启动测评，"
-                    "但可请求远程推理端点。progress 可以只读查询远端实验结果。",
+        description="在当前环境运行 AISBench 或处理测评结果。run 和原生参数透传支持请求远程推理端点。",
         epilog="原生参数直接透传给当前环境的 ais_bench：aisbench -- <AISBench 参数>，例如 aisbench -- --help",
     )
     actions = aisbench_parser.add_subparsers(dest="action", required=True)
@@ -94,7 +92,6 @@ def parse_args(argv=None):
         ("prepare", aisbench_prepare, "在当前环境按 AISBench 任务配置准备数据"),
         ("run", aisbench_run, "在当前环境启动 AISBench，测评现有推理端点并生成性能汇总"),
         ("summary", aisbench_summary, "在当前环境从本地原始结果生成性能汇总"),
-        ("progress", aisbench_progress, "只读查看 AISBench 性能测评进度或 GPQA 阶段准确率，支持本地和远端实验"),
     ):
         action = actions.add_parser(name, help=help_text, description=help_text)
         helper.add_arguments(action)

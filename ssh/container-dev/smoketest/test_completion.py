@@ -278,7 +278,7 @@ def test_multi_machine_pd_experiment_completion(tmp_path):
     prefix = ["python3", str(SSH.parent / "code/dev")]
     assert complete(tmp_path, [*prefix, "multi-machine-pd"]) == ["multi-machine-pd-experiment"]
     experiment = [*prefix, "multi-machine-pd-experiment"]
-    assert set(complete(tmp_path, [*experiment, ""])) == {"-h", "--help", "run", "prepare", "return-time"}
+    assert set(complete(tmp_path, [*experiment, ""])) == {"-h", "--help", "run", "prepare", "return-time", "status"}
     run = [*experiment, "run"]
     assert set(complete(tmp_path, [*run, "--"])) == {
         "--help", "--prepared", "--config", "--step", "--group", "--stage", "--reuse",
@@ -298,6 +298,10 @@ def test_multi_machine_pd_experiment_completion(tmp_path):
     assert set(complete(tmp_path, [*experiment, "prepare", "--"])) == {
         "--help", "--config", "--group", "--check", "--reuse", "--output", "--dry-run",
     }
+    status = [*experiment, "status"]
+    assert complete(tmp_path, [*status, "--target"]) == ["--target-correct"]
+    assert complete(tmp_path, [*status, "--mode", "p"]) == ["perf"]
+    assert complete(tmp_path, [*status, "prev"]) == ["previous results"]
 
 
 def test_aisbench_cli_completion(tmp_path):
@@ -306,7 +310,6 @@ def test_aisbench_cli_completion(tmp_path):
     (tmp_path / "results directory").mkdir()
     assert complete(tmp_path, [*prefix, "summary", "res"]) == ["results directory"]
     assert complete(tmp_path, [*prefix, "run", "--perf"]) == ["--perf-config"]
-    assert complete(tmp_path, [*prefix, "pr"]) == ["prepare", "progress"]
-    assert complete(tmp_path, [*prefix, "progress", "--target"]) == ["--target-correct"]
+    assert complete(tmp_path, [*prefix, "pr"]) == ["prepare"]
     assert "--" in complete(tmp_path, [*prefix, "--"])
     assert complete(tmp_path, [*prefix, "--", "res"]) == ["results directory"]

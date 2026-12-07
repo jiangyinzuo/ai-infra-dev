@@ -1,4 +1,4 @@
-"""Resolve native, standalone and multi-machine AISBench output directories."""
+"""Resolve run directories, stages and log locations for experiment status."""
 
 import json
 import re
@@ -6,7 +6,7 @@ import shlex
 from dataclasses import dataclass
 from pathlib import Path
 
-from .perf.progress import native_options
+from aisbench.perf.progress import native_options
 
 
 @dataclass(frozen=True)

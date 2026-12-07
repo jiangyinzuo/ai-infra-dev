@@ -1,4 +1,4 @@
-"""Locate AISBench results from a systemd service invocation."""
+"""Locate experiment runs from systemd service invocations."""
 
 import re
 import shlex

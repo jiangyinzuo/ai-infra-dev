@@ -16,6 +16,11 @@ def _cli(*args, **kwargs):
                           text=True, capture_output=True, timeout=8, **kwargs)
 
 
+def _status_cli(*args, **kwargs):
+    return subprocess.run([sys.executable, "-B", str(DEV), "multi-machine-pd-experiment", "status", *map(str, args)],
+                          text=True, capture_output=True, timeout=8, **kwargs)
+
+
 def _read_summary(path):
     with path.open(encoding="utf-8-sig", newline="") as file:
         return list(csv.DictReader(file))
@@ -86,9 +91,9 @@ def test_progress_uses_snapshot_bounds_and_counts_distinct_questions(tmp_path):
     (results / "GPQA_diamond_failed.jsonl").write_text(json.dumps({
         "data_abbr": "GPQA_diamond", "id": 3, "error_info": "connection closed",
     }) + "\n")
-    result = _cli("progress", results.parent.parent, "--previous", earlier,
-                  "--target-correct", 2, "--start", "2026-01-01T12:00:00+08:00",
-                  "--previous-at", "2026-01-01T04:01:00Z", "--at", "2026-01-01T04:03:00Z")
+    result = _status_cli(results.parent.parent, "--previous", earlier,
+                         "--target-correct", 2, "--start", "2026-01-01T12:00:00+08:00",
+                         "--previous-at", "2026-01-01T04:01:00Z", "--at", "2026-01-01T04:03:00Z")
     assert result.returncode == 0, result.stderr
     report = json.loads(result.stdout)
     assert (report["completed"], report["successful"], report["failed"], report["correct"]) == (4, 3, 1, 2)
@@ -137,24 +142,24 @@ print('[ais_bench] Current exp folder: ' + ('another run' if sys.argv[-1].endswi
     for executable in (systemctl, journal):
         executable.chmod(0o755)
     env = {**os.environ, "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"]}
-    found = _cli("progress", env=env, cwd=tmp_path)
+    found = _status_cli(env=env, cwd=tmp_path)
     assert found.returncode == 0, found.stderr
     reports = {row["unit"]: row for row in json.loads(found.stdout)}
     assert {unit: (report["completed"], report["correct"]) for unit, report in reports.items()} == {
         "custom.service": (1, 1), "another.service": (2, 1),
     }
     assert reports["custom.service"]["source"] == str(results.parent.parent)
-    empty = _cli("progress", env={**env, "TEST_EMPTY": "1"}, cwd=tmp_path)
+    empty = _status_cli(env={**env, "TEST_EMPTY": "1"}, cwd=tmp_path)
     assert empty.returncode == 0, empty.stderr
     assert json.loads(empty.stdout) == []
     (other / "GPQA_diamond.jsonl").write_text("{bad json}\n")
-    partial = _cli("progress", env=env, cwd=tmp_path)
+    partial = _status_cli(env=env, cwd=tmp_path)
     assert partial.returncode == 1
     reports = {row["unit"]: row for row in json.loads(partial.stdout)}
     assert reports["custom.service"]["correct"] == 1
     assert "JSON 无效" in reports["another.service"]["error"]
     (other / "GPQA_diamond.jsonl").write_text(_prediction(1))
-    selected = _cli("progress", "--unit", "another.service", env=env, cwd=tmp_path)
+    selected = _status_cli("--unit", "another.service", env=env, cwd=tmp_path)
     assert selected.returncode == 0, selected.stderr
     assert json.loads(selected.stdout)["unit"] == "another.service"
 
@@ -163,8 +168,8 @@ def test_pd_progress_reads_output_from_run_snapshot(tmp_path, monkeypatch, capsy
     import argparse
 
     monkeypatch.syspath_prepend(str(DEV))
-    from aisbench import progress, systemd_source
     from multi_machine_pd_experiment import remote_process
+    from multi_machine_pd_experiment.orchestration import run as experiment, systemd_source
 
     directory = tmp_path / "remote results" / "native timestamp"
     predictions = directory / "predictions" / "model" / "tmp"
@@ -216,14 +221,15 @@ def test_pd_progress_reads_output_from_run_snapshot(tmp_path, monkeypatch, capsy
 
     monkeypatch.setattr(Path, "read_bytes", read_bytes)
     parser = argparse.ArgumentParser()
-    progress.add_arguments(parser)
-    assert progress.execute(parser.parse_args(["--unit", "custom-pair.service"]), parser) == 0
+    experiment.add_arguments(parser)
+    args = parser.parse_args(["status", "--unit", "custom-pair.service"])
+    assert experiment.execute(args, args.command_parser) == 0
     report = json.loads(capsys.readouterr().out)
     assert report["group"] == "test-group"
     assert (report["unit"], report["source"], report["correct"]) == ("custom-pair.service", str(directory), 1)
     assert report["log_paths"] == {"aisbench": [str(group / "accuracy.log")], "decode": str(decode_log)}
     (group / "accuracy.log").unlink()
-    assert progress.execute(parser.parse_args(["--unit", "custom-pair.service"]), parser) == 0
+    assert experiment.execute(args, args.command_parser) == 0
     report = json.loads(capsys.readouterr().out)
     assert (report["group"], report["source"], report["completed"]) == ("test-group", None, 0)
     assert report["log_paths"] == {"decode": str(decode_log)}
@@ -232,6 +238,6 @@ def test_pd_progress_reads_output_from_run_snapshot(tmp_path, monkeypatch, capsy
     archive_path = group / "aisbench-results.tar.gz"
     with tarfile.open(archive_path, "w:gz") as archive:
         archive.add(directory, arcname="run/test-group/accuracy/native timestamp")
-    assert progress.execute(parser.parse_args(["--unit", "custom-pair.service"]), parser) == 0
+    assert experiment.execute(args, args.command_parser) == 0
     report = json.loads(capsys.readouterr().out)
     assert (report["unit"], report["source"], report["correct"]) == ("custom-pair.service", str(archive_path), 1)

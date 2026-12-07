@@ -1,27 +1,22 @@
-"""Read AISBench GPQA Diamond predictions and report progress as JSON."""
+"""Read AISBench GPQA Diamond predictions and compute accuracy progress."""
 
 import argparse
 import json
 import os
 import re
-import subprocess
 import sys
 import tarfile
-import tempfile
 from collections.abc import Iterable, Iterator
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, BinaryIO
-
-if TYPE_CHECKING:
-    from ..run_source import RunSource
+from typing import BinaryIO
 
 _DATASET = "GPQA_diamond"
 # 与 AISBench 的 GPQA_Simple_Eval_postprocess 一致，取最后一个匹配。
 _ANSWER = re.compile(r"(?i)ANSWER\s*:\s*\$?([A-D])\$?")
 
 
-class _NoPredictions(ValueError):
+class NoPredictions(ValueError):
     """The run has not produced any GPQA prediction files."""
 
 
@@ -69,7 +64,7 @@ def _model_directory(path: Path) -> Path | None:
 
 def _single_model(files_by_model, source):
     if not files_by_model:
-        raise _NoPredictions(f"{source} 中没有 GPQA 预测文件")
+        raise NoPredictions(f"{source} 中没有 GPQA 预测文件")
     if len(files_by_model) > 1:
         raise ValueError(f"{source} 中有多个预测目录，请指定一个模型的目录或单个文件")
     return next(iter(files_by_model.values()))
@@ -83,7 +78,7 @@ def _prediction_files(directory: Path) -> list[Path]:
     return sorted(_single_model(by_model, directory), key=lambda path: (path.parent.name == "tmp", path))
 
 
-def _archive_snapshot(archive: tarfile.TarFile, source: str) -> tuple[dict[str, bool | None], datetime]:
+def archive_snapshot(archive: tarfile.TarFile, source: str) -> tuple[dict[str, bool | None], datetime]:
     by_model = {}
     for member in archive:
         path = Path(member.name)
@@ -104,20 +99,6 @@ def _archive_snapshot(archive: tarfile.TarFile, source: str) -> tuple[dict[str, 
     return merged, datetime.fromtimestamp(max(mtime for _, mtime, _ in files), timezone.utc)
 
 
-def _remote_snapshot(source: "RunSource") -> tuple[dict[str, bool | None], datetime]:
-    from multi_machine_pd_experiment.remote_process import in_container
-
-    assert source.decode is not None
-    assert source.directory is not None
-    command = in_container(*source.decode, "tar", "--ignore-failed-read", "-C", str(source.directory),
-                           "--exclude=*.db*", "-cf", "-", "--", "predictions")
-    with tempfile.TemporaryFile() as output:
-        subprocess.run(command, stdout=output, timeout=30, check=True)
-        output.seek(0)
-        with tarfile.open(fileobj=output, mode="r|") as archive:
-            return _archive_snapshot(archive, str(source.directory))
-
-
 def _snapshot_lines(stream: BinaryIO, remaining: int) -> Iterator[bytes]:
     # Read only the bytes reflected in the snapshot's mtime.
     while remaining and (line := stream.readline(remaining)):
@@ -125,7 +106,7 @@ def _snapshot_lines(stream: BinaryIO, remaining: int) -> Iterator[bytes]:
         yield line
 
 
-def _snapshot(source: str, observed_at: datetime | None) -> tuple[dict[str, bool | None], datetime | None]:
+def snapshot(source: str, observed_at: datetime | None) -> tuple[dict[str, bool | None], datetime | None]:
     outcomes: dict[str, bool | None] = {}
     if source == "-":
         _read_predictions(sys.stdin.buffer, "stdin", outcomes)
@@ -133,7 +114,7 @@ def _snapshot(source: str, observed_at: datetime | None) -> tuple[dict[str, bool
     path = Path(source).expanduser()
     if path.name.endswith((".tar", ".tar.gz", ".tgz")) and path.is_file():
         with tarfile.open(path, "r|*") as archive:
-            outcomes, write_time = _archive_snapshot(archive, str(path))
+            outcomes, write_time = archive_snapshot(archive, str(path))
         return outcomes, observed_at or write_time
     files = _prediction_files(path) if path.is_dir() else [path]
     latest_write = 0.0
@@ -164,26 +145,14 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--previous-at", type=_timestamp, help="较早快照的原始时间，用于复制文件后校正时间")
 
 
-def report(args: argparse.Namespace, source: "RunSource") -> dict:
-    input_path = str(source.directory) if source.directory is not None else None
-    if input_path is None:
-        rows, observed_at = {}, args.at
-    elif source.decode is None:
-        rows, observed_at = _snapshot(input_path, args.at)
-    else:
-        try:
-            rows, write_time = _remote_snapshot(source)
-        except _NoPredictions:
-            # AISBench 已启动，但首条回答可能仍在生成。
-            rows, write_time = {}, None
-        observed_at = args.at or write_time
+def report(args: argparse.Namespace, rows: dict[str, bool | None], observed_at: datetime | None) -> dict:
     if len(rows) > args.total:
         raise ValueError("预测题数超过 --total，请核对输入")
     if args.start and observed_at and observed_at < args.start:
         raise ValueError("快照时间早于开始时间，请核对时区或指定 --at")
     lower_bound = upper_bound = None
     if args.previous:
-        earlier, previous_at = _snapshot(args.previous, args.previous_at)
+        earlier, previous_at = snapshot(args.previous, args.previous_at)
         if observed_at is None:
             raise ValueError("当前快照暂无时间，请用 --at 指定")
         if not args.start <= previous_at < observed_at:
@@ -202,13 +171,10 @@ def report(args: argparse.Namespace, source: "RunSource") -> dict:
     successful = len(rows) - failed
     elapsed = (observed_at - args.start).total_seconds() if observed_at and args.start else None
     result = {
-        "source": input_path, "unit": source.unit,
         "total": args.total, "completed": len(rows), "successful": successful, "failed": failed,
         "correct": correct, "accuracy_percent": round(100 * correct / successful, 2) if successful else None,
         "observed_at": observed_at.isoformat() if observed_at else None, "elapsed_seconds": elapsed,
     }
-    if source.unit or source.group:
-        result["group"] = source.group
     if args.target_correct is not None:
         reached = correct >= args.target_correct
         result["target"] = {
@@ -226,6 +192,3 @@ def validate(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
         parser.error("--previous 需要文件或目录，并须指定 --start 和 --target-correct")
     if args.previous_at and not args.previous:
         parser.error("--previous-at 需要 --previous")
-    automatic = args.source is None and args.unit is None
-    if automatic and args.previous:
-        parser.error("--previous 只比较同一次运行，请指定 --unit 或预测文件、目录或归档")

@@ -492,7 +492,7 @@ def test_cli_help_links_to_pkl_without_requiring_it(tmp_path, options):
 
 
 @pytest.mark.parametrize(("options", "diagnostic"), [
-    ([], "{run,prepare,return-time}"), (["--dry-run"], "{run,prepare,return-time}"),
+    ([], "{run,prepare,return-time,status}"), (["--dry-run"], "{run,prepare,return-time,status}"),
     (["prepare", "--stage", "accuracy"], "--stage accuracy"),
 ])
 def test_experiment_requires_an_explicit_action_and_rejects_mixed_options(options, diagnostic):
