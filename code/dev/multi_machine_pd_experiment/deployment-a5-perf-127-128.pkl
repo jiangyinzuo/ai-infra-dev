@@ -1,0 +1,16 @@
+// P 使用 128 的 Ascend950PR，D 使用 127 的 Ascend950DT。
+amends "deployment-a5-perf.pkl"
+
+local containerName = "jiangyinzuo-glm53-a5-r223"
+local modelPath = "/mnt/share/weights/GLM-5.3-w4a4c8-mxfp4"
+
+prefill {
+  host = "lianqiuhu-a5-128"
+  container = containerName
+  model = modelPath
+}
+decode {
+  host = "lianqiuhu-a5-127"
+  container = containerName
+  model = modelPath
+}

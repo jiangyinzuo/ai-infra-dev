@@ -38,7 +38,7 @@
       "id": 10,
       "type": "table",
       "title": "vLLM 采集状态",
-      "gridPos": {"x": 0, "y": 53, "w": 24, "h": 5},
+      "gridPos": {"x": 0, "y": 61, "w": 24, "h": 5},
       "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
       "targets": [{"refId": "A", "expr": "up{job=\"vllm\",site=~\"${site:regex}\",prefill_host=~\"${prefill:regex}\",decode_host=~\"${decode:regex}\",group=~\"${group:regex}\"}", "format": "table", "instant": true, "range": false}],
       "transformations": [{"id": "organize", "options": {"includeByName": {"instance": true, "role": true, "group": true, "Value": true}, "indexByName": {"instance": 0, "role": 1, "group": 2, "Value": 3}, "renameByName": {"instance": "Host", "role": "Role", "group": "实验组", "Value": "采集"}}}],
@@ -103,11 +103,25 @@
       "targets": [{"refId": "A", "expr": "1000 * sum by(site, group, experiment, prefill_host, decode_host) (rate(vllm:inter_token_latency_seconds_sum{job=\"vllm\",role=\"decode\",site=~\"${site:regex}\",group=~\"${group:regex}\",prefill_host=~\"${prefill:regex}\",decode_host=~\"${decode:regex}\"}[5m])) / sum by(site, group, experiment, prefill_host, decode_host) (rate(vllm:inter_token_latency_seconds_count{job=\"vllm\",role=\"decode\",site=~\"${site:regex}\",group=~\"${group:regex}\",prefill_host=~\"${prefill:regex}\",decode_host=~\"${decode:regex}\"}[5m]) > 0)", "legendFormat": "{{prefill_host}} → {{decode_host}} / {{group}}"}]
     },
     {
+      "id": 13,
+      "type": "timeseries",
+      "title": "实时 vLLM：Prefill 前缀缓存命中（tokens）",
+      "description": "每条曲线按实验运行汇总 Prefill 各 DP engine 的累计命中 token 数，包含预热请求。",
+      "gridPos": {"x": 0, "y": 26, "w": 24, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
+      "fieldConfig": {"defaults": {"unit": "locale", "min": 0, "decimals": 0}, "overrides": []},
+      "targets": [
+        {"refId": "A", "expr": "sum by(site, group, experiment, prefill_host, decode_host) (vllm:prefix_cache_hits_total{job=\"vllm\",role=\"prefill\",site=~\"${site:regex}\",group=~\"${group:regex}\",prefill_host=~\"${prefill:regex}\",decode_host=~\"${decode:regex}\"})", "legendFormat": "{{prefill_host}} → {{decode_host}} / {{group}} · 本地 · {{experiment}}"},
+        {"refId": "B", "expr": "sum by(site, group, experiment, prefill_host, decode_host) (vllm:external_prefix_cache_hits_total{job=\"vllm\",role=\"prefill\",site=~\"${site:regex}\",group=~\"${group:regex}\",prefill_host=~\"${prefill:regex}\",decode_host=~\"${decode:regex}\"})", "legendFormat": "{{prefill_host}} → {{decode_host}} / {{group}} · 外部 · {{experiment}}"}
+      ],
+      "options": {"legend": {"displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull"]}}
+    },
+    {
       "id": 6,
       "type": "table",
       "title": "AISBench Summary：Token Throughput（tokens/s）",
       "description": "每行对应 summary CSV 中一个实验组和并发档位。",
-      "gridPos": {"x": 0, "y": 26, "w": 12, "h": 10},
+      "gridPos": {"x": 0, "y": 34, "w": 12, "h": 10},
       "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
       "targets": [
         {"refId": "A", "expr": "aisbench_perf_input_throughput_tok_s{job=\"aisbench_perf\",site=~\"${site:regex}\",group=~\"${group:regex}\",prefill_host=~\"${prefill:regex}\",decode_host=~\"${decode:regex}\"}", "format": "table", "instant": true, "range": false},
@@ -123,7 +137,7 @@
       "type": "table",
       "title": "AISBench Summary：延迟分布（ms）",
       "description": "AISBench 原始 summary CSV 的中位数、P90 与 P99；不是实时 vLLM 指标。",
-      "gridPos": {"x": 12, "y": 26, "w": 12, "h": 18},
+      "gridPos": {"x": 12, "y": 34, "w": 12, "h": 18},
       "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
       "targets": [
         {"refId": "A", "expr": "aisbench_perf_ttft_median_ms{job=\"aisbench_perf\",site=~\"${site:regex}\",group=~\"${group:regex}\",prefill_host=~\"${prefill:regex}\",decode_host=~\"${decode:regex}\"}", "format": "table", "instant": true, "range": false},
@@ -147,7 +161,7 @@
       "id": 8,
       "type": "table",
       "title": "AISBench Summary：请求数与请求时长",
-      "gridPos": {"x": 0, "y": 36, "w": 12, "h": 9},
+      "gridPos": {"x": 0, "y": 44, "w": 12, "h": 9},
       "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
       "targets": [
         {"refId": "A", "expr": "aisbench_perf_total_requests{job=\"aisbench_perf\",site=~\"${site:regex}\",group=~\"${group:regex}\",prefill_host=~\"${prefill:regex}\",decode_host=~\"${decode:regex}\"}", "format": "table", "instant": true, "range": false},
@@ -163,7 +177,7 @@
       "id": 9,
       "type": "table",
       "title": "AISBench Summary：每请求 Token 数与每请求吞吐（P90）",
-      "gridPos": {"x": 12, "y": 44, "w": 12, "h": 9},
+      "gridPos": {"x": 12, "y": 52, "w": 12, "h": 9},
       "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
       "targets": [
         {"refId": "A", "expr": "aisbench_perf_input_tokens_mean{job=\"aisbench_perf\",site=~\"${site:regex}\",group=~\"${group:regex}\",prefill_host=~\"${prefill:regex}\",decode_host=~\"${decode:regex}\"}", "format": "table", "instant": true, "range": false},
