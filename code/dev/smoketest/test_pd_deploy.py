@@ -601,8 +601,8 @@ def test_resume_checks_each_group_before_running_its_measurements(tmp_path, monk
     monkeypatch.setattr(remote_process, "hold_script", hold)
     monkeypatch.setattr(remote_process, "run_script", run_group)
 
-    def check_inputs(_config, directory, checkout, keys):
-        assert directory == prepared and checkout == remote_d
+    def check_inputs(_config, local_snapshot, checkout, keys):
+        assert local_snapshot == root and checkout == remote_d
         events.append(("inputs", keys))
         if outcome == "missing-inputs":
             raise RuntimeError("GPQA input is missing")
@@ -891,8 +891,11 @@ def test_experiment_rejects_invalid_stage_selection(options):
     assert "Step " not in result.stdout
 
 
-@pytest.mark.parametrize("missing", [None, "ais_bench", "dataset", "gpqa"])
-def test_benchmark_preflight_checks_only_selected_inputs(tmp_path, monkeypatch, capfd, missing):
+@pytest.mark.parametrize(("mode", "missing"), [
+    ("accuracy", None), ("accuracy", "ais_bench"), ("accuracy", "dataset"), ("accuracy", "gpqa"),
+    ("perf", None), ("perf", "dataset"),
+])
+def test_benchmark_preflight_checks_only_selected_inputs(tmp_path, monkeypatch, capfd, mode, missing):
     monkeypatch.syspath_prepend(str(DEV))
     from multi_machine_pd_experiment.deployment import load_deployment
     from multi_machine_pd_experiment.orchestration import benchmark
@@ -900,13 +903,16 @@ def test_benchmark_preflight_checks_only_selected_inputs(tmp_path, monkeypatch, 
     config = load_deployment(A5_MANIFEST)
     config["decode"]["home"] = str(tmp_path)
     cache = benchmark.gpqa_cache(config, tmp_path)
-    dataset = cache / config["benchmark"]["gpqa_dataset"]
+    dataset = cache / ("synthetic.jsonl" if mode == "perf" else config["benchmark"]["gpqa_dataset"])
     dataset.parent.mkdir(parents=True)
     if missing != "dataset":
-        dataset.write_text("bad csv\n" if missing == "gpqa" else ",,,,,,,Question?,Right,Wrong1,Wrong2,Wrong3\n")
-    config["benchmark"].update(accuracy_config="gpqa.py", perf_config="missing_perf.py")
-    task = tmp_path / "gpqa.py"
-    task.write_text(f"datasets = [{{'path': {str(dataset)!r}}}]\n")
+        content = '{"question":"Synthetic prompt"}\n' if mode == "perf" else ",,,,,,,Question?,Right,Wrong1,Wrong2,Wrong3\n"
+        dataset.write_text("bad csv\n" if missing == "gpqa" else content)
+    config["benchmark"].update(accuracy_config="ai-infra-dev/accuracy.py", perf_config="ai-infra-dev/perf.py")
+    local_snapshot = tmp_path / "prepared/ai-infra-dev"
+    checkout = tmp_path / "decode/ai-infra-dev"
+    checkout.mkdir(parents=True)
+    (checkout / f"{mode}.py").write_text(f"datasets = [{{'path': {str(dataset)!r}}}]\n")
     fake_mmengine = tmp_path / "mmengine"
     fake_mmengine.mkdir()
     (fake_mmengine / "config.py").write_text(
@@ -931,19 +937,22 @@ def test_benchmark_preflight_checks_only_selected_inputs(tmp_path, monkeypatch, 
         return [*args[:offset], f"PATH={bin_dir}", f"PYTHONPATH={tmp_path}", sys.executable, *args[offset + 1:]]
 
     monkeypatch.setattr(benchmark, "in_container", in_container)
+    keys = {f"{mode}_config"}
     if missing:
         with pytest.raises(RuntimeError, match="AISBench 输入预检失败"):
-            benchmark.check_inputs(config, tmp_path, tmp_path, {"accuracy_config"})
+            benchmark.check_inputs(config, local_snapshot, checkout, keys)
     else:
-        benchmark.check_inputs(config, tmp_path, tmp_path, {"accuracy_config"})
+        benchmark.check_inputs(config, local_snapshot, checkout, keys)
     captured = capfd.readouterr()
     assert "unexpected benchmark invocation" not in captured.err
     if missing == "ais_bench":
         assert "未找到 ais_bench" in captured.err
     elif missing == "dataset":
-        assert "数据路径不存在" in captured.err
+        assert "数据路径不存在" in captured.err and str(dataset) in captured.err
     elif missing is None:
-        assert "（1 题）" in captured.out
+        assert f"数据路径可读：{dataset}" in captured.out
+        if mode == "accuracy":
+            assert "（1 题）" in captured.out
 
 
 @pytest.mark.parametrize(("mode", "successes", "score", "complete"), [

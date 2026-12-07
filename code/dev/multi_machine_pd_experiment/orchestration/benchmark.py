@@ -171,12 +171,13 @@ for config_file in sys.argv[1:]:
 '''
 
 
-def check_inputs(config: dict, directory: Path, checkout: Path, keys: set[str]) -> None:
-    """在启动模型前只读检查选中的任务，不执行 AISBench 或发送推理请求。"""
+def check_inputs(config: dict, local_snapshot: Path, decode_snapshot: Path, keys: set[str]) -> None:
+    """在 Decode 容器加载冻结的测评配置并只读检查数据路径。"""
     decode, settings = config["decode"], config["benchmark"]
     home = container_home(decode)
     cache = gpqa_cache(config, home)
-    files = [synced_path((directory / settings[key]).resolve(), checkout) for key in sorted(keys)]
+    files = [decode_snapshot / (local_snapshot.parent / settings[key]).resolve().relative_to(local_snapshot)
+             for key in sorted(keys)]
     command = ["env", "ASCEND_RT_VISIBLE_DEVICES=", "HF_HUB_OFFLINE=1", "TRANSFORMERS_OFFLINE=1",
                f"AIS_BENCH_DATASETS_CACHE={cache}", "python3", "-B", "-c", _CHECK_INPUTS, *map(str, files)]
     print(f"decode {decode['host']}/{decode['container']} · 数据缓存：{cache}", flush=True)

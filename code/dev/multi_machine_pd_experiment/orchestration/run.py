@@ -41,8 +41,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     prepare = commands.add_parser(
         "prepare", help="同步源码、固化实验目录并安装隔离 runtime",
         description="控制端需要 Pkl CLI（https://pkl-lang.org/）。"
-        "先读取部署清单，再准备 P/D 容器、同步 HOME 下的工作区并固化脚本和源码，安装隔离 runtime。"
-        "按需在冻结目录补建 Ascend 扩展，不全量编译算子，不传输模型权重；测评数据单独准备。",
+        "准备 P/D 容器、同步工作区并固化脚本和源码，检查 Decode 的 AISBench 输入，再安装隔离 runtime。"
+        "测评数据可用 aisbench prepare 单独生成。按需补建 Ascend 扩展，不全量编译算子，不传输模型权重。",
     )
     for command in (run, prepare):
         command.add_argument("--config", type=Path, metavar="FILE.pkl",
@@ -120,7 +120,7 @@ def _prepare(args: argparse.Namespace, parser: argparse.ArgumentParser, manifest
     if set(ascend_names).intersection(core_names):
         parser.error("不同部署组的 vllm_worktree 与 vllm_ascend_worktree 也不能使用同一目录")
     if args.dry_run:
-        print(title("【prepare 计划】准备容器 → 同步 ~/ai-infra-dev → 固化脚本和源码 → 安装隔离 runtime"), flush=True)
+        print(title("【prepare 计划】准备容器 → 同步 ~/ai-infra-dev → 固化脚本和源码 → 检查 AISBench 输入 → 安装隔离 runtime"), flush=True)
         for group in worktrees.values():
             command = _script("vllm-ascend/deploy.py", manifest, "--group", group, "--prepare", "--dry-run")
             if status := subprocess.run(command, check=False).returncode:
@@ -137,30 +137,34 @@ def _prepare(args: argparse.Namespace, parser: argparse.ArgumentParser, manifest
     from .host_prepare import prepare_hosts
 
     try:
-        heading = "【prepare · 只读宿主机检查】" if args.check else "【prepare 1/4】准备 P/D 容器"
+        heading = "【prepare · 只读宿主机检查】" if args.check else "【prepare 1/5】准备 P/D 容器"
         print(title(f"{heading} · {output}"), flush=True)
         prepare_hosts(config, output, check_only=args.check)
         if args.check:
             return 0
 
         from ..network import deployment_addresses
+        from .benchmark import check_inputs
         from .snapshot import PD_DIR, freeze, publish
         from .source_prepare import prepare_sources
 
-        print(title("【prepare 2/4】同步两端 ~/ai-infra-dev 和选定 worktree"), flush=True)
+        print(title("【prepare 2/5】同步两端 ~/ai-infra-dev 和选定 worktree"), flush=True)
         source = _run_source()
         revisions, core_revisions = prepare_sources(config, ascend_names, core_names)
         prefill_ip, decode_ip = deployment_addresses(config)
         config["prefill"]["address"], config["decode"]["address"] = prefill_ip, decode_ip
 
         frozen = output / "ai-infra-dev"
-        print(title(f"【prepare 3/4】固化本地脚本和配置 · {frozen}"), flush=True)
+        print(title(f"【prepare 3/5】固化本地脚本和配置 · {frozen}"), flush=True)
         files = freeze(frozen, config, manifest.parent)
         preparation_id = _new_id()
         roots, digest = publish(frozen, config, preparation_id, files, revisions, core_revisions)
         snapshot = output / "deployment.yaml"
         snapshot.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
-        print(title("【prepare 4/4】从固化源码安装并校验两端隔离 runtime"), flush=True)
+        print(title("【prepare 4/5】检查 Decode 的 AISBench 任务与输入"), flush=True)
+        keys = {key for key in ("perf_config", "accuracy_config") if config["benchmark"].get(key)}
+        check_inputs(config, frozen, roots["decode"], keys)
+        print(title("【prepare 5/5】从固化源码安装并校验两端隔离 runtime"), flush=True)
         for (worktree, core), group in worktrees.items():
             command = _script("vllm-ascend/deploy.py", snapshot, "--group", group, "--prepare",
                               "--output", output / "prepare-logs" / group, "--script-dirs", roots["prefill"], roots["decode"],
@@ -169,7 +173,7 @@ def _prepare(args: argparse.Namespace, parser: argparse.ArgumentParser, manifest
         source.update(preparation_id=preparation_id, prepared_groups=groups, revisions=revisions, core_revisions=core_revisions,
                       script_snapshot={"local": frozen.name, "remote": {role: str(path) for role, path in roots.items()},
                                        "remote_bundle_sha256": digest})
-        # 只有两端所有选中 runtime 都通过，才允许 run 使用该目录。
+        # AISBench 输入和两端所有选中 runtime 都通过后，才允许 run 使用该目录。
         ready = output / "prepared.json"
         marker = ready.with_suffix(".tmp")
         marker.write_text(json.dumps(source, indent=2) + "\n", encoding="utf-8")
@@ -384,7 +388,7 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         print(title("【run 1/4】检查所选 AISBench 任务与输入"), flush=True)
         keys = {key for _, group in selected for n, (label, key, _) in steps[group].items()
                 if n >= step and (args.stage is None or label == args.stage)}
-        check_inputs(config, manifest.parent, roots["decode"], keys)
+        check_inputs(config, script_root.parents[2], roots["decode"], keys)
         # 检查只在控制端执行，不把可变时间写入远端启动参数或冻结清单。
         # One MetaService spans selected groups so a shared pool survives vLLM restarts between groups.
         with hold_memcache_meta_service(

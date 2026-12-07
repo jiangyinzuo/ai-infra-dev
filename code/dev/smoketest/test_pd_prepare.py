@@ -35,7 +35,7 @@ def test_prepare_preview_plans_one_shared_runtime_with_platform_r223(tmp_path, m
     assert result.stdout.count("工作树 vllm-ascend-p-dcp-d-hisparse-v2 的 runtime") == 1
     image_tag = f"nightly-ci-main-{image_platform}-cann9.3.0_20261203200000-20261204-r223"
     assert result.stdout.count(image_tag) == 2
-    assert "固化脚本和源码" in result.stdout
+    assert "固化脚本和源码 → 检查 AISBench 输入 → 安装隔离 runtime" in result.stdout
     assert "用 bindfs 创建" in result.stdout
     assert "模型配置与分片" in result.stdout
     assert "Python 导入路径" in result.stdout
@@ -71,13 +71,14 @@ def test_freeze_materializes_each_pkl_variant_as_native_yaml(tmp_path, monkeypat
 
 
 @pytest.mark.parametrize("mixed_core", [False, True])
-@pytest.mark.parametrize("failed", [False, True])
-def test_prepare_publishes_ready_only_after_frozen_runtime_passes(tmp_path, monkeypatch, failed, mixed_core, capsys):
+@pytest.mark.parametrize("failure", [None, "inputs", "runtime"])
+def test_prepare_publishes_ready_only_after_inputs_and_runtime_pass(tmp_path, monkeypatch, failure, mixed_core, capsys):
     import argparse
 
     monkeypatch.syspath_prepend(str(DEV))
     from multi_machine_pd_experiment import network
     from multi_machine_pd_experiment.orchestration import (
+        benchmark,
         host_prepare,
         run,
         snapshot,
@@ -117,6 +118,14 @@ benchmark {{
         assert (output / scenario).is_file() and Path(scenario).relative_to(root.name) in files
         return roots, "digest"
 
+    def check_inputs(config, local_snapshot, checkout, keys):
+        assert local_snapshot == output / "ai-infra-dev" and checkout == roots["decode"]
+        assert keys == {"perf_config", "accuracy_config"}
+        if failure == "inputs":
+            raise RuntimeError(f"{config['decode']['host']} 缺少 synthetic.jsonl")
+
+    monkeypatch.setattr(benchmark, "check_inputs", check_inputs)
+
     def run_runtime(command, **kwargs):
         if command[0] in {"git", "pkl"}:
             return real_run(command, **kwargs)
@@ -128,7 +137,7 @@ benchmark {{
         else:
             assert "--expected-core-commit" not in command
         assert not ready.exists()
-        if failed:
+        if failure == "runtime":
             raise subprocess.CalledProcessError(1, command)
         return subprocess.CompletedProcess(command, 0)
 
@@ -139,11 +148,14 @@ benchmark {{
     run.add_arguments(parser)
     args = parser.parse_args(["prepare", "--config", str(manifest), "--output", str(output),
                               *([] if mixed_core else ["--group", group])])
-    if failed:
-        with pytest.raises(RuntimeError, match="修复后重新 prepare"):
+    if failure:
+        diagnostic = "缺少 synthetic.jsonl" if failure == "inputs" else "修复后重新 prepare"
+        with pytest.raises(RuntimeError, match=diagnostic):
             run.execute(args, parser)
         assert not ready.exists()
         assert "prepare 就绪" not in capsys.readouterr().out
+        if failure == "inputs":
+            assert not prepared_groups
     else:
         assert run.execute(args, parser) == 0
         record = json.loads(ready.read_bytes())
