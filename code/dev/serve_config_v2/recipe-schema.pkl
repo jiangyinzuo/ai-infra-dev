@@ -1,10 +1,13 @@
-function render(recipe: Typed): String = new JsonRenderer {}.renderDocument(fields(recipe.toDynamic()))
+function render(recipe: Typed): String = new JsonRenderer { omitNullProperties = false }.renderDocument(fields(recipe.toDynamic()))
 
 local function fields(recipe: Dynamic): Dynamic = new Dynamic {
+  runtime_dir = recipe.getPropertyOrNull("runtime_dir")
   serve = recipe.getPropertyOrNull("serve")
   prefill = recipe.getPropertyOrNull("prefill")
   decode = recipe.getPropertyOrNull("decode")
   proxy = recipe.getPropertyOrNull("proxy")
+  platform = recipe.getPropertyOrNull("platform")
+  role_env = recipe.getPropertyOrNull("role_env")
   tiny_random = recipe.getPropertyOrNull("tiny_random")
   env = recipe.getPropertyOrNull("env") ?? new Mapping {}
 }

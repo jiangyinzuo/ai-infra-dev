@@ -20,11 +20,6 @@ config = TraceConfig(
     root=VLLM_ROOT,
     run=run,
     process_label="D",
-    env={
-        "VLLM_NIXL_SIDE_CHANNEL_HOST": "127.0.0.1",
-        "VLLM_NIXL_SIDE_CHANNEL_PORT": "5601",
-        "UCX_NET_DEVICES": "all",
-    },
     targets=(
         *TARGETS,
         Target(

@@ -8,7 +8,6 @@ import shlex
 import signal
 import subprocess
 import sys
-import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack, contextmanager
@@ -27,6 +26,7 @@ from experiment.deployment import (
     load_deployment,
     load_snapshot,
 )
+from experiment.directories import new_id, prepared_directory, run_directory, runtime_root
 from experiment.network import deployment_addresses
 from experiment.remote_process import (
     CLEANUP_FAILED,
@@ -208,7 +208,6 @@ def services(config, group, directory, *, tiny_random=None, devices=None, dry_ru
     no_proxy = {"NO_PROXY": direct, "no_proxy": direct}
     worktree = ascend_worktree(config, group)
     core_name = core_worktree(config, group)
-    runtime_dir = config.get("runtime_dir")
     symbols = config.get("required_op_symbols", [])
     setup = config.get("setup") or ""
     model_only = not dry_run and not split and not (prepare and worktree)
@@ -272,10 +271,10 @@ def services(config, group, directory, *, tiny_random=None, devices=None, dry_ru
         core = script_dir / _WORKSPACE / core_name if core_name else None
         if worktree:
             checkout = script_dir / _WORKSPACE / worktree
-            runtime_root = script_dir.parent / "runtimes" / worktree if script_dirs else Path(expand_home(runtime_dir, home))
+            runtimes = script_dir.parent / "runtimes" / worktree if script_dirs else runtime_root(config, home)
             if core_name:
-                runtime_root = runtime_root / "core" / core_name
-            python = runtime_root / f"runtime-{runtime_suffix}/bin/python"
+                runtimes = runtimes / "core" / core_name
+            python = runtimes / f"runtime-{runtime_suffix}/bin/python"
             entrypoint = [str(python), "-m", "vllm.entrypoints.cli.main"]
             if commit is not None:
                 check_args = [str(checkout), commit, str(core) if core else "", core_commit or "", *symbols]
@@ -620,13 +619,17 @@ def collect_metrics(plan, logs):
 
 def deploy(plan, logs, *, ready_file=None, stop_at=None, parallel_start=False, allow_low_activity_processes=False, require_fresh=False):
     logs.mkdir(parents=True, exist_ok=True)
-    (logs / "launch.json").write_text(json.dumps([
-        {"role": s.role, "host": s.host, "container": s.container, "command": s.command, "env": s.environment, "commit": s.commit,
+    launch_record = logs / "launch.json"
+    pending = launch_record.with_suffix(".tmp")
+    pending.write_text(json.dumps([
+        {"role": s.role, "host": s.host, "container": s.container, "address": s.address, "port": s.port,
+         "command": s.command, "env": s.environment, "commit": s.commit,
          "worktree": str(s.worktree) if s.worktree is not None else None,
          "python": str(s.python) if s.python is not None else None,
          "core": str(s.core) if s.core is not None else None, "core_commit": s.core_commit}
         for s in plan
     ], indent=2) + "\n", encoding="utf-8")
+    pending.replace(launch_record)
     _preflight(plan, logs, stop_at=stop_at)
     with running_services(plan, logs, stop_at=stop_at, parallel_start=parallel_start,
                           allow_low_activity_processes=allow_low_activity_processes, require_fresh=require_fresh) as (processes, reused):
@@ -667,7 +670,7 @@ def main() -> int:
     mode.add_argument("--prepare", action="store_true", help="在已准备的容器中校验模型并安装缺失的 runtime")
     parser.add_argument("--reuse", type=Path, help="配合 --prepare，只读核对 GPQA 续跑归档与目标配置")
     parser.add_argument("--stage", help="配合 --prepare --reuse，选择完整 GPQA Diamond 阶段")
-    parser.add_argument("--output", type=Path, help="本地服务日志目录")
+    parser.add_argument("--run-id", help="实验运行 ID，独立部署时自动生成")
     parser.add_argument("--ready-file", type=Path, help="部署就绪时创建此文件，收到 stdin EOF 时回收服务")
     parser.add_argument("--require-fresh-start", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--config-dir", type=Path, help="部署清单中相对配置路径的基准目录")
@@ -706,7 +709,6 @@ def main() -> int:
                 _check_resume(config, args.group, directory, args.reuse, candidates)
             return 0
         parallel_start = split and config.get("parallel_start", False)
-        logs = None if args.dry_run else args.output or Path(tempfile.mkdtemp(prefix="vllm-pd-" if split else "vllm-"))
         plan = services(
             config, args.group, directory, tiny_random=args.tiny_random, devices=devices,
             dry_run=args.dry_run, prepare=args.prepare,
@@ -742,7 +744,11 @@ def main() -> int:
                     command = ["env", f"{_VISIBLE_DEVICES}={service.environment[_VISIBLE_DEVICES]}", *command]
                 print("  " + shlex.join(command))
             return 0
-        assert logs is not None
+        if args.prepare:
+            root = args.config.resolve().parent if args.script_dirs else prepared_directory(config, Path.home(), new_id())
+            logs = root / "prepare-logs" / args.group
+        else:
+            logs = run_directory(config, args.run_id or new_id()) / args.group
         if args.preflight or args.prepare:
             _preflight(plan, logs, stop_at=args.stop_at, prepare=args.prepare)
             if args.prepare:

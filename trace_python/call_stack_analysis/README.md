@@ -23,6 +23,8 @@ python -m trace_python.call_stack_analysis.attach \
 
 ## Multi-API startup trace
 
+运行这些 vLLM 启动场景时，采集器通过 `PATH` 中的 `pkl` 读取 GPU 服务配方，再由 vLLM 解析参数。[单实例 GPU 配方](../../code/dev/serve_config_v2/vllm/single/)
+
 默认 TP=2、API 进程数=2；`TRACE_VLLM_STARTUP_TENSOR_PARALLEL_SIZE=1` 改用单卡。
 启动配置默认标签为 `multi-api`、`dp2-ep1` 或 `hisparse`；`TRACE_PROCESS_LABEL=P` 覆盖默认值，根进程与子进程共用标签。
 ```bash
@@ -45,13 +47,13 @@ TRACE_VLLM_STARTUP_SECONDS=180 \
   --output-prefix /tmp/runtime/startup-trace/dp2-ep1
 ```
 
-Uses the matching `dev/serve_config/deepseek-v3.2-dp2-ep1.py`; records launcher, DP EngineCore, Worker, model and KV-cache initialization. `TRACE_VLLM_STARTUP_SECONDS=0` waits for Ctrl-C. The merged `.timeline.txt` shows call order; per-process `.jsonl` files retain stacks and DP-rank fields.
+采集器读取 DP=2、EP=1 配方，记录 launcher、各 DP rank 的 EngineCore、Worker、模型和 KV cache 初始化。`TRACE_VLLM_STARTUP_SECONDS=0` 会等待 Ctrl-C。合并的 `.timeline.txt` 按时间排列调用，各进程的 `.jsonl` 保留调用栈和 DP rank。[DP=2、EP=1 配方](../../code/dev/serve_config_v2/vllm/single/deepseek-v3.2-dp2-ep1.pkl)
 
 
 
 ## GLM-5.3 HiSparse + push 启动失败
 
-仅运行 `glm-5.3-hisparse-pd-push.py` 的 Decode 原命令；不启动 P/Proxy，不发送请求。
+采集器使用 Pkl CLI 加载单机双卡配方，只启动其中的 Decode，复用服务启动器生成的 YAML、NIXL side-channel 和 tiny-random 参数。[GLM-5.3 HiSparse + push 配方](../../code/dev/serve_config_v2/vllm/pd/glm-5.3-hisparse-pd-push.pkl)
 
 ```bash
 cd "$HOME/ai-infra-dev"

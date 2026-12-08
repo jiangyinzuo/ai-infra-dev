@@ -1,0 +1,3 @@
+amends "common.pkl"
+
+tiny_random = "../../../tinyrandom_model/deepseek-v3.2.json"

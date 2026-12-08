@@ -3,6 +3,8 @@
 import os
 from pathlib import Path
 
+from .deadline import controller_state
+
 
 def state_dir() -> Path:
     if directory := os.environ.get("OBSERVABILITY_STATE_DIR"):
@@ -16,11 +18,56 @@ def register(run_id: str, output: Path) -> None:
     (registry / run_id).symlink_to(output, target_is_directory=True)
 
 
+def _entries(directory: Path):
+    return (path for path in (directory / "runs").glob("*") if path.is_symlink() and path.is_dir())
+
+
 def registered_runs(directory: Path) -> set[Path]:
-    return {path.resolve() for path in (directory / "runs").glob("*") if path.is_symlink() and path.is_dir()}
+    return {path.resolve() for path in _entries(directory)}
 
 
 def historical_runs() -> set[Path]:
     roots = (Path.home() / "ai-infra-dev-runtime-data", Path.home() / "trace-python-log")
     return {marker.parent.resolve() for root in roots for marker in root.rglob("run-id")
             if marker.is_file() and (marker.parent / "deployment.yaml").is_file()}
+
+
+def _group_link(output: Path) -> str | None:
+    try:
+        return (output / ".active-group").readlink().name
+    except FileNotFoundError:
+        return None
+
+
+def active_group(output: Path) -> str | None:
+    return _group_link(output) if controller_state(output) == "running" else None
+
+
+def discover(unit: str | None, *, system: bool, mode: str, stage=None):
+    from .run_source import experiment_sources, read_object
+
+    scope = "system" if system else "user"
+    if unit and not unit.endswith(".service"):
+        unit += ".service"
+    reports = []
+    # Registry link names are chronological run IDs, independent of output directory names.
+    for entry in sorted(_entries(state_dir()), reverse=True):
+        output = entry.resolve()
+        running = controller_state(output) == "running"
+        group = _group_link(output) if running else None
+        if not unit and not group:
+            continue
+        service = read_object(output / "run-source.json").get("systemd", {})
+        if (unit or system) and service.get("scope") != scope:
+            continue
+        if unit and service.get("unit") != unit:
+            continue
+        if group or not running:
+            reports.extend(experiment_sources(output, group=group, unit=service.get("unit"), mode=mode, stage=stage))
+        if unit:
+            if stage and not reports:
+                raise ValueError(f"{unit} 最后一次登记的实验中没有测评阶段 {stage}")
+            return reports
+    if unit:
+        raise ValueError(f"没有找到 {scope} 服务 {unit} 的已登记实验，请指定实验目录、预测文件或归档")
+    return reports

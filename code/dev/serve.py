@@ -14,34 +14,12 @@ import time
 from urllib.error import URLError
 from urllib.request import urlopen
 from process_identity import process_identity
-from serve_config import ServeConfig
 
 
-def load_config(path):
-    if path.suffix != ".py":
-        raise ValueError("仅支持 Python ServeConfig 配置文件")
-    spec = importlib.util.spec_from_file_location("user_serve_config", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    config = getattr(module, "config", None)
-    if not isinstance(config, ServeConfig):
-        raise ValueError("配置文件必须定义 config = ServeConfig(...)")
-    if type(config.device_count) is not int or config.device_count < 1:
-        raise ValueError("device_count 必须为正整数")
-    if (
-        not isinstance(config.serve_command, list)
-        or not config.serve_command
-        or not all(
-            isinstance(argument, str) and argument for argument in config.serve_command
-        )
-    ):
-        raise ValueError("serve_command 必须为非空字符串参数列表")
-    return config
-
-
-def state_directory(resource):
-    path = Path("/tmp") / f"{resource}-dev-{os.getuid()}-{socket.gethostname()}"
-    path.mkdir(mode=0o700, exist_ok=True)
+def state_directory(resource, runtime_dir="/tmp"):
+    parent = Path(runtime_dir).expanduser()
+    path = parent / f"{resource}-dev-{os.getuid()}-{socket.gethostname()}"
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
     if path.is_symlink() or path.stat().st_uid != os.getuid():
         raise ValueError("服务状态目录不属于当前用户")
     path.chmod(0o700)
@@ -66,47 +44,25 @@ def stop(state, timeout=30):
         raise RuntimeError("服务在 30 秒内未停止；未强制 SIGKILL，请检查日志")
 
 
-def resolve_script(script_name):
-    name = Path(script_name)
-    if (
-        name.name != script_name
-        or name.suffix != ".py"
-        or name.name == "__init__.py"
-    ):
-        raise ValueError("--script 仅接受 serve_config 下的 Python 配置文件名")
-    script = Path(__file__).resolve().parent / "serve_config" / name
-    if not script.is_file():
-        raise ValueError("启动脚本不存在：" + str(script))
-    return script
-
-
-def launch_config(args, directory):
-    if args.script:
-        script = resolve_script(args.script)
-        return script, load_config(script), None
-
-    from serve_config_v2 import PDRecipe, read_recipe, recipe_from_mapping
+def launch_config(resource, directory, recipe):
+    from serve_config_v2 import PDRecipe
     from serve_config_v2.native import render_scenario
 
-    rendered = args.rendered_config
-    recipe = read_recipe(args.config) if rendered is None else recipe_from_mapping(rendered)
+    if recipe.platform is not None:
+        expected = "vllm" if recipe.platform == "cuda" else "vllm-ascend"
+        if resource != expected:
+            raise ValueError(f"本机 {recipe.platform} 配方请使用 {expected} serve")
     if isinstance(recipe, PDRecipe):
-        if args.resource != "vllm-ascend":
-            raise ValueError("本机 Ascend P/D 配方请使用 vllm-ascend serve")
         import local_pd
 
         local_pd.proxy_path(recipe.proxy["script"])
         path = directory / f"serve-{time.time_ns()}.json"
         command = [sys.executable, local_pd.__file__, str(path), "{model}"]
-        return path, ServeConfig(recipe.device_count, command, env=recipe.env), json.dumps(vars(recipe)).encode()
+        return path, command, json.dumps(vars(recipe)).encode()
     path = directory / f"serve-{time.time_ns()}.yaml"
-    model = recipe.serve.get("model")
-    options = {k: v for k, v in recipe.serve.items() if k != "model"} if model is not None else recipe.serve
-    config = ServeConfig(
-        device_count=recipe.device_count, serve_command=["vllm", "serve", "{model}", "--config", str(path)],
-        model=model, env=recipe.env,
-    )
-    return path, config, render_scenario(options)
+    executable = [sys.executable, "-m", "vllm.entrypoints.cli.main"] if recipe.platform == "cuda" else ["vllm"]
+    command = [*executable, "serve", "{model}", "--config", str(path)]
+    return path, command, render_scenario(recipe.serve_options)
 
 
 def prepare_existing_service(state_file, stopping):
@@ -138,21 +94,19 @@ def select_resources(args, config):
         device_visibility_variable,
     )
 
-    model = (
-        config.model
-        if args.model is None and config.model is not None
-        else choose_model(args.model)
-    )
+    default_model = config.model
+    model = default_model if args.model is None and default_model is not None else choose_model(args.model)
     visibility = device_visibility_variable(args.resource)
-    devices = choose_devices(args.devices, args.resource, config.device_count)
-    if len(devices.split(",")) != config.device_count:
+    count = config.device_count
+    devices = choose_devices(args.devices, args.resource, count)
+    if len(devices.split(",")) != count:
         raise ValueError(
-            f"配置要求 {config.device_count} 个 device，所选数量不匹配"
+            f"配置要求 {count} 个 device，所选数量不匹配"
         )
     return model, visibility, devices
 
 
-def spawn_service(command, script, environment, log, visibility, devices):
+def spawn_service(command, directory, environment, log, visibility, devices):
     with log.open("ab") as output:
         # 将启动参数保存在日志中，进入 less 后也能查看；不改变服务进程的输出行为。
         header = (
@@ -166,7 +120,7 @@ def spawn_service(command, script, environment, log, visibility, devices):
         output.flush()
         process = subprocess.Popen(
             command,
-            cwd=script.parent,
+            cwd=directory,
             env=environment,
             stdin=subprocess.DEVNULL,
             stdout=output,
@@ -176,7 +130,7 @@ def spawn_service(command, script, environment, log, visibility, devices):
     return process
 
 
-def record_service(process, state_file, log, model, devices, script):
+def record_service(process, state_file, log, model, devices, config_file):
     try:
         identity = process_identity(process.pid)
         if identity is None:
@@ -187,7 +141,7 @@ def record_service(process, state_file, log, model, devices, script):
             "log": str(log),
             "model": model,
             "devices": devices,
-            "script": str(script),
+            "config": str(config_file),
         }
         temporary = state_file.with_suffix(".tmp")
         temporary.write_text(json.dumps(state))
@@ -215,15 +169,15 @@ def add_memfabric_library_path(environment: dict[str, str]) -> None:
         return
 
 
-def start_service(args, script, config, directory):
+def start_service(args, directory, recipe, launch):
     state_file = directory / "service.json"
-    model, visibility, devices = select_resources(args, config)
-    command = [
-        argument.replace("{model}", model) for argument in config.serve_command
-    ]
+    model, visibility, devices = select_resources(args, recipe)
+    path, command, content = launch
+    path.write_bytes(content)
+    command = [model if arg == "{model}" else arg for arg in command]
     # 不要为日志跟随添加 PYTHONUNBUFFERED=1：它会改变 vLLM 进程的输出缓冲，
     # 可能增加写系统调用和 I/O 开销、影响性能；宁可接受日志延迟，也要保留 vLLM 进程原有环境。
-    environment = {**os.environ, **config.env, "MODEL_PATH": model}
+    environment = {**os.environ, **recipe.env, "MODEL_PATH": model}
     environment[visibility] = devices
     if args.resource == "vllm-ascend":
         add_memfabric_library_path(environment)
@@ -237,13 +191,11 @@ def start_service(args, script, config, directory):
         flush=True,
     )
     print("执行：" + shlex.join(command), flush=True)
-    if script.suffix == ".py":
-        print(f"运行时目录：{script.parent / 'runtime'}（配置可在此生成运行时文件；已加入 .gitignore）", flush=True)
     log = directory / (
         time.strftime("serve-%Y%m%d-%H%M%S-") + str(time.time_ns()) + ".log"
     )
-    process = spawn_service(command, script, environment, log, visibility, devices)
-    record_service(process, state_file, log, model, devices, script)
+    process = spawn_service(command, directory, environment, log, visibility, devices)
+    record_service(process, state_file, log, model, devices, path)
     time.sleep(0.5)
     if process.poll() is not None:
         state_file.unlink(missing_ok=True)
@@ -262,7 +214,10 @@ def command_option(command, option):
         return None
 
 
-def child_service_status(pid, *, check_health=True):
+def child_service_status(pid, resource, *, check_health=True):
+    from serve_resources import device_visibility_variable
+
+    visibility = device_visibility_variable(resource)
     try:
         children = Path(f"/proc/{pid}/task/{pid}/children").read_text().split()
     except FileNotFoundError:
@@ -318,9 +273,7 @@ def child_service_status(pid, *, check_health=True):
             except (OSError, URLError):
                 pass
         alive = process_identity(child_pid) == identity
-        devices = environment.get("CUDA_VISIBLE_DEVICES") or environment.get(
-            "ASCEND_RT_VISIBLE_DEVICES"
-        )
+        devices = environment.get(visibility)
         services.append({
             "name": name,
             "pid": child_pid,
@@ -333,19 +286,21 @@ def child_service_status(pid, *, check_health=True):
     return services
 
 
-def service_status(directory):
+def service_status(directory, resource):
     state_file = directory / "service.json"
     if not state_file.exists():
         print("当前没有本工具运行中的服务")
         return 0
     state = json.loads(state_file.read_text())
     alive = running(state)
-    services = child_service_status(state["pid"]) if alive else []
+    services = child_service_status(state["pid"], resource) if alive else []
     status = "运行中（不代表 API 已就绪）" if alive else "已退出（状态记录已过期）"
     if services:
         status = "监管进程运行中（各 API 状态见下）"
     print(f"状态：{status}")
-    for label, key in (("PID", "pid"), ("模型", "model"), ("设备", "devices"), ("配置", "script"), ("日志", "log")):
+    if "config" not in state:  # State files written before the Pkl migration.
+        state["config"] = state.get("script")
+    for label, key in (("PID", "pid"), ("模型", "model"), ("设备", "devices"), ("配置", "config"), ("日志", "log")):
         print(f"{label}：{state[key]}")
     if services:
         print("子服务：")
@@ -371,7 +326,7 @@ def show_service_logs(directory, resource):
         return 0
     state = json.loads(state_file.read_text())
     children = (
-        child_service_status(state["pid"], check_health=False) if running(state) else []
+        child_service_status(state["pid"], resource, check_health=False) if running(state) else []
     )
     candidates = [(child["name"], child["log"]) for child in children]
     candidates.append(("Supervisor", state["log"]))
@@ -388,12 +343,19 @@ def show_service_logs(directory, resource):
 
 def execute(args):
     action = "log" if getattr(args, "print_log", False) else args.serve_action
-    directory = state_directory(args.resource)
+    from serve_config_v2 import read_recipe, recipe_from_mapping
+
+    recipe = None
+    if getattr(args, "rendered_config", None) is not None:
+        recipe = recipe_from_mapping(args.rendered_config)
+    elif getattr(args, "config", None) is not None:
+        recipe = read_recipe(args.config)
+    directory = state_directory(args.resource, recipe.runtime_dir if recipe is not None else "/tmp")
     launch = None
     match action:
         case None:
             # 先验证配置，再考虑停止旧服务，避免无效配置打断现有服务。
-            launch = launch_config(args, directory)
+            launch = launch_config(args.resource, directory, recipe)
         case "stop" | "status" | "log" | "show-log":
             pass
         case _:
@@ -409,14 +371,11 @@ def execute(args):
                 print(state["log"])
                 return 0
             case "status":
-                return service_status(directory)
+                return service_status(directory, args.resource)
             case "stop":
                 prepare_existing_service(directory / "service.json", stopping=True)
                 return 0
             case None:
                 if not prepare_existing_service(directory / "service.json", stopping=False):
                     return 0
-                script, config, native_yaml = launch
-                if native_yaml is not None:
-                    script.write_bytes(native_yaml)
-                return start_service(args, script, config, directory)
+                return start_service(args, directory, recipe, launch)

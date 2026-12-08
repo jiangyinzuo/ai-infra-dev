@@ -180,7 +180,7 @@ def test_startup_run_scrapes_only_vllm_in_its_own_network_namespace(tmp_path, mo
     }))
     (group / "launch.json").write_text(json.dumps([{
         "role": "server", "host": "test-host", "container": "test-box",
-        "command": ["vllm", "serve", "model", "--host", "127.0.0.1", "--port", "18929"],
+        "address": "127.0.0.1", "port": 18929,
     }]))
     (output / ".active-group").symlink_to(group.name)
     deadline = ReturnDeadline(output, None)

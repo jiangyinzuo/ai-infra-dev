@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 import runpy
 import shlex
 import shutil
@@ -24,11 +25,10 @@ MANIFEST = EXPERIMENT / "deployment-suzhou-a3-team1-133-135.pkl"
     ("deployment-126-127.pkl", ("lianqiuhu-a5-126", "lianqiuhu-a5-127"), "a5-openeuler"),
 ])
 def test_prepare_preview_plans_one_shared_runtime_with_platform_r223(tmp_path, manifest, hosts, image_platform):
-    output = tmp_path / "logs"
     result = subprocess.run(
         [sys.executable, "-B", str(DEV), "experiment", "prepare",
-         "--config", str(EXPERIMENT / manifest), "--output", str(output), "--dry-run"],
-        check=False, capture_output=True, text=True, timeout=8,
+         "--config", str(EXPERIMENT / manifest), "--dry-run"],
+        env={**os.environ, "HOME": str(tmp_path)}, check=False, capture_output=True, text=True, timeout=8,
     )
     assert result.returncode == 0, result.stderr
     for host in hosts:
@@ -41,7 +41,7 @@ def test_prepare_preview_plans_one_shared_runtime_with_platform_r223(tmp_path, m
     assert "模型配置与分片" in result.stdout
     assert "Python 导入路径" in result.stdout
     assert "复用容器内已有的 vLLM Core，不同步、固化或安装 Core" in result.stdout
-    assert not output.exists()
+    assert not (tmp_path / "ai-infra-dev-runtime-data").exists()
 
 
 def test_freeze_materializes_each_pkl_variant_as_native_yaml(tmp_path, monkeypatch):
@@ -122,7 +122,7 @@ groups { ["glm53"] { server { `max-model-len` = 8192 } } }
     monkeypatch.setattr(snapshot, "in_container", lambda _host, _container, _python, *args, **kwargs: (sys.executable, *args))
     roots, _ = snapshot.publish(root, config, "prep-test", files, revisions, cores)
 
-    target = home / "ai-infra-dev-runtime-data/runs/prep-test/server/ai-infra-dev"
+    target = home / "runtime/prepared/prep-test/server/ai-infra-dev"
     assert roots == {"server": target}
     assert not (target / "code/vllm-ascend-workspace").exists()
     relative = Path(config["groups"]["glm53"]["server"]["config"]).relative_to(root.name)
@@ -155,7 +155,9 @@ def test_prepare_publishes_ready_only_after_inputs_and_runtime_pass(tmp_path, mo
         source_prepare,
     )
 
-    output = tmp_path / "prepared"
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(run, "new_id", lambda: "prepare-test")
+    output = tmp_path / "ai-infra-dev-runtime-data/glm53-a3-hisparse-pd/prepared/prepare-test"
     ready = output / "prepared.json"
     group = "p-dcp16-d-hisparse"
     tree = "vllm-ascend-p-dcp-d-hisparse-v2"
@@ -221,7 +223,7 @@ benchmark {{
     monkeypatch.setattr(run.subprocess, "run", run_runtime)
     parser = argparse.ArgumentParser()
     run.add_arguments(parser)
-    args = parser.parse_args(["prepare", "--config", str(manifest), "--output", str(output),
+    args = parser.parse_args(["prepare", "--config", str(manifest),
                               *([] if mixed_core else ["--group", group]), *(["--serve-only"] if failure == "serve-only" else [])])
     if failure in {"inputs", "runtime"}:
         diagnostic = "缺少 synthetic.jsonl" if failure == "inputs" else "修复后重新 prepare"
@@ -243,7 +245,10 @@ benchmark {{
             assert benchmark["tasks"] == []
         else:
             assert benchmark["gpqa_inputs"] == {"accuracy": str(tmp_path / "gpqa_diamond.csv")}
-        assert "prepare 就绪" in capsys.readouterr().out
+        printed = capsys.readouterr().out
+        commands = [line for line in printed.splitlines() if " experiment run --prepared " in line]
+        assert "prepare 就绪" in printed and commands
+        assert all("--output" not in shlex.split(cmd) and str(output) in shlex.split(cmd) for cmd in commands)
 
 
 @pytest.mark.parametrize("check_only", [False, True])

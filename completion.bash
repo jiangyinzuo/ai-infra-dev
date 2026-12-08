@@ -59,6 +59,11 @@ _complete_values() {
     done
 }
 
+_complete_directories() {
+    mapfile -t COMPREPLY < <(compgen -d -- "${COMP_WORDS[COMP_CWORD]}")
+    compopt -o filenames +o default +o bashdefault 2>/dev/null || true
+}
+
 _profile_cli_complete() {
     local profile=$1 current=${COMP_WORDS[COMP_CWORD]} previous=${COMP_WORDS[COMP_CWORD-1]}
     local group
@@ -240,20 +245,18 @@ _build_complete() {
                 mapfile -t COMPREPLY < <(compgen -f -X '!*.pkl' -- "$current"; compgen -d -- "$current")
                 compopt -o filenames 2>/dev/null || true
                 ;;
-            --output|--reuse)
-                mapfile -t COMPREPLY < <(compgen -f -- "$current")
-                compopt -o filenames 2>/dev/null || true
-                ;;
-            --prepared)
-                mapfile -t COMPREPLY < <(compgen -d -- "$current")
-                compopt -o filenames 2>/dev/null || true
-                ;;
+            --prepared|--reuse) _complete_directories ;;
             --step|--group|--stage|--at|--return-at) return ;;
             *)
                 case $action in
-                    prepare) _complete_values -h --help --config --group --check --reuse --stage --serve-only --output --dry-run ;;
-                    run) _complete_values -h --help --prepared --config --step --group --stage --reuse --serve-only --startup-only --allow-low-activity-processes --output --return-at --dry-run ;;
-                    return-time) _complete_values -h --help --output --at ;;
+                    prepare) _complete_values -h --help --config --group --check --reuse --stage --serve-only --dry-run ;;
+                    run) _complete_values -h --help --prepared --config --step --group --stage --reuse --serve-only --startup-only --allow-low-activity-processes --return-at --dry-run ;;
+                    return-time)
+                        if [[ $previous == return-time && $current != -* ]]; then
+                            _complete_directories
+                        else
+                            _complete_values -h --help --at
+                        fi ;;
                 esac
                 ;;
         esac
@@ -274,21 +277,9 @@ _build_complete() {
             --host) _ssh_usg_complete "$HOME/.ssh/config" ;;
             --container|--devices) return ;;
             --model|--worktree) mapfile -t COMPREPLY < <(compgen -d -- "$current"); compopt -o filenames 2>/dev/null || true ;;
-            --script)
-                local config name
-                local base=${_cli_completion_command:-${COMP_WORDS[0]}}
-                base=${base%/}
-                # COMP_WORDS 保留字面量 ~/；引号内不会自动展开，需显式解析。
-                [[ $base != '~/'* ]] || base=$HOME/${base:2}
-                [[ $base != */__main__.py ]] || base=${base%/__main__.py}
-                for config in "$base"/serve_config/*.py; do
-                    [[ -f $config && ${config##*/} != __init__.py ]] || continue
-                    name=${config##*/}
-                    [[ $name == "$current"* ]] && COMPREPLY+=("$name")
-                done ;;
             *)
                 if [[ ( $resource == vllm || $resource == vllm-ascend ) && ${COMP_WORDS[start+1]:-} == serve ]]; then
-                    _complete_values -h --help stop status show-log --host --container --model --devices --script --config
+                    _complete_values -h --help stop status show-log --host --container --model --devices --config
                 elif [[ $resource == vllm && ${COMP_WORDS[start+1]:-} == install ]]; then
                     _complete_values -h --help --worktree
                 elif [[ $resource == vllm-ascend && ${COMP_WORDS[start+1]:-} == install ]]; then

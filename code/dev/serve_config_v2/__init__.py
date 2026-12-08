@@ -1,6 +1,6 @@
 """Read a role's native vLLM options and process environment from Pkl."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from pkl_config import evaluate
@@ -13,6 +13,8 @@ from .parallelism import device_count, parallelism
 class RoleRecipe:
     serve: dict
     env: dict[str, str]
+    runtime_dir: str = "/tmp"
+    platform: str | None = None
 
     def __post_init__(self):
         if not isinstance(self.serve, dict):
@@ -20,7 +22,21 @@ class RoleRecipe:
         model = self.serve.get("model")
         if model is not None and (not isinstance(model, str) or not model.strip()):
             raise ValueError("角色配方的 model 必须是非空模型路径或名称")
+        if self.platform not in (None, "cuda", "ascend"):
+            raise ValueError(f"不支持的单服务 platform：{self.platform!r}")
         _validate_env(self.env)
+
+    @property
+    def model(self) -> str | None:
+        model = self.serve.get("model")
+        if model and model.startswith("./"):
+            # Bundled model metadata is located in the target checkout, including over SSH.
+            return str(Path(__file__).resolve().parents[3] / model)
+        return model
+
+    @property
+    def serve_options(self) -> dict:
+        return {key: value for key, value in self.serve.items() if key != "model"}
 
     @property
     def device_count(self) -> int:
@@ -42,10 +58,23 @@ class PDRecipe:
     proxy: dict
     env: dict[str, str]
     tiny_random: dict
+    platform: str = "ascend"
+    role_env: dict[str, dict[str, str]] = field(default_factory=dict)
+    runtime_dir: str = "/tmp"
 
     def __post_init__(self):
         _validate_env(self.env)
+        if self.platform not in ("ascend", "cuda"):
+            raise ValueError(f"不支持的 P/D platform：{self.platform!r}")
+        if not isinstance(self.role_env, dict) or self.role_env.keys() - {"prefill", "decode"}:
+            raise ValueError("role_env 只接受 prefill 和 decode 的环境变量")
+        for env in self.role_env.values():
+            _validate_env(env)
         validate_tiny_preset(self.tiny_random, "tiny_random")
+        if self.platform == "cuda":
+            model = self.tiny_random.get("model")
+            if not isinstance(model, str) or not model.strip():
+                raise ValueError("GPU P/D 的 tiny_random 需要默认模型 model")
         endpoints = []
         for role in ("prefill", "decode", "proxy"):
             options = getattr(self, role)
@@ -57,6 +86,16 @@ class PDRecipe:
             endpoints.append(port)
         if not isinstance(self.proxy.get("script"), str) or not self.proxy["script"].strip():
             raise ValueError("本机 P/D 配方需要 proxy.script")
+        if "args" in self.proxy and not (
+            isinstance(self.proxy["args"], list) and all(isinstance(arg, str) for arg in self.proxy["args"])
+        ):
+            raise ValueError("proxy.args 必须是原生代理的字符串参数列表")
+        if "trace" in self.proxy and not isinstance(self.proxy["trace"], bool):
+            raise ValueError("proxy.trace 必须是布尔值")
+
+    @property
+    def model(self) -> str | None:
+        return self.tiny_random["model"] if self.platform == "cuda" else None
 
     @property
     def device_count(self) -> int:
@@ -64,9 +103,14 @@ class PDRecipe:
 
 
 def recipe_from_mapping(data: dict) -> RoleRecipe | PDRecipe:
-    if set(data) == {"serve", "env"}:
+    runtime_dir = data.get("runtime_dir", "/tmp")
+    if not isinstance(runtime_dir, str) or "\0" in runtime_dir or not runtime_dir.startswith(("/", "~/")):
+        raise ValueError("runtime_dir 需要目标机器上的绝对路径或 ~/ 开头的路径")
+    keys = data.keys() - {"runtime_dir"}
+    if {"serve", "env"} <= keys <= {"serve", "env", "platform"}:
         return RoleRecipe(**data)
-    if set(data) == {"prefill", "decode", "proxy", "env", "tiny_random"}:
+    required = {"prefill", "decode", "proxy", "env", "tiny_random"}
+    if required <= keys <= required | {"platform", "role_env"}:
         return PDRecipe(**data)
     raise ValueError("Pkl 配方须提供 serve，或同时提供 prefill、decode、proxy 和 tiny_random")
 
@@ -74,7 +118,10 @@ def recipe_from_mapping(data: dict) -> RoleRecipe | PDRecipe:
 def read_recipe(path: Path) -> RoleRecipe | PDRecipe:
     if path.suffix != ".pkl":
         raise ValueError(f"--config 需要角色配方 .pkl：{path}")
-    data = evaluate(path, Path(__file__).with_name("recipe-schema.pkl"))
+    directory = Path(__file__).resolve().parent
+    fields = evaluate(path, directory / "recipe-schema.pkl", preset_directory=directory.parent / "tinyrandom_model")
+    # Drop absent launcher fields; keep native vLLM nulls such as hf_overrides.quantization_config.
+    data = {key: value for key, value in fields.items() if value is not None}
     if "tiny_random" in data:
         if not isinstance(data["tiny_random"], str):
             raise ValueError("tiny_random 必须指向本地 JSON 配方")

@@ -1,0 +1,6 @@
+amends "common.pkl"
+
+tiny_random = "../../../tinyrandom_model/glm-5.3.json"
+transferMode = "pull"
+prefill { `kv-transfer-config` { engine_id = "glm-5.3-prefill" } }
+decode { `kv-transfer-config` { engine_id = "glm-5.3-decode" } }

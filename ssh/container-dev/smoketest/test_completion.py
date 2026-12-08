@@ -249,8 +249,8 @@ def test_shared_dev_resource_completion(tmp_path, entrypoint):
         assert "serve" in complete(tmp_path, [*prefix, resource, ""])
         options = complete(tmp_path, [*prefix, resource, "serve", "--"])
         assert "--devices" in options
-        assert "--script" in options
         assert "--config" in options
+        assert "--runtime-dir" not in options
         assert "--compile-ops" not in options
         assert "stop" in complete(tmp_path, [*prefix, resource, "serve", ""])
         assert "status" in complete(tmp_path, [*prefix, resource, "serve", ""])
@@ -260,6 +260,7 @@ def test_shared_dev_resource_completion(tmp_path, entrypoint):
     assert "--remove-csrc-build" in options
     assert "--worktree" in options
     assert "--config" not in options
+    assert "--runtime-dir" not in options
     gpu_options = complete(tmp_path, [*prefix, "vllm", "install", "--"])
     assert "--worktree" in gpu_options
     assert "--host" not in gpu_options
@@ -272,14 +273,20 @@ def test_shared_dev_resource_completion(tmp_path, entrypoint):
     assert "serve" not in complete(tmp_path, [*prefix, "vllm-dev", ""])
 
 
+@pytest.mark.parametrize("action", [[], ["status"], ["stop"], ["show-log"]])
+def test_ascend_serve_config_completion(tmp_path, action):
+    serve = ["python3", str(SSH.parent / "code/dev"), "vllm-ascend", "serve", *action]
+    (tmp_path / "tiny model.pkl").touch()
+    options = complete(tmp_path, [*serve, "--"])
+    assert "--runtime-dir" not in options
+    assert "--config" in options
+    assert complete(tmp_path, [*serve, "--config", "tiny"]) == ["tiny model.pkl"]
+
+
 @pytest.mark.parametrize("resource", ["vllm", "vllm-ascend"])
-def test_serve_config_and_script_completion(tmp_path, resource):
+def test_serve_config_path_completion(tmp_path, resource):
     dev = tmp_path / "code/dev"
-    scripts = dev / "serve_config"
-    scripts.mkdir(parents=True)
-    (scripts / "custom.py").touch()
-    (scripts / "__init__.py").touch()
-    recipes = dev / "serve_config_v2/vllm-ascend/single"
+    recipes = dev / "serve_config_v2" / resource / "single"
     recipes.mkdir(parents=True)
     (recipes / "small model.pkl").touch()
     (recipes / "small model.yaml").touch()
@@ -294,7 +301,6 @@ def test_serve_config_and_script_completion(tmp_path, resource):
     assert complete(tmp_path, [*serve, "--config", str(recipes / "small")]) == [
         str(recipes / "small model.pkl")
     ]
-    assert complete(tmp_path, [*serve, "--script", ""]) == ["custom.py"]
 
 
 def test_repo_update_completion(tmp_path):
@@ -337,7 +343,7 @@ def test_experiment_completion(tmp_path):
     run = [*experiment, "run"]
     assert set(complete(tmp_path, [*run, "--"])) == {
         "--help", "--prepared", "--config", "--step", "--group", "--stage", "--reuse",
-        "--output", "--dry-run", "--return-at", "--serve-only", "--startup-only", "--allow-low-activity-processes",
+        "--dry-run", "--return-at", "--serve-only", "--startup-only", "--allow-low-activity-processes",
     }
     (tmp_path / "site deployment.pkl").touch()
     (tmp_path / "site deployment.yaml").touch()
@@ -345,19 +351,22 @@ def test_experiment_completion(tmp_path):
     (tmp_path / "site configs").mkdir()
     assert complete(tmp_path, [*run, "--config", "site c"]) == ["site configs"]
     (tmp_path / "previous results").mkdir()
+    (tmp_path / "previous file").touch()
     assert complete(tmp_path, [*run, "--reuse", "prev"]) == ["previous results"]
     assert complete(tmp_path, [*run, "--prepared", "prev"]) == ["previous results"]
     assert complete(tmp_path, [*run, "--step", "2", "--d"]) == ["--dry-run"]
-    assert complete(tmp_path, [*experiment, "return-time", "--a"]) == ["--at"]
+    return_time = [*experiment, "return-time"]
+    assert complete(tmp_path, [*return_time, "prev"]) == ["previous results"]
+    assert set(complete(tmp_path, [*return_time, "previous results", "--"])) == {"--at", "--help"}
     assert complete(tmp_path, [*experiment, "pre"]) == ["prepare"]
     assert set(complete(tmp_path, [*experiment, "prepare", "--"])) == {
-        "--help", "--config", "--group", "--check", "--reuse", "--stage", "--serve-only", "--output", "--dry-run",
+        "--help", "--config", "--group", "--check", "--reuse", "--stage", "--serve-only", "--dry-run",
     }
     status = [*experiment, "status"]
     assert complete(tmp_path, [*status, "--target"]) == ["--target-correct"]
     assert "--all" in complete(tmp_path, [*status, "--a"])
     assert complete(tmp_path, [*status, "--mode", "p"]) == ["perf"]
-    assert complete(tmp_path, [*status, "prev"]) == ["previous results"]
+    assert complete(tmp_path, [*status, "previous r"]) == ["previous results"]
 
 
 def test_aisbench_cli_completion(tmp_path):

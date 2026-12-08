@@ -1,0 +1,18 @@
+// 保留 HiSparse + push 的 mixed-memory KV cache 启动失败复现。
+amends "glm-5.3-hisparse-pd.pkl"
+
+transferMode = "push"
+proxy {
+  script = "code/vllm-workspace/vllm/examples/disaggregated/disaggregated_serving/disagg_proxy_pushconnector_demo.py"
+  args = new Listing {
+    "--model"; "tiny-glm-5.3"
+    "--port"; "8192"
+    "--prefill"; "127.0.0.1:8100"
+    "--decode"; "127.0.0.1:8200"
+    "--prefill-engine-id"; "glm-5.3-prefill"
+    "--prefill-kv-host"; "127.0.0.1"
+    "--prefill-side-channel-port"; "5600"
+    "--prefill-tp-size"; "1"
+    "--prefill-pp-size"; "1"
+  }
+}

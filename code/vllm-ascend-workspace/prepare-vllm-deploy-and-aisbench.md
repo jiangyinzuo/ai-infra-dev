@@ -2,10 +2,7 @@
 
 我们的机器资源有限，通常需要提前预约，且预约时长有限。为了充分利用宝贵的NPU使用时间，我们可以在正式测试前提前把环境准备好。
 
-在控制端安装 `pkl`，再用 `.pkl` 部署清单执行 `prepare`。远端和 `run --prepared` 不需要安装 `pkl`。
-```bash
-python3 code/dev/ experiment prepare --config ./code/dev/experiment/deployment-xiaoqiaoling-a3-24-25.pkl
-```
+在控制端安装 `pkl`。部署清单中的 `runtime_dir` 指定实验根目录，例如 A5 清单使用 `~/ai-infra-dev-runtime-data/glm53-hisparse-pd`。控制端和每个远端容器分别按自己的 `HOME` 展开 `~/`。远端和 `run --prepared` 均可直接使用准备好的快照。
 
 ## sync ai-infra-dev, vllm-ascend（主仓和worktree）
 
@@ -40,35 +37,18 @@ python3 code/dev/ repo-update vllm-ascend-worktree --host lianqiuhu-a5-128 --wor
 python3 code/dev/ repo-update vllm-ascend-worktree --host lianqiuhu-a5-129 --worktree vllm-ascend-pd-baseline
 ```
 
-## 从 workspace 工作树重建 runtime
+## 准备工作树的 Python 环境
 
-`runtime-*` 是 editable 安装，切换工作树后必须重建指向，否则仍导入旧的 `~/vllm-ascend-worktrees`。
-
-```bash
-for host in lianqiuhu-a5-128 lianqiuhu-a5-129; do
-  ./ssh/ssh2 -T "jiangyinzuo@$host" 'docker exec -i jiangyinzuo-bindfs-dev2 bash -s' <<'REMOTE'
-set -e
-ws="$HOME/ai-infra-dev/code/vllm-ascend-workspace"
-export VLLM_TARGET_DEVICE=empty COMPILE_CUSTOM_KERNELS=0
-for pair in "runtime-b55f6b05f331 vllm-ascend-pd-baseline" "runtime-7b441e700e45 vllm-ascend-p-dcp-d-hisparse-v2"; do
-  set -- $pair
-  rt="$HOME/trace-python-log/glm53-hisparse-pd/$1"
-  "$rt/bin/python" -m pip install -e "$ws/$2" --no-deps --no-build-isolation
-  "$rt/bin/python" -m pip install -e "$ws/vllm" --no-deps --no-build-isolation
-  "$rt/bin/python" -c "import importlib.util as u; print('$2 ->', u.find_spec('vllm_ascend').origin)"
-done
-REMOTE
-done
-```
+清单通过 `vllm_ascend_worktree` 和可选的 `vllm_worktree` 选择源码。`experiment prepare` 固定所选工作树的提交，为每个角色在 `<runtime_dir>/prepared/<prepare-id>/<role>/ai-infra-dev` 保存快照，并在同级的 `runtimes/` 下安装对应的 Python 环境。切换工作树或提交后，重新执行 `prepare`，再用它打印的新目录启动实验。
 
 ## 准备 AISBench 数据
 
 在 D 容器内生成合成性能样本和 GPQA CSV。`aisbench prepare` 读取指定 Python 配置的 `prepare(source, output)`。合成样本数、输入长度、共享前缀和随机种子在 `aisbench/perf/config.py` 中设定。`--model` 指定当地的 tokenizer 目录，`--source` 可指定待转换的原始数据文件。两组实验共用同一份准备结果。
 
 ```bash
-./ssh/ssh2 -T jiangyinzuo@lianqiuhu-a5-129 'docker exec -i jiangyinzuo-bindfs-dev2 bash -s' <<'REMOTE'
+./ssh/ssh2 -T jiangyinzuo@lianqiuhu-a5-129 'docker exec -i jiangyinzuo-glm53-a5-r223 bash -s' <<'REMOTE'
 set -e
-dataset_cache="$HOME/trace-python-log/glm53-hisparse-pd/aisbench-inputs"
+dataset_cache="$HOME/ai-infra-dev-runtime-data/glm53-hisparse-pd/aisbench-inputs"
 cd "$HOME/ai-infra-dev"
 python3 code/dev aisbench prepare code/dev/aisbench/perf/config.py \
   --model /mnt/share/weights/GLM-5.3-w4a4c8-mxfp4 \
@@ -79,16 +59,38 @@ python3 code/dev aisbench prepare code/dev/aisbench/gpqa/config.py \
 REMOTE
 ```
 
+## 固化部署清单
+
+数据准备好后，在控制端执行 `prepare`。例如，以下清单使用上面的 A5 节点和数据。使用小桥岭 A3 的 24、25 号节点时，改用 `code/dev/experiment/deployment-xiaoqiaoling-a3-24-25.pkl`。
+
+```bash
+python3 code/dev experiment prepare --config code/dev/experiment/deployment-a5-128-129.pkl
+```
+
+`prepare` 就绪时会打印本地目录 `<runtime_dir>/prepared/<prepare-id>`。同一次准备可用于多次运行。
+
 # 正式运行
 
 由 agent 通过 MindIE 工具为两台机器申请 NPU 租约并在窗口内持有；脚本只负责部署、测评和到点回收。
 
-把 `PREPARED_DIR` 设为 `prepare` 打印的 `【prepare 就绪】` 目录。
+在控制端把 `prepare` 打印的目录粘贴给 `PREPARED_DIR`，再启动实验。
 
 ```bash
-python3 code/dev experiment run \
-  --prepared "$PREPARED_DIR" --output "$PREPARED_DIR/run"
+read -r -p 'PREPARED_DIR: ' PREPARED_DIR
+python3 code/dev experiment run --prepared "$PREPARED_DIR"
 ```
+
+每次 `run` 都会打印新的本地运行目录 `<runtime_dir>/runs/<run-id>`。测评容器中的 AISBench 原始结果在 `<runtime_dir>/results/<run-id>`，不同运行默认共用 `<runtime_dir>/aisbench-inputs`。在控制端另开终端，粘贴本次运行目录即可查询状态或归还时间。
+
+```bash
+read -r -p 'RUN_DIR: ' RUN_DIR
+python3 code/dev experiment status "$RUN_DIR"
+python3 code/dev experiment return-time "$RUN_DIR"
+```
+
+直接运行 `python3 code/dev experiment status` 可列出本机登记且正在运行的实验组，包括交互式启动的实验。若由 systemd 用户服务启动，`experiment status --unit 服务名` 会从运行目录的 `run-source.json` 查找该服务最近登记的实验，结束后仍可查询。系统服务加 `--system`。服务的标准输出可以写入 journal 或重定向到文件。
+
+在 `return-time "$RUN_DIR"` 后加 `--at "$RETURN_AT"` 可调整归还时间，`RETURN_AT` 使用带时区的 ISO 8601 时间。续跑 GPQA 时，在 `run --prepared "$PREPARED_DIR"` 后加 `--reuse "$RUN_DIR" --group 组名 --stage 阶段名`，从指定的旧运行中读取已归档的预测。
 
 使用 A5 精度清单时，默认依次执行 `p-dcp-d` 和 `p-dcp-d-hisparse`；单跑后者用 `--group p-dcp-d-hisparse`。
 
@@ -119,9 +121,9 @@ benchmark {
 
 ```bash
 python3 code/dev experiment prepare --config code/dev/experiment/deployment-a5-perf-128-129.pkl \
-  --group dcp-2 --serve-only --output "$HOME/ai-infra-dev-runtime-data/startup-dcp2"
-python3 code/dev experiment run --prepared "$HOME/ai-infra-dev-runtime-data/startup-dcp2" \
-  --output "$HOME/ai-infra-dev-runtime-data/startup-dcp2/run"
+  --group dcp-2 --serve-only
+read -r -p 'PREPARED_DIR: ' PREPARED_DIR
+python3 code/dev experiment run --prepared "$PREPARED_DIR"
 ```
 
 `prepare --serve-only` 和 `benchmark { tasks = new {} }` 都会生成仅部署的快照。已有带测评计划的新快照也可以在 `run` 时传 `--serve-only --group NAME`。服务就绪后继续运行，按 Ctrl+C 或到归还时间会回收服务。
@@ -131,7 +133,7 @@ python3 code/dev experiment run --prepared "$HOME/ai-infra-dev-runtime-data/star
 单机部署在清单中定义 `server` 和 `groups[组名].server`。以 29 号机的 GLM-5.3 TP16 为例，以下命令会在 `/health` 成功后立即回收服务，保留计时和日志。每次 `prepare` 与 `run` 各用一个新目录。
 
 ```bash
-job="$HOME/ai-infra-dev-runtime-data/glm53-startup-$(date +%Y%m%d-%H%M%S)"
-python3 code/dev experiment prepare --config code/dev/experiment/deployment-xiaoqiaoling-a3-29-startup.pkl --output "$job"
-python3 code/dev experiment run --prepared "$job" --startup-only --output "$job/run"
+python3 code/dev experiment prepare --config code/dev/experiment/deployment-xiaoqiaoling-a3-29-startup.pkl
+read -r -p 'PREPARED_DIR: ' PREPARED_DIR
+python3 code/dev experiment run --prepared "$PREPARED_DIR" --startup-only
 ```

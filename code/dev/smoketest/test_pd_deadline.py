@@ -53,7 +53,12 @@ def test_first_deadline_can_be_set_online_and_applies_immediately(deadlines):
     current = deadline.ReturnDeadline(directory, None)
     with pytest.raises(ValueError, match="必须在将来"):
         deadline.return_time(directory, _at(clock.now))
-    deadline.return_time(directory, _at(clock.now + 10))
+    from experiment.orchestration import run
+
+    parser = argparse.ArgumentParser()
+    run.add_arguments(parser)
+    args = parser.parse_args(["return-time", str(directory), "--at", _at(clock.now + 10).isoformat()])
+    assert run.execute(args, parser) == 0
     with pytest.raises(deadline.ReturnTimeReached):
         current.check()
 

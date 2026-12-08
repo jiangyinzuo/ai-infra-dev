@@ -1,5 +1,8 @@
 import "../model_loader.pkl"
 
+platform = "ascend"
+runtime_dir = "/tmp/glm53-tp16"
+
 serve: Dynamic = (model_loader.nfsModelLoader) {
   `tensor-parallel-size` = 16
   `data-parallel-size` = 1

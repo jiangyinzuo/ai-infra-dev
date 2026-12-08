@@ -69,10 +69,10 @@ def test_final_summary_and_saved_details_are_read_per_task(tmp_path):
     assert west['dataset'] == 'west' and west['total'] is None
 
 
-def test_pd_wrapper_resolves_current_group_and_stage(tmp_path, monkeypatch, capsys):
+def test_explicit_historical_group_reads_live_and_archived_performance(tmp_path, monkeypatch, capsys):
     monkeypatch.syspath_prepend(str(DEV))
     from experiment import remote_process
-    from experiment.orchestration import status, systemd_source
+    from experiment.orchestration import status
 
     output = tmp_path / 'output root'
     group = output / 'custom group'
@@ -102,25 +102,12 @@ def test_pd_wrapper_resolves_current_group_and_stage(tmp_path, monkeypatch, caps
         return args
 
     monkeypatch.setattr(remote_process, 'in_container', transport)
-    monkeypatch.setattr(systemd_source, '_main_argv', lambda props: ['python', 'wrapper.py', '--output', str(output)])
-    real_check_output = subprocess.check_output
-
-    def check_output(command, **kwargs):
-        if command[0] == 'systemctl':
-            if 'list-units' in command:
-                return 'unrelated-name.service loaded active running\n'
-            return f'SubState=running\nInvocationID=test\nWorkingDirectory={tmp_path}\n'
-        return real_check_output(command, **kwargs)
-
-    monkeypatch.setattr(subprocess, 'check_output', check_output)
-    for args in ([], ['--unit', 'unrelated-name.service'], [str(group), '--mode', 'perf']):
-        assert status.execute(parser.parse_args(args), parser) == 0
-        value = json.loads(capsys.readouterr().out)
-        report = value[0] if isinstance(value, list) else value
-        assert (report['group'], report['stage'], report['concurrency'], report['total'], report['completed']) == (
-            'custom group', 'perf-c07', 7, 113, 11)
-        assert report['tasks'][0]['task_name'] == 'another-model/long-requests'
-        assert report['log_paths'] == expected_logs
+    assert status.execute(parser.parse_args([str(group), '--mode', 'perf']), parser) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert (report['group'], report['stage'], report['concurrency'], report['total'], report['completed']) == (
+        'custom group', 'perf-c07', 7, 113, 11)
+    assert report['tasks'][0]['task_name'] == 'another-model/long-requests'
+    assert report['log_paths'] == expected_logs
     model = run / 'performances' / 'another-model'
     model.mkdir(parents=True)
     (model / 'long-requests.json').write_text(json.dumps({key: {'total': count} for key, count in (
@@ -141,44 +128,43 @@ def test_unknown_result_directory_is_rejected(tmp_path):
     assert result.returncode != 0 and 'AISBench' in result.stderr
 
 
-def test_commandless_wrapper_reports_group_from_its_journal(tmp_path, monkeypatch, capsys):
-    import re
-
+def test_unit_uses_last_registered_run_in_requested_scope_after_stop(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(DEV))
-    from experiment.orchestration import status, systemd_source
+    from experiment.orchestration.deadline import ReturnDeadline
+    from experiment.orchestration.run_registry import register
 
-    group = tmp_path / 'group with spaces'
-    group.mkdir()
-    (group / 'launch.json').write_text('[]')
-    def journal(command, **kwargs):
-        text = f'本次部署日志在 {group}'
-        match = re.search(command[command.index('--grep') + 1], text)
-        return subprocess.CompletedProcess(command, 0 if match else 1, text if match else '', '')
+    monkeypatch.setenv('OBSERVABILITY_STATE_DIR', str(tmp_path / 'registry'))
+    monkeypatch.setenv('PATH', str(tmp_path))  # Archived lookups also work off the service host.
+    for day, scope, label in [('03', 'system', 'system group'), ('01', 'user', 'old group'), ('02', 'user', 'latest group')]:
+        run_id = f'202612{day}T120000-42'
+        output = tmp_path / label
+        group = output / label
+        group.mkdir(parents=True)
+        (output / 'deployment.yaml').write_text(json.dumps({'groups': {label: {}}}))
+        service = {'unit': 'custom.service', 'scope': scope, 'invocation_id': day.zfill(32)}
+        (output / 'run-source.json').write_text(json.dumps({'systemd': service}))
+        (group / 'error.txt').write_text('deployment failed before AISBench started')
+        ReturnDeadline(output, None).finish()
+        register(run_id, output)
 
-    monkeypatch.setattr(systemd_source, '_main_argv', lambda _: ['runner', '--after-unit', 'preparation.service'])
-    monkeypatch.setattr(subprocess, 'run', journal)
-    monkeypatch.setattr(subprocess, 'check_output', lambda *_, **__: 'SubState=running\nInvocationID=abc\n')
-    parser = argparse.ArgumentParser()
-    status.add_arguments(parser)
-    assert status.execute(parser.parse_args(['--unit', 'custom.service']), parser) == 0
-    row = json.loads(capsys.readouterr().out)
-    assert (row['group'], row['mode'], row['status'], row['source']) == (group.name, 'perf', 'starting', str(group))
-    # The same journal now belongs to the most recent failed invocation.
-    monkeypatch.setattr(subprocess, 'check_output', lambda *_, **__: 'SubState=failed\nResult=exit-code\nExecMainStatus=1\n')
-    assert status.execute(parser.parse_args(['--unit', 'custom.service', '--mode', 'perf']), parser) == 0
-    row = json.loads(capsys.readouterr().out)
-    assert (row['group'], row['status'], row['stage'], row['tasks']) == (group.name, 'failed', None, [])
-    assert all(row[key] is None for key in ('total', 'completed', 'successful', 'failed', 'posted', 'received'))
+    def query(*options):
+        result = subprocess.run([sys.executable, '-B', str(DEV), 'experiment', 'status', *options],
+                                cwd=tmp_path, text=True, capture_output=True, timeout=8, check=True)
+        return json.loads(result.stdout)
 
-    (group / 'perf-c07.log').write_text('ais_bench --batch-size 7 config.py\n')
+    assert query() == []
+    for options, name in [([], 'latest group'), (['--system'], 'system group')]:
+        row = query('--unit', 'custom', '--mode', 'perf', *options)
+        assert (row['group'], row['status'], row['stage'], row['tasks']) == (name, 'failed', None, [])
+
+    group = tmp_path / 'latest group' / 'latest group'
     (group / 'benchmark-exits.json').write_text('{"perf-c07":0}')
     model = tmp_path / 'model'
     model.mkdir()
     (model / 'dataset.json').write_text('{"Total Requests":{"total":9},"Success Requests":{"total":9},"Failed Requests":{"total":0}}')
     with tarfile.open(group / 'aisbench-results.tar.gz', 'w:gz') as archive:
         archive.add(model, arcname=f'id/{group.name}/perf-c07/run/performances/model')
-    assert status.execute(parser.parse_args(['--unit', 'custom.service', '--mode', 'perf']), parser) == 0
-    row = json.loads(capsys.readouterr().out)
+    row = query('--unit', 'custom.service', '--mode', 'perf')
     assert (row['stage'], row['status'], row['completed']) == ('perf-c07', 'finished', 9)
 
 

@@ -1,12 +1,11 @@
 """单请求 HiSparse 学习配置；用 vLLM 虚拟环境运行，设备由调用者选择。"""
 import os
-import runpy
-import sys
 from argparse import Namespace
 from pathlib import Path
 from typing import cast
 
 from trace_python.call_stack_analysis import Target, TraceConfig
+from trace_python.vllm_recipe import recipe_argv, single_recipe
 
 ROOT = Path(__file__).resolve().parents[3] / "code/vllm-workspace/vllm"
 REQUEST = ("request.request_id", "request.num_computed_tokens", "request.num_tokens",
@@ -14,7 +13,6 @@ REQUEST = ("request.request_id", "request.num_computed_tokens", "request.num_tok
 
 
 def run(start):
-    sys.path.insert(0, str(ROOT.parents[1] / "dev"))
     # 必须等追踪器设置 config.env 后再导入 vLLM，避免提前缓存多进程配置。
     # pylint: disable=import-outside-toplevel
     from vllm import SamplingParams
@@ -24,11 +22,11 @@ def run(start):
     from vllm.v1.engine.llm_engine import LLMEngine
     # pylint: enable=import-outside-toplevel
 
-    serve = runpy.run_path(str(ROOT.parents[1] / "dev/serve_config/deepseek-v3.2-hisparse.py"))["config"]
+    model, options = single_recipe()
     parser = EngineArgs.add_cli_args(FlexibleArgumentParser())
     # 上游 parse_args 的推断类型包含 None；这里使用 argparse 的 Namespace 返回约定。
     parsed = cast(Namespace, parser.parse_args([
-        "--model", serve.model, *serve.serve_command[3:],
+        "--model", model, *recipe_argv(options, parser),
         "--distributed-executor-backend", "uni",
     ]))
     args = EngineArgs.from_cli_args(parsed)

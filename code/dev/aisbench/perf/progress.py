@@ -111,7 +111,7 @@ def native_options(directory: Path) -> dict:
     for path in sorted(directory.glob("configs/*.py"), reverse=True):
         try:
             options = config_options(path.read_bytes())
-        except FileNotFoundError:
+        except OSError:
             continue
         if options:
             return options
@@ -173,7 +173,13 @@ def _add_saved(tasks, requests):
             tasks[name] = _task(name, "saved", completed=len(rows), successful=good, failed=len(rows) - good)
 
 
-def snapshot(directory: Path, *, pressure=False, known=False) -> dict:
+def snapshot(directory: Path, *, pressure=False, known=False, managed=False) -> dict:
+    if managed and directory.is_dir() and not ((directory / "status_tmp").is_dir()
+                                               or (directory / "performances").is_dir()):
+        candidates = [path for path in directory.iterdir() if path.is_dir()
+                      and ((path / "status_tmp").is_dir() or (path / "performances").is_dir())]
+        if candidates:
+            directory = max(candidates, key=lambda path: path.name)
     options = native_options(directory)
     if not (known or (directory.is_dir() and (options.get("mode") in {"perf", "pressure", "perf_viz"}
             or (directory / "status_tmp").is_dir() or (directory / "performances").is_dir()))):
@@ -181,33 +187,33 @@ def snapshot(directory: Path, *, pressure=False, known=False) -> dict:
     pressure |= options.get("mode") == "pressure"
     tasks, requests, timestamps = {}, {}, []
     partial = False
-    patterns = ("status_tmp/tmp_*.json", "performances/*/*.json", "performances/*/*_details.jsonl", "performances/*/tmp/*.jsonl")
-    for pattern in patterns:
-        for path in sorted(directory.glob(pattern)):
-            try:
-                stream = path.open("rb")
-            except FileNotFoundError:
-                continue
-            with stream:
-                if path.parent.name == "status_tmp":
-                    if (row := _status_row(stream)) is None:
-                        partial = True
-                        continue
-                    tasks[row["task_name"]] = _status(row, pressure)
-                elif path.suffix == ".json":
-                    name = f"{path.parent.name}/{path.stem}"
-                    if (row := _json(stream)) and (task := _summary(name, row)):
-                        tasks[name] = task
-                    else:
-                        continue
+    patterns = ("status_tmp/tmp_*.json", "performances/*/*.json", "performances/*/*_details.jsonl",
+                "performances/*/tmp/*.jsonl")
+    for path in sorted(path for pattern in patterns for path in directory.glob(pattern)):
+        try:
+            stream = path.open("rb")
+        except FileNotFoundError:
+            continue
+        with stream:
+            if path.parent.name == "status_tmp":
+                if (row := _status_row(stream)) is None:
+                    partial = True
+                    continue
+                tasks[row["task_name"]] = _status(row, pressure)
+            elif path.suffix == ".json":
+                name = f"{path.parent.name}/{path.stem}"
+                if (row := _json(stream)) and (task := _summary(name, row)):
+                    tasks[name] = task
                 else:
-                    tmp = path.parent.name == "tmp"
-                    model = path.parent.parent.name if tmp else path.parent.name
-                    dataset = None if tmp else path.stem.removesuffix("_details")
-                    if dataset is not None and f"{model}/{dataset}" in tasks:
-                        continue
-                    _details(stream, model, dataset, requests, tasks)
-                timestamps.append(os.fstat(stream.fileno()).st_mtime)
+                    continue
+            else:
+                tmp = path.parent.name == "tmp"
+                model = path.parent.parent.name if tmp else path.parent.name
+                dataset = None if tmp else path.stem.removesuffix("_details")
+                if dataset is not None and f"{model}/{dataset}" in tasks:
+                    continue
+                _details(stream, model, dataset, requests, tasks)
+            timestamps.append(os.fstat(stream.fileno()).st_mtime)
     _add_saved(tasks, requests)
     report = _snapshot(tasks, timestamps, concurrency=_count(options.get("batch_size")), partial=partial)
     if not pressure and (expected := _count(options.get("num_prompts"))):
@@ -323,4 +329,5 @@ def archived_stages(path: Path, group: str) -> dict[str, list[tuple[dict, bool]]
 
 
 if __name__ == "__main__":
-    print(json.dumps(snapshot(Path(sys.argv[1]), pressure=sys.argv[2] == "pressure", known=True)))
+    print(json.dumps(snapshot(Path(sys.argv[1]), pressure=sys.argv[2] == "pressure", known=True,
+                             managed=len(sys.argv) > 3 and sys.argv[3] == "1")))

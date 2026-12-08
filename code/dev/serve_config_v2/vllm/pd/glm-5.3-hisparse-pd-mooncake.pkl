@@ -1,0 +1,21 @@
+amends "glm-5.3-hisparse-pd.pkl"
+
+// P 将 KV 保存到 Mooncake Store，同时通过 NIXL 交给 D。D 沿用 HiSparse 配置。
+prefill {
+  `kv-transfer-config` = new Dynamic {
+    kv_connector = "MultiConnector"
+    kv_role = "kv_both"
+    engine_id = "glm-5.3-prefill"
+    kv_load_failure_policy = "fail"
+    kv_connector_extra_config {
+      connectors = new Listing {
+        module.nixlProducer
+        new Dynamic {
+          kv_connector = "MooncakeStoreConnector"
+          kv_role = "kv_both"
+          kv_connector_extra_config { cache_prefix = "tiny-glm-5.3-pd" }
+        }
+      }
+    }
+  }
+}

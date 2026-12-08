@@ -1,4 +1,5 @@
 from pathlib import Path
+import shlex
 import sys
 from types import SimpleNamespace
 
@@ -47,7 +48,8 @@ def test_dev_hints_only_for_containers_and_use_created_name(monkeypatch, capsys)
     output = capsys.readouterr().err
     assert f"python3 {dev} vllm-ascend install --host suzhou-one" in output
     assert f"python3 {dev} vllm-ascend install --compile-ops" in output
-    assert f"python3 {dev} vllm-ascend serve --script qwen3.5-0.8b.py" in output
+    config = dev / "serve_config_v2/vllm-ascend/single/qwen3.5-0.8b.pkl"
+    assert f"python3 {dev} vllm-ascend serve --config {config} --host suzhou-one" in output
     assert f"python3 {dev} vllm-ascend serve stop" in output
     assert f"python3 {dev} vllm-dev install" in output
     assert " vllm install" not in output
@@ -75,7 +77,8 @@ def test_dev_serve_hints_preserve_explicit_resource(monkeypatch, capsys):
     for resource in ("vllm", "vllm-ascend"):
         hints.show_dev(SimpleNamespace(resource=resource, host="localhost"))
         output = capsys.readouterr().err
-        assert f"python3 {dev} {resource} serve --script qwen3.5-0.8b.py" in output
+        config = dev / "serve_config_v2" / resource / "single/qwen3.5-0.8b.pkl"
+        assert f"python3 {dev} {resource} serve --config {config}" in output
         assert f"python3 {dev} {resource} serve stop" in output
         other = "vllm-ascend" if resource == "vllm" else "vllm"
         assert f"python3 {dev} {other} serve" not in output
@@ -85,6 +88,23 @@ def test_dev_serve_hints_preserve_explicit_resource(monkeypatch, capsys):
         assert f"python3 {dev} {resource} serve status" in output
         assert "--host" not in output
         assert "--container" not in output
+
+
+def test_serve_followups_preserve_config_path(monkeypatch, capsys):
+    monkeypatch.setattr(hints, "is_wsl", lambda: True)
+    config = Path("my team's recipes/tiny model.pkl")
+    hints.show_dev(SimpleNamespace(resource="vllm-ascend", host="suzhou-one", container="dev1", config=config))
+    serve_commands = []
+    for line in capsys.readouterr().err.splitlines():
+        if "python3 " not in line:
+            continue
+        command = shlex.split(line[line.index("python3 "):])
+        if "serve" in command:
+            serve_commands.append(command[command.index("serve") + 1:])
+        else:
+            assert "--config" not in command
+    target = ["--config", str(config), "--host", "suzhou-one", "--container", "dev1"]
+    assert serve_commands == [target, ["status", *target], ["show-log", *target], ["stop", *target]]
 
 
 def test_ssh_workflow_always_uses_ascend_dev_hints(monkeypatch, capsys):

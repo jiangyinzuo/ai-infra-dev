@@ -1,15 +1,19 @@
 """Evaluate local Pkl configuration through a checked-in schema on the controller."""
 
 import json
+import re
 import subprocess
 from pathlib import Path
 
 
-def evaluate(path: Path, schema: Path) -> dict:
+def evaluate(path: Path, schema: Path, *, preset_directory: Path | None = None) -> dict:
     manifest = path.expanduser().resolve()
     expression = f"import({json.dumps(schema.resolve().as_uri())}).render(module)"
+    resources = "^$"
+    if preset_directory is not None:
+        resources = rf"^{re.escape(preset_directory.resolve().as_uri())}/[\w.-]+\.json$"
     command = ["pkl", "eval", "--no-project", "--allowed-modules=pkl:,file:.*\\.pkl$,^repl:text$",
-               "--allowed-resources=^$", "--expression", expression, "--", manifest.as_uri()]
+               f"--allowed-resources={resources}", "--expression", expression, "--", manifest.as_uri()]
     try:
         result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10, check=True)
     except FileNotFoundError as error:

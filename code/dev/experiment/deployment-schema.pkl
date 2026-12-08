@@ -74,7 +74,8 @@ served_model: Text
 parallel_start: Boolean = false
 env: Mapping<String, String>
 setup: String?
-runtime_dir: Text
+// 绝对路径按原值使用；~/ 和相对路径以各端的 HOME 为基准。
+runtime_dir: Text = "~/ai-infra-dev-runtime-data"
 required_op_symbols: Listing<Text>
 vllm_ascend_worktree: Worktree?
 vllm_worktree: Worktree?

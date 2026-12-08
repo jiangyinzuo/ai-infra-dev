@@ -1,6 +1,7 @@
 import importlib.util
 import json
 import os
+import runpy
 from pathlib import Path
 import signal
 import shlex
@@ -13,46 +14,57 @@ import pytest
 
 
 @pytest.fixture
-def service(monkeypatch, tmp_path):
+def service_environment(monkeypatch, tmp_path):
     path = Path(__file__).resolve().parents[1] / "serve.py"
     monkeypatch.syspath_prepend(str(path.parent))
     spec = importlib.util.spec_from_file_location("serve_smoke", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    monkeypatch.setattr(module, "state_directory", lambda resource: tmp_path)
-    monkeypatch.setitem(
-        sys.modules,
-        "serve_resources",
-        SimpleNamespace(
-            choose_model=lambda value: "/model", choose_devices=lambda value, resource, count: "0",
-            device_visibility_variable=lambda resource: "ASCEND_RT_VISIBLE_DEVICES",
-        ),
-    )
+    import serve_resources
+    monkeypatch.setattr(serve_resources, "choose_model", lambda value: "/model")
+    monkeypatch.setattr(serve_resources, "choose_devices", lambda value, resource, count: "0")
     binary = tmp_path / "vllm"
     binary.write_text(
         "#!"
         + sys.executable
-        + '\nimport os,sys,time\nassert sys.argv[1:] == ["serve", "/model", "--max-model-len", "1024"]\nprint("service-log " + os.environ["ASCEND_RT_VISIBLE_DEVICES"],flush=True)\ntime.sleep(120)\n'
+        + '\nimport os,sys,time\nassert len(sys.argv) == 5 and sys.argv[1:4] == ["serve", "/model", "--config"]\n'
+        + 'print("service-log " + os.environ.get("ASCEND_RT_VISIBLE_DEVICES", os.environ.get("CUDA_VISIBLE_DEVICES", "")),flush=True)\ntime.sleep(120)\n'
     )
     binary.chmod(0o755)
     monkeypatch.setenv("PATH", str(tmp_path) + ":" + os.environ["PATH"])
-    (tmp_path / "serve_config").mkdir()
-    monkeypatch.setattr(module, "__file__", str(tmp_path / "serve.py"))
-    (tmp_path / "serve_config/launch.py").write_text(
-        'from serve_config import ServeConfig\nconfig = ServeConfig(1, ["vllm", "serve", "{model}", "--max-model-len", "1024"])\n'
-    )
     monkeypatch.chdir(tmp_path)
     yield module
-    state = tmp_path / "service.json"
-    if state.exists():
+    for state in tmp_path.rglob("service.json"):
         row = json.loads(state.read_text())
         if module.running(row):
             os.killpg(row["pid"], signal.SIGTERM)
 
 
+@pytest.fixture
+def service(service_environment, monkeypatch, tmp_path):
+    monkeypatch.setattr(service_environment, "state_directory", lambda resource, runtime_dir: tmp_path)
+    return service_environment
+
+
+@pytest.fixture
+def cli(monkeypatch):
+    dev = Path(__file__).resolve().parents[1]
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    return runpy.run_path(str(dev / "__main__.py"))
+
+
+def write_role(path, runtime_dir=None):
+    source = 'serve: Dynamic = new { `max-model-len` = 1024 }\nenv: Mapping<String, String> = new {}\n'
+    if runtime_dir is not None:
+        source += f"runtime_dir = {json.dumps(runtime_dir)}\n"
+    path.write_text(source)
+    return path
+
+
 def options(action=None, resource="vllm-ascend"):
     return SimpleNamespace(
-        resource=resource, serve_action=action, model=None, devices=None, script="launch.py"
+        resource=resource, serve_action=action, model=None, devices=None, config=None,
+        rendered_config={"serve": {"max-model-len": 1024}, "env": {}} if action is None else None,
     )
 
 
@@ -70,17 +82,101 @@ def test_start_log_decline_restart_and_stop(service, monkeypatch, tmp_path):
     os.waitpid(state["pid"], 0)
 
 
+def test_ascend_runtime_directories_manage_independent_services(service_environment, cli, monkeypatch, tmp_path, capsys):
+    import log_view
+
+    service = service_environment
+    base = tmp_path / "target home"
+    monkeypatch.setenv("HOME", str(base))
+    roots = ("~/existing team's runtime", "~/new/nested runtime")
+    parents = [Path(root).expanduser() for root in roots]
+    parents[0].mkdir(parents=True)
+    parents[0].chmod(0o750)
+    child = f"vllm-ascend-dev-{os.getuid()}-{service.socket.gethostname()}"
+
+    recipes = [write_role(tmp_path / f"role {i}.pkl", root) for i, root in enumerate(roots)]
+
+    def execute(index, *arguments):
+        args, _ = cli["parse_args"](["vllm-ascend", "serve", *arguments, "--config", str(recipes[index])])
+        if index == 0:  # Local target: evaluates its own Pkl file.
+            return service.execute(args)
+        with monkeypatch.context() as sender:
+            sender.setenv("HOME", str(tmp_path / "controller home"))
+            words = shlex.split(cli["remote_command"](args))
+        forwarded, _ = cli["parse_args"](words[3:])
+        with monkeypatch.context() as target:
+            target.setattr("serve_config_v2.read_recipe", lambda path: pytest.fail("Pkl invoked on target"))
+            return service.execute(forwarded)
+
+    states = []
+    for i, parent in enumerate(parents):
+        assert execute(i) == 0
+        directory = parent / child
+        state = json.loads((directory / "service.json").read_text())
+        states.append(state)
+        assert service.running(state)
+        assert Path(state["log"]).parent == directory
+        assert directory.stat().st_mode & 0o777 == 0o700
+    assert parents[0].stat().st_mode & 0o777 == 0o750
+
+    shown = []
+    monkeypatch.setattr(log_view, "show_logs", lambda logs, resource: shown.append(logs) or 0)
+    capsys.readouterr()
+    for i, state in enumerate(states):
+        assert execute(i, "status") == 0
+        assert state["log"] in capsys.readouterr().out
+        assert execute(i, "--print-log") == 0
+        assert capsys.readouterr().out.strip() == state["log"]
+        assert execute(i, "show-log") == 0
+    assert shown == [[("Supervisor", state["log"])] for state in states]
+    assert execute(0, "stop") == 0
+    assert not service.running(states[0])
+    os.waitpid(states[0]["pid"], 0)
+    assert not (parents[0] / child / "service.json").exists()
+    assert service.running(states[1])
+    assert execute(1, "stop") == 0
+    os.waitpid(states[1]["pid"], 0)
+
+
+def test_explicit_tmp_finds_default_service_state(service_environment, cli, monkeypatch, tmp_path, capsys):
+    from tempfile import TemporaryDirectory
+
+    prefix = f"vllm-ascend-dev-{os.getuid()}-"
+    with TemporaryDirectory(dir="/tmp", prefix=prefix) as temporary:
+        directory = Path(temporary)
+        hostname = directory.name.removeprefix(prefix)
+        monkeypatch.setattr(service_environment.socket, "gethostname", lambda: hostname)
+        state = {"pid": os.getpid(), "identity": "stale", "log": "existing.log"}
+        state_file = directory / "service.json"
+        state_file.write_text(json.dumps(state))
+        query, _ = cli["parse_args"](["vllm-ascend", "serve", "--print-log"])
+        assert service_environment.execute(query) == 0
+        assert capsys.readouterr().out.strip() == state["log"]
+        default = write_role(tmp_path / "old.pkl")
+        explicit = write_role(tmp_path / "explicit.pkl", "/tmp")
+        query, _ = cli["parse_args"](["vllm-ascend", "serve", "--print-log", "--config", str(default)])
+        assert service_environment.execute(query) == 0
+        assert capsys.readouterr().out.strip() == state["log"]
+        stop, _ = cli["parse_args"](["vllm-ascend", "serve", "stop", "--config", str(explicit)])
+        assert service_environment.execute(stop) == 0
+        assert not state_file.exists()
+
+
+@pytest.mark.parametrize("flag", ["--runtime-dir=/tmp", "--script=launch.py"])
+def test_ascend_serve_rejects_removed_flags(cli, capsys, flag):
+    with pytest.raises(SystemExit) as error:
+        cli["parse_args"](["vllm-ascend", "serve", "status", flag])
+    assert error.value.code == 2
+    assert flag in capsys.readouterr().err
+
 
 @pytest.mark.parametrize(("resource", "forwarded"), [("vllm", False), ("vllm-ascend", True)])
-def test_role_config_reaches_vllm_and_survives_stop(service, monkeypatch, tmp_path, resource, forwarded):
-    import runpy
+def test_role_config_reaches_vllm_and_survives_stop(service, cli, monkeypatch, tmp_path, resource, forwarded):
     import yaml
 
-    dev = Path(__file__).resolve().parents[1]
-    monkeypatch.setattr(sys, "path", sys.path.copy())
-    cli = runpy.run_path(str(dev / "__main__.py"))
     recipe = tmp_path / "single role's config.pkl"
-    recipe.write_text('''serve: Dynamic = new {
+    recipe.write_text('''runtime_dir = "~/runtime root"
+serve: Dynamic = new {
   `tensor-parallel-size` = 1
   `attention-config` { indexer_kv_dtype = "fp8" }
 }
@@ -95,15 +191,16 @@ env: Mapping<String, String> = new { ["TEST_ROLE_ENV"] = "some 'quoted' value" }
 
     (tmp_path / "vllm").write_text(
         "#!" + sys.executable + "\nimport os,sys,time\n"
-        'assert sys.argv[1:4] == ["serve", "/model", "--config"]\n'
+        'assert len(sys.argv) == 5 and sys.argv[1:4] == ["serve", "/model", "--config"]\n'
         'print(os.environ["TEST_ROLE_ENV"], sys.argv[4], flush=True)\n'
         'time.sleep(120)\n'
     )
     assert service.execute(args) == 0
     state = json.loads((tmp_path / "service.json").read_text())
-    saved = Path(state["script"])
+    saved = Path(state["config"])
     assert f"some 'quoted' value {saved}" in Path(state["log"]).read_text()
-    assert service.execute(options("stop", resource)) == 0
+    args.serve_action = "stop"
+    assert service.execute(args) == 0
     os.waitpid(state["pid"], 0)
     assert yaml.safe_load(saved.read_bytes()) == {
         "tensor-parallel-size": 1, "attention-config": {"indexer_kv_dtype": "fp8"},
@@ -157,14 +254,16 @@ def test_device_count_mismatch_never_launches(service, monkeypatch, tmp_path):
     assert not list(tmp_path.glob("*.log"))
 
 
-def test_bash_configuration_rejected(service, tmp_path):
-    path = tmp_path / "legacy.sh"
-    path.write_text("exec vllm serve /model\n")
-    with pytest.raises(ValueError, match="Python"):
-        service.load_config(path)
+@pytest.mark.parametrize("filename", ["legacy.sh", "launch.py"])
+def test_non_pkl_configuration_rejected(service, cli, tmp_path, filename):
+    path = tmp_path / filename
+    path.touch()
+    args, _ = cli["parse_args"](["vllm-ascend", "serve", "--config", str(path)])
+    with pytest.raises(ValueError, match=r"\.pkl"):
+        service.execute(args)
 
 
-def test_gpu_launch_uses_config_model_and_cuda_visibility(service, monkeypatch, tmp_path):
+def test_gpu_launch_uses_config_model_and_cuda_visibility(service, cli, monkeypatch, tmp_path):
     monkeypatch.setitem(
         sys.modules,
         "serve_resources",
@@ -174,21 +273,23 @@ def test_gpu_launch_uses_config_model_and_cuda_visibility(service, monkeypatch, 
             device_visibility_variable=lambda resource: "CUDA_VISIBLE_DEVICES",
         ),
     )
-    (tmp_path / "serve_config/launch.py").write_text(
-        'from serve_config import ServeConfig\n'
-        'config = ServeConfig(1, ["vllm", "serve", "{model}"], model="deepseek-ai/DeepSeek-V3.2")\n'
+    recipe = tmp_path / "gpu.pkl"
+    recipe.write_text(
+        'serve: Dynamic = new { model = "deepseek-ai/DeepSeek-V3.2" }\n'
+        'env: Mapping<String, String> = new {}\n'
     )
     (tmp_path / "vllm").write_text(
         "#!" + sys.executable + "\n"
         "import os,sys,time\n"
-        'assert sys.argv[1:] == ["serve", "deepseek-ai/DeepSeek-V3.2"]\n'
+        'assert len(sys.argv) == 5 and sys.argv[1:4] == ["serve", "deepseek-ai/DeepSeek-V3.2", "--config"]\n'
         'assert os.environ["CUDA_VISIBLE_DEVICES"] == "GPU-selected"\n'
         'assert "ASCEND_RT_VISIBLE_DEVICES" not in os.environ\n'
         'print("gpu-ready", flush=True)\n'
         'time.sleep(120)\n'
     )
     monkeypatch.delenv("ASCEND_RT_VISIBLE_DEVICES", raising=False)
-    assert service.execute(options(resource="vllm")) == 0
+    args, _ = cli["parse_args"](["vllm", "serve", "--config", str(recipe)])
+    assert service.execute(args) == 0
     state = json.loads((tmp_path / "service.json").read_text())
     assert "gpu-ready" in Path(state["log"]).read_text()
     service.execute(options("stop", resource="vllm"))
@@ -228,7 +329,7 @@ def test_service_library_path(
 
 
 def test_platform_stop_leaves_other_service_running(service, monkeypatch, tmp_path):
-    def directory(resource):
+    def directory(resource, runtime_dir):
         path = tmp_path / "states" / resource
         path.mkdir(parents=True, exist_ok=True)
         return path
@@ -238,7 +339,7 @@ def test_platform_stop_leaves_other_service_running(service, monkeypatch, tmp_pa
     try:
         for resource in ("vllm", "vllm-ascend"):
             service.execute(options(resource=resource))
-            states[resource] = json.loads((directory(resource) / "service.json").read_text())
+            states[resource] = json.loads((tmp_path / "states" / resource / "service.json").read_text())
         service.execute(options("stop", resource="vllm"))
         assert not service.running(states["vllm"])
         assert service.running(states["vllm-ascend"])
@@ -251,7 +352,6 @@ def test_platform_stop_leaves_other_service_running(service, monkeypatch, tmp_pa
 
 def test_status_reports_lifecycle_without_mutating_state(service, tmp_path, capsys):
     query = options("status")
-    query.script = None
     assert service.execute(query) == 0
     assert "当前没有" in capsys.readouterr().out
     assert not (tmp_path / "service.json").exists()
@@ -277,106 +377,13 @@ def test_status_reports_lifecycle_without_mutating_state(service, tmp_path, caps
 
 
 def test_status_rejects_reused_pid_identity(service, tmp_path, capsys):
-    state = {"pid": os.getpid(), "identity": "wrong-start-time", "model": "/model", "devices": "0", "script": "launch.py", "log": "/tmp/log"}
+    state = {"pid": os.getpid(), "identity": "wrong-start-time", "model": "/model", "devices": "0", "script": "serve.yaml", "log": "/tmp/log"}
     state_file = tmp_path / "service.json"
     state_file.write_text(json.dumps(state))
     original = state_file.read_text()
     assert service.execute(options("status")) == 0
     assert "已退出" in capsys.readouterr().out
     assert state_file.read_text() == original
-
-
-@pytest.mark.parametrize("child_failure", [False, True], ids=["stop", "child-exit"])
-def test_pd_shutdown_reaps_other_services_and_orphan_workers(
-    service, tmp_path, child_failure
-):
-    """停止部署或任一服务退出后，不能遗留独立进程组内的 GPU worker。"""
-    launcher = (
-        Path(__file__).resolve().parents[1]
-        / "serve_config/deepseek-v3.2-hisparse-pd.py"
-    )
-    child = tmp_path / "child.py"
-    child.write_text('''
-import os
-from pathlib import Path
-import subprocess
-import sys
-import time
-
-role = sys.argv[1]
-if role == "prefill":
-    worker = subprocess.Popen([sys.executable, "-c", """
-import os
-from pathlib import Path
-import signal
-import time
-signal.signal(signal.SIGTERM, signal.SIG_IGN)
-Path("worker.ready").write_text(str(os.getpid()))
-time.sleep(120)
-"""])
-    while not Path("worker.ready").exists():
-        time.sleep(0.01)
-Path(role + ".ready").write_text(str(os.getpid()))
-while True:
-    if role == "decode" and Path("fail").exists():
-        sys.exit(7)
-    time.sleep(0.01)
-''')
-    driver = tmp_path / "driver.py"
-    driver.write_text(f'''
-from pathlib import Path
-import runpy
-import sys
-module = runpy.run_path({str(launcher)!r})
-commands = {{role: [sys.executable, {str(child)!r}, role]
-            for role in ("prefill", "decode", "proxy")}}
-sys.exit(module["run_services"](commands, ["GPU-P", "GPU-D"], Path.cwd()))
-''')
-    environment = dict(os.environ, PYTHONPATH=str(launcher.parent.parent))
-    ready = [tmp_path / (role + ".ready") for role in ("prefill", "decode", "proxy")]
-    worker_ready = tmp_path / "worker.ready"
-    with (tmp_path / "supervisor.log").open("w") as log:
-        process = subprocess.Popen(
-            [sys.executable, str(driver)],
-            cwd=tmp_path,
-            env=environment,
-            stdout=log,
-            stderr=subprocess.STDOUT,
-            start_new_session=True,
-        )
-    try:
-        deadline = time.monotonic() + 5
-        while not all(path.exists() for path in [*ready, worker_ready]):
-            assert process.poll() is None, (tmp_path / "supervisor.log").read_text()
-            assert time.monotonic() < deadline, "服务未启动"
-            time.sleep(0.01)
-        pids = [int(path.read_text()) for path in [*ready, worker_ready]]
-        if child_failure:
-            (tmp_path / "fail").touch()
-        else:
-            service.stop({
-                "pid": process.pid,
-                "identity": service.process_identity(process.pid),
-            })
-        assert process.wait(timeout=5) == (7 if child_failure else 0)
-        deadline = time.monotonic() + 5
-        while any(service.process_identity(pid) is not None for pid in pids):
-            assert time.monotonic() < deadline, "停止后仍有服务或 worker 存活"
-            time.sleep(0.01)
-    finally:
-        if process.poll() is None:
-            process.terminate()
-            try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait()
-        for path in ready:
-            if path.exists():
-                try:
-                    os.killpg(int(path.read_text()), signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
 
 
 @pytest.mark.parametrize(
@@ -464,11 +471,11 @@ time.sleep(120)
             "identity": service.process_identity(process.pid),
             "model": "/model",
             "devices": "GPU-test-prefill,GPU-test-decode",
-            "script": "pd.py",
+            "script": "pd.json",
             "log": str(tmp_path / "supervisor.log"),
         }))
         original = state_file.read_bytes()
-        assert service.execute(options("status")) == 0
+        assert service.execute(options("status", "vllm")) == 0
         output = capsys.readouterr().out
         assert role in output and "API=未就绪" in output
         assert str(child_info["pid"]) in output
@@ -476,7 +483,7 @@ time.sleep(120)
         assert device in output
         assert str(tmp_path / "prefill.log") in output
         (tmp_path / "healthy").touch()
-        assert service.execute(options("status")) == 0
+        assert service.execute(options("status", "vllm")) == 0
         assert "API=就绪" in capsys.readouterr().out
         assert state_file.read_bytes() == original
         assert process.poll() is None

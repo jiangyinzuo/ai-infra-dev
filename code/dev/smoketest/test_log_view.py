@@ -12,19 +12,32 @@ import uuid
 import pytest
 
 
-def test_exit_pager_detaches_only_log_transport(monkeypatch, tmp_path, capsys):
+def test_exit_pager_detaches_only_log_transport(monkeypatch, tmp_path):
     dev = Path(__file__).resolve().parents[1]
+    monkeypatch.setattr(sys, "path", sys.path.copy())
     monkeypatch.syspath_prepend(str(dev))
     monkeypatch.syspath_prepend(str(dev.parents[1]))
     monkeypatch.syspath_prepend(str(dev.parents[1] / "ssh"))
     import log_view
-    from pyscript_common.dependency import DependencyWhenExecuteOnRemote
+    spec = importlib.util.spec_from_file_location("serve_cli", dev / "__main__.py")
+    cli = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cli)
 
     ssh = tmp_path / "ssh2"
     ssh.write_text(
         "#!"
         + sys.executable
-        + '\nimport sys,time\nif "--print-log" in sys.argv[-1]:\n print("/tmp/service log")\nelse:\n print("live service log",flush=True)\n time.sleep(120)\n'
+        + '''
+import os, shlex, sys, time
+from pathlib import Path
+words = shlex.split(sys.argv[-1])
+if "--print-log" in words[-1]:
+    Path(os.environ["QUERY_CAPTURE"]).write_text(words[-1])
+    print(os.environ["REMOTE_LOG"])
+else:
+    print(Path(words[-1]).read_text(), flush=True)
+    time.sleep(120)
+'''
     )
     ssh.chmod(0o755)
     pager = tmp_path / "less"
@@ -52,10 +65,30 @@ def test_exit_pager_detaches_only_log_transport(monkeypatch, tmp_path, capsys):
     monkeypatch.setenv("PATH", str(tmp_path) + ":" + os.environ["PATH"])
     monkeypatch.setenv("LESSCHARSET", "ascii")
     monkeypatch.setenv("PAGER_CAPTURE", str(tmp_path / "captured"))
-    log_view.attach(SimpleNamespace(
-        resource="vllm-ascend", host="suzhou-one", container="dev1",
-        remote_dependencies=DependencyWhenExecuteOnRemote.REMOTE_HAS_AI_INFRA_DEV,
-    ))
+    monkeypatch.setenv("QUERY_CAPTURE", str(tmp_path / "query"))
+    log = tmp_path / "service log"
+    log.write_text("live service log")
+    monkeypatch.setenv("REMOTE_LOG", str(log))
+    runtime_dir = "~/some team's runtime"
+    recipe = tmp_path / "service recipe.pkl"
+    recipe.write_text('''runtime_dir = "~/some team's runtime"
+serve: Dynamic = new { `tensor-parallel-size` = 1 }
+env: Mapping<String, String> = new {}
+''')
+    monkeypatch.setattr(cli, "is_wsl", lambda: True)
+    monkeypatch.setattr(cli, "checked_command", lambda host, command: command)
+
+    def start(host, command, **kwargs):
+        args, _ = cli.parse_args(shlex.split(shlex.split(command)[-1])[3:])
+        assert args.config is None and args.rendered_config["runtime_dir"] == runtime_dir
+        recipe.unlink()  # Attaching the pager must reuse the recipe sent at launch.
+        return 0
+
+    monkeypatch.setattr(cli, "ssh_command", start)
+    assert cli.main(["vllm-ascend", "serve", "--config", str(recipe),
+                     "--host", "suzhou-one", "--container", "dev1", "--no-hints"]) == 0
+    query, _ = cli.parse_args(shlex.split((tmp_path / "query").read_text())[3:])
+    assert query.print_log and query.config is None and query.rendered_config["runtime_dir"] == runtime_dir
     assert (tmp_path / "captured").read_text() == "live service log"
 
 

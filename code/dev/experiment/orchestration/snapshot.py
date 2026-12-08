@@ -12,6 +12,7 @@ from pathlib import Path
 from serve_config_v2.native import render_scenario
 from ssh_common.remote import REPO_ROOT
 
+from ..directories import prepared_directory
 from ..remote_process import container_home, expand_home, in_container
 from ..topology import backend_roles
 
@@ -117,7 +118,7 @@ def publish(root: Path, config: dict, preparation_id: str, files: set[Path], rev
         if not home.is_absolute():
             raise ValueError(f"{node['host']}/{node['container']} 的容器 HOME 必须是绝对路径")
         node["home"] = str(home)
-        target = home / "ai-infra-dev-runtime-data" / "runs" / preparation_id / role / "ai-infra-dev"
+        target = prepared_directory(config, home, preparation_id) / role / "ai-infra-dev"
         print(f"{role} {node['host']}/{node['container']} 固化实验脚本和配置：{target}", flush=True)
         command = in_container(node["host"], node["container"], "python3", "-B", "-c", _INSTALL,
                                str(target), digest, attach_stdin=True)

@@ -2,7 +2,6 @@
 
 import json
 import os
-import runpy
 import shlex
 import subprocess
 import sys
@@ -21,6 +20,7 @@ from trace_python.call_stack_analysis.config.startup_common import (
     _stop,
     _write_timeline,
 )
+from trace_python.vllm_recipe import recipe_argv, single_recipe
 
 PCP = "vllm/v1/worker/gpu/pcp_manager.py"
 DCP = "vllm/v1/attention/ops/dcp.py"
@@ -30,54 +30,35 @@ COMM_FIELDS = ("self.unique_name", "self.world_size", "self.rank_in_group", "inp
 
 
 def _command(mode: str) -> list[str]:
-    sys.path.insert(0, str(REPOSITORY_ROOT / "code/dev"))
-    recipe = runpy.run_path(
-        str(REPOSITORY_ROOT / "code/dev/serve_config/deepseek-v3.2-hisparse.py")
-    )["config"]
-    args = list(recipe.serve_command[3:])
-    index = args.index("--kv-transfer-config")
-    del args[index : index + 2]
-    attention_index = args.index("--attention-config") + 1
-    overrides_index = args.index("--hf-overrides") + 1
-    overrides = json.loads(args[overrides_index])
-    model = recipe.model
-    parallel = ["--prefill-context-parallel-size", "2"]
+    model, options = single_recipe()
+    del options["kv-transfer-config"]
     if mode == "pcp":
-        args[attention_index] = json.dumps({"backend": "FLASHINFER_MLA_SPARSE_SM120"})
+        options["attention-config"] = {"backend": "FLASHINFER_MLA_SPARSE_SM120"}
+        options["prefill-context-parallel-size"] = 2
     elif mode == "dcp":
         # SM120 sparse MLA 不返回 LSE；DCP 用真实支持 LSE 的 dense MLA 路径。
         model = "deepseek-ai/DeepSeek-V3"
-        overrides.pop("index_topk")
+        overrides = options["hf-overrides"]
+        del overrides["index_topk"]
         overrides["num_attention_heads"] = 16
-        args[attention_index] = json.dumps(
-            {
-                "backend": "TRITON_MLA",
-                "mla_prefill_backend": "FLASH_ATTN",
-            }
-        )
-        args[args.index("--kv-cache-dtype") + 1] = "auto"
-        args[args.index("--tensor-parallel-size") + 1] = "2"
+        options["attention-config"] = {"backend": "TRITON_MLA", "mla_prefill_backend": "FLASH_ATTN"}
+        options["kv-cache-dtype"] = "auto"
+        options["tensor-parallel-size"] = 2
         # 请求仅使用 token IDs；不依赖本地未缓存的 V3 tokenizer 文件。
-        args.append("--skip-tokenizer-init")
-        parallel = [
-            "--decode-context-parallel-size",
-            "2",
-            "--dcp-comm-backend",
-            "ag_rs",
-        ]
+        options["skip-tokenizer-init"] = True
+        options["decode-context-parallel-size"] = 2
+        options["dcp-comm-backend"] = "ag_rs"
     else:
         raise ValueError(mode)
-    args[overrides_index] = json.dumps(overrides)
-    args[args.index("--max-model-len") + 1] = "4096"
-    args[args.index("--max-num-batched-tokens") + 1] = "512"
+    options["max-model-len"] = 4096
+    options["max-num-batched-tokens"] = 512
     return [
         sys.executable,
         "-m",
         "vllm.entrypoints.cli.main",
         "serve",
         model,
-        *args,
-        *parallel,
+        *recipe_argv(options),
         "--seed",
         "42",
         "--served-model-name",

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import runpy
 import shlex
 import subprocess
 import sys
@@ -17,6 +16,7 @@ from urllib.request import Request, urlopen
 
 from trace_python.call_stack_analysis import Target, TraceConfig
 from trace_python.call_stack_analysis.config.startup_common import _stop
+from trace_python.vllm_recipe import recipe_argv, single_recipe
 
 REPOSITORY = Path(__file__).resolve().parents[3]
 ROOT = REPOSITORY / "code/vllm-workspace/vllm"
@@ -27,37 +27,27 @@ REQUEST_FIELDS = ("request.request_id", "request.num_computed_tokens")
 
 
 def _command(port: int, namespace: str) -> list[str]:
-    sys.path.insert(0, str(REPOSITORY / "code/dev"))
-    recipe = runpy.run_path(
-        str(REPOSITORY / "code/dev/serve_config/deepseek-v3.2-hisparse.py")
-    )["config"]
-    arguments = list(recipe.serve_command[3:])
-    index = arguments.index("--attention-config") + 1
-    attention = json.loads(arguments[index])
-    attention.pop("hisparse_config")
-    arguments[index] = json.dumps(attention)
-    index = arguments.index("--kv-transfer-config") + 1
-    arguments[index] = json.dumps(
-        {
-            "kv_connector": "MooncakeStoreConnector",
-            "kv_role": "kv_both",
-            "kv_load_failure_policy": "fail",
-            "kv_connector_extra_config": {
-                "cache_prefix": namespace,
-                "load_async": True,
-                "lookup_async": True,
-                "lookup_prefetch_limit": 4,
-                "save_decode_cache": False,
-            },
-        }
-    )
+    model, options = single_recipe()
+    del options["attention-config"]["hisparse_config"]
+    options["kv-transfer-config"] = {
+        "kv_connector": "MooncakeStoreConnector",
+        "kv_role": "kv_both",
+        "kv_load_failure_policy": "fail",
+        "kv_connector_extra_config": {
+            "cache_prefix": namespace,
+            "load_async": True,
+            "lookup_async": True,
+            "lookup_prefetch_limit": 4,
+            "save_decode_cache": False,
+        },
+    }
     return [
         sys.executable,
         "-m",
         "vllm.entrypoints.cli.main",
         "serve",
-        recipe.model,
-        *arguments,
+        model,
+        *recipe_argv(options),
         "--host",
         "127.0.0.1",
         "--port",

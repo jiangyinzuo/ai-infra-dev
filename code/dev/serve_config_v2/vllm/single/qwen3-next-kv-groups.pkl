@@ -1,0 +1,25 @@
+platform = "cuda"
+
+serve: Dynamic = new {
+  // ./ 指目标机的 ai-infra-dev 仓库根目录。模型结构随配方一起分发。
+  model = "./code/dev/serve_config_v2/vllm/single/qwen3-next-kv-groups"
+  `load-format` = "dummy"
+  `skip-tokenizer-init` = true
+  `served-model-name` = "tiny-qwen3-next-kv-groups"
+  dtype = "bfloat16"
+  `kv-cache-dtype` = "auto"
+  seed = 42
+  `tensor-parallel-size` = 1
+  `max-model-len` = 8192
+  `max-num-batched-tokens` = 1024
+  `max-num-seqs` = 1
+  // 固定学习用 KV 池的大小。
+  `num-gpu-blocks-override` = 128
+  `disable-extensible-kv-cache` = true
+  `no-enable-prefix-caching` = true
+  `enable-chunked-prefill` = true
+  `enforce-eager` = true
+  `shutdown-timeout` = 30
+}
+
+output { value = serve }

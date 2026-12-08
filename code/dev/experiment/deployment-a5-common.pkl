@@ -2,7 +2,7 @@ amends "deployment-common.pkl"
 
 // A5 hardware and runtime defaults shared by the accuracy and performance manifests.
 parallel_start = true
-runtime_dir = "~/trace-python-log/glm53-hisparse-pd"
+runtime_dir = "~/ai-infra-dev-runtime-data/glm53-hisparse-pd"
 local dataInterface = "data0.3001"
 env {
   ["HCCL_BUFFSIZE"] = "400"

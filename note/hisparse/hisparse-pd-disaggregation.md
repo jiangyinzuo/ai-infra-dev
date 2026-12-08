@@ -15,11 +15,14 @@
 PD不对等？
 
 ## vLLM PD分离 + HiSparse
+
+从仓库的 `code/` 目录运行以下命令，控制端需安装 Pkl CLI。两张 GPU 的 UUID 按 Prefill、Decode 顺序传入。各配方共用本机端口；切换前用 `dev vllm serve stop` 停止上一组。
+
 ### 1. 纯 NIXL + pull
 
  ```bash
 "$HOME/ai-infra-dev/code/vllm-workspace/vllm/.venv/bin/python" dev vllm serve \
-  --script glm-5.3-nixl-pd-pull.py \
+  --config dev/serve_config_v2/vllm/pd/glm-5.3-nixl-pd-pull.pkl \
   --devices "$P_GPU_UUID,$D_GPU_UUID"
  ```
 
@@ -27,7 +30,7 @@ PD不对等？
 
  ```bash
 "$HOME/ai-infra-dev/code/vllm-workspace/vllm/.venv/bin/python" dev vllm serve \
-  --script glm-5.3-nixl-pd-push.py \
+  --config dev/serve_config_v2/vllm/pd/glm-5.3-nixl-pd-push.pkl \
   --devices "$P_GPU_UUID,$D_GPU_UUID"
  ```
 
@@ -35,7 +38,7 @@ PD不对等？
 
  ```bash
 "$HOME/ai-infra-dev/code/vllm-workspace/vllm/.venv/bin/python" dev vllm serve \
-  --script glm-5.3-hisparse-pd.py \
+  --config dev/serve_config_v2/vllm/pd/glm-5.3-hisparse-pd.pkl \
   --devices "$P_GPU_UUID,$D_GPU_UUID"
  ```
 
@@ -43,7 +46,7 @@ PD不对等？
 
  ```bash
 "$HOME/ai-infra-dev/code/vllm-workspace/vllm/.venv/bin/python" dev vllm serve \
-  --script glm-5.3-hisparse-pd-push.py \
+  --config dev/serve_config_v2/vllm/pd/glm-5.3-hisparse-pd-push.pkl \
   --devices "$P_GPU_UUID,$D_GPU_UUID"
  ```
 
@@ -55,6 +58,8 @@ NixlPushConnector does not support mixed-memory KV caches
  ```
 
 ./hisparse-nixl-push-failed.log
+
+新启动的进程将角色日志写入 `/tmp/vllm-dev-<uid>-<hostname>/serve-<id>-{prefill,decode,proxy}.log`。同目录下 `serve-<id>-proxy-trace` 是这次代理追踪的文件名前缀。
 
 ## PD分离(nixl pull) + HiSparse中的KVCache传输
 

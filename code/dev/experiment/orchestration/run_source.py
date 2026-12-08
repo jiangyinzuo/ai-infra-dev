@@ -31,15 +31,13 @@ class RunSource:
     expected: int | None = None
     generic_accuracy: bool = False
     result: dict | None = None
+    native_args: tuple[str, ...] = ()
+    managed_stage: bool = False
 
-
-def argument(argv: list[str], option: str) -> str | None:
-    for index, value in enumerate(argv):
-        if value == option:
-            return argv[index + 1] if index + 1 < len(argv) else None
-        if value.startswith(option + "="):
-            return value.split("=", 1)[1]
-    return None
+    @property
+    def reused_run(self) -> str | None:
+        value = option_value(self.native_args, "--reuse", "-r")
+        return value if value and not value.startswith("-") else None
 
 
 def experiment_directory(text: str) -> str | None:
@@ -103,6 +101,15 @@ def _decode(group_dir, config):
     return node["host"], node["container"]
 
 
+def _stage_records(directory):
+    records = {}
+    for path in (directory / ".stage-metadata").glob("*.json"):
+        record = read_object(path)
+        if (record.get("version") == 1 and isinstance(record.get("stage"), str)
+                and isinstance(record.get("work_dir"), str) and isinstance(record.get("args"), list)):
+            records[record["stage"]] = record
+    return records
+
 def _group_source(directory, config, unit, mode, stage):
     exits_path = directory / "benchmark-exits.json"
     try:
@@ -114,22 +121,32 @@ def _group_source(directory, config, unit, mode, stage):
         return RunSource(unit, None, group=directory.name, mode="serve", group_dir=directory)
     plan = {s.id: s for s in stages(benchmark)} if "tasks" in benchmark else {}
     saved = read_object(directory / "benchmark-results.json")
-    if not stage:
+    records = _stage_records(directory)
+    if stage is None:
         try:
             current = (directory / ".active-stage").read_text().strip()
         except FileNotFoundError:
             current = None
         if current and stage_kind(current) and mode in {"auto", stage_kind(current)}:
             stage = current
-    logs = [log for log in directory.glob("*.log") if stage_kind(log.stem)
-            and mode in {"auto", stage_kind(log.stem)} and (stage is None or stage == log.stem)]
-    # bindfs 的日志时间戳可能相同，此时按已有退出记录的执行顺序区分已完成档位。
-    completion_order = {label: index for index, label in enumerate(exits)}
-    log = max(logs, key=lambda p: (p.stem not in exits, p.stat().st_mtime_ns, completion_order.get(p.stem, -1)),
-              default=None)
-    if log:
-        stage = log.stem
-    elif not stage:
+        elif records:
+            stage = next((name for name in reversed(exits) if name in records and mode in {"auto", stage_kind(name)}), None)
+            if stage is None:
+                stage = next((name for name in reversed(plan) if name in records and mode in {"auto", stage_kind(name)}), None)
+    record = records.get(stage)
+    log = directory / f"{stage}.log" if stage else None
+    if log is not None and not log.is_file():
+        log = None
+    # Only historical runs lacking stage metadata need the AISBench log to locate results.
+    if not records:
+        logs = [path for path in directory.glob("*.log") if stage_kind(path.stem)
+                and mode in {"auto", stage_kind(path.stem)} and (stage is None or stage == path.stem)]
+        completion_order = {label: index for index, label in enumerate(exits)}
+        log = max(logs, key=lambda path: (path.stem not in exits, path.stat().st_mtime_ns,
+                                          completion_order.get(path.stem, -1)), default=None)
+        if log:
+            stage = log.stem
+    if not stage:
         stage = next((s for s in reversed(exits) if stage_kind(s) and mode in {"auto", stage_kind(s)}), None)
         if not stage:
             stage = next((s for s in reversed(saved) if stage_kind(s) and mode in {"auto", stage_kind(s)}), None)
@@ -155,8 +172,10 @@ def _group_source(directory, config, unit, mode, stage):
         selected = next((s for s in plan.values() if s.kind == "accuracy"), None)
     archive = directory / "aisbench-results.tar.gz"
     archive = archive if archive.is_file() else None
-    argv, native = _log_location(log) if log else ([], None)
-    invocation = argv or (selected.args if selected else ())
+    argv, native = _log_location(log) if log and not record else ([], None)
+    if record:
+        native = Path(record["work_dir"])
+    invocation = record["args"] if record else (argv or (selected.args if selected else ()))
     batch_size = option_value(invocation, "--batch-size")
     load = perf_stage_parts(stage) if stage else None
     concurrency = int(batch_size) if batch_size else (load[1] if load else None)
@@ -182,16 +201,20 @@ def _group_source(directory, config, unit, mode, stage):
     return RunSource(unit, native, decode, directory.name, stage, stage_mode, concurrency,
                      exits.get(stage), archive, directory,
                      option_value(invocation, "--mode", "-m") == "pressure", stage_log=log,
-                     expected=int(expected) if expected else None, generic_accuracy=generic, result=result)
+                     expected=int(expected) if expected else None, generic_accuracy=generic, result=result,
+                     startup_failed=bool((directory / "error.txt").is_file() and stage not in exits
+                                         and stage not in saved and not record and not log),
+                     native_args=tuple(invocation) if record else (), managed_stage=record is not None)
 
 
 def _group_marker(directory):
-    return (any((directory / name).is_file() for name in ("launch.json", "startup.json", ".active-stage",
-                                                          "benchmark-exits.json", "aisbench-results.tar.gz"))
+    return ((directory / ".stage-metadata").is_dir()
+            or any((directory / name).is_file() for name in ("launch.json", "startup.json", ".active-stage",
+                                                              "benchmark-exits.json", "aisbench-results.tar.gz"))
             or any(stage_kind(log.stem) for log in directory.glob("*.log")))
 
 
-def experiment_sources(directory: Path, *, unit=None, mode="auto", group=None, stage=None, active=False) -> list[RunSource]:
+def experiment_sources(directory: Path, *, unit=None, mode="auto", group=None, stage=None) -> list[RunSource]:
     if group and (Path(group).name != group or group in {".", ".."}):
         return []
     if (directory / "deployment.yaml").is_file():
@@ -212,16 +235,14 @@ def experiment_sources(directory: Path, *, unit=None, mode="auto", group=None, s
     else:
         config = {}
         groups = [p.parent for p in directory.glob("*/launch.json") if not group or p.parent.name == group]
-    if active and len(groups) > 1:
-        groups = [p for p in groups if not (p / "aisbench-results.tar.gz").exists()]
     return [source for p in sorted(groups) if (source := _group_source(p, config, unit, mode, stage))]
 
 
-def native_source(path: Path, unit=None, *, group=None, stage=None, argv=()) -> RunSource:
+def native_source(path: Path, unit=None, *, group=None, stage=None) -> RunSource:
     options = native_options(path)
-    native_mode = option_value(argv, "--mode", "-m") or options.get("mode")
+    native_mode = options.get("mode")
     load = perf_stage_parts(stage) if stage else None
-    concurrency = options.get("batch_size") or option_value(argv, "--batch-size") or (load[1] if load else None)
+    concurrency = options.get("batch_size") or (load[1] if load else None)
     if stage:
         mode = stage_kind(stage)
     elif native_mode in {"perf", "pressure", "perf_viz"} or (path / "performances").is_dir():
@@ -232,7 +253,7 @@ def native_source(path: Path, unit=None, *, group=None, stage=None, argv=()) -> 
         mode = "perf"
     else:
         mode = None
-    expected = option_value(argv, "--num-prompts") or options.get("num_prompts")
+    expected = options.get("num_prompts")
     is_gpqa, result = native_accuracy(path) if mode == "accuracy" and path.is_dir() else (False, {})
     expected = expected or (result.get("expected") if is_gpqa else None)
     return RunSource(unit, path, group=group, stage=stage, mode=mode,

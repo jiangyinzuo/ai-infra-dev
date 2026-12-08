@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 import os
-import runpy
 import signal
 import subprocess
 import sys
@@ -21,22 +20,16 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from trace_python.vllm_recipe import recipe_argv, single_recipe
+
 REPOSITORY = Path(__file__).resolve().parents[3]
 VLLM_ROOT = REPOSITORY / "code/vllm-workspace/vllm"
-RECIPE = REPOSITORY / "code/dev/serve_config/deepseek-v3.2-hisparse.py"
 
 
 def _phase(name: str, request_id: str | None = None) -> None:
     print(
         "TRACE_PHASE", json.dumps({"name": name, "request_id": request_id}), flush=True
     )
-
-
-def _remove_flag(arguments: list[str], flag: str) -> None:
-    """Remove a flag and its JSON/string value from a recipe command."""
-    while flag in arguments:
-        index = arguments.index(flag)
-        del arguments[index : index + 2]
 
 
 def command(
@@ -48,56 +41,34 @@ def command(
     port: int,
 ) -> list[str]:
     """Build a deployment command from the checked-in tiny random MoE recipe."""
-    sys.path.insert(0, str(REPOSITORY / "code/dev"))
-    recipe = runpy.run_path(str(RECIPE))["config"]
-    arguments = list(recipe.serve_command[3:])
-
-    # These examples are ordinary MoE/EP runs, not HiSparse or KV transfer.
-    _remove_flag(arguments, "--kv-transfer-config")
-    attention_index = arguments.index("--attention-config") + 1
-    attention = json.loads(arguments[attention_index])
-    attention.pop("hisparse_config", None)
-    arguments[attention_index] = json.dumps(attention)
-
-    tensor_index = arguments.index("--tensor-parallel-size") + 1
-    arguments[tensor_index] = str(tp_size)
-    # The base tiny recipe has eight heads for TP=1.  TP=2 must retain eight
-    # heads per rank, hence a total of sixteen heads.
-    overrides_index = arguments.index("--hf-overrides") + 1
-    overrides = json.loads(arguments[overrides_index])
-    overrides["num_attention_heads"] = 8 * tp_size
-    arguments[overrides_index] = json.dumps(overrides)
-
-    arguments.extend(
-        [
-            "--data-parallel-size",
-            str(dp_size),
-            "--data-parallel-size-local",
-            str(dp_size),
-            "--enable-expert-parallel",
-            "--all2all-backend",
-            "allgather_reducescatter",
-            "--distributed-executor-backend",
-            "mp",
-            "--host",
-            "127.0.0.1",
-            "--port",
-            str(port),
-            "--shutdown-timeout",
-            "30",
-        ]
-    )
+    model, options = single_recipe()
+    del options["kv-transfer-config"]
+    options["attention-config"].pop("hisparse_config", None)
+    options["tensor-parallel-size"] = tp_size
+    # Keep eight attention heads per TP rank.
+    options["hf-overrides"]["num_attention_heads"] = 8 * tp_size
+    options.update({
+        "data-parallel-size": dp_size,
+        "data-parallel-size-local": dp_size,
+        "enable-expert-parallel": True,
+        "all2all-backend": "allgather_reducescatter",
+        "distributed-executor-backend": "mp",
+        "host": "127.0.0.1",
+        "port": port,
+        "shutdown-timeout": 30,
+    })
     if enable_eplb:
         assert eplb_config is not None
-        arguments.extend(["--enable-eplb", "--eplb-config", json.dumps(eplb_config)])
+        options["enable-eplb"] = True
+        options["eplb-config"] = eplb_config
 
     return [
         sys.executable,
         "-m",
         "vllm.entrypoints.cli.main",
         "serve",
-        recipe.model,
-        *arguments,
+        model,
+        *recipe_argv(options),
     ]
 
 

@@ -3,11 +3,11 @@ import ast
 from argparse import Namespace
 import os
 from pathlib import Path
-import runpy
 import sys
 from typing import cast
 
 from trace_python.object_flow_analysis import FlowConfig, Origin
+from trace_python.vllm_recipe import recipe_argv, single_recipe
 
 REPO = Path(__file__).resolve().parents[3]
 ROOT = REPO / "code/vllm-workspace/vllm"
@@ -21,17 +21,16 @@ def run():
     old_path = sys.path[:]
     engine = None
     try:
-        sys.path.insert(0, str(REPO / "code/dev"))
         from vllm import SamplingParams
         from vllm.engine.arg_utils import EngineArgs
         from vllm.outputs import RequestOutput
         from vllm.utils.argparse_utils import FlexibleArgumentParser
         from vllm.v1.engine.llm_engine import LLMEngine
 
-        serve = runpy.run_path(str(REPO / "code/dev/serve_config/deepseek-v3.2-hisparse.py"))["config"]
+        model, options = single_recipe()
         parser = EngineArgs.add_cli_args(FlexibleArgumentParser())
         parsed = cast(Namespace, parser.parse_args([
-            "--model", serve.model, *serve.serve_command[3:],
+            "--model", model, *recipe_argv(options, parser),
             "--distributed-executor-backend", "uni",
         ]))
         engine = LLMEngine.from_engine_args(EngineArgs.from_cli_args(parsed))

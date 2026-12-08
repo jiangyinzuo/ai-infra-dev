@@ -33,7 +33,7 @@ python3 ~/ai-infra-dev/code/dev vllm-ascend install \
 
 ## 启动服务（容器、宿主机或虚拟环境）
 
-`vllm serve` 和 `vllm-ascend serve` 都可以用 `--config PATH` 启动 Pkl 配方。共享角色配方位于 `code/dev/serve_config_v2/`，实验部署也可直接导入这些配方。配方的 `serve` 定义原生 vLLM 选项，可用 `env` 定义服务环境变量。设备数由配方的并行设置计算。执行命令的机器需在 `PATH` 中安装 [Pkl](https://pkl-lang.org/)，从 WSL 控制容器时 `PATH` 和配方路径均在 WSL 上解析。
+`vllm serve` 和 `vllm-ascend serve` 都可以用 `--config PATH` 启动 Pkl 配方。`code/dev/serve_config_v2/` 下的 `vllm/` 对应 NVIDIA GPU，`vllm-ascend/` 对应 Ascend NPU，实验部署也可直接导入这些配方。配方的 `serve` 定义原生 vLLM 选项，`env` 定义服务环境变量，设备数由并行设置计算。从 WSL 控制容器时，Pkl CLI 和配方路径均在 WSL 上解析。[配方目录与使用示例](../dev/serve_config_v2/README.md) · [安装 Pkl CLI](https://pkl-lang.org/)
 
 在仓库根目录启动 Ascend 单机 TP8 配方：
 
@@ -43,35 +43,23 @@ python3 code/dev vllm-ascend serve \
   --model /mnt/share/weights/GLM-5.3-w4a4c8-mxfp4 --devices 0,1,2,3,4,5,6,7
 ```
 
-自定义 Python 编排使用 `--script`，按文件名加载 `code/dev/serve_config/` 下的配置。例如 `qwen3.5-0.8b.py`：
-
-```python
-from serve_config import ServeConfig
-
-config = ServeConfig(
-    device_count=1,
-    serve_command=["vllm", "serve", "{model}", "--tensor-parallel-size", "1"],
-)
-```
+Qwen3.5-0.8B 在 GPU 和 Ascend 上共享单卡配置。从仓库根目录按平台运行，`--model` 指向目标机器上的本地权重目录。省略它时会交互选择模型。从 WSL 发起时，追加 `--host HOST --container NAME`。
 
 ```bash
 # Ascend NPU
-python3 ~/ai-infra-dev/code/dev vllm-ascend serve --script qwen3.5-0.8b.py
-python3 ~/ai-infra-dev/code/dev vllm-ascend serve --script qwen3.5-0.8b.py --model /mnt/share/weights/Qwen3.5-0.8B --devices 0
-python3 ~/ai-infra-dev/code/dev vllm-ascend serve status
-python3 ~/ai-infra-dev/code/dev vllm-ascend serve stop
-# NVIDIA GPU（使用已安装 CUDA vLLM 的 Python 环境）
-python3 ~/ai-infra-dev/code/dev vllm serve --script qwen3.5-0.8b.py
-python3 ~/ai-infra-dev/code/dev vllm serve status
-python3 ~/ai-infra-dev/code/dev vllm serve stop
-# WSL 可追加 --host HOST --container NAME；--script 只传 code/dev/serve_config 下的文件名
+python3 code/dev vllm-ascend serve \
+  --config code/dev/serve_config_v2/vllm-ascend/single/qwen3.5-0.8b.pkl \
+  --model /mnt/share/weights/Qwen3.5-0.8B --devices 0
+# NVIDIA GPU，使用已安装 CUDA vLLM 的 Python 环境
+python3 code/dev vllm serve \
+  --config code/dev/serve_config_v2/vllm/single/qwen3.5-0.8b.pkl
 ```
 
-配置中的 `serve_command` 使用上游命令 `vllm serve`，不随 dev 资源名改成 `vllm-ascend`。dev 将参数中的 `{model}` 替换为所选模型路径或配置提供的默认模型 ID；`vllm-ascend serve` 设置 `ASCEND_RT_VISIBLE_DEVICES`，`vllm serve` 设置 `CUDA_VISIBLE_DEVICES`，并检查所选设备数等于 `device_count`，不会自动切换平台。命令直接执行，不经 shell，不额外添加 TP、端口或其他参数；工作目录为配置文件所在目录。启动前打印最终命令。配置导入会执行 Python 顶层代码，只加载可信文件；顶层只定义配置，不启动进程或占用设备。
+`vllm-ascend serve` 通过 `ASCEND_RT_VISIBLE_DEVICES` 选择 NPU，`vllm serve` 通过 `CUDA_VISIBLE_DEVICES` 选择 GPU。启动器根据配方的并行设置检查所选设备数量。
 
 显式 `--model` 仍只接受本地模型路径；未指定时先使用配置的 `model` 默认值，配置未提供默认值则复用 `models discovery` 搜索本机模型，使用 `~/plugged/fzf/bin/fzf` 实时模糊选择；缺少 fzf 时退回编号选择。NPU 延续 npu-top 空闲检查和全局逻辑 ID 选择。GPU 的空闲条件是 nvidia-smi 未报告 compute process 且 GPU utilization 为 0；非零显存占用不直接判忙，选择时显示显存用量，残留显示/驱动占用仍可能影响启动。`--devices` 接受 nvidia-smi 的编号或无歧义的 GPU UUID 前缀，最终用完整 UUID 设置 CUDA 可见性，不把 CUDA ordinal 当作 nvidia-smi 编号。继承的 `CUDA_VISIBLE_DEVICES` 会限制候选设备：UUID 可直接解析，数字掩码仅在已有 `CUDA_DEVICE_ORDER=PCI_BUS_ID` 时按 PCI 顺序解析，否则拒绝猜测；工具不修改设备排序环境。空掩码或 `-1` 表示无可用 GPU。MIG 或所选平台遥测不可用时拒绝启动，不悄悄切换另一平台。
 
-服务后台运行，日志路径在启动后打印；后台进程启动不等于 API 已就绪。GPU 与 NPU 的服务状态、日志独立，启动或停止其中一种不会管理另一种；各自再次启动时询问是否停止旧服务并重启。对应资源的 `serve stop` 只停止本工具记录的实例，绝不按进程名批量杀进程。状态和日志按用户、容器 hostname 及资源保存在 `/tmp`，容器重建后不保证保留。空闲检查只涵盖容器可见信息，不提供跨用户独占分配，检查与启动之间仍有竞争窗口。
+服务后台运行，日志路径在启动后打印；后台进程启动不等于 API 已就绪。GPU 与 NPU 的服务状态、日志独立，各自再次启动时询问是否停止旧服务并重启。对应资源的 `serve stop` 只停止本工具记录的实例。状态和日志按用户、容器 hostname 及资源保存在目标机的运行目录下，默认父目录为 `/tmp`。Pkl 配方可用顶层 `runtime_dir` 指定父目录，执行 `serve status`、`serve show-log` 和 `serve stop` 时传入启动用的 `--config` 即可定位同一组服务。容器重建后不保证保留状态。空闲检查只涵盖容器可见信息，检查与启动之间仍有竞争窗口。
 
 `serve status` 显示本工具记录的服务是否运行，以及 PID、模型、设备、配置和日志路径；不代表 API 已就绪，不清理过期记录。WSL 远程查询支持相同的 `--host`、`--container` 参数，不进入日志跟随。
 
@@ -79,18 +67,19 @@ python3 ~/ai-infra-dev/code/dev vllm serve stop
 
 ### 双卡 RTX PRO 2000 上学习 DeepSeek-V3.2 HiSparse
 
-`deepseek-v3.2-hisparse.py` 是单卡学习配置：两张 SM120 16GiB 卡中只选择一张空闲卡，TP=1，不要求双卡通信。它使用 4 层、hidden size 256、8 个路由专家和 BF16 随机权重，保留 MLA 维度与 `index_topk=2048`，采用 `FLASHINFER_MLA_SPARSE_SM120`、`fp8_ds_mla` KV、64-token block、4096 行热缓冲和 1GiB 主机池。HiSparse 自动选择 Model Runner V2；起步使用 eager，不启用 speculative decoding，不设置服务的输出缓冲或其他运行时环境变量。
+`deepseek-v3.2-hisparse.pkl` 是单卡学习配置：两张 SM120 16GiB 卡中只选择一张空闲卡，TP=1，不要求双卡通信。它使用 4 层、hidden size 256、8 个路由专家和 BF16 随机权重，保留 MLA 维度与 `index_topk=2048`，采用 `FLASHINFER_MLA_SPARSE_SM120`、`fp8_ds_mla` KV、64-token block、4096 行热缓冲和 1GiB 主机池。HiSparse 自动选择 Model Runner V2；起步使用 eager，不启用 speculative decoding，不设置服务的输出缓冲或其他运行时环境变量。
 
 在 `code/vllm-workspace/vllm` 中使用已经准备好的 CUDA 虚拟环境（以下 `--no-sync --offline` 只防止 uv 同步依赖，不阻止 Hugging Face 联网）：
 
 ```bash
 cd ~/ai-infra-dev/code/vllm-workspace/vllm
-uv run --no-sync --offline python ../../dev vllm serve --script deepseek-v3.2-hisparse.py
+recipe=../../dev/serve_config_v2/vllm/single/deepseek-v3.2-hisparse.pkl
+uv run --no-sync --offline python ../../dev vllm serve --config "$recipe"
 # 固定使用 nvidia-smi 编号 0；也可传完整 GPU UUID
-uv run --no-sync --offline python ../../dev vllm serve --script deepseek-v3.2-hisparse.py --devices 0
+uv run --no-sync --offline python ../../dev vllm serve --config "$recipe" --devices 0
 # 完全离线时，目录需已包含 config.json、tokenizer 等元数据
-uv run --no-sync --offline python ../../dev vllm serve --script deepseek-v3.2-hisparse.py --model /path/to/local/DeepSeek-V3.2 --devices 0
-uv run --no-sync --offline python ../../dev vllm serve stop
+uv run --no-sync --offline python ../../dev vllm serve --config "$recipe" --model /path/to/local/DeepSeek-V3.2 --devices 0
+uv run --no-sync --offline python ../../dev vllm serve stop --config "$recipe"
 ```
 
 配置默认模型为 `deepseek-ai/DeepSeek-V3.2`。`--load-format dummy` 不下载完整模型权重，但仍需模型配置、tokenizer 等元数据，首次启动可能访问 Hugging Face；随机权重输出没有语言质量意义，仅适合观察调度、KV 分配/寻址、host mirror、spill 和 restore。

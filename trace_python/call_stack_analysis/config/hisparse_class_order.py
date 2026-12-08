@@ -3,13 +3,12 @@
 import ast
 import json
 import os
-import runpy
-import sys
 from argparse import Namespace
 from pathlib import Path
 from typing import cast
 
 from trace_python.call_stack_analysis import Target, TraceConfig
+from trace_python.vllm_recipe import recipe_argv, single_recipe
 
 REPOSITORY = Path(__file__).resolve().parents[3]
 ROOT = REPOSITORY / "code/vllm-workspace/vllm"
@@ -127,27 +126,20 @@ def run(start):
     # 先启用再导入/构造引擎，不能漏掉各类的创建和绑定顺序。
     start()
     _phase("engine_init")
-    sys.path.insert(0, str(REPOSITORY / "code/dev"))
     from vllm import SamplingParams
     from vllm.engine.arg_utils import EngineArgs
     from vllm.outputs import RequestOutput
     from vllm.utils.argparse_utils import FlexibleArgumentParser
     from vllm.v1.engine.llm_engine import LLMEngine
 
-    serve = runpy.run_path(str(
-        REPOSITORY / "code/dev/serve_config/deepseek-v3.2-hisparse.py"
-    ))["config"]
-    arguments = list(serve.serve_command[3:])
-    arguments[arguments.index("--max-model-len") + 1] = "16384"
-    index = arguments.index("--attention-config") + 1
-    attention = json.loads(arguments[index])
-    attention["hisparse_config"] = {
+    model, options = single_recipe()
+    options["max-model-len"] = 16384
+    options["attention-config"]["hisparse_config"] = {
         "device_buffer_size": 2048, "eager_host_mirror": False,
     }
-    arguments[index] = json.dumps(attention)
     parser = EngineArgs.add_cli_args(FlexibleArgumentParser())
     parsed = cast(Namespace, parser.parse_args([
-        "--model", serve.model, *arguments,
+        "--model", model, *recipe_argv(options, parser),
         "--distributed-executor-backend", "uni",
         "--no-enable-extensible-kv-cache", "--num-gpu-blocks-override", "512",
     ]))

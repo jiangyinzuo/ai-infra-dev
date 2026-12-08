@@ -26,8 +26,8 @@ _ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_ROOT / "code/dev"))
 
 from aisbench.plan import perf_stage_parts, stage_kind, stages, tasks
-from experiment.orchestration.deadline import controller_state
 from experiment.orchestration.run_registry import (
+    active_group,
     historical_runs,
     registered_runs,
     state_dir,
@@ -41,10 +41,12 @@ def _read(*command: str, timeout: int = 5) -> bytes:
 
 
 def _metrics(node: dict) -> bytes:
-    argv = node["command"]
-    address = IPv4Address(argv[argv.index("--host") + 1])
-    port = int(argv[argv.index("--port") + 1])
-    return _remote_metrics(node["host"], address, port, container=node.get("container"))
+    if "address" in node:
+        address, port = node["address"], node["port"]
+    else:  # Historical launch.json only recorded the command.
+        argv = node["command"]
+        address, port = argv[argv.index("--host") + 1], argv[argv.index("--port") + 1]
+    return _remote_metrics(node["host"], IPv4Address(address), int(port), container=node.get("container"))
 
 
 def _remote_metrics(host: str, address: IPv4Address, port: int, *, timeout: int = 8, container: str | None = None) -> bytes:
@@ -135,15 +137,6 @@ def _performance_progress(group_dir: pathlib.Path) -> bytes:
     return ("\n".join(lines) + "\n").encode()
 
 
-def _active_group(output: pathlib.Path) -> str | None:
-    if controller_state(output) == "running":
-        try:
-            return (output / ".active-group").readlink().name
-        except FileNotFoundError:
-            pass
-    return None
-
-
 def _active_stage(group_dir: pathlib.Path, fallback: str | None) -> str | None:
     try:
         return (group_dir / ".active-stage").read_text().strip()
@@ -223,8 +216,8 @@ def _register(runs: set[pathlib.Path], listener: str) -> tuple[dict[str, _Scrape
 
 def _register_run(routes, jobs, listener, output):
     summary = output / "aisbench-performance-summary.csv"
-    active_group = _active_group(output)
-    if active_group is None and not summary.is_file():
+    current_group = active_group(output)
+    if current_group is None and not summary.is_file():
         return
     summary_groups = set()
     if summary.is_file():
@@ -244,14 +237,14 @@ def _register_run(routes, jobs, listener, output):
     site = config[client_role(config)]["host"].partition("-")[0]
     for group in config["groups"]:
         group_dir = output / group
-        live = group == active_group and (group_dir / "launch.json").is_file()
+        live = group == current_group and (group_dir / "launch.json").is_file()
         if not live and group not in summary_groups:
             continue
         key = hashlib.sha256(f"{output}/{group}".encode()).hexdigest()
         labels = {"site": site, "experiment": run_id, "group": group, **hosts}
 
         def active(group=group):
-            return _active_group(output) == group
+            return active_group(output) == group
 
         def target(job, endpoint, instance, *, labels=labels, **extra):
             jobs[job].append({"targets": [listener], "labels": {

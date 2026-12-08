@@ -337,10 +337,10 @@ def test_prepare_rejects_legacy_authored_formats(tmp_path, extension):
 
 
 def test_prepare_explains_missing_pkl_before_provisioning(tmp_path):
-    output = tmp_path / "prepared"
+    output = tmp_path / "ai-infra-dev-runtime-data"
     result = subprocess.run(
-        [sys.executable, "-B", str(DEV), "experiment", "prepare", "--output", str(output)],
-        env={**os.environ, "PATH": str(tmp_path)}, capture_output=True, text=True, timeout=5, check=False,
+        [sys.executable, "-B", str(DEV), "experiment", "prepare"],
+        env={**os.environ, "HOME": str(tmp_path), "PATH": str(tmp_path)}, capture_output=True, text=True, timeout=5, check=False,
     )
     assert result.returncode == 2 and "控制端 PATH 中未找到 pkl" in result.stderr
     assert not output.exists()
@@ -393,10 +393,11 @@ def test_invalid_manifest_is_rejected_before_remote_setup(tmp_path, monkeypatch,
     monkeypatch.setattr(host_prepare, "prepare_hosts", forbid_remote)
     manifest = tmp_path / "deployment.pkl"
     manifest.write_text(f'amends "{A5_MANIFEST.as_uri()}"\n{overrides}\n')
-    output = tmp_path / "logs"
+    monkeypatch.setenv("HOME", str(tmp_path))
+    output = tmp_path / "ai-infra-dev-runtime-data"
     parser = argparse.ArgumentParser()
     run.add_arguments(parser)
-    args = parser.parse_args(["prepare", "--config", str(manifest), "--output", str(output)])
+    args = parser.parse_args(["prepare", "--config", str(manifest)])
     with pytest.raises(SystemExit) as error:
         run.execute(args, parser)
     assert error.value.code == 2
@@ -424,7 +425,7 @@ def test_worktree_head_selects_runtime_and_detects_drift(monkeypatch):
     def runtime_commands():
         return [service.command[4] for service in deploy.services(config, group, EXPERIMENT)[:2]]
 
-    assert runtime_commands() == [f"{node['home']}/trace-python-log/glm53-hisparse-pd/runtime-{'a' * 12}/bin/python"
+    assert runtime_commands() == [f"{node['home']}/ai-infra-dev-runtime-data/glm53-hisparse-pd/runtime-{'a' * 12}/bin/python"
                                   for node in (p, d)]
     heads[p["host"]] = "b" * 40
     with pytest.raises(ValueError, match="P/D 提交不一致"):
@@ -481,6 +482,28 @@ def test_runtime_preflight_failure_preserves_diagnostic_and_blocks_launch(tmp_pa
     assert [launch["commit"] for launch in launches[:2]] == [commit, commit]
 
 
+def test_historical_prepared_controller_receives_its_native_output_option(tmp_path):
+    prepared = tmp_path / "old snapshot"
+    dev = prepared / "ai-infra-dev/code/dev"
+    (dev / "experiment").mkdir(parents=True)
+    (prepared / "prepared.json").write_text(json.dumps({
+        "script_snapshot": {"remote": {"server": "/frozen/server"}}, "prepared_groups": ["single"], "revisions": {},
+    }))
+    (prepared / "deployment.yaml").write_text('runtime_dir: "~/runtime data"\n')
+    # The frozen CLI runs in another interpreter and still requires its historical arguments.
+    (dev / "__main__.py").write_text(
+        'import argparse\nfrom pathlib import Path\n'
+        'p = argparse.ArgumentParser()\np.add_argument("resource")\np.add_argument("action")\n'
+        'p.add_argument("--prepared", required=True)\np.add_argument("--output", type=Path, required=True)\n'
+        'p.add_argument("--step", required=True)\na = p.parse_args()\n'
+        'a.output.mkdir(parents=True)\n(a.output / "resumed-stage").write_text(a.step)\n'
+    )
+    cmd = [sys.executable, str(DEV), "experiment", "run", "--prepared", str(prepared), "--step", "2"]
+    subprocess.run(cmd, env={**os.environ, "HOME": str(tmp_path)}, check=True, timeout=10)
+    result, = (tmp_path / "runtime data/runs").glob("*/resumed-stage")
+    assert result.read_text() == "2"
+
+
 def test_experiment_help_distinguishes_orchestration_and_native_reuse():
     result = subprocess.run(
         [sys.executable, "-B", str(DEV / "__main__.py"), "experiment", "run", "--help"],
@@ -490,6 +513,7 @@ def test_experiment_help_distinguishes_orchestration_and_native_reuse():
     orchestration, native = result.stdout.split("\nAISBench 原生参数\n", 1)
     assert "实验编排参数:" in orchestration
     assert "--stage" in orchestration and "--reuse RUN_DIR" in orchestration
+    assert "--output" not in orchestration
     assert "--reuse TIMESTAMP" in native and "--work-dir" in native
     assert "--dry-run" in native and "<stage>.log" in native
     assert "--window-start" not in result.stdout and "--window-end" not in result.stdout
@@ -509,6 +533,9 @@ def test_cli_help_links_to_pkl_without_requiring_it(tmp_path, options):
 @pytest.mark.parametrize(("options", "diagnostic"), [
     ([], "{run,prepare,return-time,status}"), (["--dry-run"], "{run,prepare,return-time,status}"),
     (["prepare", "--stage", "accuracy"], "--stage accuracy"),
+    (["prepare", "--output", "/tmp/old"], "--output"),
+    (["run", "--output", "/tmp/old"], "--output"),
+    (["return-time", "--output", "/tmp/old"], "--output"),
 ])
 def test_experiment_requires_an_explicit_action_and_rejects_mixed_options(options, diagnostic):
     result = subprocess.run(
@@ -554,9 +581,12 @@ def test_resume_checks_each_group_before_running_its_measurements(tmp_path, monk
     monkeypatch.setenv("OBSERVABILITY_STATE_DIR", str(tmp_path / "observability"))
     from experiment import remote_process
     from experiment.deployment import load_deployment, load_snapshot
-    from experiment.orchestration import benchmark, run
+    from experiment.orchestration import benchmark, run, systemd_source
     from experiment.orchestration import snapshot as freezing
     from experiment.orchestration.deadline import return_time
+
+    unit = {"unit": "example.service", "scope": "user", "invocation_id": "a" * 32}
+    monkeypatch.setattr(systemd_source, "launching_service", lambda: unit if outcome == "complete" else None)
 
     events = []
     discovered = {"lianqiuhu-a5-128": "192.0.2.10", "lianqiuhu-a5-129": "192.0.2.11"}
@@ -564,6 +594,9 @@ def test_resume_checks_each_group_before_running_its_measurements(tmp_path, monk
     prepared.mkdir()
     root = prepared / "ai-infra-dev"
     config = load_deployment(A5_MANIFEST)
+    config["runtime_dir"] = str(tmp_path / "experiment data")
+    monkeypatch.setattr(run, "new_id", lambda: "test-run")
+    output = Path(config["runtime_dir"]) / "runs/test-run"
     original_task = tmp_path / "external perf.py"
     original_task.write_text("# frozen performance task\n")
     for task in config["benchmark"]["tasks"]:
@@ -596,7 +629,6 @@ def test_resume_checks_each_group_before_running_its_measurements(tmp_path, monk
         assert command[command.index("--expected-commit") + 1] == commit
         snapshot = load_snapshot(Path(command[4]))
         assert [snapshot[role]["address"] for role in ("prefill", "decode")] == list(discovered.values())
-        output = tmp_path / "logs"
         assert (output / ".active-group").resolve() == output / group
         events.append(("check", group))
         if outcome == "startup-only":
@@ -616,7 +648,7 @@ def test_resume_checks_each_group_before_running_its_measurements(tmp_path, monk
         monkeypatch.setattr(sys, "argv", command[3:])
         assert step == 6
         if outcome == "deadline":
-            return_time(tmp_path / "logs", datetime.now(timezone.utc) + timedelta(minutes=1))
+            return_time(output, datetime.now(timezone.utc) + timedelta(minutes=1))
             check()
         return benchmark.main()
 
@@ -657,22 +689,26 @@ def test_resume_checks_each_group_before_running_its_measurements(tmp_path, monk
     parser = argparse.ArgumentParser()
     run.add_arguments(parser)
     if outcome == "startup-only":
-        output = tmp_path / "logs"
-        args = parser.parse_args(["run", "--prepared", str(prepared), "--startup-only", "--output", str(output)])
+        args = parser.parse_args(["run", "--prepared", str(prepared), "--startup-only"])
         assert run.execute(args, parser) == 0
         assert events == [(action, group) for group in config["groups"] for action in ("check", "release")]
         assert not archive_groups and not (output / "aisbench-performance-summary.csv").exists()
+        first_record = (output / "run-source.json").read_bytes()
+        monkeypatch.setattr(run, "new_id", lambda: "second-run")
+        output = output.with_name("second-run")
+        assert run.execute(args, parser) == 0
+        assert (output / "run-id").read_text().strip() == "second-run"
+        assert (output.with_name("test-run") / "run-source.json").read_bytes() == first_record
         return
     if outcome in {"serve-only", "empty-plan"}:
-        output = tmp_path / "logs"
-        args = parser.parse_args(["run", "--prepared", str(prepared), "--group", "p-dcp-d", "--output", str(output),
+        args = parser.parse_args(["run", "--prepared", str(prepared), "--group", "p-dcp-d",
                                   *(["--serve-only"] if outcome == "serve-only" else [])])
         assert run.execute(args, parser) == 124
         assert events == [("check", "p-dcp-d"), ("release", "p-dcp-d")]
         assert not archive_groups and not (output / "aisbench-performance-summary.csv").exists()
         assert load_snapshot(output / "deployment.yaml")["benchmark"]["tasks"] == []
         return
-    args = parser.parse_args(["run", "--prepared", str(prepared), "--step", "6", "--output", str(tmp_path / "logs")])
+    args = parser.parse_args(["run", "--prepared", str(prepared), "--step", "6"])
     input_check = ("inputs", {"perf-c01", "perf-c08", "perf-c16", "perf-c32", "perf-c48", "perf-c64", "accuracy"})
     if outcome == "missing-inputs":
         with pytest.raises(RuntimeError, match="GPQA input is missing"):
@@ -684,10 +720,9 @@ def test_resume_checks_each_group_before_running_its_measurements(tmp_path, monk
         assert run.execute(args, parser) == 124
         assert events == [input_check, ("check", "p-dcp-d"), ("release", "p-dcp-d")]
         assert archive_groups == ["p-dcp-d"]
-        assert json.loads((tmp_path / "logs/return-time.json").read_bytes())["status"] == "stopped"
+        assert json.loads((output / "return-time.json").read_bytes())["status"] == "stopped"
         return
     assert run.execute(args, parser) == 0
-    output = tmp_path / "logs"
     run_id = (output / "run-id").read_text().strip()
     assert (tmp_path / "observability" / "runs" / run_id).resolve() == output
     assert not (output / ".active-group").is_symlink()
@@ -696,12 +731,13 @@ def test_resume_checks_each_group_before_running_its_measurements(tmp_path, monk
     assert headings == ["【run · 使用已固化的实验目录", "【run 1/4",
                         *["【run 2/4", "【run 3/4", "【run 4/4"] * 2, "【run 完成"]
 
-    snapshot = yaml.safe_load((tmp_path / "logs/deployment.yaml").read_bytes())
+    snapshot = yaml.safe_load((output / "deployment.yaml").read_bytes())
     assert snapshot["prefill"]["port"] == 18100
     assert snapshot["env"]["VLLM_USE_V2_MODEL_RUNNER"] == "1"
-    source = json.loads((tmp_path / "logs/run-source.json").read_bytes())
+    source = json.loads((output / "run-source.json").read_bytes())
     assert source["ai_infra_dev_commit"] == "frozen-driver"
     assert source["prepared_dir"] == str(prepared)
+    assert source["systemd"] == unit
     base, experiment = "p-dcp-d", "p-dcp-d-hisparse"
     assert archive_groups == [base, experiment]
     assert events == [
@@ -755,7 +791,7 @@ def test_prepared_preview_uses_frozen_cli_when_original_task_is_gone(tmp_path, m
         runtime = f"core/core-dev/runtime-{commit[:12]}-core-{'b' * 12}" if explicit_core else f"runtime-{commit[:12]}"
         assert f"Python：/frozen/{role}/runtimes/{name}/{runtime}/bin/python" in result.stdout
     assert "/frozen/decode/ai-infra-dev/run-configs/" in result.stdout
-    assert "/original-home/decode/trace-python-log/glm53-hisparse-pd/results/" in result.stdout
+    assert "/original-home/decode/ai-infra-dev-runtime-data/glm53-hisparse-pd/results/" in result.stdout
     for role in roots:
         assert f"/original-home/{role}/ai-infra-dev/" not in result.stdout
     assert [row.split()[1] for row in result.stdout.splitlines() if row.startswith("  Step ")] == ["14"]
@@ -1113,6 +1149,7 @@ def test_gpqa_reuses_successes_and_checks_native_artifacts(tmp_path, monkeypatch
     from experiment.orchestration import benchmark
 
     config = load_deployment(A5_MANIFEST)
+    config["runtime_dir"] = str(tmp_path / "runtime")
     config["decode"]["address"] = "192.0.2.11"
     task = next(t for t in config["benchmark"]["tasks"] if t["name"] == "accuracy")
     task["aisbench_args"] = [*native_mode, "--num-warmups=0"]
@@ -1136,9 +1173,9 @@ def test_gpqa_reuses_successes_and_checks_native_artifacts(tmp_path, monkeypatch
     rows = [{"id": index, "data_abbr": "GPQA_diamond", "uuid": str(index), "success": True,
              "origin_prompt": [{"prompt": question}], "prediction": f"Answer: {gold}", "gold": gold}
             for index, (question, gold) in enumerate(questions)]
-    previous, logs = tmp_path / "old group", tmp_path / "new group"
+    previous, logs = tmp_path / "old group", artifacts / "runs/next" / group
     for output in (previous, logs):
-        output.mkdir()
+        output.mkdir(parents=True)
         launch = [{"command": ["vllm", "serve", config[role]["model"]], "commit": "a" * 40}
                   for role in ("prefill", "decode")]
         (output / "launch.json").write_text(json.dumps(launch))
@@ -1203,7 +1240,7 @@ def test_gpqa_reuses_successes_and_checks_native_artifacts(tmp_path, monkeypatch
 
     monkeypatch.setattr(benchmark, "_run", run)
     invocation = ["benchmark.py", str(manifest), "run", "--group", group, "--stage", label,
-                  "--run-id", "next", "--output", str(logs)]
+                  "--run-id", "next"]
     invocation += ["--config-dir", str(EXPERIMENT)]
     if successes:
         invocation += ["--reuse", str(previous)]

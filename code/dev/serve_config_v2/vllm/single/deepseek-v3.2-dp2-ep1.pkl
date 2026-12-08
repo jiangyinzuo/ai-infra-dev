@@ -1,0 +1,7 @@
+amends "deepseek-v3.2-hisparse.pkl"
+
+// 两张 GPU 各自运行一个 DP 副本，各 rank 保留完整专家集合。
+serve {
+  `data-parallel-size` = 2
+  `data-parallel-size-local` = 2
+}

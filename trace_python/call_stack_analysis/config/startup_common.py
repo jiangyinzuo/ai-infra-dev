@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import runpy
 import shlex
 import signal
 import subprocess
@@ -14,10 +13,10 @@ import uuid
 from pathlib import Path
 
 from trace_python.call_stack_analysis import Target, TraceConfig
+from trace_python.vllm_recipe import recipe_argv, single_recipe
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 VLLM_ROOT = REPOSITORY_ROOT / "code/vllm-workspace/vllm"
-SERVE_CONFIG = REPOSITORY_ROOT / "code/dev/serve_config/deepseek-v3.2-dp2-ep1.py"
 sys.path.insert(0, str(REPOSITORY_ROOT / "code/dev"))
 
 TARGETS = (
@@ -76,39 +75,23 @@ def make_config(
 
 
 def _command(mode: str) -> list[str]:
-    if mode == "glm-hisparse-push-decode":
-        recipe = runpy.run_path(
-            str(SERVE_CONFIG.with_name("glm-5.3-hisparse-pd-push.py"))
-        )
-        return recipe["service_commands"](recipe["config"].model)["decode"]
     if mode == "dp2-ep1":
-        serve_config = runpy.run_path(str(SERVE_CONFIG))["config"]
-        return [
-            argument.replace("{model}", serve_config.model)
-            for argument in serve_config.serve_command
-        ] + ["--shutdown-timeout", "30"]
-    mode_args = {
-        "single-api": ["--api-server-count", "1", "--shutdown-timeout", "30"],
-        "multi-api": ["--api-server-count", "2", "--shutdown-timeout", "30"],
-        "headless": ["--headless", "--shutdown-timeout", "30"],
-    }
-    if mode not in mode_args:
-        raise ValueError(f"unsupported startup mode: {mode}")
-    serve_config = runpy.run_path(
-        str(SERVE_CONFIG.with_name("deepseek-v3.2-hisparse.py"))
-    )["config"]
-    command = [
-        sys.executable, "-m", "vllm.entrypoints.cli.main",
-        *(argument.replace("{model}", serve_config.model)
-          for argument in serve_config.serve_command[1:]),
-    ]
-    tp_size = int(os.environ.get("TRACE_VLLM_STARTUP_TENSOR_PARALLEL_SIZE", "2"))
-    command[command.index("--tensor-parallel-size") + 1] = str(tp_size)
-    index = command.index("--hf-overrides") + 1
-    overrides = json.loads(command[index])
-    overrides["num_attention_heads"] *= tp_size
-    command[index] = json.dumps(overrides)
-    return [*command, *mode_args[mode]]
+        model, options = single_recipe("deepseek-v3.2-dp2-ep1.pkl")
+    else:
+        mode_options = {
+            "single-api": {"api-server-count": 1},
+            "multi-api": {"api-server-count": 2},
+            "headless": {"headless": True},
+        }
+        if mode not in mode_options:
+            raise ValueError(f"unsupported startup mode: {mode}")
+        model, options = single_recipe()
+        tp_size = int(os.environ.get("TRACE_VLLM_STARTUP_TENSOR_PARALLEL_SIZE", "2"))
+        options["tensor-parallel-size"] = tp_size
+        options["hf-overrides"]["num_attention_heads"] *= tp_size
+        options.update(mode_options[mode])
+    options["shutdown-timeout"] = 30
+    return [sys.executable, "-m", "vllm.entrypoints.cli.main", "serve", model, *recipe_argv(options)]
 
 
 def _write_timeline(prefix: Path) -> Path:
@@ -162,7 +145,6 @@ def _stop(process: subprocess.Popen[bytes]) -> None:
 
 
 def run_startup(start, mode: str, config_path: Path) -> None:
-    command = _command(mode)
     devices = os.environ.get("TRACE_VLLM_STARTUP_DEVICES") or os.environ.get(
         "CUDA_VISIBLE_DEVICES"
     )
@@ -173,6 +155,18 @@ def run_startup(start, mode: str, config_path: Path) -> None:
     env = os.environ.copy()
     if devices:
         env["CUDA_VISIBLE_DEVICES"] = devices
+    if mode == "glm-hisparse-push-decode":
+        from local_pd import gpu_role_command
+        from serve_config_v2 import read_recipe
+
+        path = REPOSITORY_ROOT / "code/dev/serve_config_v2/vllm/pd/glm-5.3-hisparse-pd-push.pkl"
+        recipe = vars(read_recipe(path))
+        env.update(recipe["env"], **recipe["role_env"].get("decode", {}))
+        with tempfile.TemporaryDirectory(prefix="vllm-trace-decode-") as directory:
+            command = gpu_role_command(recipe, "decode", recipe["tiny_random"]["model"], Path(directory) / "decode.yaml")
+            run_traced_service(start, command, mode, config_path, cwd=VLLM_ROOT, env=env)
+        return
+    command = _command(mode)
     run_traced_service(start, command, mode, config_path, cwd=VLLM_ROOT, env=env)
 
 

@@ -61,12 +61,13 @@ def _engine_pid(parent: int) -> int:
 
 
 def _services() -> dict:
-    state = json.loads((serve.state_directory("vllm") / "service.json").read_text())
+    directory = serve.state_directory("vllm")
+    state = json.loads((directory / "service.json").read_text())
     if not serve.running(state):
         raise RuntimeError("当前 vLLM 服务已退出")
     services = {
         row["name"]: row
-        for row in serve.child_service_status(state["pid"], check_health=False)
+        for row in serve.child_service_status(state["pid"], "vllm", check_health=False)
     }
     for role in ("Prefill", "Decode", "Proxy"):
         if role not in services or not services[role]["alive"]:

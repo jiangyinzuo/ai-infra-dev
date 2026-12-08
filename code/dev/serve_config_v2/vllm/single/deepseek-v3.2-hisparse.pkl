@@ -1,0 +1,35 @@
+import "pkl:json"
+
+platform = "cuda"
+local preset = new json.Parser {}.parse(read("../../../tinyrandom_model/deepseek-v3.2.json").text)
+
+serve: Dynamic = new {
+  model = preset.model
+  `load-format` = preset.load_format
+  `hf-overrides` = preset.hf_overrides
+  dtype = preset.dtype
+  `kv-cache-dtype` = "fp8_ds_mla"
+  `attention-config` {
+    backend = "FLASHINFER_MLA_SPARSE_SM120"
+    // 2048 个 top-k 行之外，为最新 token 和 LRU 留余量。
+    hisparse_config { device_buffer_size = 4096 }
+  }
+  `kv-transfer-config` {
+    kv_connector = "HiSparseConnector"
+    kv_role = "kv_both"
+    kv_connector_extra_config { host_pool_gib = 1 }
+  }
+  `tensor-parallel-size` = 1
+  `block-size` = 64
+  `max-model-len` = 8192
+  `max-num-batched-tokens` = 512
+  `max-num-seqs` = 1
+  `gpu-memory-utilization` = 0.8
+  `enable-chunked-prefill` = true
+  `enable-prefix-caching` = true
+  `scheduler-reserve-full-isl` = true
+  `enforce-eager` = true
+  `disable-flashinfer-autotune` = true
+}
+
+output { value = serve }

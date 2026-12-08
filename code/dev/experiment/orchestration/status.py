@@ -25,8 +25,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("source", nargs="?", help="实验输出目录，也支持 AISBench 运行目录、GPQA 预测 JSONL、tar 归档和 -")
     parser.add_argument("--mode", choices=("auto", "accuracy", "perf", "serve"), default="auto", help="按测评类型或纯启动筛选")
     parser.add_argument("--stage", help="查询指定测评阶段，如 perf-short-c08 或 accuracy-gpqa")
-    parser.add_argument("--unit", help="查询指定 systemd 服务最后一次运行，默认列出所有正在运行的组")
-    parser.add_argument("--system", action="store_true", help="查询系统服务，默认查询 systemd 用户服务")
+    parser.add_argument("--unit", help="查询该 systemd 用户服务最近一次登记的实验；默认列出所有正在运行的实验组")
+    parser.add_argument("--system", action="store_true", help="仅查询登记在 systemd 系统服务下的实验")
     parser.add_argument("-a", "--all", action="store_true", help="列出本地实验及各组已保存的测评结果")
     accuracy.add_arguments(parser)
     parser.set_defaults(total=None)
@@ -34,18 +34,20 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 
 def _performance(source: RunSource) -> dict:
     directory = source.directory
+    reuse = source.reused_run
     if source.archive and source.stage:
-        run = directory.name if directory and directory != source.archive else None
+        run = reuse if source.managed_stage else (directory.name if directory and directory != source.archive else None)
         data = perf.archived_snapshot(source.archive, source.group, source.stage, run)
     elif source.decode:
         from ..remote_process import in_container
 
-        # Run the same dependency-free reader beside the files; transfer only counts.
         command = in_container(*source.decode, "python3", "-I", "-c", Path(perf.__file__).read_text(),
-                               str(directory), "pressure" if source.pressure else "perf")
+                               str(directory / reuse if reuse else directory), "pressure" if source.pressure else "perf",
+                               "1" if source.managed_stage and not reuse else "0")
         data = json.loads(subprocess.check_output(command, timeout=30))
     elif directory:
-        data = perf.snapshot(directory, pressure=source.pressure, known=source.stage is not None)
+        data = perf.snapshot(directory / reuse if reuse else directory, pressure=source.pressure,
+                             known=source.stage is not None, managed=source.managed_stage and not reuse)
     else:
         data = {**dict.fromkeys(perf.COUNTS), "tasks": [], "observed_at": None, "concurrency": None,
                 "status": "waiting" if source.stage else "starting"}
@@ -66,11 +68,33 @@ def _performance(source: RunSource) -> dict:
             "group": source.group, "stage": source.stage, **data}
 
 
-def _remote_accuracy(decode: tuple[str, str], directory: str):
+def _remote_accuracy(decode: tuple[str, str], directory: str, reuse: str | None = None):
     from ..remote_process import in_container
 
-    command = in_container(*decode, "tar", "--ignore-failed-read", "-C", directory,
-                           "--exclude=*.db*", "-cf", "-", "--", "predictions")
+    script = """\
+import sys
+import tarfile
+from pathlib import Path
+
+root = Path(sys.argv[1])
+reuse = sys.argv[2]
+base = root / reuse if reuse else root
+direct = base / 'predictions'
+if direct.is_dir():
+    predictions = [direct]
+else:
+    candidates = sorted((path for path in base.glob('*/predictions') if path.is_dir()), reverse=True)
+    predictions = candidates[:1]
+with tarfile.open(fileobj=sys.stdout.buffer, mode='w|') as archive:
+    for path in predictions:
+        for pattern in ('*/GPQA_diamond.jsonl', '*/GPQA_diamond_failed.jsonl', '*/tmp/tmp_*.jsonl'):
+            for file in path.glob(pattern):
+                try:
+                    archive.add(file, arcname=str(file.relative_to(path.parent)), recursive=False)
+                except FileNotFoundError:
+                    pass  # AISBench can consolidate a temporary shard during collection.
+"""
+    command = in_container(*decode, "python3", "-c", script, directory, reuse or "")
     with tempfile.TemporaryFile() as output:
         subprocess.run(command, stdout=output, timeout=30, check=True)
         output.seek(0)
@@ -78,7 +102,7 @@ def _remote_accuracy(decode: tuple[str, str], directory: str):
             try:
                 return accuracy.archive_snapshot(archive, directory)
             except accuracy.NoPredictions:
-                # The first prediction may still be in flight.
+                # The stage root can exist before AISBench creates its native timestamp.
                 return {}, None
 
 
@@ -95,7 +119,7 @@ def _accuracy(args: argparse.Namespace, source: RunSource) -> dict:
     if directory is None:
         rows, observed_at = {}, args.at
     elif source.decode is not None:
-        rows, write_time = _remote_accuracy(source.decode, directory)
+        rows, write_time = _remote_accuracy(source.decode, directory, source.reused_run)
         observed_at = args.at or write_time
     else:
         try:
@@ -135,7 +159,7 @@ def _serve(source):
 
 def _inputs(args):
     if args.source is None:
-        from .systemd_source import discover
+        from .run_registry import discover
 
         return discover(args.unit, system=args.system, mode=args.mode, stage=args.stage)
     path = Path(args.source).expanduser()

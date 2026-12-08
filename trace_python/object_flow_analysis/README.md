@@ -29,7 +29,7 @@ nvim /tmp/object-flow.tree.yaml
 
 ### 真实 vLLM HiSparse 示例
 
-需要现有 vLLM 环境与空闲 GPU；先激活环境，使已安装的 ninja 也进入 PATH：
+需要现有 vLLM 环境、空闲 GPU 和 `PATH` 中的 `pkl`。激活环境也会将已安装的 ninja 加入 `PATH`。[示例使用的 HiSparse 配方](../../code/dev/serve_config_v2/vllm/single/deepseek-v3.2-hisparse.pkl)
 
 ```bash
 source code/vllm-workspace/vllm/.venv/bin/activate

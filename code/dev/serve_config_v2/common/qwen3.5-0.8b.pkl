@@ -1,0 +1,11 @@
+// Qwen3.5-0.8B 的 GPU 和 Ascend 入口共用相同推理参数。
+platform: String
+serve: Dynamic = new {
+  `tensor-parallel-size` = 1
+  `max-model-len` = 5000
+  `max-num-batched-tokens` = 16384
+  `gpu-memory-utilization` = 0.8
+  `enforce-eager` = true
+}
+
+output { value = serve }

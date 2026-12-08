@@ -126,9 +126,13 @@ def show_dev(args, *, resource=None):
             "--container",
             name or "<CONTAINER>",
         ]
-    config = "qwen3.5-0.8b.py"
+    config = getattr(args, "config", None)
+    recipe = ["--config", str(config)] if config is not None else []
     resource = resource or getattr(args, "resource", None)
     resource = resource if resource in ("vllm", "vllm-ascend") else "vllm-ascend"
+    launch_source = recipe or [
+        "--config", str(dev / "serve_config_v2" / resource / "single/qwen3.5-0.8b.pkl")
+    ]
     title = "vLLM GPU Dev" if resource == "vllm" else "vLLM Ascend Dev"
     print("  " + color(title, "1;35", stream), file=stream)
     install_commands = {
@@ -141,10 +145,10 @@ def show_dev(args, *, resource=None):
     for label, arguments in [
         ("安装 vLLM 开发工具", ["vllm-dev", "install"]),
         *install_commands[resource],
-        ("启动服务", [resource, "serve", "--script", config]),
-        ("服务状态", [resource, "serve", "status"]),
-        ("查看日志", [resource, "serve", "show-log"]),
-        ("停止服务", [resource, "serve", "stop"]),
+        ("启动服务", [resource, "serve", *launch_source]),
+        ("服务状态", [resource, "serve", "status", *recipe]),
+        ("查看日志", [resource, "serve", "show-log", *recipe]),
+        ("停止服务", [resource, "serve", "stop", *recipe]),
     ]:
         line = shlex.join(["python3", str(dev), *arguments, *connection])
         print("    {}  {}".format(color(label, "36", stream), line), file=stream)

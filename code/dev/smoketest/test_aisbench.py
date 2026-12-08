@@ -100,6 +100,15 @@ def test_progress_uses_snapshot_bounds_and_counts_distinct_questions(tmp_path):
     assert report["target"] == {"correct": 2, "reached": True,
                                 "lower_bound_seconds": 60.0, "upper_bound_seconds": 180.0}
 
+    archive_path = tmp_path / 'archived GPQA.tar.gz'
+    with tarfile.open(archive_path, 'w:gz') as archive:
+        archive.add(results, arcname='accuracy/native/predictions/model')
+    for source, counts in [(results / 'GPQA_diamond.jsonl', (2, 2)), (archive_path, (4, 2))]:
+        explicit = _status_cli(source, cwd=tmp_path, env={**os.environ, 'PATH': str(tmp_path)})
+        assert explicit.returncode == 0, explicit.stderr
+        saved = json.loads(explicit.stdout)
+        assert (saved['completed'], saved['correct']) == counts
+
 
 def test_native_arguments_are_forwarded_verbatim_with_native_exit_code(tmp_path):
     executable = tmp_path / "ais_bench"
@@ -112,135 +121,134 @@ def test_native_arguments_are_forwarded_verbatim_with_native_exit_code(tmp_path)
     assert json.loads(run.stdout) == arguments
 
 
-def test_progress_discovers_all_active_services_and_preserves_explicit_selection(tmp_path):
-    results = tmp_path / "arbitrary path" / "predictions" / "model"
-    results.mkdir(parents=True)
-    (results / "GPQA_diamond.jsonl").write_text(_prediction(0))
-    other = tmp_path / "another run" / "predictions" / "model"
-    other.mkdir(parents=True)
-    (other / "GPQA_diamond.jsonl").write_text(_prediction(0, "Answer: B") + _prediction(1))
-    systemctl = tmp_path / "systemctl"
-    systemctl.write_text(f"#!{sys.executable}\n" + '''
-import os, sys
-if 'list-units' in sys.argv:
-    print('unrelated.service loaded active running')
-    if not os.environ.get('TEST_EMPTY'):
-        print('custom.service loaded active running')
-        print('another.service loaded active running')
-else:
-    print('SubState=running')
-    print('InvocationID=' + sys.argv[-1])
-    print('WorkingDirectory=' + os.getcwd())
-''')
-    journal = tmp_path / "journalctl"
-    journal.write_text(f"#!{sys.executable}\n" + '''
-import sys
-if sys.argv[-1].endswith('unrelated.service'):
-    sys.exit(1)
-print('[ais_bench] Current exp folder: ' + ('another run' if sys.argv[-1].endswith('another.service') else 'arbitrary path'))
-''')
-    for executable in (systemctl, journal):
-        executable.chmod(0o755)
-    env = {**os.environ, "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"]}
-    found = _status_cli(env=env, cwd=tmp_path)
-    assert found.returncode == 0, found.stderr
-    reports = {row["unit"]: row for row in json.loads(found.stdout)}
-    assert {unit: (report["completed"], report["correct"]) for unit, report in reports.items()} == {
-        "custom.service": (1, 1), "another.service": (2, 1),
-    }
-    assert reports["custom.service"]["source"] == str(results.parent.parent)
-    empty = _status_cli(env={**env, "TEST_EMPTY": "1"}, cwd=tmp_path)
-    assert empty.returncode == 0, empty.stderr
-    assert json.loads(empty.stdout) == []
-    (other / "GPQA_diamond.jsonl").write_text("{bad json}\n")
-    partial = _status_cli(env=env, cwd=tmp_path)
-    assert partial.returncode == 1
-    reports = {row["unit"]: row for row in json.loads(partial.stdout)}
-    assert reports["custom.service"]["correct"] == 1
-    assert "JSON 无效" in reports["another.service"]["error"]
-    (other / "GPQA_diamond.jsonl").write_text(_prediction(1))
-    selected = _status_cli("--unit", "another.service", env=env, cwd=tmp_path)
-    assert selected.returncode == 0, selected.stderr
-    assert json.loads(selected.stdout)["unit"] == "another.service"
+def _registered_gpqa(tmp_path, run_id, service, answers):
+    from experiment.orchestration.deadline import ReturnDeadline
+    from experiment.orchestration.run_registry import register
+
+    output = tmp_path / 'local runs' / run_id
+    group = output / 'test-group'
+    stage = 'accuracy-gpqa'
+    records = group / '.stage-metadata'
+    records.mkdir(parents=True)
+    work = tmp_path / 'remote results' / run_id / group.name / stage
+    native = work / '20261208_123456'
+    shard = native / 'predictions' / 'model' / 'tmp' / 'tmp_native.jsonl'
+    shard.parent.mkdir(parents=True)
+    shard.write_text(answers)
+    metadata = {'version': 1, 'group': group.name, 'stage': stage, 'work_dir': str(work),
+                'args': ['--mode', 'all', '--work-dir', str(work), 'gpqa.py']}
+    (records / f'{stage}.json').write_text(json.dumps(metadata))
+    (work / '.experiment-stage.json').write_text(json.dumps(metadata))
+    (group / '.active-stage').write_text(stage)
+    (group / f'{stage}-input.json').write_text('{"expected": 4}')
+    (group / f'{stage}.log').write_text('[ais_bench] Current exp folder: /obsolete/path\n')
+    (output / 'deployment.yaml').write_text(json.dumps({
+        'groups': {'previous group': {}, group.name: {}}, 'decode': {'host': 'test-host', 'container': 'decode-box'},
+        'benchmark': {'tasks': [{'name': 'gpqa', 'config': 'gpqa.py', 'aisbench_args': ['--mode', 'all']}],
+                      'gpqa_inputs': {stage: 'diamond.csv'}},
+    }))
+    if service:
+        (output / 'run-source.json').write_text(json.dumps({'systemd': service}))
+    (output / 'run-id').write_text(run_id)
+    deadline = ReturnDeadline(output, None)
+    register(run_id, output)
+    (output / '.active-group').symlink_to(group.name)
+    return group, native, shard, deadline
 
 
-def test_pd_progress_reads_output_from_run_snapshot(tmp_path, monkeypatch, capsys):
+def test_default_progress_includes_interactive_runs_and_isolates_prediction_errors(tmp_path, monkeypatch, capsys):
     import argparse
 
     monkeypatch.syspath_prepend(str(DEV))
+    monkeypatch.setenv('OBSERVABILITY_STATE_DIR', str(tmp_path / 'registry'))
     from experiment import remote_process
-    from experiment.orchestration import run as experiment, systemd_source
+    from experiment.orchestration import status
 
-    directory = tmp_path / "remote results" / "native timestamp"
-    predictions = directory / "predictions" / "model" / "tmp"
-    predictions.mkdir(parents=True)
-    (predictions / "tmp_native.jsonl").write_text(_prediction(5))
-    output = tmp_path / "local output"
-    group = output / "test-group"
-    group.mkdir(parents=True)
-    (output / "deployment.yaml").write_text("decode: {host: custom-decode, container: local-test}\n")
-    (group / "accuracy.log").write_text(f"[ais_bench] Current exp folder: {directory}\n")
-    decode_log = group / "decode.log"
-    decode_log.touch()
-    real_run = subprocess.run
-    stopped = False
+    monkeypatch.setattr(remote_process, 'in_container', lambda host, container, *command: command)
+    parser = argparse.ArgumentParser()
+    status.add_arguments(parser)
+    args = parser.parse_args([])
+    # Interactive and older registered controllers may have no systemd identity.
+    group, _, _, interactive = _registered_gpqa(tmp_path, '20261208T090000-11', None, _prediction(0))
+    # A previous group's directory remains after the controller advances to test-group.
+    (group.parent / 'previous group').mkdir()
+    service = {'unit': 'custom.service', 'scope': 'user', 'invocation_id': '1' * 32}
+    _, _, shard, managed = _registered_gpqa(tmp_path, '20261208T091000-42', service,
+                                           _prediction(0, 'Answer: B') + _prediction(1))
+    assert status.execute(args, parser) == 0
+    rows = json.loads(capsys.readouterr().out)
+    assert [(r['unit'], r['group'], r['completed'], r['correct']) for r in rows] == [
+        ('custom.service', 'test-group', 2, 1), (None, 'test-group', 1, 1),
+    ]
+    shard.write_text('{bad json}\n')
+    assert status.execute(args, parser) == 1
+    rows = {r['unit']: r for r in json.loads(capsys.readouterr().out)}
+    assert rows[None]['correct'] == 1
+    assert 'JSON 无效' in rows['custom.service']['error']
+    interactive.finish()
+    managed.finish()
+    assert status.execute(args, parser) == 0
+    assert json.loads(capsys.readouterr().out) == []
 
-    def run(command, **kwargs):
-        if command[0] == "journalctl":
-            if stopped:
-                assert command[-3:] == ["-u", "custom-pair.service", "-I"]
-                messages = f'python3 /custom/dev experiment --output "{output}"\n'
-                return subprocess.CompletedProcess(command, 0, messages + "Step 3 test-group/accuracy exit=0\n", "")
-            # The live unit redirects stdout to a file, so its journal has no stage marker.
-            return subprocess.CompletedProcess(command, 1, "", "")
-        return real_run(command, **kwargs)
 
-    def show(command, **kwargs):
-        assert command[-1] == "custom-pair.service"
-        if stopped:
-            return "SubState=dead\nInvocationID=\nMainPID=0\nWorkingDirectory=\n"
-        return f"SubState=running\nInvocationID=abc\nMainPID=4242\nWorkingDirectory={tmp_path}\n"
+def test_redirected_unit_reports_live_gpqa_then_local_archive(tmp_path, monkeypatch, capsys):
+    import argparse
+    from contextlib import redirect_stdout
+
+    monkeypatch.syspath_prepend(str(DEV))
+    monkeypatch.setenv('OBSERVABILITY_STATE_DIR', str(tmp_path / 'registry'))
+    from experiment import remote_process
+    from experiment.orchestration import status, systemd_source
+
+    invocation = '32a1' * 8
+    monkeypatch.setenv('INVOCATION_ID', invocation)
+    unit = 'custom-pair.service'
+
+    def busctl(command, **kwargs):
+        assert command[0] == 'busctl' and '/org/freedesktop/systemd1/unit/self' in command
+        owner = 'desktop.scope' if '--user' in command else unit
+        fields = [{'type': 's', 'data': owner}, {'type': 'ay', 'data': list(bytes.fromhex(invocation))}]
+        return subprocess.CompletedProcess(command, 0, '\n'.join(map(json.dumps, fields)), '')
+
+    with (tmp_path / 'controller.log').open('w') as log, redirect_stdout(log):
+        with monkeypatch.context() as launch:
+            launch.setattr(subprocess, 'run', busctl)
+            service = systemd_source.launching_service()
+            assert service == {'unit': unit, 'scope': 'system', 'invocation_id': invocation}
+            launch.setenv('INVOCATION_ID', 'f' * 32)
+            assert systemd_source.launching_service() is None
+        group, native, shard, deadline = _registered_gpqa(tmp_path, '20261208T100000-17', service, _prediction(5))
+        print(f'本次部署日志在 {group.parent}')
 
     def transport(host, container, *command):
-        assert not stopped, "已结束服务应直接读取本地归档"
-        assert (host, container) == ("custom-decode", "local-test")
+        assert (host, container) == ('test-host', 'decode-box')
         return command
 
-    monkeypatch.setattr(systemd_source.subprocess, "check_output", show)
-    monkeypatch.setattr(systemd_source.subprocess, "run", run)
-    monkeypatch.setattr(remote_process, "in_container", transport)
-    real_read_bytes = Path.read_bytes
-
-    def read_bytes(path):
-        if path == Path("/proc/4242/cmdline"):
-            argv = [sys.executable, "-EP", "-B", str(DEV), "experiment", "run",
-                    "--prepared", str(tmp_path / "prepared"), "--group", "test-group",
-                    "--stage", "accuracy", "--output", str(output)]
-            return b"\0".join(os.fsencode(value) for value in argv) + b"\0"
-        return real_read_bytes(path)
-
-    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+    monkeypatch.setattr(remote_process, 'in_container', transport)
     parser = argparse.ArgumentParser()
-    experiment.add_arguments(parser)
-    args = parser.parse_args(["status", "--unit", "custom-pair.service"])
-    assert experiment.execute(args, args.command_parser) == 0
-    report = json.loads(capsys.readouterr().out)
-    assert report["group"] == "test-group"
-    assert (report["unit"], report["source"], report["correct"]) == ("custom-pair.service", str(directory), 1)
-    assert report["log_paths"] == {"aisbench": [str(group / "accuracy.log")], "decode": str(decode_log)}
-    (group / "accuracy.log").unlink()
-    assert experiment.execute(args, args.command_parser) == 0
-    report = json.loads(capsys.readouterr().out)
-    assert (report["group"], report["source"], report["completed"]) == ("test-group", None, 0)
-    assert report["log_paths"] == {"decode": str(decode_log)}
+    status.add_arguments(parser)
+    args = parser.parse_args(['--unit', unit, '--system'])
+    for count in (1, 2):
+        assert status.execute(args, parser) == 0
+        report = json.loads(capsys.readouterr().out)
+        assert (report['unit'], report['stage'], report['completed'], report['correct'], report['accuracy_percent']) == (
+            unit, 'accuracy-gpqa', count, 1, 100 / count)
+        if count == 1:
+            with shard.open('a') as file:
+                file.write(_prediction(6, 'Answer: B'))
 
-    stopped = True
-    archive_path = group / "aisbench-results.tar.gz"
-    with tarfile.open(archive_path, "w:gz") as archive:
-        archive.add(directory, arcname="run/test-group/accuracy/native timestamp")
-    assert experiment.execute(args, args.command_parser) == 0
-    report = json.loads(capsys.readouterr().out)
-    assert (report["unit"], report["source"], report["correct"]) == ("custom-pair.service", str(archive_path), 1)
+    (group.parent / '.active-group').unlink()
+    (group / '.active-stage').unlink()
+    (group / 'accuracy-gpqa.log').unlink()
+    (group / 'benchmark-exits.json').write_text('{"accuracy-gpqa":0}')
+    archive_path = group / 'aisbench-results.tar.gz'
+    with tarfile.open(archive_path, 'w:gz') as archive:
+        archive.add(native.parent, arcname=f'run/{group.name}/accuracy-gpqa')
+    deadline.finish()
+    archived = _status_cli('--unit', unit, '--system', cwd=tmp_path, env={**os.environ, 'PATH': str(tmp_path)})
+    assert archived.returncode == 0, archived.stderr
+    report = json.loads(archived.stdout)
+    assert (report['unit'], report['source'], report['completed'], report['correct']) == (unit, str(archive_path), 2, 1)
 
 
 def test_recovery_uses_native_request_total_and_keeps_unknowns(tmp_path, monkeypatch):

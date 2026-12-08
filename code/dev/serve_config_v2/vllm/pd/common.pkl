@@ -1,0 +1,86 @@
+// 单机 SM120，每个角色独占一张 GPU。tiny_random 由模型配方指定。
+tiny_random: String
+platform = "cuda"
+hidden transferMode: String? = null
+hidden useHiSparse = true
+
+local base: Dynamic = new {
+  host = "127.0.0.1"
+  `tensor-parallel-size` = 1
+  `kv-cache-dtype` = "fp8_ds_mla"
+  `attention-config` { backend = "FLASHINFER_MLA_SPARSE_SM120" }
+  `block-size` = 64
+  `max-model-len` = 16384
+  `max-num-batched-tokens` = 512
+  `max-num-seqs` = 1
+  `gpu-memory-utilization` = 0.8
+  `enable-chunked-prefill` = true
+  `enable-prefix-caching` = true
+  `scheduler-reserve-full-isl` = true
+  `enforce-eager` = true
+  `disable-flashinfer-autotune` = true
+  `disable-extensible-kv-cache` = true
+  seed = 42
+}
+
+local function nixl(role: String): Dynamic = new {
+  kv_connector = "NixlConnector"
+  kv_role = role
+  kv_load_failure_policy = "fail"
+  when (transferMode != null) {
+    kv_connector_extra_config { transfer_mode = transferMode }
+  }
+}
+
+hidden nixlProducer = nixl("kv_producer")
+prefill: Dynamic = (base) {
+  port = 8100
+  `kv-transfer-config` = nixlProducer
+}
+
+decode: Dynamic = (base) {
+  port = 8200
+  `num-gpu-blocks-override` = 512
+  when (useHiSparse) {
+    `attention-config` {
+      hisparse_config {
+        device_buffer_size = 2048
+        eager_host_mirror = false
+      }
+    }
+    `kv-transfer-config` {
+      kv_connector = "MultiConnector"
+      kv_role = "kv_both"
+      kv_load_failure_policy = "fail"
+      kv_connector_extra_config {
+        connectors = new Listing {
+          nixl("kv_consumer")
+          new Dynamic {
+            kv_connector = "HiSparseConnector"
+            kv_role = "kv_both"
+            kv_connector_extra_config { host_pool_gib = 2 }
+          }
+        }
+      }
+    }
+  } else {
+    `kv-transfer-config` = nixl("kv_consumer")
+  }
+}
+
+local function sideChannel(port: String): Mapping<String, String> = new {
+  ["VLLM_NIXL_SIDE_CHANNEL_HOST"] = "127.0.0.1"
+  ["VLLM_NIXL_SIDE_CHANNEL_PORT"] = port
+  ["UCX_NET_DEVICES"] = "all"
+}
+role_env: Dynamic = new {
+  prefill = sideChannel("5600")
+  decode = sideChannel("5601")
+}
+
+proxy: Dynamic = new {
+  script = "code/vllm-workspace/vllm/tests/v1/kv_connector/nixl_integration/toy_proxy_server.py"
+  host = "127.0.0.1"
+  port = 8192
+  `trace` = true
+}

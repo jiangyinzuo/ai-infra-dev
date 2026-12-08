@@ -2,13 +2,12 @@
 
 import json
 import os
-import runpy
-import sys
 from argparse import Namespace
 from pathlib import Path
 from typing import cast
 
 from trace_python.call_stack_analysis import Target, TraceConfig
+from trace_python.vllm_recipe import recipe_argv, single_recipe
 
 REPOSITORY = Path(__file__).resolve().parents[3]
 ROOT = REPOSITORY / "code/vllm-workspace/vllm"
@@ -31,26 +30,18 @@ BATCH = ("scheduler_output.num_scheduled_tokens",)
 
 def run(start):
     # 复用现有 tiny random 模型参数，不复制配方；只去掉 Host/跨节点缓存功能。
-    sys.path.insert(0, str(REPOSITORY / "code/dev"))
     from vllm import SamplingParams
     from vllm.engine.arg_utils import EngineArgs
     from vllm.outputs import RequestOutput
     from vllm.utils.argparse_utils import FlexibleArgumentParser
     from vllm.v1.engine.llm_engine import LLMEngine
 
-    serve = runpy.run_path(str(
-        REPOSITORY / "code/dev/serve_config/deepseek-v3.2-hisparse.py"
-    ))["config"]
-    arguments = list(serve.serve_command[3:])
-    index = arguments.index("--kv-transfer-config")
-    del arguments[index:index + 2]
-    index = arguments.index("--attention-config") + 1
-    attention = json.loads(arguments[index])
-    attention.pop("hisparse_config")
-    arguments[index] = json.dumps(attention)
+    model, options = single_recipe()
+    del options["kv-transfer-config"]
+    del options["attention-config"]["hisparse_config"]
     parser = EngineArgs.add_cli_args(FlexibleArgumentParser())
     parsed = cast(Namespace, parser.parse_args([
-        "--model", serve.model, *arguments,
+        "--model", model, *recipe_argv(options, parser),
         "--distributed-executor-backend", "uni",
     ]))
     engine = LLMEngine.from_engine_args(EngineArgs.from_cli_args(parsed))

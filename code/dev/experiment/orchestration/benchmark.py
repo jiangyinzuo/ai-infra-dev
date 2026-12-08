@@ -19,6 +19,7 @@ if not __package__:
 from aisbench.plan import Stage, numbered_stages, option_value, stages
 from aisbench.run import build_command
 from experiment.deployment import load_deployment, load_snapshot
+from experiment.directories import run_directory, runtime_root
 from experiment.launch_record import launch_services
 from experiment.network import service_address
 from experiment.orchestration.results import (
@@ -97,7 +98,7 @@ def _archive_and_check(config, group_dir: Path, logs: Path) -> int:
         return 0
     client = config[client_role(config)]
     home = container_home(client)
-    results = Path(expand_home(config["runtime_dir"], home)) / "results"
+    results = runtime_root(config, home) / "results"
     if _archive(client, results, group_dir, logs):
         return 1
     attempted = {label: stage for label, stage in attempted.items() if _expects_results(stage)}
@@ -136,7 +137,7 @@ def dataset_cache(config: dict, home: Path) -> Path:
     settings = config["benchmark"]
     if path := settings.get("dataset_cache"):
         return Path(expand_home(path, home))
-    return Path(expand_home(config["runtime_dir"], home)) / "aisbench-inputs"
+    return runtime_root(config, home) / "aisbench-inputs"
 
 
 def read_gpqa(config: dict, dataset: Path) -> bytes:
@@ -359,6 +360,19 @@ def _inject_resume(command: list[str], stage: Stage, *, evaluate: bool = False) 
     command[-1:-1] = ["--reuse", "reused"]
 
 
+def _write_stage_metadata(output: Path, work_dir: Path, group: str, stage: Stage, command: list[str]) -> None:
+    """Persist the selected invocation beside the managed AISBench work directory."""
+    payload = {"version": 1, "group": group, "stage": stage.id, "work_dir": str(work_dir),
+               "args": command[1:-1]}
+    content = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+    local_dir = output / ".stage-metadata"
+    local_dir.mkdir(parents=True, exist_ok=True)
+    local_path = local_dir / f"{stage.id}.json"
+    temporary = local_path.with_suffix(".json.tmp")
+    temporary.write_text(content, encoding="utf-8")
+    temporary.replace(local_path)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("config", type=Path, help="Pkl 部署清单或 prepare 生成的 deployment.yaml")
@@ -367,7 +381,6 @@ def main() -> int:
     run.add_argument("--group", required=True)
     run.add_argument("--step", type=int, default=1, help="从全局 AISBench 步骤编号开始")
     run.add_argument("--run-id")
-    run.add_argument("--output", type=Path, help="本地测评日志目录")
     run.add_argument("--stage", help="只运行指定测评")
     run.add_argument("--reuse", type=Path, help="包含先前 GPQA 归档的部署组目录")
     run.add_argument("--config-dir", type=Path, help="部署清单中相对配置路径的基准目录")
@@ -376,20 +389,22 @@ def main() -> int:
     archive = modes.add_parser("archive", help="归档一组测评的原始结果")
     archive.add_argument("--group", required=True)
     archive.add_argument("--run-id", required=True)
-    archive.add_argument("--output", type=Path, required=True, help="本组的本地测评日志目录")
     args = parser.parse_args()
     config = load_snapshot(args.config) if args.config.suffix == ".yaml" else load_deployment(args.config)
     role = client_role(config)
     node = config[role]
-    group_dir = Path(args.run_id or "dry-run") / args.group
-    if args.mode == "run" and not args.dry_run and not (args.run_id and args.output):
-        parser.error("run requires --run-id and --output")
     dry_run = args.mode == "run" and args.dry_run
+    if not (args.run_id or dry_run):
+        parser.error("run 需要 --run-id")
+    if args.group not in config["groups"]:
+        parser.error(f"未知部署组：{args.group}")
+    run_id = args.run_id or "dry-run"
+    logs = run_directory(config, run_id) / args.group
+    group_dir = Path(run_id) / args.group
     if args.mode == "archive":
-        return _archive_and_check(config, group_dir, args.output)
+        return _archive_and_check(config, group_dir, logs)
     home = container_home(node, dry_run=dry_run)
-    runtime_root = Path(expand_home(config["runtime_dir"], home))
-    results = runtime_root / "results"
+    results = runtime_root(config, home) / "results"
     directory = args.config_dir or args.config.resolve().parent
     checkout = args.script_dir or checkout_path(home)
     group_index = list(config["groups"]).index(args.group) + 1
@@ -412,7 +427,7 @@ def main() -> int:
             print(f"  Step {step} [{stage.id}]  {shlex.join(command)}")
         return 0
     signal.signal(signal.SIGTERM, interrupt_on_signal)
-    args.output.mkdir(parents=True, exist_ok=True)
+    logs.mkdir(parents=True, exist_ok=True)
     no_proxy = f"127.0.0.1,localhost,{address}"
     environment = {
         "NO_PROXY": no_proxy, "no_proxy": no_proxy, "ASCEND_RT_VISIBLE_DEVICES": "",
@@ -420,21 +435,22 @@ def main() -> int:
         "AIS_BENCH_DATASETS_CACHE": str(dataset_cache(config, home)),
     }
     status = {}
-    active = args.output / ".active-stage"
-    pending = args.output / ".active-stage.tmp"
+    active = logs / ".active-stage"
+    pending = logs / ".active-stage.tmp"
     for step, stage, config_file, command in commands:
         label = stage.id
         if stage.gpqa_dataset:
-            metadata = _prepare_accuracy(config, stage, home, config_file, args.output, command, args.reuse)
+            metadata = _prepare_accuracy(config, stage, home, config_file, logs, command, args.reuse)
             if args.reuse is not None:
                 _inject_resume(command, stage, evaluate=metadata["reused"] == metadata["expected"])
                 print(f"GPQA 复用 {metadata['reused']}/{metadata['expected']} 条成功预测", flush=True)
+        _write_stage_metadata(logs, Path(command[command.index("--work-dir") + 1]), args.group, stage, command)
         print(f"Step {step} {args.group}/{label} started", flush=True)
         try:
             pending.write_text(label + "\n", encoding="utf-8")
             pending.replace(active)
             status[label] = _run(
-                node["host"], node["container"], command, args.output / f"{label}.log",
+                node["host"], node["container"], command, logs / f"{label}.log",
                 checkout=checkout, config_file=config_file, environment=environment,
             )
         except (KeyboardInterrupt, OSError, RuntimeError, subprocess.SubprocessError):
@@ -443,7 +459,7 @@ def main() -> int:
         finally:
             active.unlink(missing_ok=True)
             pending.unlink(missing_ok=True)
-        (args.output / "benchmark-exits.json").write_text(json.dumps(status, indent=2) + "\n", encoding="utf-8")
+        (logs / "benchmark-exits.json").write_text(json.dumps(status, indent=2) + "\n", encoding="utf-8")
         print(f"Step {step} {args.group}/{label} exit={status[label]}", flush=True)
         if status[label]:
             print(f"测评失败，可用 --step {step} 续跑", file=sys.stderr, flush=True)

@@ -349,7 +349,7 @@ def test_host_venv_can_stop_managed_service(builder, monkeypatch, tmp_path):
 
     monkeypatch.setattr(builder, "is_container", lambda: False)
     monkeypatch.setenv("VIRTUAL_ENV", "/active-venv")
-    monkeypatch.setattr(serve, "state_directory", lambda resource: tmp_path)
+    monkeypatch.setattr(serve, "state_directory", lambda resource, runtime_dir: tmp_path)
     assert builder.main(["vllm", "serve", "stop", "--no-hints"]) == 0
 
 

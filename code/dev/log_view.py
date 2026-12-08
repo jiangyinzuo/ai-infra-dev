@@ -16,10 +16,7 @@ def ssh_args(host, command):
     return ssh_arguments(host, command, tty=False, ssh_dir=SSH_DIR)
 
 
-def attach(args):
-    query = 'exec python3 "$HOME"/ai-infra-dev/code/dev ' + shlex.join(
-        [args.resource, "serve", "--print-log", "--no-hints"]
-    )
+def attach(args, query):
     command = shlex.join(container_exec(args.container, ["bash", "-lc", query]))
     command = args.remote_dependencies.prepare_command(args.host, command, checked_command)
     result = subprocess.run(

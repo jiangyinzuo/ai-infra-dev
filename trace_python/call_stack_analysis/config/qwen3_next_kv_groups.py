@@ -2,13 +2,12 @@
 
 import json
 import os
-import runpy
-import sys
 from argparse import Namespace
 from pathlib import Path
 from typing import cast
 
 from trace_python.call_stack_analysis import Target, TraceConfig
+from trace_python.vllm_recipe import recipe_argv, single_recipe
 
 REPOSITORY = Path(__file__).resolve().parents[3]
 ROOT = REPOSITORY / "code/vllm-workspace/vllm"
@@ -41,7 +40,6 @@ def _print_state(coordinator, request_id, step):
 
 def run(start):
     # 与现有单进程场景一致：首次导入模型前设置执行上下文，不改 trace 核心。
-    sys.path.insert(0, str(REPOSITORY / "code/dev"))
     from vllm import SamplingParams
     from vllm.engine.arg_utils import EngineArgs
     from vllm.outputs import RequestOutput
@@ -50,12 +48,10 @@ def run(start):
     from vllm.v1.engine.llm_engine import LLMEngine
     from vllm.v1.kv_cache_interface import MambaSpec
 
-    serve = runpy.run_path(str(
-        REPOSITORY / "code/dev/serve_config/qwen3-next-kv-groups.py"
-    ))["config"]
+    model, options = single_recipe("qwen3-next-kv-groups.pkl")
     parser = EngineArgs.add_cli_args(FlexibleArgumentParser())
     parsed = cast(Namespace, parser.parse_args([
-        "--model", serve.model, *serve.serve_command[3:],
+        "--model", model, *recipe_argv(options, parser),
         "--distributed-executor-backend", "uni",
     ]))
     start()

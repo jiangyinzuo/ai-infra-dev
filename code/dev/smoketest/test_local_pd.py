@@ -28,7 +28,10 @@ signal.signal(signal.SIGTERM, signal.SIG_DFL)
 signal.signal(signal.SIGUSR1, lambda *_: sys.exit(23))
 print(json.dumps({
     "argv": sys.argv, "pid": os.getpid(), "worker": worker,
-    "devices": os.environ["ASCEND_RT_VISIBLE_DEVICES"], "shared": os.environ["PD_TEST_ENV"],
+    "command": sys.orig_argv,
+    "devices": os.environ[os.environ["PD_TEST_MASK"]], "shared": os.environ["PD_TEST_ENV"],
+    "other_devices": os.environ[os.environ["PD_OTHER_MASK"]],
+    "port": os.environ.get("VLLM_NIXL_SIDE_CHANNEL_PORT"), "trace": os.environ.get("TRACE_PROXY_OUTPUT_PREFIX"),
     "cache": [os.environ.get(key) for key in ("VLLM_CACHE_ROOT", "TRITON_CACHE_DIR", "PROMETHEUS_MULTIPROC_DIR")],
 }), flush=True)
 while True:
@@ -44,15 +47,34 @@ def wait_until(predicate):
         time.sleep(0.02)
 
 
-@pytest.mark.parametrize("ending", ["serve stop", "Ctrl-C", "decode failure"])
-def test_local_pd_process_lifecycle(tmp_path, monkeypatch, ending):
+@pytest.mark.parametrize(("cuda", "ending"), [
+    (False, "serve stop"), (False, "Ctrl-C"), (False, "decode failure"),
+    (True, "serve stop"), (True, "decode failure"),
+])
+def test_local_pd_process_lifecycle(tmp_path, monkeypatch, cuda, ending):
     monkeypatch.syspath_prepend(str(DEV))
     from process_identity import process_identity
     from serve import stop
 
-    cli = tmp_path / "vllm"
-    cli.write_text(f"#!{sys.executable}\n" + FAKE_CLI)
-    cli.chmod(0o755)
+    launcher = DEV / "local_pd.py"
+    if cuda:
+        package = tmp_path / "vllm"
+        for component in (package, package / "entrypoints", package / "entrypoints/cli"):
+            component.mkdir()
+            (component / "__init__.py").touch()
+        (package / "entrypoints/cli/main.py").write_text(FAKE_CLI)
+        (tmp_path / "nixl.py").touch()
+        # Exercise the wrapper protocol without needing the traced vLLM source tree in a CPU test.
+        launcher = tmp_path / "code/dev/local_pd.py"
+        launcher.parent.mkdir(parents=True)
+        launcher.write_bytes((DEV / "local_pd.py").read_bytes())
+        wrapper = tmp_path / "note/hisparse/trace/proxy_wrapper.py"
+        wrapper.parent.mkdir(parents=True)
+        wrapper.write_text('import runpy, sys\nsys.argv.pop(0)\nrunpy.run_path(sys.argv[0], run_name="__main__")\n')
+    else:
+        cli = tmp_path / "vllm"
+        cli.write_text(f"#!{sys.executable}\n" + FAKE_CLI)
+        cli.chmod(0o755)
     script = tmp_path / "proxy's script.py"
     script.write_text(FAKE_CLI)
     model = tmp_path / "quantized model's $(false)"
@@ -78,12 +100,32 @@ def test_local_pd_process_lifecycle(tmp_path, monkeypatch, ending):
         "env": {"PD_TEST_ENV": "quoted 'shared' value"},
         "proxy": {"script": os.path.relpath(script, DEV.parents[1]), "host": "127.0.0.1", "port": 8192},
     }
+    visibility, other_mask = "ASCEND_RT_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES"
+    selected = ["6", "1", "4"]
+    selected_model = str(model)
+    if cuda:
+        visibility, other_mask = other_mask, visibility
+        selected = ["GPU-prefill-a", "GPU-prefill-b", "GPU-decode"]
+        selected_model = "org/tiny-model"
+        preset["model"] = selected_model
+        prefill["kv-transfer-config"]["kv_connector"] = "NixlConnector"
+        config.update(platform="cuda", role_env={
+            "prefill": {"VLLM_NIXL_SIDE_CHANNEL_PORT": "5600"},
+            "decode": {"VLLM_NIXL_SIDE_CHANNEL_PORT": "5601"},
+        })
+        config["proxy"].update(script=str(script), trace=True, args=[
+            "--model", "tiny glm", "--port", "8192", "--prefill-engine-id", "prefill", "--decode", "127.0.0.1:8200",
+        ])
+    monkeypatch.delenv("VLLM_NIXL_SIDE_CHANNEL_PORT", raising=False)
+    monkeypatch.delenv("TRACE_PROXY_OUTPUT_PREFIX", raising=False)
     resolved = tmp_path / "serve-1.json"
     resolved.write_text(json.dumps(config))
     process = subprocess.Popen(
-        [sys.executable, str(DEV / "local_pd.py"), str(resolved), str(model)], cwd=tmp_path,
+        [sys.executable, str(launcher), str(resolved), selected_model], cwd=tmp_path,
         env={**os.environ, "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"],
-             "ASCEND_RT_VISIBLE_DEVICES": "6,1,4"},
+             "PYTHONPATH": os.pathsep.join((str(tmp_path), str(DEV), os.environ.get("PYTHONPATH", ""))),
+             "PD_TEST_MASK": visibility, "PD_OTHER_MASK": other_mask,
+             visibility: ",".join(selected), other_mask: "unrelated-mask"},
         start_new_session=True,
     )
     roles = ("prefill", "decode", "proxy")
@@ -102,12 +144,19 @@ def test_local_pd_process_lifecycle(tmp_path, monkeypatch, ending):
         wait_until(ready)
         caches = set()
         dummy_dirs = set()
-        for role, devices in zip(roles, ("6,1", "4", "")):
+        for role, devices in zip(roles, (",".join(selected[:2]), selected[2], "")):
             child = records[role]
             assert child["devices"] == devices
+            assert child["other_devices"] == "unrelated-mask"
             assert child["shared"] == "quoted 'shared' value"
             assert os.getpgid(child["pid"]) == os.getpgid(child["worker"]) == child["pid"]
             if role == "proxy":
+                assert child["port"] is None
+                if cuda:
+                    assert child["command"][:2] == [sys.executable, str(wrapper)]
+                    assert child["argv"] == [str(script), *config["proxy"]["args"]]
+                    assert child["trace"] == str(tmp_path / "serve-1-proxy-trace")
+                    continue
                 assert child["argv"] == [
                     str(script), "--host", "127.0.0.1", "--port", "8192",
                     "--prefiller-hosts", "127.0.0.1", "--prefiller-ports", "8100",
@@ -124,6 +173,14 @@ def test_local_pd_process_lifecycle(tmp_path, monkeypatch, ending):
             assert yaml.safe_load(yaml_path.read_bytes()) == config[role]
             assert options["--served-model-name"] == "tiny glm"
             assert options["--dtype"] == "bfloat16" and options["--load-format"] == "dummy"
+            if cuda:
+                assert child["command"][:3] == [sys.executable, "-m", "vllm.entrypoints.cli.main"]
+                assert dummy_path == selected_model
+                assert child["port"] == config["role_env"][role]["VLLM_NIXL_SIDE_CHANNEL_PORT"]
+                assert json.loads(options["--hf-overrides"]) == preset["hf_overrides"]
+                assert not options.keys() & {"--tokenizer", "--quantization", "--quantization-config"}
+                assert child["cache"] == [os.environ.get(key) for key in CACHE_VARS]
+                continue
             assert json.loads(options["--hf-overrides"]) == {"hidden_size": 256, "quantization_config": None}
             assert options["--quantization"] == options["--quantization-config"] == "None"
             assert json.loads(options["--model-loader-extra-config"]) == {}
@@ -159,3 +216,56 @@ def test_local_pd_process_lifecycle(tmp_path, monkeypatch, ending):
             with suppress(ProcessLookupError):
                 os.killpg(child["pid"], signal.SIGKILL)
         process.wait(timeout=5)
+
+
+def test_forwarded_gpu_recipe_preserves_model_selection(tmp_path, monkeypatch):
+    import runpy
+    import shlex
+
+    monkeypatch.setattr(sys, "path", [str(DEV), *sys.path])
+    import local_pd
+    from serve import launch_config, select_resources
+    from serve_config_v2 import recipe_from_mapping
+
+    cli = runpy.run_path(str(DEV / "__main__.py"))
+    recipe = DEV / "serve_config_v2/vllm/pd/glm-5.3-hisparse-pd-push.pkl"
+    args, _ = cli["parse_args"](["vllm", "serve", "--config", str(recipe), "--devices", "GPU-Z,GPU-A"])
+    forwarded, _ = cli["parse_args"](shlex.split(cli["remote_command"](args))[3:])
+    monkeypatch.setattr("serve_config_v2.read_recipe", lambda _: pytest.fail("Pkl evaluation on the target"))
+    monkeypatch.setattr("serve_resources.choose_devices", lambda devices, resource, count: devices)
+    # The target needs only its native proxy and the evaluated recipe transported by the controller.
+    monkeypatch.setattr(local_pd, "ROOT", tmp_path)
+    proxy = tmp_path / forwarded.rendered_config["proxy"]["script"]
+    proxy.parent.mkdir(parents=True)
+    proxy.touch()
+    parsed = recipe_from_mapping(forwarded.rendered_config)
+    _, _, rendered = launch_config(forwarded.resource, tmp_path, parsed)
+    transported = json.loads(rendered)
+    assert transported["role_env"]["decode"]["VLLM_NIXL_SIDE_CHANNEL_PORT"] == "5601"
+    assert transported["proxy"]["trace"] and "--prefill-engine-id" in transported["proxy"]["args"]
+    assert select_resources(forwarded, parsed) == ("zai-org/GLM-5.3", "CUDA_VISIBLE_DEVICES", "GPU-Z,GPU-A")
+
+    override = tmp_path / "team's local model"
+    override.mkdir()
+    forwarded.model = str(override)
+    assert select_resources(forwarded, parsed)[0] == str(override)
+    forwarded.resource = "vllm-ascend"
+    with pytest.raises(ValueError, match="vllm serve"):
+        launch_config(forwarded.resource, tmp_path, parsed)
+
+
+def test_gpu_nixl_preflight_runs_before_launch(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(DEV))
+    import local_pd
+
+    resolved = tmp_path / "serve.json"
+    resolved.write_text(json.dumps({
+        "platform": "cuda", "prefill": {},
+        "decode": {"kv-transfer-config": {"kv_connector": "MultiConnector", "kv_connector_extra_config": {
+            "connectors": [{"kv_connector": "NixlConnector"}, {"kv_connector": "HiSparseConnector"}],
+        }}},
+    }))
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "GPU-P,GPU-D")
+    monkeypatch.setattr(local_pd.importlib.util, "find_spec", lambda _: None)
+    with pytest.raises(ValueError, match="缺少 NIXL"):
+        local_pd.run(resolved, "org/model")

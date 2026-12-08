@@ -1,6 +1,7 @@
-"""Supervise the two vLLM roles and the Ascend proxy on one NPU host."""
+"""Supervise single-host vLLM prefill, decode and proxy processes."""
 
 from contextlib import ExitStack, suppress
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -19,21 +20,27 @@ from tiny_random import tiny_model_args
 
 
 ROLES = ("prefill", "decode")
-VISIBILITY = device_visibility_variable("vllm-ascend")
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def proxy_path(script: str) -> Path:
-    path = (Path(__file__).resolve().parents[2] / Path(script).expanduser()).resolve()
+    path = (ROOT / Path(script).expanduser()).resolve()
     if not path.is_file():
-        raise ValueError(f"找不到 Ascend P/D 代理脚本：{path}")
+        raise ValueError(f"找不到 P/D 代理脚本：{path}")
     return path
 
 
-def role_devices(config: dict) -> dict[str, str]:
-    devices = parse_npu_ids(os.environ.get(VISIBILITY, ""), VISIBILITY)
+def role_devices(config: dict, visibility: str) -> dict[str, str]:
+    mask = os.environ.get(visibility, "")
+    if visibility == "CUDA_VISIBLE_DEVICES":
+        devices = [part.strip() for part in mask.split(",")]
+        if not all(devices) or len(set(devices)) != len(devices):
+            raise ValueError(f"{visibility} 需要互不重复的设备 ID")
+    else:
+        devices = parse_npu_ids(mask, visibility)
     prefill, decode = (device_count(parallelism(config[role], role)) for role in ROLES)
     if len(devices) != prefill + decode:
-        raise ValueError(f"{VISIBILITY} 需要 {prefill + decode} 个设备（P={prefill}，D={decode}）")
+        raise ValueError(f"{visibility} 需要 {prefill + decode} 个设备（P={prefill}，D={decode}）")
     return {
         "prefill": ",".join(map(str, devices[:prefill])),
         "decode": ",".join(map(str, devices[prefill:])),
@@ -64,13 +71,69 @@ def launch(command: list[str], environment: dict[str, str], log: Path) -> subpro
         )
 
 
-def run(resolved: Path, model: Path) -> int:
-    resolved = resolved.resolve()
+def role_command(prefix: list[str], config: dict, role: str, model: str, yaml_path: Path,
+                 model_args: list[str]) -> list[str]:
+    options = config[role]
+    yaml_path.write_bytes(render_scenario(options))
+    # Keep the native endpoint on argv so status can probe each running child.
+    return [*prefix, "serve", model, "--config", str(yaml_path), "--host", options["host"],
+            "--port", str(options["port"]), *model_args]
+
+
+def gpu_role_command(config: dict, role: str, model: str, yaml_path: Path) -> list[str]:
+    """Write the native role YAML and build the same command used by the CUDA supervisor."""
+    return role_command([sys.executable, "-m", "vllm.entrypoints.cli.main"], config, role,
+                        model, yaml_path, tiny_model_args(config["tiny_random"]))
+
+
+def ascend_dummy_model(model: Path, work: Path, preset: dict) -> tuple[str, list[str]]:
+    # Ascend probes the model directory for quantization sidecars even with dummy weights.
     model = model.expanduser().resolve()
-    config = json.loads(resolved.read_bytes())
-    devices = role_devices(config)
+    dummy = work / "model"
+    dummy.mkdir()
+    shutil.copyfile(model / "config.json", dummy / "config.json")
+    generation = model / "generation_config.json"
+    if generation.is_file():
+        shutil.copyfile(generation, dummy / generation.name)
+    preset = {**preset, "hf_overrides": {**preset["hf_overrides"], "quantization_config": None}}
+    return str(dummy), [
+        "--tokenizer", str(model), *tiny_model_args(preset), "--quantization", "None",
+        "--quantization-config", "None", "--model-loader-extra-config", "{}",
+    ]
+
+
+def proxy_command(config: dict) -> list[str]:
     proxy = config["proxy"]
-    script = proxy_path(proxy["script"])
+    command = [sys.executable]
+    if proxy.get("trace"):
+        command.append(str(proxy_path("note/hisparse/trace/proxy_wrapper.py")))
+    command.append(str(proxy_path(proxy["script"])))
+    if "args" in proxy:
+        return [*command, *proxy["args"]]
+    command.extend(["--host", proxy["host"], "--port", str(proxy["port"])])
+    for role, backend in zip(ROLES, ("prefiller", "decoder")):
+        host = config[role]["host"]
+        address = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(host, host)
+        command.extend([f"--{backend}-hosts", address, f"--{backend}-ports", str(config[role]["port"])])
+    return command
+
+
+def uses_nixl(transfer: dict) -> bool:
+    return transfer.get("kv_connector") == "NixlConnector" or any(
+        uses_nixl(connector) for connector in transfer.get("kv_connector_extra_config", {}).get("connectors", [])
+    )
+
+
+def run(resolved: Path, model: str) -> int:
+    resolved = resolved.resolve()
+    config = json.loads(resolved.read_bytes())
+    cuda = config.get("platform", "ascend") == "cuda"
+    visibility = device_visibility_variable("vllm" if cuda else "vllm-ascend")
+    devices = role_devices(config, visibility)
+    if cuda and any(uses_nixl(config[role].get("kv-transfer-config", {})) for role in ROLES):
+        if importlib.util.find_spec("nixl") is None:
+            raise ValueError("缺少 NIXL；先在 vLLM 环境安装 nixl==1.5.2 和 nixl-cu13==1.5.2")
+    proxy = proxy_command(config)
     stopping = False
 
     def stop(*_):
@@ -80,48 +143,33 @@ def run(resolved: Path, model: Path) -> int:
     with ExitStack() as cleanup:
         for sig in (signal.SIGTERM, signal.SIGINT):
             cleanup.callback(signal.signal, sig, signal.signal(sig, stop))
-        work = Path(cleanup.enter_context(tempfile.TemporaryDirectory(dir=resolved.parent)))
+        if not cuda:
+            work = Path(cleanup.enter_context(tempfile.TemporaryDirectory(dir=resolved.parent)))
+            dummy, model_args = ascend_dummy_model(Path(model), work, config["tiny_random"])
         processes = {}
         cleanup.callback(stop_groups, processes)
-
-        # Ascend probes the model directory for quantization sidecars even with dummy weights.
-        dummy = work / "model"
-        dummy.mkdir()
-        shutil.copyfile(model / "config.json", dummy / "config.json")
-        generation = model / "generation_config.json"
-        if generation.is_file():
-            shutil.copyfile(generation, dummy / generation.name)
-        preset = config["tiny_random"]
-        preset["hf_overrides"]["quantization_config"] = None
-        model_args = [
-            "--tokenizer", str(model), *tiny_model_args(preset), "--quantization", "None",
-            "--quantization-config", "None", "--model-loader-extra-config", "{}",
-        ]
         shared_env = {**os.environ, **config["env"]}
-        proxy_command = [sys.executable, str(script), "--host", proxy["host"], "--port", str(proxy["port"])]
-        for role, backend in zip(ROLES, ("prefiller", "decoder")):
+        for role in ROLES:
             if stopping:
                 return 0
-            options = config[role]
-            host, port = options["host"], str(options["port"])
             yaml = resolved.with_name(f"{resolved.stem}-{role}.yaml")
-            yaml.write_bytes(render_scenario(options))
-            env = {**shared_env, VISIBILITY: devices[role], "AI_INFRA_PD_ROLE": role.capitalize()}
-            for variable in ("VLLM_CACHE_ROOT", "TRITON_CACHE_DIR", "PROMETHEUS_MULTIPROC_DIR"):
-                path = work / role / variable
-                path.mkdir(parents=True)
-                env[variable] = str(path)
-            command = [
-                "vllm", "serve", str(dummy),
-                "--config", str(yaml), "--host", host, "--port", port, *model_args,
-            ]
+            env = {**shared_env, **config.get("role_env", {}).get(role, {}),
+                   visibility: devices[role], "AI_INFRA_PD_ROLE": role.capitalize()}
+            if cuda:
+                command = gpu_role_command(config, role, model, yaml)
+            else:
+                for variable in ("VLLM_CACHE_ROOT", "TRITON_CACHE_DIR", "PROMETHEUS_MULTIPROC_DIR"):
+                    path = work / role / variable
+                    path.mkdir(parents=True)
+                    env[variable] = str(path)
+                command = role_command(["vllm"], config, role, dummy, yaml, model_args)
             processes[role] = launch(command, env, yaml.with_suffix(".log"))
-            address = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(host, host)
-            proxy_command.extend([f"--{backend}-hosts", address, f"--{backend}-ports", port])
         if stopping:
             return 0
-        processes["proxy"] = launch(proxy_command, {**shared_env, VISIBILITY: ""},
-                                    resolved.with_name(f"{resolved.stem}-proxy.log"))
+        proxy_env = {**shared_env, visibility: ""}
+        if config["proxy"].get("trace"):
+            proxy_env["TRACE_PROXY_OUTPUT_PREFIX"] = str(resolved.with_name(f"{resolved.stem}-proxy-trace"))
+        processes["proxy"] = launch(proxy, proxy_env, resolved.with_name(f"{resolved.stem}-proxy.log"))
 
         while not stopping:
             for role, process in processes.items():
@@ -135,5 +183,5 @@ def run(resolved: Path, model: Path) -> int:
 
 if __name__ == "__main__":
     if len(sys.argv) != 3:
-        sys.exit("usage: local_pd.py RESOLVED.json MODEL_DIRECTORY")
-    sys.exit(run(Path(sys.argv[1]), Path(sys.argv[2])))
+        sys.exit("usage: local_pd.py RESOLVED.json MODEL")
+    sys.exit(run(Path(sys.argv[1]), sys.argv[2]))

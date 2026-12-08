@@ -9,9 +9,9 @@ import shlex
 import signal
 import subprocess
 import sys
-from datetime import datetime
 from pathlib import Path
 
+from ..directories import new_id, prepared_directory, run_directory
 from ..topology import backend_roles, client_role
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -63,8 +63,6 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         options.add_argument("--config", type=Path, metavar="FILE.pkl",
                              help="Pkl 部署清单" if command is prepare else "仅供 --dry-run 的部署清单（需要 Pkl CLI）")
         options.add_argument("--group", help="仅处理指定的部署组")
-        options.add_argument("--output", type=Path,
-                             help="新建的实验准备目录" if command is prepare else "本地测评结果目录（新目录或空目录）")
         options.add_argument("--dry-run", action="store_true", help="打印执行计划，无需连接远端")
         lifecycle = options if command is prepare else options.add_mutually_exclusive_group()
         lifecycle.add_argument("--serve-only", action="store_true",
@@ -73,7 +71,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
             lifecycle.add_argument("--startup-only", action="store_true",
                                    help="只测启动耗时，全组健康就绪后写入 startup.json 并立即回收服务")
         command.set_defaults(command_parser=command)
-    run_options.add_argument("--prepared", type=Path, metavar="DIR", help="prepare 生成的就绪目录，不需要 Pkl CLI")
+    run_options.add_argument("--prepared", type=Path, metavar="DIR", help="prepare 打印的就绪目录；每次运行会在 runtime_dir/runs/ 新建结果目录")
     selection = run_options.add_mutually_exclusive_group()
     selection.add_argument("--step", type=int, help="从第 N 条测评开始，性能档位整档重跑（编号见 --dry-run）")
     selection.add_argument("--stage", help="只跑指定测评，如 accuracy 或 perf-c64，编号见 --dry-run")
@@ -86,7 +84,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         help="允许目标卡可见进程合计≤4096 MiB且NPU利用率≤3%%；缺省拒绝任何占卡进程",
     )
     deadline = commands.add_parser("return-time", help="查询或在线调整正在运行的实验归还时间")
-    deadline.add_argument("--output", required=True, type=Path, metavar="RUN_DIR", help="run --output 指定的结果目录")
+    deadline.add_argument("run_dir", type=Path, metavar="RUN_DIR", help="run 打印的运行目录（也可通过 status -a 查询）")
     deadline.add_argument("--at", type=parse_return_at, metavar="TIME",
                           help="新归还时间；省略则只查询。仅调整 run，不续租；离归还不足 6 分钟则立即开始停测")
     deadline.set_defaults(command_parser=deadline)
@@ -100,8 +98,6 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def _prepare(args: argparse.Namespace, parser: argparse.ArgumentParser, manifest: Path, config: dict) -> int:
-    from tempfile import mkdtemp
-
     import yaml
     from aisbench.plan import stages
     from ssh_common.terminal import title
@@ -119,8 +115,6 @@ def _prepare(args: argparse.Namespace, parser: argparse.ArgumentParser, manifest
     if args.reuse is not None:
         if not args.group or not any(s.kind == "accuracy" and (not args.stage or s.id == args.stage) for s in measurements):
             parser.error("prepare --reuse 需要 --group 和精度阶段")
-        if args.output is not None:
-            parser.error("prepare --reuse 将只读校验结果打印到终端，请省略 --output")
         command = _script("vllm-ascend/deploy.py", manifest, "--group", args.group, "--prepare",
                           "--reuse", args.reuse.expanduser().resolve() / args.group)
         if args.stage:
@@ -171,13 +165,9 @@ def _prepare(args: argparse.Namespace, parser: argparse.ArgumentParser, manifest
                 return status
         return 0
 
-    if args.output is None:
-        root = Path.home() / "ai-infra-dev-runtime-data"
-        root.mkdir(exist_ok=True)
-        output = Path(mkdtemp(prefix="experiment-prepare-", dir=root))
-    else:
-        output = args.output.expanduser().resolve()
-        output.mkdir(parents=True, exist_ok=args.check)
+    preparation_id = new_id()
+    output = prepared_directory(config, Path.home(), preparation_id)
+    output.mkdir(parents=True)
     from .host_prepare import prepare_hosts
 
     try:
@@ -201,7 +191,6 @@ def _prepare(args: argparse.Namespace, parser: argparse.ArgumentParser, manifest
         frozen = output / "ai-infra-dev"
         print(title(f"【prepare 3/5】固化本地脚本和配置 · {frozen}"), flush=True)
         files = freeze(frozen, config, manifest.parent)
-        preparation_id = _new_id()
         roots, digest = publish(frozen, config, preparation_id, files, revisions, core_revisions)
         snapshot = output / "deployment.yaml"
         if measurements:
@@ -213,10 +202,10 @@ def _prepare(args: argparse.Namespace, parser: argparse.ArgumentParser, manifest
         print(title("【prepare 5/5】准备并校验模型 runtime"), flush=True)
         for (worktree, core), group in worktrees.items():
             command = _script("vllm-ascend/deploy.py", snapshot, "--group", group, "--prepare",
-                              "--output", output / "prepare-logs" / group, "--script-dirs", *(roots[role] for role in roles),
+                              "--script-dirs", *(roots[role] for role in roles),
                               *_revision_options(revisions.get(worktree), core_revisions.get(core)), root=frozen / EXPERIMENT_DIR)
             subprocess.run(command, check=True)
-        source.update(preparation_id=preparation_id, prepared_groups=groups, revisions=revisions, core_revisions=core_revisions,
+        source.update(runtime_layout=1, preparation_id=preparation_id, prepared_groups=groups, revisions=revisions, core_revisions=core_revisions,
                       script_snapshot={"local": frozen.name, "remote": {role: str(path) for role, path in roots.items()},
                                        "remote_bundle_sha256": digest})
         # 就绪记录只在所选测评输入和所有部署 runtime 校验通过后发布。
@@ -228,9 +217,9 @@ def _prepare(args: argparse.Namespace, parser: argparse.ArgumentParser, manifest
         command = [sys.executable, "-EP", "-B", str(frozen / "code/dev"), "experiment", "run", "--prepared", str(output)]
         if not measurements and len(groups) > 1:
             for group in groups:
-                print(shlex.join([*command, "--group", group, "--output", str(output / f"run-{group}")]), flush=True)
+                print(shlex.join([*command, "--group", group]), flush=True)
         else:
-            print(shlex.join([*command, "--output", str(output / "run")]), flush=True)
+            print(shlex.join(command), flush=True)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         retry = _prepare_retry(args, manifest)
         raise RuntimeError(f"{error}\n修复后重新 prepare（使用新目录）：\n{retry}") from error
@@ -255,17 +244,19 @@ def _prepare_retry(args: argparse.Namespace, manifest: Path) -> str:
     return shlex.join(command)
 
 
-def _new_id() -> str:
-    return datetime.now().strftime("%Y%m%dT%H%M%S%f") + f"-{os.getpid()}"
-
-
-def _enter_snapshot(args: argparse.Namespace, prepared: Path, script_root: Path) -> None:
+def _enter_snapshot(args: argparse.Namespace, prepared: Path, script_root: Path, source: dict) -> None:
     if ROOT == script_root:
         return
     # An old immutable snapshot must execute the command shipped with its own controller.
     command = [sys.executable, "-EP", "-B", str(script_root.parent), script_root.name.replace("_", "-"), "run",
                "--prepared", str(prepared)]
-    for key in ("group", "step", "stage", "reuse", "output", "allow_low_activity_processes", "serve_only", "startup_only"):
+    if "runtime_layout" not in source and not args.dry_run:
+        # Older frozen controllers still require an explicit output argument.
+        from ..deployment import load_snapshot
+
+        output = run_directory(load_snapshot(prepared / "deployment.yaml"), new_id())
+        command.extend(("--output", str(output)))
+    for key in ("group", "step", "stage", "reuse", "allow_low_activity_processes", "serve_only", "startup_only"):
         if (value := getattr(args, key)) is not None and value is not False:
             option = "--" + key.replace("_", "-")
             command.append(option)
@@ -288,7 +279,7 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     from .deadline import ReturnDeadline, ReturnTimeReached, return_time
 
     if args.experiment_action == "return-time":
-        return_time(args.output, args.at)
+        return_time(args.run_dir, args.at)
         return 0
 
     import yaml
@@ -316,11 +307,12 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     from .benchmark import check_inputs
     from .run_registry import register
     from .snapshot import EXPERIMENT_DIR
+    from .systemd_source import launching_service
 
     preparing = args.experiment_action == "prepare"
     prepared = None if preparing or args.prepared is None else args.prepared.expanduser().resolve()
     if not preparing and prepared is None and not args.dry_run:
-        parser.error("实跑需要 --prepared DIR（先执行 prepare --output DIR）")
+        parser.error("实跑需要 --prepared DIR，请使用 experiment prepare 打印的就绪目录")
     if prepared is not None and args.config is not None:
         parser.error("--prepared 已包含固化清单，请勿同时指定 --config")
     source = None
@@ -348,7 +340,7 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                 raise ValueError(f"缺少固化控制入口：{script_root.parent}")
         except (OSError, ValueError, KeyError, TypeError) as error:
             parser.error(f"未找到有效的 prepare 就绪记录：{prepared}：{error}")
-        _enter_snapshot(args, prepared, script_root)
+        _enter_snapshot(args, prepared, script_root, source)
     try:
         config = load_deployment(manifest) if prepared is None else load_snapshot(manifest)
     except (OSError, TypeError, ValueError, yaml.YAMLError) as error:
@@ -454,15 +446,10 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             if not serve_only:
                 subprocess.run(benchmark_command(group, "--dry-run"), check=True)
         return 0
-    if args.output is None:
-        parser.error("实跑需要指定 --output")
-    logs = args.output.expanduser().resolve()
-    if logs == prepared or logs.is_relative_to(script_root.parents[2]):
-        parser.error("--output 不得覆盖 prepare 目录或写入固化源码；请使用新的结果目录")
-    if logs.exists() and (not logs.is_dir() or any(logs.iterdir())):
-        parser.error(f"--output 需要空目录：{logs}")
-    logs.mkdir(parents=True, exist_ok=True)
-    run_id = _new_id()
+    run_id = new_id()
+    logs = run_directory(config, run_id)
+    logs.mkdir(parents=True)
+    print(f"本次部署日志在 {logs}", flush=True)
     # 结果目录仍保存展开清单供独立工具读取，配置引用保持可解析。
     from copy import deepcopy
 
@@ -478,8 +465,10 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     snapshot = logs / "deployment.yaml"
     snapshot.write_text(yaml.safe_dump(recorded_config, sort_keys=False), encoding="utf-8")
     (logs / "run-id").write_text(run_id + "\n", encoding="utf-8")
-    (logs / "run-source.json").write_text(json.dumps({**source, "prepared_dir": str(prepared)}, indent=2) + "\n",
-                                         encoding="utf-8")
+    run_source = {**source, "prepared_dir": str(prepared)}
+    if service := launching_service():
+        run_source["systemd"] = service
+    (logs / "run-source.json").write_text(json.dumps(run_source, indent=2) + "\n", encoding="utf-8")
     signal.signal(signal.SIGTERM, interrupt_on_signal)
     deadline = ReturnDeadline(logs, args.return_at)
     failed = False
@@ -504,7 +493,7 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                 deadline.check()
                 group_logs = logs / group
                 group_logs.mkdir()
-                options = ["--output", group_logs]
+                options = ["--run-id", run_id]
                 print(color(f"{index}. {group}", "1;94"), flush=True)
                 active_group = logs / ".active-group"
                 try:
@@ -519,7 +508,7 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                                 wait_for_shutdown(active, deadline.check)
                         else:
                             print(title(f"【run 3/4】运行选定的 AISBench 测评 · {group}"), flush=True)
-                            benchmark = benchmark_command(group, *options, "--run-id", run_id)
+                            benchmark = benchmark_command(group, *options)
                             failed = run_script(benchmark, active=active, check=deadline.check) != 0
                 except CleanupError:
                     raise
@@ -533,7 +522,7 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                         print(title(f"【run 4/4】归档本组已有测评结果 · {group}"), flush=True)
                         archive = _script(
                             "orchestration/benchmark.py", manifest, "archive", "--group", group,
-                            "--run-id", run_id, "--output", group_logs, root=script_root,
+                            "--run-id", run_id, root=script_root,
                         )
                         failed |= subprocess.run(archive, check=False).returncode != 0
                 deadline.check()

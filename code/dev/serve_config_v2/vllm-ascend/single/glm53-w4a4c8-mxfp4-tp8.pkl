@@ -1,5 +1,8 @@
 import "../model_loader.pkl"
 
+platform = "ascend"
+runtime_dir = "/tmp/glm53-tp8"
+
 serve: Dynamic = (model_loader.nfsModelLoader) {
   host = "127.0.0.1"
   port = 8000
