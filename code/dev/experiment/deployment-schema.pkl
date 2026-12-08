@@ -1,5 +1,7 @@
 module Deployment
 
+import "../aisbench/plan-schema.pkl" as plan
+
 typealias Name = String(matches(Regex("[A-Za-z0-9][A-Za-z0-9_.-]*")))
 typealias Text = String(!isEmpty)
 typealias Port = Int(this >= 1, this <= 65535)
@@ -48,12 +50,9 @@ class Group {
 }
 
 class Benchmark {
-  perf_config: Text?
-  perf_concurrency: Listing<Positive>(isDistinct)
-  accuracy_config: Text?
+  tasks: plan.Tasks
   tokenizer_path: Text?
   dataset_cache: Text?
-  gpqa_dataset: Text?
 }
 
 prefill: Node

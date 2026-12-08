@@ -1,10 +1,10 @@
 """Evaluate an authored Pkl deployment or read a prepared YAML snapshot."""
 
-import json
-import subprocess
 from pathlib import Path
 
 import yaml
+from aisbench.plan import stages
+from pkl_config import evaluate
 
 
 def load_deployment(path: Path) -> dict:
@@ -12,21 +12,7 @@ def load_deployment(path: Path) -> dict:
     if path.suffix != ".pkl":
         raise ValueError(f"部署清单须为 .pkl：{path}")
     manifest = path.expanduser().resolve()
-    schema = Path(__file__).resolve().with_name("deployment-schema.pkl").as_uri()
-    command = [
-        "pkl", "eval", "--no-project", "--allowed-modules=pkl:,file:.*\\.pkl$,^repl:text$",
-        "--allowed-resources=^$", "--expression", f"import({json.dumps(schema)}).render(module)",
-        "--", manifest.as_uri(),
-    ]
-    try:
-        result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10, check=False)
-    except FileNotFoundError as error:
-        raise ValueError("控制端 PATH 中未找到 pkl；请安装：https://github.com/apple/pkl/releases") from error
-    except subprocess.TimeoutExpired as error:
-        raise ValueError(f"{manifest}：Pkl 求值超时") from error
-    if result.returncode:
-        raise ValueError(f"{manifest}：Pkl 求值失败\n{result.stderr.strip()}")
-    config = json.loads(result.stdout)
+    config = evaluate(manifest, Path(__file__).with_name("deployment-schema.pkl"))
     try:
         _check_deployment(config, manifest.parent)
     except ValueError as error:
@@ -52,11 +38,7 @@ def _check_deployment(config: dict, directory: Path) -> None:
     deployment_addresses(config, preview=True)
     if config["proxy"]["port"] == config["decode"]["port"]:
         raise ValueError("Proxy 与 D 共用容器，需要不同的 HTTP 端口")
-    benchmark = config["benchmark"]
-    if bool(benchmark["perf_config"]) != bool(benchmark["perf_concurrency"]):
-        raise ValueError("perf_config 与非空的 perf_concurrency 须一起指定")
-    if not (benchmark["perf_concurrency"] or benchmark["accuracy_config"]):
-        raise ValueError("至少配置一项测评")
+    stages(config["benchmark"])
     for name, group in config["groups"].items():
         ascend, core = ascend_worktree(config, name), core_worktree(config, name)
         if core is not None and (ascend is None or core == ascend):

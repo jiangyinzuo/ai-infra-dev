@@ -14,17 +14,18 @@ from ssh_common.remote import REPO_ROOT
 from ..remote_process import container_home, expand_home, in_container
 from ..scenario_config import render_scenario
 
-PD_DIR = Path("code/dev/multi_machine_pd_experiment")
+EXPERIMENT_DIR = Path("code/dev/experiment")
 _ROLES = ("prefill", "decode")
 NPU_SUMMARY = "ssh/npu-top/npu_smi_summary.py"
 _CONTROL = (
-    str(PD_DIR), "code/dev/aisbench", "code/dev/__main__.py", "code/dev/container_command.py",
+    str(EXPERIMENT_DIR), "code/dev/aisbench", "code/dev/__main__.py", "code/dev/container_command.py",
+    "code/dev/pkl_config.py",
     "code/dev/requirements-dev.txt", "code/dev/serve_resources.py", "ssh/ssh2", "ssh/ssh_common", "pyscript_common",
     NPU_SUMMARY,
 )
 _REMOTE_FILES = {
-    PD_DIR / "remote_process.py", PD_DIR / "service_state.py",
-    PD_DIR / "orchestration/freeze_sources.py",
+    EXPERIMENT_DIR / "remote_process.py", EXPERIMENT_DIR / "service_state.py",
+    EXPERIMENT_DIR / "orchestration/freeze_sources.py",
     Path("code/dev/container_command.py"), Path("ssh/ssh_common/__init__.py"),
     Path("ssh/ssh_common/config.py"), Path("ssh/ssh_common/remote.py"),
 }
@@ -86,10 +87,9 @@ def freeze(root: Path, config: dict, directory: Path) -> set[Path]:
             relative = target.relative_to(root)
             frozen_files.add(relative)
             settings[role] = {"config": (root.name / relative).as_posix()}
-    for key in ("perf_config", "accuracy_config"):
-        if config["benchmark"].get(key):
-            relative = copy_config((directory / config["benchmark"][key]).resolve())
-            config["benchmark"][key] = (root.name / relative).as_posix()
+    for task in config["benchmark"]["tasks"]:
+        relative = copy_config((directory / task["config"]).resolve())
+        task["config"] = (root.name / relative).as_posix()
     return _REMOTE_FILES | frozen_files
 
 
@@ -124,7 +124,7 @@ def publish(root: Path, config: dict, preparation_id: str, files: set[Path], rev
         if status:
             raise RuntimeError(f"{node['host']}/{node['container']} 无法安装本次实验脚本（{status}）：{target}")
         source = in_container(node["host"], node["container"], "python3", "-I", "-B",
-                              str(target / PD_DIR / "orchestration/freeze_sources.py"),
+                              str(target / EXPERIMENT_DIR / "orchestration/freeze_sources.py"),
                               str(home / "ai-infra-dev"), str(target), json.dumps(revisions), json.dumps(core_revisions), native_dir)
         status = subprocess.run(source, stdin=subprocess.DEVNULL, timeout=600, check=False).returncode
         if status:

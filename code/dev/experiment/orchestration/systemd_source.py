@@ -6,12 +6,14 @@ import subprocess
 from dataclasses import replace
 from pathlib import Path
 
+from aisbench.plan import stage_kind
+
 from .run_source import (
     RunSource,
     argument,
     experiment_directory,
+    experiment_sources,
     native_source,
-    pd_sources,
     standalone_sources,
 )
 
@@ -29,10 +31,10 @@ def _command_sources(unit, argv, cwd, mode, active, group=None, stage=None):
     if output := _resolve_path(argument(argv, "--output"), cwd):
         group = group or argument(argv, "--group")
         stage = stage or argument(argv, "--stage")
-        if sources := pd_sources(output, unit=unit, group=group, stage=stage, mode=mode, active=active):
+        if sources := experiment_sources(output, unit=unit, group=group, stage=stage, mode=mode, active=active):
             return sources
         if "aisbench" in argv and "run" in argv:
-            return standalone_sources(output, unit=unit, group=group, mode=mode)
+            return standalone_sources(output, unit=unit, group=group, mode=mode, stage=stage)
     return []
 
 
@@ -59,7 +61,7 @@ def _with_invocation_result(sources, props):
     return reports
 
 
-def _unit_sources(systemctl, journalctl, unit, *, explicit, mode) -> list[RunSource]:
+def _unit_sources(systemctl, journalctl, unit, *, explicit, mode, requested_stage=None) -> list[RunSource]:
     details = subprocess.check_output([
         *systemctl, "show", "-p", "SubState", "-p", "InvocationID", "-p", "MainPID", "-p", "WorkingDirectory",
         "-p", "Result", "-p", "ExecMainStatus", "--", unit,
@@ -71,12 +73,12 @@ def _unit_sources(systemctl, journalctl, unit, *, explicit, mode) -> list[RunSou
         return []
     cwd = Path(workdir) if (workdir := props.get("WorkingDirectory")) else (Path("/") if running else None)
     argv = _main_argv(props) if running else []
-    if sources := _command_sources(unit, argv, cwd, mode, running):
+    if sources := _command_sources(unit, argv, cwd, mode, running, stage=requested_stage):
         return sources
     selector = [f"_SYSTEMD_INVOCATION_ID={invocation}"] if running else ["-u", unit, "-I"]
     journal = subprocess.run([
         *journalctl, "--no-pager", "-o", "cat", "--grep",
-        r"本次部署日志在 |Current exp folder: |--output[= ]|^Step [0-9]+ .*/(accuracy|perf-c[0-9]+) (started|exit=)",
+        r"本次部署日志在 |Current exp folder: |--output[= ]|^Step [0-9]+ .*/[^/ ]+ (started|exit=)",
         *selector,
     ], capture_output=True, text=True, timeout=5, check=False)
     no_matches = journal.returncode == 1 and not journal.stdout and (
@@ -84,12 +86,14 @@ def _unit_sources(systemctl, journalctl, unit, *, explicit, mode) -> list[RunSou
     )
     if not no_matches:
         journal.check_returncode()
-    steps = re.findall(r"^Step \d+ ([^/]+)/(accuracy|perf-c\d+) (?:started|exit=\d+)$", journal.stdout, re.MULTILINE)
-    group, stage = steps[-1] if steps else (None, None)
+    steps = re.findall(r"^Step \d+ ([^/\n]+)/([^/\s]+) (?:started|exit=\d+)$", journal.stdout, re.MULTILINE)
+    group, stage = next(((g, s) for g, s in reversed(steps) if stage_kind(s) and mode in {"auto", stage_kind(s)}
+                         and requested_stage in {None, s}), (None, None))
+    stage = requested_stage or stage
     for line in reversed(journal.stdout.splitlines()):
         if marker := re.search(r"本次部署日志在 (.+)$", line):
             path = _resolve_path(marker[1].strip(), cwd)
-            if path is not None and (sources := pd_sources(path, unit=unit, mode=mode, active=running)):
+            if path is not None and (sources := experiment_sources(path, unit=unit, mode=mode, group=group, stage=stage, active=running)):
                 return sources if running else _with_invocation_result(sources, props)
         if "--output" in line:
             try:
@@ -98,11 +102,11 @@ def _unit_sources(systemctl, journalctl, unit, *, explicit, mode) -> list[RunSou
                 continue
             if sources := _command_sources(unit, command, cwd, mode, running, group, stage):
                 return sources if running else _with_invocation_result(sources, props)
-    if directory := experiment_directory(journal.stdout):
+    if not requested_stage and (directory := experiment_directory(journal.stdout)):
         if (path := _resolve_path(directory, cwd)) is not None:
             return [native_source(path, unit, argv=argv)]
         raise ValueError(f"{unit} 的历史日志使用相对路径，但未找到工作目录，请直接指定结果路径")
-    if any(Path(word).name == "ais_bench" for word in argv):
+    if not requested_stage and any(Path(word).name == "ais_bench" for word in argv):
         work = _resolve_path(argument(argv, "--work-dir"), cwd)
         if work and work.is_dir():
             runs = [p for p in work.iterdir() if p.is_dir()]
@@ -110,7 +114,7 @@ def _unit_sources(systemctl, journalctl, unit, *, explicit, mode) -> list[RunSou
     return []
 
 
-def discover(unit: str | None, *, system: bool, mode: str) -> list[RunSource]:
+def discover(unit: str | None, *, system: bool, mode: str, stage=None) -> list[RunSource]:
     scope = [] if system else ["--user"]
     systemctl = ["systemctl", *scope]
     journalctl = ["journalctl", *scope] if not system else ["journalctl", "--system"]
@@ -122,7 +126,7 @@ def discover(unit: str | None, *, system: bool, mode: str) -> list[RunSource]:
         ], text=True, timeout=5)
         units = [line.split()[0] for line in running.splitlines() if line.strip()]
     sources = [source for name in units for source in
-               _unit_sources(systemctl, journalctl, name, explicit=unit is not None, mode=mode)]
+               _unit_sources(systemctl, journalctl, name, explicit=unit is not None, mode=mode, requested_stage=stage)]
     if unit and not sources:
         raise ValueError(f"未从 {unit} 最后一次运行定位到 AISBench 结果，请指定预测文件、目录或归档")
     return sources

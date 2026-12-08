@@ -19,7 +19,7 @@ def _at(seconds):
 @pytest.fixture
 def deadlines(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(DEV))
-    from multi_machine_pd_experiment.orchestration import deadline
+    from experiment.orchestration import deadline
 
     clock = SimpleNamespace(now=1000.0)
     monkeypatch.setattr(deadline, "time", SimpleNamespace(time=lambda: clock.now))
@@ -76,7 +76,7 @@ def test_legacy_run_and_naive_timestamp_are_reported(deadlines):
 
 def test_deadline_releases_running_child(deadlines, monkeypatch):
     deadline, clock, directory = deadlines
-    from multi_machine_pd_experiment import remote_process
+    from experiment import remote_process
 
     current = deadline.ReturnDeadline(directory, _at(1400))
     real_popen = subprocess.Popen

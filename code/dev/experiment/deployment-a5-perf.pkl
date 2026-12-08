@@ -33,4 +33,6 @@ groups {
     decode = kvoffloadDecode.serve
   }
 }
-benchmark { accuracy_config = null }
+benchmark {
+  tasks = super.tasks.toList().filter((task) -> task.name == "perf").toListing()
+}

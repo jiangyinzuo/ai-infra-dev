@@ -1,5 +1,7 @@
 amends "deployment-schema.pkl"
 
+import "../aisbench/default-plan.pkl" as defaultPlan
+
 served_model = "glm"
 // 只填容器内 ~/ai-infra-dev/code/vllm-ascend-workspace/ 下的目录名。各组可覆盖，两端 HEAD 须一致。
 vllm_ascend_worktree = "vllm-ascend-p-dcp-d-hisparse-v2"
@@ -38,7 +40,9 @@ decode {
 proxy { port = 18000 }
 benchmark {
   // AISBench 原生任务文件的相对路径以 --config 指定的清单为基准。
-  perf_config = "../aisbench/perf/config.py"
-  perf_concurrency = new { 1; 8; 16; 32; 48; 64 }
-  accuracy_config = "../aisbench/gpqa/config.py"
+  tasks {
+    for (task in defaultPlan.tasks) {
+      (task) { config = "../aisbench/\(task.config)" }
+    }
+  }
 }

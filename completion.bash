@@ -169,7 +169,7 @@ _build_complete() {
     local resource=${COMP_WORDS[start]:-} previous=${COMP_WORDS[COMP_CWORD-1]}
     COMPREPLY=()
     if ((COMP_CWORD == start)); then
-        _complete_values -h --help vllm vllm-ascend vllm-dev repo-update multi-machine-pd-experiment aisbench
+        _complete_values -h --help vllm vllm-ascend vllm-dev repo-update experiment aisbench
     elif [[ $resource == repo-update ]]; then
         local target=${COMP_WORDS[start+1]:-}
         if ((COMP_CWORD == start + 1)); then
@@ -202,17 +202,20 @@ _build_complete() {
         local action=${COMP_WORDS[start+1]:-}
         if ((COMP_CWORD == start + 1)); then
             _complete_values -h --help -- prepare run summary
-        elif [[ $action == -- || $previous == --output || $previous == --dataset-cache || $previous == --path || $previous == --source || $previous == --*-config || ( $previous == "$action" && $action != run && $current != -* ) ]]; then
+        elif [[ $previous == --plan ]]; then
+            mapfile -t COMPREPLY < <(compgen -f -X '!*.pkl' -- "$current"; compgen -d -- "$current")
+            compopt -o filenames 2>/dev/null || true
+        elif [[ $action == -- || $previous == --output || $previous == --dataset-cache || $previous == --path || $previous == --source || $previous == --model || $previous == --*-config || ( $previous == "$action" && $action != run && $current != -* ) ]]; then
             mapfile -t COMPREPLY < <(compgen -f -- "$current")
             compopt -o filenames 2>/dev/null || true
         elif [[ $previous != --host-ip && $previous != --host-port && $previous != --model-name && $previous != --group ]]; then
             case $action in
-                prepare) _complete_values -h --help --output --source --model --input-tokens --requests --prefix-tokens --seed --trust-remote-code ;;
-                run) _complete_values -h --help --perf-config --accuracy-config --concurrency --host-ip --host-port --model-name --path --dataset-cache --output --group --dry-run ;;
+                prepare) _complete_values -h --help --output --source --model ;;
+                run) _complete_values -h --help --plan --perf-config --accuracy-config --concurrency --host-ip --host-port --model-name --path --dataset-cache --output --group --dry-run ;;
                 summary) _complete_values -h --help --output --recover ;;
             esac
         fi
-    elif [[ $resource == multi-machine-pd-experiment ]]; then
+    elif [[ $resource == experiment ]]; then
         local action=${COMP_WORDS[start+1]:-}
         if ((COMP_CWORD == start + 1)); then
             _complete_values -h --help run prepare return-time status
@@ -220,14 +223,14 @@ _build_complete() {
         fi
         if [[ $action == status ]]; then
             case $previous in
-                --mode) _complete_values auto accuracy perf ;;
-                --unit|--total|--target-correct|--start|--at|--previous-at) return ;;
+                --mode) _complete_values auto accuracy perf serve ;;
+                --unit|--stage|--total|--target-correct|--start|--at|--previous-at) return ;;
                 *)
                     if [[ $previous == --previous || $current != -* ]]; then
                         mapfile -t COMPREPLY < <(compgen -f -- "$current")
                         compopt -o filenames 2>/dev/null || true
                     else
-                        _complete_values -h --help -a --all --mode --unit --system --total --target-correct --start --at --previous --previous-at
+                        _complete_values -h --help -a --all --mode --stage --unit --system --total --target-correct --start --at --previous --previous-at
                     fi ;;
             esac
             return
@@ -248,8 +251,8 @@ _build_complete() {
             --step|--group|--stage|--at|--return-at) return ;;
             *)
                 case $action in
-                    prepare) _complete_values -h --help --config --group --check --reuse --output --dry-run ;;
-                    run) _complete_values -h --help --prepared --config --step --group --stage --reuse --output --return-at --dry-run ;;
+                    prepare) _complete_values -h --help --config --group --check --reuse --stage --serve-only --output --dry-run ;;
+                    run) _complete_values -h --help --prepared --config --step --group --stage --reuse --serve-only --allow-low-activity-processes --output --return-at --dry-run ;;
                     return-time) _complete_values -h --help --output --at ;;
                 esac
                 ;;

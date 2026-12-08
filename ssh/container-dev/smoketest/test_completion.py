@@ -213,7 +213,7 @@ def test_shared_dev_resource_completion(tmp_path, entrypoint):
     assert "vllm" in resources
     assert "vllm-dev" in resources
     assert "vllm-ascend" in resources
-    assert "multi-machine-pd-experiment" in resources
+    assert "experiment" in resources
     assert "aisbench" in resources
     assert "serve" in complete(tmp_path, [*prefix, "vllm", ""])
     assert "install" in complete(tmp_path, [*prefix, "vllm", ""])
@@ -274,15 +274,15 @@ def test_sync_worktree_completion(tmp_path):
     assert "localhost" not in complete(tmp_path, [*prefix, "--host", ""])
 
 
-def test_multi_machine_pd_experiment_completion(tmp_path):
+def test_experiment_completion(tmp_path):
     prefix = ["python3", str(SSH.parent / "code/dev")]
-    assert complete(tmp_path, [*prefix, "multi-machine-pd"]) == ["multi-machine-pd-experiment"]
-    experiment = [*prefix, "multi-machine-pd-experiment"]
+    assert complete(tmp_path, [*prefix, "exp"]) == ["experiment"]
+    experiment = [*prefix, "experiment"]
     assert set(complete(tmp_path, [*experiment, ""])) == {"-h", "--help", "run", "prepare", "return-time", "status"}
     run = [*experiment, "run"]
     assert set(complete(tmp_path, [*run, "--"])) == {
         "--help", "--prepared", "--config", "--step", "--group", "--stage", "--reuse",
-        "--output", "--dry-run", "--return-at",
+        "--output", "--dry-run", "--return-at", "--serve-only", "--allow-low-activity-processes",
     }
     (tmp_path / "site deployment.pkl").touch()
     (tmp_path / "site deployment.yaml").touch()
@@ -296,7 +296,7 @@ def test_multi_machine_pd_experiment_completion(tmp_path):
     assert complete(tmp_path, [*experiment, "return-time", "--a"]) == ["--at"]
     assert complete(tmp_path, [*experiment, "pre"]) == ["prepare"]
     assert set(complete(tmp_path, [*experiment, "prepare", "--"])) == {
-        "--help", "--config", "--group", "--check", "--reuse", "--output", "--dry-run",
+        "--help", "--config", "--group", "--check", "--reuse", "--stage", "--serve-only", "--output", "--dry-run",
     }
     status = [*experiment, "status"]
     assert complete(tmp_path, [*status, "--target"]) == ["--target-correct"]
@@ -311,6 +311,7 @@ def test_aisbench_cli_completion(tmp_path):
     (tmp_path / "results directory").mkdir()
     assert complete(tmp_path, [*prefix, "summary", "res"]) == ["results directory"]
     assert complete(tmp_path, [*prefix, "run", "--perf"]) == ["--perf-config"]
+    assert complete(tmp_path, [*prefix, "run", "--pl"]) == ["--plan"]
     assert complete(tmp_path, [*prefix, "pr"]) == ["prepare"]
     assert "--" in complete(tmp_path, [*prefix, "--"])
     assert complete(tmp_path, [*prefix, "--", "res"]) == ["results directory"]

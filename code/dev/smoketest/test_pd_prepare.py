@@ -1,6 +1,7 @@
 import hashlib
 import json
 import runpy
+import shlex
 import shutil
 import subprocess
 import sys
@@ -11,7 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 DEV = Path(__file__).resolve().parents[1]
-EXPERIMENT = DEV / "multi_machine_pd_experiment"
+EXPERIMENT = DEV / "experiment"
 INSTALLER = EXPERIMENT / "vllm-ascend/runtime_prepare.py"
 MANIFEST = EXPERIMENT / "deployment-suzhou-a3-team1-133-135.pkl"
 
@@ -25,7 +26,7 @@ MANIFEST = EXPERIMENT / "deployment-suzhou-a3-team1-133-135.pkl"
 def test_prepare_preview_plans_one_shared_runtime_with_platform_r223(tmp_path, manifest, hosts, image_platform):
     output = tmp_path / "logs"
     result = subprocess.run(
-        [sys.executable, "-B", str(DEV), "multi-machine-pd-experiment", "prepare",
+        [sys.executable, "-B", str(DEV), "experiment", "prepare",
          "--config", str(EXPERIMENT / manifest), "--output", str(output), "--dry-run"],
         check=False, capture_output=True, text=True, timeout=8,
     )
@@ -47,8 +48,8 @@ def test_freeze_materializes_each_pkl_variant_as_native_yaml(tmp_path, monkeypat
     import yaml
 
     monkeypatch.syspath_prepend(str(DEV))
-    from multi_machine_pd_experiment.deployment import load_deployment
-    from multi_machine_pd_experiment.orchestration.snapshot import freeze
+    from experiment.deployment import load_deployment
+    from experiment.orchestration.snapshot import freeze
 
     config = load_deployment(EXPERIMENT / "deployment-a5-perf-128-129.pkl")
     variants = {"dcp-2": (2, 4, 2), "dcp-4": (4, 2, 4), "dcp-8": (8, 1, 8)}
@@ -71,13 +72,13 @@ def test_freeze_materializes_each_pkl_variant_as_native_yaml(tmp_path, monkeypat
 
 
 @pytest.mark.parametrize("mixed_core", [False, True])
-@pytest.mark.parametrize("failure", [None, "inputs", "runtime"])
+@pytest.mark.parametrize("failure", [None, "inputs", "runtime", "serve-only"])
 def test_prepare_publishes_ready_only_after_inputs_and_runtime_pass(tmp_path, monkeypatch, failure, mixed_core, capsys):
     import argparse
 
     monkeypatch.syspath_prepend(str(DEV))
-    from multi_machine_pd_experiment import network
-    from multi_machine_pd_experiment.orchestration import (
+    from experiment import network
+    from experiment.orchestration import (
         benchmark,
         host_prepare,
         run,
@@ -94,12 +95,15 @@ def test_prepare_publishes_ready_only_after_inputs_and_runtime_pass(tmp_path, mo
     manifest = MANIFEST
     if mixed_core:
         manifest = tmp_path / "deployment.pkl"
+        perf_configs = "\n".join(f'[{idx}] {{ config = "{EXPERIMENT.parent}/aisbench/perf/config.py" }}' for idx in range(6))
         manifest.write_text(f'''amends "{MANIFEST.as_uri()}"
 vllm_worktree = "core-dev"
 groups {{ ["{group}"] {{ vllm_worktree = null }} }}
 benchmark {{
-  perf_config = "{EXPERIMENT.parent}/aisbench/perf/config.py"
-  accuracy_config = "{EXPERIMENT.parent}/aisbench/gpqa/config.py"
+  tasks {{
+    {perf_configs}
+    [6] {{ config = "{EXPERIMENT.parent}/aisbench/gpqa/config.py" }}
+  }}
 }}
 ''')
     baseline = "p-dcp1-d-hisparse"
@@ -119,10 +123,12 @@ benchmark {{
         return roots, "digest"
 
     def check_inputs(config, local_snapshot, checkout, keys):
+        assert failure != "serve-only", "纯部署无需 AISBench 输入"
         assert local_snapshot == output / "ai-infra-dev" and checkout == roots["decode"]
-        assert keys == {"perf_config", "accuracy_config"}
+        assert keys == {"perf-c01", "perf-c08", "perf-c16", "perf-c32", "perf-c48", "perf-c64", "accuracy"}
         if failure == "inputs":
             raise RuntimeError(f"{config['decode']['host']} 缺少 synthetic.jsonl")
+        return {"accuracy": str(tmp_path / "gpqa_diamond.csv")}
 
     monkeypatch.setattr(benchmark, "check_inputs", check_inputs)
 
@@ -147,8 +153,8 @@ benchmark {{
     parser = argparse.ArgumentParser()
     run.add_arguments(parser)
     args = parser.parse_args(["prepare", "--config", str(manifest), "--output", str(output),
-                              *([] if mixed_core else ["--group", group])])
-    if failure:
+                              *([] if mixed_core else ["--group", group]), *(["--serve-only"] if failure == "serve-only" else [])])
+    if failure in {"inputs", "runtime"}:
         diagnostic = "缺少 synthetic.jsonl" if failure == "inputs" else "修复后重新 prepare"
         with pytest.raises(RuntimeError, match=diagnostic):
             run.execute(args, parser)
@@ -161,6 +167,13 @@ benchmark {{
         record = json.loads(ready.read_bytes())
         assert record["prepared_groups"] == prepared_groups == expected_groups
         assert record["revisions"] == revisions and record["core_revisions"] == cores
+        from experiment.deployment import load_snapshot
+
+        benchmark = load_snapshot(output / "deployment.yaml")["benchmark"]
+        if failure == "serve-only":
+            assert benchmark["tasks"] == []
+        else:
+            assert benchmark["gpqa_inputs"] == {"accuracy": str(tmp_path / "gpqa_diamond.csv")}
         assert "prepare 就绪" in capsys.readouterr().out
 
 
@@ -468,7 +481,7 @@ def test_ansible_checks_both_hosts_before_creating_or_starting_containers(tmp_pa
     if shutil.which("ansible-playbook") is None:
         pytest.skip("ansible-playbook is required for this integration check")
     monkeypatch.syspath_prepend(str(DEV))
-    from multi_machine_pd_experiment.orchestration import host_prepare
+    from experiment.orchestration import host_prepare
 
     docker = tmp_path / "docker"
     docker.write_text("""#!/bin/sh
@@ -607,6 +620,8 @@ def recover_and_start(name, *, expected_stopped_id, check_only):
 
 @pytest.mark.parametrize(("problem", "diagnostic"), [
     (None, "可复用 1/1 条成功预测"),
+    ("explicit-stage", "可复用 1/1 条成功预测"),
+    ("local-not-diamond", "--reuse 需要完整 GPQA Diamond 精度任务"),
     ("scenario", "续跑要求部署配置一致：prefill.yaml"),
     ("model", "续跑要求模型和 tokenizer 一致"),
     ("revision", "续跑要求 P/D 工作树提交一致"),
@@ -619,19 +634,53 @@ def test_prepare_reuse_checks_the_selected_archive_without_provisioning(tmp_path
     monkeypatch.syspath_prepend(str(EXPERIMENT / "vllm-ascend"))
     monkeypatch.syspath_prepend(str(DEV))
     import deploy
-    from multi_machine_pd_experiment.orchestration import benchmark
+    from experiment.orchestration import benchmark
 
     group = "p-dcp16-d-hisparse"
     config = deploy.load_deployment(MANIFEST)
-    settings = config["benchmark"]
+    task = next(t for t in config["benchmark"]["tasks"] if t["name"] == "accuracy")
+    native = {"abbr": "GPQA_diamond", "path": "ais_bench/datasets/gpqa/", "name": "gpqa_diamond.csv",
+              "type": "ais_bench.benchmark.datasets.gpqa.GPQADataset"}
+    task_file = tmp_path / "local task.py"
+    other = {**native, "type": "ais_bench.benchmark.datasets.gpqa.GPQASimpleEvalDataset"}
+    datasets = [other if problem == "local-not-diamond" else native]
+    task_file.write_text(f"datasets = {datasets!r}\nmodels = [{{'abbr': 'model'}}]\n")
+    task["config"] = str(task_file)
+    label, input_file = "accuracy", "gpqa-input.json"
+    if problem in (None, "explicit-stage"):
+        config["benchmark"]["tasks"].append({**task, "name": "diamond"})
+        label, input_file = "accuracy-diamond", "accuracy-diamond-input.json"
+        other_config = tmp_path / "different task.py"
+        other_config.write_text(f"datasets = {[other]!r}\nmodels = [{{'abbr': 'model'}}]\n")
+        task["config"] = str(other_config)
+    monkeypatch.setattr(deploy, "load_deployment", lambda _: config)
     dataset = b",,,,,,,Question?,Right,Wrong1,Wrong2,Wrong3\n"
+    source = benchmark.dataset_cache(config, tmp_path) / native["path"] / native["name"]
+    source.parent.mkdir(parents=True)
+    source.write_bytes(dataset)
+    stale_task = tmp_path / "ai-infra-dev" / task_file.name
+    stale_task.parent.mkdir()
+    stale_task.write_text(f"datasets = {[native]!r}\nmodels = [{{'abbr': 'model'}}]\n")
+    fake_mmengine = tmp_path / "mmengine"
+    fake_mmengine.mkdir()
+    (fake_mmengine / "config.py").write_text(
+        "from runpy import run_path\n"
+        "class Config:\n"
+        "    @staticmethod\n"
+        "    def fromfile(path, **kwargs):\n"
+        "        return run_path(path)\n"
+    )
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    executable = bin_dir / "ais_bench"
+    executable.touch(mode=0o755)
     prompt, gold = benchmark.gpqa_questions(dataset)[0]
     predictions = tmp_path / "GPQA_diamond.jsonl"
     predictions.write_text(json.dumps({"data_abbr": "GPQA_diamond", "id": 0, "uuid": "saved", "success": True,
                                        "prediction": "Answer: " + gold, "origin_prompt": [{"prompt": prompt}], "gold": gold}) + "\n")
     with tarfile.open(tmp_path / "aisbench-results.tar.gz", "w:gz") as archive:
-        archive.add(predictions, arcname=f"old/{group}/accuracy/time/predictions/model/{predictions.name}")
-    (tmp_path / "accuracy.py").write_bytes((EXPERIMENT / settings["accuracy_config"]).read_bytes())
+        archive.add(predictions, arcname=f"old/{group}/{label}/time/predictions/model/{predictions.name}")
+    (tmp_path / f"{label}.py").write_bytes(task_file.read_bytes())
     for role in ("prefill", "decode"):
         scenario = config["groups"][group][role]["config"].copy()
         if problem == "scenario" and role == "prefill":
@@ -642,27 +691,35 @@ def test_prepare_reuse_checks_the_selected_archive_without_provisioning(tmp_path
         launch["core_commit"] = "b" * 40
     (tmp_path / "launch.json").write_text(json.dumps([launch] * 2))
     model_path = config["decode"]["model"] if problem != "model" else "/different/weights"
-    (tmp_path / "gpqa-input.json").write_text(json.dumps({
+    (tmp_path / input_file).write_text(json.dumps({
         "model": {"served": config["served_model"], **dict.fromkeys(("prefill", "decode", "tokenizer"), model_path)},
         "dataset_sha256": hashlib.sha256(dataset).hexdigest(),
+        "aisbench_args": task["aisbench_args"],
     }))
 
     def container_home(_node):
         assert problem not in ("model", "scenario"), "配置不兼容时应在 SSH 前失败"
         return tmp_path
 
-    def read_dataset(_host, _container, program, delimiter, path):
-        assert (program, delimiter) == ("cat", "--")
+    def in_container(_host, _container, *command, attach_stdin=False):
+        if command[0] == "bash":
+            assert attach_stdin
+            args = shlex.split(command[-1])
+            offset = args.index("python3")
+            return [*args[:offset], f"PATH={bin_dir}", f"PYTHONPATH={tmp_path}", sys.executable, *args[offset + 1:]]
+        assert command == ("cat", "--", str(source))
+        assert problem != "local-not-diamond"
         content = dataset.replace(b"Right", b"Different") if problem == "dataset" else dataset
-        source = benchmark.gpqa_cache(config, tmp_path) / settings["gpqa_dataset"]
-        assert Path(path) == source
         return [sys.executable, "-c", f"import sys; sys.stdout.buffer.write({content!r})"]
 
     monkeypatch.setattr(deploy, "container_home", container_home)
     monkeypatch.setattr(deploy, "_remote_revision", lambda *_: ("b" if problem == "revision" else "a") * 40)
-    monkeypatch.setattr(benchmark, "in_container", read_dataset)
-    monkeypatch.setattr(sys, "argv", ["deploy.py", str(MANIFEST), "--group", group, "--prepare", "--reuse", str(tmp_path)])
-    assert deploy.main() == int(problem is not None)
+    monkeypatch.setattr(benchmark, "in_container", in_container)
+    monkeypatch.chdir(tmp_path)
+    options = ["--stage", label] if problem == "explicit-stage" else []
+    monkeypatch.setattr(sys, "argv", ["deploy.py", str(MANIFEST), "--group", group, "--prepare", "--reuse", str(tmp_path), *options])
+    compatible = problem in (None, "explicit-stage")
+    assert deploy.main() == int(not compatible)
     captured = capsys.readouterr()
-    assert diagnostic in (captured.err if problem else captured.out)
+    assert diagnostic in (captured.out if compatible else captured.err)
     assert not list(tmp_path.glob("*-prepare.log"))

@@ -143,7 +143,7 @@ def _prepare(model: Path, python: str, check: str, worktree: str, revision: str,
             if (missing_api or missing_ext) and not frozen:
                 missing = package / _OPAPI if missing_api else package / "vllm_ascend_C*.so"
                 raise FileNotFoundError(f"工作树缺少原生产物：{missing}；"
-                                        "请使用 multi-machine-pd-experiment prepare 在冻结目录准备产物")
+                                        "请使用 experiment prepare 在冻结目录准备产物")
             if missing_api:
                 _reuse_image_vendor(project, revision, package)
         print(f"创建 runtime {runtime}", flush=True)

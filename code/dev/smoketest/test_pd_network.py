@@ -15,7 +15,7 @@ DEV = Path(__file__).resolve().parents[1]
 ])
 def test_discover_service_address_from_the_selected_host_interface(tmp_path, monkeypatch, mode, addresses, error, system_ip):
     monkeypatch.syspath_prepend(str(DEV))
-    from multi_machine_pd_experiment import network
+    from experiment import network
 
     monkeypatch.setattr(network, "on_host", lambda _host, *command: command)
     docker = tmp_path / "docker"

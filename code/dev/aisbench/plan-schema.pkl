@@ -1,0 +1,13 @@
+module BenchmarkPlan
+
+class Task {
+  name: String(matches(Regex("[A-Za-z0-9][A-Za-z0-9_.-]*")))
+  config: String(!isBlank)
+  // One native ais_bench invocation. Each entry is a single argument, including values with spaces.
+  aisbench_args: Listing<String>
+}
+
+typealias Tasks = Listing<Task>
+tasks: Tasks
+
+function render(plan: module): String = new JsonRenderer {}.renderDocument(plan)

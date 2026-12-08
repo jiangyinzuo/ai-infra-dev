@@ -7,6 +7,7 @@ import json
 import os
 import sys
 import tarfile
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
@@ -65,30 +66,78 @@ def _details(stream, model, dataset, requests, known):
             raise
         key = f"{model}/{row.get('data_abbr') or dataset}"
         if key not in known and type(row.get("success")) is bool:
-            requests.setdefault(key, {})[row["id"]] = row["success"]
+            outcomes = requests.setdefault(key, {})
+            request = row["id"]
+            outcomes[request] = row["success"] or outcomes.get(request, False)
+
+
+def _config_fields(node):
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "dict":
+        return {kw.arg: kw.value for kw in node.keywords}
+    if isinstance(node, ast.Dict):
+        return {key.value: value for key, value in zip(node.keys, node.values) if isinstance(key, ast.Constant)}
+    return {}
+
+
+def _literal(node):
+    if isinstance(node, ast.Constant):
+        return node.value
+    if isinstance(node, (ast.List, ast.Tuple)) and len(node.elts) == 1:
+        return _literal(node.elts[0])
+    return None
+
+
+def config_options(content: bytes) -> dict:
+    # MMEngine dumps a flattened run config. Read literals without importing it.
+    try:
+        assignments = ast.parse(content).body
+    except SyntaxError:
+        return {}
+    fields = {target.id: stmt.value for stmt in assignments if isinstance(stmt, ast.Assign)
+              for target in stmt.targets if isinstance(target, ast.Name)}
+    cli = _config_fields(fields.get("cli_args"))
+    options = {key: _literal(cli.get(key)) for key in ("batch_size", "num_prompts", "mode")}
+    models = fields.get("models")
+    if isinstance(models, (ast.List, ast.Tuple)) and models.elts:
+        batches = {_count(_literal(_config_fields(model).get("batch_size"))) for model in models.elts}
+        if len(batches) == 1 and (batch := next(iter(batches))):
+            options["batch_size"] = batch
+        elif len(batches) > 1:
+            options["batch_size"] = None
+    return {key: value for key, value in options.items() if value is not None}
 
 
 def native_options(directory: Path) -> dict:
-    # mmengine dumps CLI overrides as cli_args = dict(...) or a dictionary literal.
-    # Read only literal scalars; never import a run's config.
     for path in sorted(directory.glob("configs/*.py"), reverse=True):
         try:
-            assignments = ast.parse(path.read_bytes()).body
-        except (FileNotFoundError, SyntaxError):
+            options = config_options(path.read_bytes())
+        except FileNotFoundError:
             continue
-        for stmt in assignments:
-            if not (isinstance(stmt, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "cli_args"
-                                                         for t in stmt.targets)):
-                continue
-            node = stmt.value
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "dict":
-                fields = ((k.arg, k.value) for k in node.keywords)
-            elif isinstance(node, ast.Dict):
-                fields = ((k.value, v) for k, v in zip(node.keys, node.values) if isinstance(k, ast.Constant))
-            else:
-                continue
-            return {key: val.value for key, val in fields if key in {"batch_size", "mode"} and isinstance(val, ast.Constant)}
+        if options:
+            return options
     return {}
+
+
+def _status_row(stream):
+    row = _json(stream)
+    # AISBench can store the task's status queue as well as a single latest row.
+    if isinstance(row, list):
+        row = row[-1] if row else None
+    return row if isinstance(row, dict) and row.get("task_name") else None
+
+
+def native_request_total(directory: Path, options: dict) -> int | None:
+    if options.get("mode") == "pressure":
+        return None
+    if count := _count(options.get("num_prompts")):
+        return count
+    states = list(directory.glob("status_tmp/tmp_*.json"))
+    # The summary exporter recovers single-task attempts.
+    if len(states) == 1:
+        with states[0].open("rb") as stream:
+            if row := _status_row(stream):
+                return _status(row, False)["total"]
+    return None
 
 
 def terminal_status(report: dict) -> str:
@@ -97,8 +146,8 @@ def terminal_status(report: dict) -> str:
         return "completed_without_results"
     if any(row["status"] in {"error", "failed", "Warmup failed"} or row["failed"] for row in rows):
         return "failed"
-    if report["total"] is not None and all(row["total"] == row["successful"] == row["completed"]
-                                           and row["failed"] == 0 for row in rows):
+    if report["total"] and all(row["total"] == row["successful"] == row["completed"]
+                               and row["failed"] == 0 for row in rows):
         return "finished"
     return "incomplete"
 
@@ -124,10 +173,10 @@ def _add_saved(tasks, requests):
             tasks[name] = _task(name, "saved", completed=len(rows), successful=good, failed=len(rows) - good)
 
 
-def snapshot(directory: Path, *, pressure=False) -> dict:
+def snapshot(directory: Path, *, pressure=False, known=False) -> dict:
     options = native_options(directory)
-    if not (directory.is_dir() and (options.get("mode") in {"perf", "pressure", "perf_viz"}
-            or (directory / "status_tmp").is_dir() or (directory / "performances").is_dir())):
+    if not (known or (directory.is_dir() and (options.get("mode") in {"perf", "pressure", "perf_viz"}
+            or (directory / "status_tmp").is_dir() or (directory / "performances").is_dir()))):
         raise ValueError(f"{directory} 中没有 AISBench 性能运行目录或原生状态/汇总")
     pressure |= options.get("mode") == "pressure"
     tasks, requests, timestamps = {}, {}, []
@@ -141,11 +190,7 @@ def snapshot(directory: Path, *, pressure=False) -> dict:
                 continue
             with stream:
                 if path.parent.name == "status_tmp":
-                    row = _json(stream)
-                    # AISBench 的状态队列属于单个任务，最后一条是该任务的最新快照。
-                    if isinstance(row, list):
-                        row = row[-1] if row else None
-                    if not isinstance(row, dict) or not row.get("task_name"):
+                    if (row := _status_row(stream)) is None:
                         partial = True
                         continue
                     tasks[row["task_name"]] = _status(row, pressure)
@@ -164,38 +209,118 @@ def snapshot(directory: Path, *, pressure=False) -> dict:
                     _details(stream, model, dataset, requests, tasks)
                 timestamps.append(os.fstat(stream.fileno()).st_mtime)
     _add_saved(tasks, requests)
-    return _snapshot(tasks, timestamps, concurrency=_count(options.get("batch_size")), partial=partial)
+    report = _snapshot(tasks, timestamps, concurrency=_count(options.get("batch_size")), partial=partial)
+    if not pressure and (expected := _count(options.get("num_prompts"))):
+        report["expected"] = expected
+        if not partial and report["total"] is None:
+            report["total"] = expected
+    return report
 
 
-def archived_snapshot(path: Path, group: str, stage: str, run: str | None) -> dict:
-    tasks, requests, timestamps = {}, {}, []
+@dataclass
+class _ArchivedPerf:
+    tasks: dict = field(default_factory=dict)
+    states: dict = field(default_factory=dict)
+    requests: dict = field(default_factory=dict)
+    csv_names: set = field(default_factory=set)
+    timestamps: list = field(default_factory=list)
+    config: str = ""
+    options: dict = field(default_factory=dict)
+
+    def report(self) -> dict:
+        pressure = self.options.get("mode") == "pressure"
+        tasks = {**{name: _status(row, pressure) for name, row in self.states.items()}, **self.tasks}
+        _add_saved(tasks, self.requests)
+        report = _snapshot(tasks, self.timestamps, concurrency=_count(self.options.get("batch_size")))
+        if not pressure and (expected := _count(self.options.get("num_prompts"))):
+            report["expected"] = expected
+            if report["total"] is None:
+                report["total"] = expected
+        return report
+
+
+def _archived_runs(path: Path, group: str | None, stage: str | None = None, run: str | None = None):
+    from aisbench.plan import perf_stage_parts
+
+    runs: dict[tuple[str, str], _ArchivedPerf] = {}
     with tarfile.open(path, "r|*") as archive:
         for member in archive:
             parts = Path(member.name).parts
-            if (len(parts) not in (7, 8) or parts[1:3] != (group, stage) or (run and parts[3] != run)
-                    or parts[4] != "performances" or not member.isfile()):
+            if (len(parts) not in (6, 7, 8) or (group is not None and parts[1] != group)
+                    or not perf_stage_parts(parts[2]) or (stage and parts[2] != stage) or (run and parts[3] != run)
+                    or parts[4] not in {"configs", "performances", "status_tmp"} or not member.isfile()):
+                continue
+            key = parts[2], parts[3]
+            if key not in runs:
+                runs[key] = _ArchivedPerf()
+            result = runs[key]
+            if parts[4] == "configs":
+                if len(parts) == 6 and parts[5].endswith(".py") and parts[5] > result.config:
+                    with archive.extractfile(member) as stream:
+                        if options := config_options(stream.read()):
+                            result.config, result.options = parts[5], options
+                continue
+            if parts[4] == "status_tmp":
+                if len(parts) == 6 and parts[5].startswith("tmp_") and parts[5].endswith(".json"):
+                    with archive.extractfile(member) as stream:
+                        if row := _status_row(stream):
+                            result.states[row["task_name"]] = row
+                            result.timestamps.append(member.mtime)
+                continue
+            if len(parts) < 7:
                 continue
             model, filename = parts[5], parts[-1]
+            if len(parts) == 7 and filename.endswith(".csv"):
+                result.csv_names.add(f"{model}/{Path(filename).stem}")
+                continue
             if len(parts) == 7 and filename.endswith(".json"):
                 name = f"{model}/{Path(filename).stem}"
                 with archive.extractfile(member) as stream:
                     row = _json(stream)
                 if not row or not (task := _summary(name, row)):
                     continue
-                tasks[name] = task
+                result.tasks[name] = task
             elif (len(parts) == 7 and filename.endswith("_details.jsonl")) or (
                     len(parts) == 8 and parts[6] == "tmp" and filename.endswith(".jsonl")):
                 dataset = filename.removesuffix("_details.jsonl") if len(parts) == 7 else None
-                if dataset and f"{model}/{dataset}" in tasks:
+                if dataset and f"{model}/{dataset}" in result.tasks:
                     continue
                 with archive.extractfile(member) as stream:
-                    _details(stream, model, dataset, requests, tasks)
+                    _details(stream, model, dataset, result.requests, result.tasks)
             else:
                 continue
-            timestamps.append(member.mtime)
-    _add_saved(tasks, requests)
-    return _snapshot(tasks, timestamps)
+            result.timestamps.append(member.mtime)
+    return runs
+
+
+def archived_snapshot(path: Path, group: str, stage: str, run: str | None) -> dict:
+    runs = _archived_runs(path, group, stage, run)
+    if len(runs) == 1:
+        return next(iter(runs.values())).report()
+    # Older logs can omit the native run name. Preserve the per-task view for status.
+    merged = _ArchivedPerf()
+    for result in runs.values():
+        merged.tasks.update(result.tasks)
+        merged.states.update(result.states)
+        for task, outcomes in result.requests.items():
+            merged.requests.setdefault(task, {}).update(outcomes)
+        merged.timestamps.extend(result.timestamps)
+    batches = {_count(result.options.get("batch_size")) for result in runs.values()}
+    if len(batches) == 1:
+        merged.options["batch_size"] = next(iter(batches))
+    return merged.report()
+
+
+def archived_stages(path: Path, group: str) -> dict[str, list[tuple[dict, bool]]]:
+    """Read all saved stages in one pass. Flag attempts with paired native summaries."""
+    stages: dict[str, list[tuple[dict, bool]]] = {}
+    for (stage, _), result in _archived_runs(path, group).items():
+        report = result.report()
+        paired = bool(report["tasks"]) and all(row["task_name"] in result.tasks and row["task_name"] in result.csv_names
+                                               for row in report["tasks"])
+        stages.setdefault(stage, []).append((report, paired))
+    return stages
 
 
 if __name__ == "__main__":
-    print(json.dumps(snapshot(Path(sys.argv[1]), pressure=sys.argv[2] == "pressure")))
+    print(json.dumps(snapshot(Path(sys.argv[1]), pressure=sys.argv[2] == "pressure", known=True)))

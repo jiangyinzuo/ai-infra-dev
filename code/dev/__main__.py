@@ -20,7 +20,7 @@ from ssh_common.remote import add_host_argument, checked_command, host_alias, is
 from ssh_common.container import is_container
 from aisbench import prepare as aisbench_prepare, run as aisbench_run, summary as aisbench_summary
 from container_command import container_exec
-from multi_machine_pd_experiment.orchestration import run as pd_experiment
+from experiment.orchestration import run as experiment_cli
 
 
 INSTALL_REMOTE_DEPENDENCIES = {
@@ -43,7 +43,8 @@ def _worktree_name(value: str) -> str:
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(
         description=__doc__,
-        epilog="离线同步工作树：repo-update vllm-ascend-worktree --host HOST --worktree NAME",
+        epilog="experiment 清单依赖 Pkl CLI (https://pkl-lang.org/)。离线同步工作树可用 "
+               "repo-update vllm-ascend-worktree --host HOST --worktree NAME",
     )
     resources = parser.add_subparsers(dest="resource", required=True)
     update = resources.add_parser(
@@ -76,12 +77,12 @@ def parse_args(argv=None):
     worktree.add_argument("--remote-home", type=Path, help="配合 --replace-head，指定远端 HOME 绝对路径")
     worktree.set_defaults(command_parser=worktree)
     experiment = resources.add_parser(
-        "multi-machine-pd-experiment",
-        help="按部署组执行双机 P/D 实验（读取清单依赖 Pkl CLI：https://pkl-lang.org/）",
+        "experiment",
+        help="按部署组启动服务、记录启动耗时并执行可选测评",
         description="读取 .pkl 部署清单需要控制端安装 Pkl CLI（https://pkl-lang.org/）；"
                     "run --prepared 和远端容器不需要 Pkl。",
     )
-    pd_experiment.add_arguments(experiment)
+    experiment_cli.add_arguments(experiment)
     aisbench_parser = resources.add_parser(
         "aisbench", help="在当前环境运行 AISBench 或处理测评结果",
         description="在当前环境运行 AISBench 或处理测评结果。run 和原生参数透传支持请求远程推理端点。",
@@ -203,8 +204,8 @@ def execute(args, parser):
         from repositories import update
 
         return update(code_dir, args.target, host, args.pull_from_github)
-    if args.resource == "multi-machine-pd-experiment":
-        return pd_experiment.execute(args, args.command_parser)
+    if args.resource == "experiment":
+        return experiment_cli.execute(args, args.command_parser)
     if args.resource == "aisbench":
         return args.aisbench_execute(args, args.command_parser)
     validate_serve(args, parser)

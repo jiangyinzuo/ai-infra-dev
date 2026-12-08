@@ -6,16 +6,17 @@ import argparse
 import csv
 import io
 import json
-import re
 import shutil
 import subprocess
 import tarfile
 import tempfile
 from pathlib import Path
 
+from .perf.progress import config_options, native_options, native_request_total
+from .plan import perf_stage_parts, stages
+
 SUMMARY_NAME = "aisbench-performance-summary.csv"
 _ARCHIVE_NAME = "aisbench-results.tar.gz"
-_STAGE = re.compile(r"perf-c([0-9]+)$")
 _SUMMARY_COLUMNS = {
     "Benchmark Duration": "benchmark_duration_ms",
     "Total Requests": "total_requests",
@@ -39,10 +40,11 @@ _DISTRIBUTIONS = {
 }
 _STATS = {"Average": "mean", "Min": "min", "Max": "max", "Median": "median",
           "P75": "p75", "P90": "p90", "P99": "p99", "N": "n"}
-_COLUMNS = ["group", "concurrency", *_SUMMARY_COLUMNS.values(), *(
+_COLUMNS = ["group", "task", "concurrency", "stage", *_SUMMARY_COLUMNS.values(), *(
     "_".join(filter(None, (metric, stat, unit if stat != "n" else "")))
     for metric, unit in _DISTRIBUTIONS.values() for stat in _STATS.values()
 )]
+Row = dict[str, str | int | None]
 
 
 def _metrics(common: str, percentiles: str) -> dict[str, str]:
@@ -63,33 +65,50 @@ def _metrics(common: str, percentiles: str) -> dict[str, str]:
     return result
 
 
-def _merged_row(group: str, concurrency: int, files: dict[Path, str]) -> dict[str, str | int]:
+def _merged_row(group: str, stage: str, load: tuple[str, int | None], files: dict[Path, str], batches: dict) -> Row:
     pairs = [path for path in files if path.suffix == ".json" and path.with_suffix(".csv") in files]
     if len(pairs) > 1:
-        raise ValueError(f"{group}/perf-c{concurrency:02} 有多份 AISBench 汇总，请指定单次运行的目录")
-    row: dict[str, str | int] = {"group": group, "concurrency": concurrency}
+        raise ValueError(f"{group}/{stage} 有多份 AISBench 汇总，请指定单次运行的目录")
+    task, concurrency = load
+    if pairs:
+        values = {batches.get(pairs[0].parents[2])}
+    else:
+        values = set(batches.values())
+    if len(values) == 1 and (batch := next(iter(values))) is not None:
+        concurrency = batch
+    row: Row = {"group": group, "task": task, "concurrency": concurrency, "stage": stage}
     if pairs:
         path = pairs[0]
         row.update(_metrics(files[path], files[path.with_suffix(".csv")]))
     return row
 
 
-def _from_archive(path: Path) -> list[dict[str, str | int]]:
-    stages: dict[tuple[str, int], dict[Path, str]] = {}
+def _from_archive(path: Path) -> list[Row]:
+    stage_files: dict[tuple[str, str], dict[Path, str]] = {}
+    configs: dict[tuple[str, str], dict[Path, tuple[str, int | None]]] = {}
     with tarfile.open(path, "r|gz") as archive:
         for member in archive:
             relative = Path(member.name)
             parts = relative.parts
-            if len(parts) < 3 or not (match := _STAGE.fullmatch(parts[2])):
+            if len(parts) < 3 or not perf_stage_parts(parts[2]):
                 continue
-            files = stages.setdefault((parts[1], int(match[1])), {})
-            if (member.isfile() and len(parts) == 7 and parts[4] == "performances"
-                    and relative.suffix in {".json", ".csv"}):
-                file = archive.extractfile(member)
-                assert file is not None
-                with file:
+            key = parts[1], parts[2]
+            files = stage_files.setdefault(key, {})
+            if not member.isfile():
+                continue
+            if len(parts) == 6 and parts[4] == "configs" and relative.suffix == ".py":
+                run = relative.parents[1]
+                runs = configs.setdefault(key, {})
+                if relative.name > runs.get(run, ("", None))[0]:
+                    with archive.extractfile(member) as file:
+                        if options := config_options(file.read()):
+                            runs[run] = relative.name, options.get("batch_size")
+            elif len(parts) == 7 and parts[4] == "performances" and relative.suffix in {".json", ".csv"}:
+                with archive.extractfile(member) as file:
                     files[relative] = file.read().decode("utf-8-sig")
-    return [_merged_row(group, n, files) for (group, n), files in stages.items()]
+    return [_merged_row(group, stage, perf_stage_parts(stage), files,
+                        {run: batch for run, (_, batch) in configs.get((group, stage), {}).items()})
+            for (group, stage), files in stage_files.items()]
 
 
 def _native_files(stage: Path) -> dict[Path, str]:
@@ -97,7 +116,7 @@ def _native_files(stage: Path) -> dict[Path, str]:
             for suffix in ("csv", "json") for path in stage.glob(f"*/performances/*/*.{suffix}")}
 
 
-def _recover(stage: Path, concurrency: int) -> dict[Path, str]:
+def _recover(stage: Path, expected: int | None) -> tuple[dict[Path, str], dict[Path, int | None]]:
     # 截止时只完成部分请求的档位不能和完整档位比较。
     for run in sorted(stage.iterdir()):
         configs = sorted(run.glob("configs/*.py"))
@@ -106,11 +125,28 @@ def _recover(stage: Path, concurrency: int) -> dict[Path, str]:
             details = list(run.glob("performances/*/tmp/*.jsonl"))
         if not configs or not details:
             continue
-        request_ids = set()
+        options = native_options(run)
+        count = expected if expected is not None else native_request_total(run, options)
+        if type(count) is not int or count <= 0 or options.get("mode") == "pressure":
+            continue
+        requests = {}
         for path in details:
+            temporary = path.parent.name == "tmp"
+            model = path.parent.parent.name if temporary else path.parent.name
+            dataset = None if temporary else path.stem.removesuffix("_details")
             with path.open(encoding="utf-8") as file:
-                request_ids.update(json.loads(line)["id"] for line in file if line.strip())
-        if len(request_ids) != concurrency:
+                for line in file:
+                    if not line.strip():
+                        continue
+                    try:
+                        row = json.loads(line)
+                    except json.JSONDecodeError:
+                        if line.endswith("\n"):
+                            raise
+                        continue
+                    key = model, row.get("data_abbr") or dataset
+                    requests.setdefault(key, set()).add(row["id"])
+        if len(requests) != 1 or len(next(iter(requests.values()))) != count:
             continue
         # perf_viz 会写入复用目录，在副本上生成指标。
         with tempfile.TemporaryDirectory(prefix="aisbench-summary-") as directory:
@@ -123,38 +159,52 @@ def _recover(stage: Path, concurrency: int) -> dict[Path, str]:
             files = _native_files(Path(directory))
             if not any(path.suffix == ".json" and path.with_suffix(".csv") in files for path in files):
                 raise ValueError(f"AISBench 没有为 {run} 生成性能汇总")
-            return files
-    return {}
+            return files, {copy: options.get("batch_size")}
+    return {}, {}
 
 
-def _from_group(group: Path, *, recover: bool) -> list[dict[str, str | int]]:
+def _from_group(group: Path, *, recover: bool) -> list[Row]:
     archive = group / _ARCHIVE_NAME
     if archive.is_file():
         return _from_archive(archive)
+    report_path = group / "benchmark-results.json"
+    report = json.loads(report_path.read_bytes()) if recover and report_path.is_file() else {}
+    plan_path = group.parent / "benchmark-plan.json"
+    planned_requests = {}
+    if recover and plan_path.is_file():
+        planned_requests = {stage.id: stage.num_prompts for stage in stages(json.loads(plan_path.read_bytes()))
+                            if stage.kind == "perf"}
     rows = []
     for stage in sorted(group.iterdir()):
-        if not stage.is_dir() or not (match := _STAGE.fullmatch(stage.name)):
+        if not (load := perf_stage_parts(stage.name)) or not stage.is_dir():
             continue
-        concurrency = int(match[1])
         files = _native_files(stage)
+        batches = {run: native_options(run).get("batch_size") for run in stage.iterdir() if run.is_dir()}
         if recover and not any(path.suffix == ".json" and path.with_suffix(".csv") in files for path in files):
-            files = _recover(stage, concurrency)
-        rows.append(_merged_row(group.name, concurrency, files))
+            expected = report.get(stage.name, {}).get("expected")
+            if expected is None:
+                expected = planned_requests.get(stage.name)
+            recovered_files, recovered_batches = _recover(stage, expected)
+            if recovered_files:
+                files, batches = recovered_files, recovered_batches
+        rows.append(_merged_row(group.name, stage.name, load, files, batches))
     return rows
 
 
 def write_summary(source: Path, output: Path, *, recover: bool = False) -> bool:
-    """Write one row per group and attempted concurrency, including incomplete stages."""
+    """Write one row per attempted performance stage, including incomplete stages."""
     if source.is_file():
         rows = _from_archive(source)
-    elif (source / _ARCHIVE_NAME).is_file() or any(p.is_dir() for p in source.glob("perf-c*")):
+    elif (source / _ARCHIVE_NAME).is_file() or any(
+        perf_stage_parts(path.name) and path.is_dir() for path in source.glob("perf*")
+    ):
         rows = _from_group(source, recover=recover)
     else:
         rows = [row for group in sorted(source.iterdir()) if group.is_dir()
                 for row in _from_group(group, recover=recover)]
     if not rows:
         return False
-    rows.sort(key=lambda row: (row["group"], row["concurrency"]))
+    rows.sort(key=lambda row: (row["group"], row["task"], row["concurrency"] or 0, row["stage"]))
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8-sig", newline="", dir=output.parent,
                                      prefix=f".{output.name}.", delete=False) as temp:

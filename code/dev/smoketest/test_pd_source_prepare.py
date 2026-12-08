@@ -17,8 +17,8 @@ def test_prepare_stages_selected_commits_without_copying_weights(tmp_path, monke
     root = Path(__file__).resolve().parents[3]
     for path in (root, root / "ssh", root / "code/dev"):
         monkeypatch.syspath_prepend(str(path))
-    from multi_machine_pd_experiment.orchestration import source_prepare
-    from multi_machine_pd_experiment.remote_process import on_host
+    from experiment.orchestration import source_prepare
+    from experiment.remote_process import on_host
     from ssh_common import remote
 
     def git(path, *args):

@@ -11,7 +11,7 @@ import pytest
 
 FREEZE = (
     Path(__file__).resolve().parents[1]
-    / "multi_machine_pd_experiment/orchestration/freeze_sources.py"
+    / "experiment/orchestration/freeze_sources.py"
 )
 WORKSPACE = Path("code/vllm-ascend-workspace")
 WORKTREE = "feature"

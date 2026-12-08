@@ -3,46 +3,50 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shlex
 import subprocess
 from pathlib import Path
 
+from .plan import Stage, option_value, read_plan, stages
 from .summary import SUMMARY_NAME, write_summary
 
 
 def build_command(
+    stage: Stage,
     config_file: Path,
     *,
-    address: str,
-    port: int,
-    model_name: str,
-    tokenizer_path: str,
+    address: str | None,
+    port: int | None,
+    model_name: str | None,
+    tokenizer_path: str | None,
     work_dir: Path,
-    concurrency: int | None,
 ) -> list[str]:
     """Build one performance or accuracy invocation for a native task config."""
-    command = [
-        "ais_bench", "--mode", "all" if concurrency is None else "perf",
-        "--host-ip", address, "--host-port", str(port),
-        "--model-name", model_name, "--path", tokenizer_path,
-        "--work-dir", str(work_dir),
-    ]
-    if concurrency is None:
-        command.append("--dump-eval-details")
-    else:
-        command += ["--batch-size", str(concurrency), "--num-prompts", str(concurrency)]
-    return [*command, str(config_file)]
+    command = ["ais_bench", *stage.args]
+    for flag, value in (("--host-ip", address), ("--host-port", port), ("--model-name", model_name), ("--path", tokenizer_path)):
+        if value is None:
+            continue
+        native = option_value(stage.args, flag)
+        if native is None:
+            command.extend((flag, str(value)))
+        elif native != str(value):
+            raise ValueError(f"{stage.id}: {flag} {native!r} 与指定的端点参数 {value!r} 冲突")
+    # Keep the managed output location and the positional config together. This also terminates
+    # native nargs='+' options before the config, whose frozen bytes are verified on Decode.
+    return [*command, "--work-dir", str(work_dir), str(config_file)]
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--perf-config", type=Path, help="AISBench 性能任务配置")
-    parser.add_argument("--accuracy-config", type=Path, help="AISBench 精度任务配置")
+    parser.add_argument("--plan", type=Path, help="按顺序执行 Pkl 计划中的所有 AISBench 任务")
+    parser.add_argument("--perf-config", help="AISBench 性能任务配置")
+    parser.add_argument("--accuracy-config", help="AISBench 精度任务配置")
     parser.add_argument("--concurrency", nargs="+", type=int, help="逐档执行，每档请求数等于并发数")
-    parser.add_argument("--host-ip", default="127.0.0.1", help="已运行的推理服务地址")
-    parser.add_argument("--host-port", required=True, type=int, help="推理服务端口")
-    parser.add_argument("--model-name", required=True, help="服务发布的模型名")
-    parser.add_argument("--path", required=True, help="AISBench 使用的 tokenizer 路径")
+    parser.add_argument("--host-ip", help="覆盖原生配置的推理服务地址")
+    parser.add_argument("--host-port", type=int, help="覆盖原生配置的服务端口")
+    parser.add_argument("--model-name", help="覆盖原生配置的服务模型名")
+    parser.add_argument("--path", help="覆盖原生配置的模型/tokenizer 路径")
     parser.add_argument("--dataset-cache", type=Path, help="AISBench 数据缓存，默认沿用环境变量")
     parser.add_argument("--output", required=True, type=Path, help="新建的原始结果目录")
     parser.add_argument("--group", default="standalone", help="写入汇总 CSV 的组名")
@@ -50,29 +54,41 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
-    if not (args.perf_config or args.accuracy_config):
-        parser.error("请指定 --perf-config 或 --accuracy-config")
-    if bool(args.perf_config) != bool(args.concurrency):
-        parser.error("--perf-config 和 --concurrency 必须一起指定")
-    concurrency = args.concurrency or []
-    if any(n <= 0 for n in concurrency) or len(concurrency) != len(set(concurrency)):
-        parser.error("--concurrency 需要互不重复的正整数")
+    directory = Path.cwd()
+    try:
+        if args.plan:
+            if args.perf_config or args.accuracy_config or args.concurrency:
+                parser.error("--plan 不能与 --perf-config、--accuracy-config 或 --concurrency 一起使用")
+            directory = args.plan.expanduser().resolve().parent
+            settings = read_plan(args.plan)
+        else:
+            if args.host_port is None or not args.model_name or not args.path:
+                parser.error("快捷运行需要 --host-port、--model-name 和 --path；也可用 --plan 引用完整原生配置")
+            if args.host_ip is None:
+                args.host_ip = "127.0.0.1"
+            if bool(args.perf_config) != bool(args.concurrency):
+                parser.error("--perf-config 和 --concurrency 必须一起指定")
+            settings = {"perf_config": args.perf_config, "perf_concurrency": args.concurrency,
+                        "accuracy_config": args.accuracy_config}
+        jobs = stages(settings)
+    except ValueError as error:
+        parser.error(str(error))
+    if not jobs:
+        parser.error("请配置至少一个测评任务（--plan、--perf-config 或 --accuracy-config）")
     if not args.group or Path(args.group).name != args.group or args.group in {".", ".."}:
         parser.error("--group 需要一个目录名")
-    cache = args.dataset_cache or Path(os.environ.get("AIS_BENCH_DATASETS_CACHE", "aisbench-inputs"))
-    environment = {**os.environ, "AIS_BENCH_DATASETS_CACHE": str(cache.expanduser().resolve())}
+    environment = None
+    if args.dataset_cache or (not args.plan and "AIS_BENCH_DATASETS_CACHE" not in os.environ):
+        cache = (args.dataset_cache or Path("aisbench-inputs")).expanduser().resolve()
+        environment = {**os.environ, "AIS_BENCH_DATASETS_CACHE": str(cache)}
     output = args.output.expanduser().resolve()
     group_dir = output / args.group
-    jobs = [(f"perf-c{n:02}", n, args.perf_config) for n in concurrency]
-    if args.accuracy_config:
-        jobs.append(("accuracy", None, args.accuracy_config))
     commands = [
-        (label, build_command(
-            config.expanduser().resolve(), address=args.host_ip, port=args.host_port,
-            model_name=args.model_name, tokenizer_path=args.path,
-            work_dir=group_dir / label, concurrency=n,
+        (stage.id, build_command(
+            stage, (directory / Path(stage.config).expanduser()).resolve(), address=args.host_ip, port=args.host_port,
+            model_name=args.model_name, tokenizer_path=args.path, work_dir=group_dir / stage.id,
         ))
-        for label, n, config in jobs
+        for stage in jobs
     ]
     if args.dry_run:
         for _, command in commands:
@@ -80,6 +96,9 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         return 0
 
     output.mkdir(parents=True)
+    if args.plan:
+        plan = {"tasks": settings["tasks"]}
+        (output / "benchmark-plan.json").write_text(json.dumps(plan, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     failed = False
     try:
         for label, command in commands:
@@ -87,7 +106,7 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             (group_dir / label).mkdir(parents=True)
             failed |= subprocess.run(command, env=environment, check=False).returncode != 0
     finally:
-        if concurrency and group_dir.is_dir():
+        if group_dir.is_dir() and any(stage.kind == "perf" for stage in jobs):
             path = output / SUMMARY_NAME
             if write_summary(output, path):
                 print(path)

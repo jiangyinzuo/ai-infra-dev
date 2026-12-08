@@ -70,19 +70,25 @@ def _single_model(files_by_model, source):
     return next(iter(files_by_model.values()))
 
 
-def _prediction_files(directory: Path) -> list[Path]:
+def _matches_stage(model: Path, stage: str | None) -> bool:
+    # Experiment archives and standalone runs use <stage>/<run>/predictions/<model>.
+    return stage is None or (model.parent.name == "predictions" and model.parent.parent.parent.name == stage)
+
+
+def _prediction_files(directory: Path, stage: str | None) -> list[Path]:
     by_model: dict[Path, list[Path]] = {}
     for path in directory.rglob("*.jsonl"):
-        if (model := _model_directory(path)) is not None:
+        if (model := _model_directory(path)) is not None and _matches_stage(model, stage):
             by_model.setdefault(model, []).append(path)
     return sorted(_single_model(by_model, directory), key=lambda path: (path.parent.name == "tmp", path))
 
 
-def archive_snapshot(archive: tarfile.TarFile, source: str) -> tuple[dict[str, bool | None], datetime]:
+def archive_snapshot(archive: tarfile.TarFile, source: str, *, stage: str | None = None
+                     ) -> tuple[dict[str, bool | None], datetime]:
     by_model = {}
     for member in archive:
         path = Path(member.name)
-        if not member.isfile() or (model := _model_directory(path)) is None:
+        if not member.isfile() or (model := _model_directory(path)) is None or not _matches_stage(model, stage):
             continue
         stream = archive.extractfile(member)
         assert stream is not None
@@ -106,7 +112,8 @@ def _snapshot_lines(stream: BinaryIO, remaining: int) -> Iterator[bytes]:
         yield line
 
 
-def snapshot(source: str, observed_at: datetime | None) -> tuple[dict[str, bool | None], datetime | None]:
+def snapshot(source: str, observed_at: datetime | None, *, stage: str | None = None
+             ) -> tuple[dict[str, bool | None], datetime | None]:
     outcomes: dict[str, bool | None] = {}
     if source == "-":
         _read_predictions(sys.stdin.buffer, "stdin", outcomes)
@@ -114,9 +121,9 @@ def snapshot(source: str, observed_at: datetime | None) -> tuple[dict[str, bool 
     path = Path(source).expanduser()
     if path.name.endswith((".tar", ".tar.gz", ".tgz")) and path.is_file():
         with tarfile.open(path, "r|*") as archive:
-            outcomes, write_time = archive_snapshot(archive, str(path))
+            outcomes, write_time = archive_snapshot(archive, str(path), stage=stage)
         return outcomes, observed_at or write_time
-    files = _prediction_files(path) if path.is_dir() else [path]
+    files = _prediction_files(path, stage) if path.is_dir() else [path]
     latest_write = 0.0
     for file in files:
         with file.open("rb") as stream:
@@ -145,14 +152,15 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--previous-at", type=_timestamp, help="较早快照的原始时间，用于复制文件后校正时间")
 
 
-def report(args: argparse.Namespace, rows: dict[str, bool | None], observed_at: datetime | None) -> dict:
+def report(args: argparse.Namespace, rows: dict[str, bool | None], observed_at: datetime | None,
+           *, stage: str | None = None) -> dict:
     if len(rows) > args.total:
         raise ValueError("预测题数超过 --total，请核对输入")
     if args.start and observed_at and observed_at < args.start:
         raise ValueError("快照时间早于开始时间，请核对时区或指定 --at")
     lower_bound = upper_bound = None
     if args.previous:
-        earlier, previous_at = snapshot(args.previous, args.previous_at)
+        earlier, previous_at = snapshot(args.previous, args.previous_at, stage=stage)
         if observed_at is None:
             raise ValueError("当前快照暂无时间，请用 --at 指定")
         if not args.start <= previous_at < observed_at:

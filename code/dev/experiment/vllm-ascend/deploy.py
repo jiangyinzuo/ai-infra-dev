@@ -10,22 +10,25 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from math import prod
 from pathlib import Path
+from threading import Event
 
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from multi_machine_pd_experiment.deployment import (
+from aisbench.plan import Stage, stages
+from experiment.deployment import (
     ascend_worktree,
     core_worktree,
     load_deployment,
     load_snapshot,
 )
-from multi_machine_pd_experiment.network import deployment_addresses
-from multi_machine_pd_experiment.remote_process import (
+from experiment.network import deployment_addresses
+from experiment.remote_process import (
     CLEANUP_FAILED,
     CleanupError,
     checkout_path,
@@ -40,8 +43,9 @@ from multi_machine_pd_experiment.remote_process import (
     stream_prepare,
     synced_path,
 )
-from multi_machine_pd_experiment.scenario_config import scenario_file
-from multi_machine_pd_experiment.vllm_serve_config_validate import (
+from experiment.scenario_config import scenario_file
+from experiment.startup_timing import StartupTiming
+from experiment.vllm_serve_config_validate import (
     validate_vllm_serve_group,
 )
 from serve_resources import load_npu_summary, parse_npu_ids
@@ -346,14 +350,14 @@ def check_running(processes, logs):
             raise RuntimeError(f"{role} 已退出（{code}），日志 {logs / (role + '.log')}")
 
 
-def wait_ready(service, decode, processes, logs, *, stop_at=None):
+def wait_ready(service, decode, processes, logs, *, stop_at=None, cancel=None):
     path = "/healthcheck" if service.role == "proxy" else "/health"
     url = service.url + path
     probe = in_container(
         decode.host, decode.container, "curl", "--noproxy", "*", "-fsS",
         "--max-time", "2", "-o", "/dev/null", url,
     )
-    while True:
+    while cancel is None or not cancel.is_set():
         # 权重加载没有总时限；单次探测仍须有界，避免连接卡死。
         probe_timeout = 8 if stop_at is None else min(8, stop_at - time.time())
         if probe_timeout <= 0:
@@ -363,20 +367,21 @@ def wait_ready(service, decode, processes, logs, *, stop_at=None):
             result = subprocess.run(probe, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                     stderr=subprocess.DEVNULL, timeout=probe_timeout, check=False)
             if result.returncode == 0:
+                observed = time.monotonic()
                 check_running(processes, logs)
                 print(f"{service.role} 就绪 {url}", flush=True)
-                return
+                return observed
         except subprocess.TimeoutExpired:
             pass
-        time.sleep(1)
+        if cancel is None:
+            time.sleep(1)
+        elif cancel.wait(1):
+            break
 
 
-def _check_resume(config: dict, group: str, directory: Path, previous: Path) -> None:
-    from multi_machine_pd_experiment.orchestration.benchmark import (
-        gpqa_cache,
-        read_gpqa,
-    )
-    from multi_machine_pd_experiment.orchestration.results import (
+def _check_resume(config: dict, group: str, directory: Path, previous: Path, candidates: list[Stage]) -> None:
+    from experiment.orchestration.benchmark import discover_gpqa_inputs, read_gpqa
+    from experiment.orchestration.results import (
         check_resume_config,
         gpqa_questions,
         resume_predictions,
@@ -385,6 +390,15 @@ def _check_resume(config: dict, group: str, directory: Path, previous: Path) -> 
     print(f"检查 GPQA 续跑归档 {previous / 'aisbench-results.tar.gz'}", flush=True)
     if not (previous / "aisbench-results.tar.gz").is_file():
         raise ValueError(f"未找到 GPQA 续跑归档：{previous / 'aisbench-results.tar.gz'}")
+    resolved = {}
+    if len(candidates) == 1:
+        stage = candidates[0]
+    else:
+        decode_home = container_home(config["decode"])
+        resolved = discover_gpqa_inputs(config, directory, candidates, decode_home)
+        if len(resolved) != 1:
+            raise ValueError("prepare --reuse 需要唯一的完整 GPQA Diamond 阶段，可通过 --stage 指定")
+        stage = next(stage for stage in candidates if stage.id in resolved)
     settings = config["benchmark"]
     roles = ("prefill", "decode")
     scenarios, scenario_configs = {}, {}
@@ -394,29 +408,35 @@ def _check_resume(config: dict, group: str, directory: Path, previous: Path) -> 
         scenario_configs, directory, group,
         {role: len(config[role]["devices"]) for role in roles},
     )
-    task_config = directory / settings["accuracy_config"]
+    task_config = directory / stage.config
     tokenizer = settings.get("tokenizer_path") or config["decode"]["model"]
     model = {"served": config["served_model"], "tokenizer": tokenizer, **{role: config[role]["model"] for role in roles}}
     # 绝对路径和普通参数可先与归档比较，容器 HOME 只在确实需要时读取。
     print("核对 AISBench 精度配置、P/D 场景与模型路径", flush=True)
-    check_resume_config(previous, task_config, scenarios, {
+    check_resume_config(previous, stage, task_config, scenarios, {
         key: value for key, value in model.items() if key == "served" or not (value == "~" or value.startswith("~/"))
     })
     print("读取 P/D 容器 HOME 并解析模型和源码路径", flush=True)
-    homes = {role: container_home(config[role]) for role in roles}
+    if not resolved:
+        decode_home = container_home(config["decode"])
+        resolved = discover_gpqa_inputs(config, directory, [stage], decode_home)
+        if stage.id not in resolved:
+            raise ValueError(f"--reuse 需要完整 GPQA Diamond 精度任务：{stage.id}")
+    dataset = Path(resolved[stage.id])
+    stage = replace(stage, gpqa_dataset=str(dataset))
+    homes = {"prefill": container_home(config["prefill"]), "decode": decode_home}
     for key, role in (("prefill", "prefill"), ("decode", "decode"), ("tokenizer", "decode")):
         model[key] = expand_home(model[key], homes[role])
     worktree = ascend_worktree(config, group)
     commits = [_node_revision(config[role], homes[role], worktree, report=True) for role in roles]
     core = core_worktree(config, group)
     core_commits = [_node_revision(config[role], homes[role], core, report=True) if core else None for role in roles]
-    cache = gpqa_cache(config, homes["decode"])
-    print(f"读取并核对 D 容器 GPQA 数据集 {cache / settings['gpqa_dataset']}", flush=True)
-    content = read_gpqa(config, cache)
+    print(f"读取并核对 D 容器 GPQA 数据集 {dataset}", flush=True)
+    content = read_gpqa(config, dataset)
     questions = gpqa_questions(content)
     digest = hashlib.sha256(content).hexdigest()
     print(f"GPQA 数据集 {len(questions)} 题，SHA256={digest}，核对归档预测和标准答案", flush=True)
-    run = resume_predictions(previous, task_config, scenarios, model, commits, digest, questions, core_commits=core_commits)
+    run = resume_predictions(previous, stage, task_config, scenarios, model, commits, digest, questions, core_commits=core_commits)
     print(f"GPQA 归档兼容性校验通过，可复用 {len(run.predictions)}/{len(questions)} 条成功预测", flush=True)
 
 
@@ -499,42 +519,61 @@ def running_services(plan, logs, *, stop_at=None, parallel_start=False, allow_lo
     print(f"本次部署日志在 {logs}", flush=True)
     processes = []
     states = []
-    for service in plan:
-        identity = _service_id(service)
-        status = _service_control(service, "inspect", identity)
-        if status not in {"free", identity}:
-            raise RuntimeError(f"{service.role} {service.url} 已占用，无法确认是当前组的服务")
-        states.append((service, identity, status == identity))
-    # 先确认身份，再检查所有需要新启动的后端。不能把复用服务自己的 worker 当成冲突。
-    for service, _, reuse in states:
-        if service.role != "proxy" and not reuse:
-            _check_devices(service, allow_low_activity_processes=allow_low_activity_processes)
-    # P 和 D 的本地初始化互不依赖。Proxy 必须等两端就绪后才接收流量。
-    batches = (states[:2], states[2:]) if parallel_start else ((state,) for state in states)
     with ExitStack() as cleanup:
-        for batch in batches:
-            for service, identity, reuse in batch:
-                if service.worktree is not None and service.python is not None:
-                    print(f"{service.role} {service.host}/{service.container}\n"
-                          f"  vLLM-Ascend：{service.worktree}\n  Python：{service.python}", flush=True)
-                if reuse:
-                    # 换组前回收本次接管的服务，腾出下一组所需端口。
-                    cleanup.callback(_service_control, service, "stop", identity)
-                    print(f"{service.role} 复用身份匹配的服务 {service.url}", flush=True)
+        with StartupTiming(logs, (service.role for service in plan), parallel_start=parallel_start) as startup:
+            for service in plan:
+                identity = _service_id(service)
+                status = _service_control(service, "inspect", identity)
+                if status not in {"free", identity}:
+                    raise RuntimeError(f"{service.role} {service.url} 已占用，无法确认是当前组的服务")
+                reuse = status == identity
+                startup.services[service.role].reused = reuse
+                states.append((service, identity, reuse))
+            # 先确认身份，再检查所有需要新启动的后端。不能把复用服务自己的 worker 当成冲突。
+            for service, _, reuse in states:
+                if service.role != "proxy" and not reuse:
+                    _check_devices(service, allow_low_activity_processes=allow_low_activity_processes)
+
+            def wait(service, cancel=None):
+                observed = wait_ready(service, plan[1], processes, logs, stop_at=stop_at, cancel=cancel)
+                if observed is not None:
+                    startup.ready(service.role, observed)
+
+            # P 和 D 的本地初始化互不依赖。Proxy 必须等两端就绪后才接收流量。
+            batches = (states[:2], states[2:]) if parallel_start else ((state,) for state in states)
+            for batch in batches:
+                for service, identity, reuse in batch:
+                    if service.worktree is not None and service.python is not None:
+                        print(f"{service.role} {service.host}/{service.container}\n"
+                              f"  vLLM-Ascend：{service.worktree}\n  Python：{service.python}", flush=True)
+                    if reuse:
+                        # 换组前回收本次接管的服务，腾出下一组所需端口。
+                        cleanup.callback(_service_control, service, "stop", identity)
+                        print(f"{service.role} 复用身份匹配的服务 {service.url}", flush=True)
+                    else:
+                        print(f"{service.role} 启动 {service.url}", flush=True)
+                        log = logs / (service.role + ".log")
+                        startup.launch(service.role)
+                        process = launch(
+                            service.host, service.container, service.command, log,
+                            checkout=service.checkout, environment=service.environment, config_file=service.config_file,
+                            bind=(service.address, service.port), stop_at=stop_at,
+                            temp_dirs=service.temp_dirs, service_id=identity,
+                            cwd=service.worktree,
+                        )
+                        cleanup.callback(close_process, process, service.role, log)
+                        processes.append((service.role, process))
+                if len(batch) == 1:
+                    wait(batch[0][0])
                 else:
-                    print(f"{service.role} 启动 {service.url}", flush=True)
-                    log = logs / (service.role + ".log")
-                    process = launch(
-                        service.host, service.container, service.command, log,
-                        checkout=service.checkout, environment=service.environment, config_file=service.config_file,
-                        bind=(service.address, service.port), stop_at=stop_at,
-                        temp_dirs=service.temp_dirs, service_id=identity,
-                        cwd=service.worktree,
-                    )
-                    cleanup.callback(close_process, process, service.role, log)
-                    processes.append((service.role, process))
-            for service, _, _ in batch:
-                wait_ready(service, plan[1], processes, logs, stop_at=stop_at)
+                    cancel = Event()
+                    with ThreadPoolExecutor(max_workers=len(batch)) as probes:
+                        try:
+                            futures = [probes.submit(wait, service, cancel) for service, _, _ in batch]
+                            for future in as_completed(futures):
+                                future.result()
+                        finally:
+                            cancel.set()
         yield processes, [(service, identity) for service, identity, reuse in states if reuse]
 
 
@@ -552,7 +591,7 @@ def collect_metrics(plan, logs):
 def deploy(plan, logs, *, ready_file=None, stop_at=None, parallel_start=False, allow_low_activity_processes=False):
     logs.mkdir(parents=True, exist_ok=True)
     (logs / "launch.json").write_text(json.dumps([
-        {"host": s.host, "container": s.container, "command": s.command, "env": s.environment, "commit": s.commit,
+        {"role": s.role, "host": s.host, "container": s.container, "command": s.command, "env": s.environment, "commit": s.commit,
          "worktree": str(s.worktree) if s.worktree is not None else None,
          "python": str(s.python) if s.python is not None else None,
          "core": str(s.core) if s.core is not None else None, "core_commit": s.core_commit}
@@ -562,15 +601,19 @@ def deploy(plan, logs, *, ready_file=None, stop_at=None, parallel_start=False, a
     with running_services(plan, logs, stop_at=stop_at, parallel_start=parallel_start,
                           allow_low_activity_processes=allow_low_activity_processes) as (processes, reused):
         print(f"请求入口 {plan[2].url}/v1", flush=True)
+
+        def check_active():
+            check_running(processes, logs)
+            for service, identity in reused:
+                if _service_control(service, "inspect", identity) != identity:
+                    raise RuntimeError(f"{service.role} {service.url} 已退出或身份变化")
+
         if ready_file is not None:
-            hold_until_closed(ready_file, lambda: check_running(processes, logs))
+            hold_until_closed(ready_file, check_active)
             collect_metrics(plan, logs)
         else:
             while True:
-                check_running(processes, logs)
-                for service, identity in reused:
-                    if _service_control(service, "inspect", identity) != identity:
-                        raise RuntimeError(f"{service.role} {service.url} 已退出或身份变化")
+                check_active()
                 time.sleep(2)
 
 
@@ -592,6 +635,7 @@ def main() -> int:
     mode.add_argument("--preflight", action="store_true", help="只检查两端 runtime，不启动模型服务")
     mode.add_argument("--prepare", action="store_true", help="在已准备的容器中校验模型并安装缺失的 runtime")
     parser.add_argument("--reuse", type=Path, help="配合 --prepare，只读核对 GPQA 续跑归档与目标配置")
+    parser.add_argument("--stage", help="配合 --prepare --reuse，选择完整 GPQA Diamond 阶段")
     parser.add_argument("--output", type=Path, help="本地服务日志目录")
     parser.add_argument("--ready-file", type=Path, help="部署就绪时创建此文件，收到 stdin EOF 时回收服务")
     parser.add_argument("--config-dir", type=Path, help="部署清单中相对配置路径的基准目录")
@@ -606,14 +650,20 @@ def main() -> int:
         worktree = ascend_worktree(config, args.group)
         if args.prepare and not worktree:
             raise ValueError(f"prepare 需要在 {args.group} 配置 vllm_ascend_worktree")
+        if args.stage is not None and args.reuse is None:
+            raise ValueError("--stage 需要 --prepare --reuse")
         if args.reuse is not None:
-            settings = config["benchmark"]
-            if not args.prepare or not (settings.get("gpqa_dataset") and settings.get("accuracy_config")):
-                raise ValueError("--reuse 需要 --prepare 和 GPQA 精度配置")
+            from experiment.orchestration.benchmark import full_gpqa_stage
+
+            candidates = [stage for stage in stages(config["benchmark"])
+                          if (args.stage is None or stage.id == args.stage) and full_gpqa_stage(stage)]
+            if not args.prepare or not candidates:
+                raise ValueError("--reuse 需要 --prepare 和完整 GPQA Diamond 精度任务，且不能使用原生 --reuse")
             if args.dry_run:
-                print(f"{args.group}：只读核对 GPQA 续跑归档 {args.reuse} 与目标配置、源码提交及数据集")
+                label = " / ".join(stage.id for stage in candidates)
+                print(f"{args.group}/{label}：只读核对 GPQA 续跑归档 {args.reuse} 与目标配置、源码提交及数据集")
             else:
-                _check_resume(config, args.group, directory, args.reuse)
+                _check_resume(config, args.group, directory, args.reuse, candidates)
             return 0
         parallel_start = config.get("parallel_start", False)
         logs = None if args.dry_run else args.output or Path(tempfile.mkdtemp(prefix="vllm-pd-"))

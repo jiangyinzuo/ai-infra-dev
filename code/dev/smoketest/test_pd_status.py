@@ -11,7 +11,7 @@ DEV = Path(__file__).resolve().parents[1]
 
 
 def _cli(path, *args):
-    return subprocess.run([sys.executable, '-B', str(DEV), 'multi-machine-pd-experiment', 'status', str(path), *args],
+    return subprocess.run([sys.executable, '-B', str(DEV), 'experiment', 'status', str(path), *args],
                           cwd=path.parent, text=True, capture_output=True, timeout=8, check=False)
 
 
@@ -71,8 +71,8 @@ def test_final_summary_and_saved_details_are_read_per_task(tmp_path):
 
 def test_pd_wrapper_resolves_current_group_and_stage(tmp_path, monkeypatch, capsys):
     monkeypatch.syspath_prepend(str(DEV))
-    from multi_machine_pd_experiment import remote_process
-    from multi_machine_pd_experiment.orchestration import status, systemd_source
+    from experiment import remote_process
+    from experiment.orchestration import status, systemd_source
 
     output = tmp_path / 'output root'
     group = output / 'custom group'
@@ -145,7 +145,7 @@ def test_commandless_wrapper_reports_group_from_its_journal(tmp_path, monkeypatc
     import re
 
     monkeypatch.syspath_prepend(str(DEV))
-    from multi_machine_pd_experiment.orchestration import status, systemd_source
+    from experiment.orchestration import status, systemd_source
 
     group = tmp_path / 'group with spaces'
     group.mkdir()
@@ -223,3 +223,102 @@ def test_snapshot_rejects_missing_and_unrelated_directories(tmp_path, monkeypatc
     for path in (tmp_path, tmp_path / 'absent'):
         with pytest.raises(ValueError, match='AISBench'):
             snapshot(path)
+
+
+def test_named_status_uses_active_stage_and_filters_archived_predictions(tmp_path):
+    group = tmp_path / 'group'
+    group.mkdir()
+    stages = [{'name': name, 'config': 'alternate.py', 'aisbench_args': ['--mode=all']}
+              for name in ('short', 'long', 'math')]
+    settings = {'tasks': stages, 'gpqa_inputs': {'accuracy-long': 'diamond.csv'}}
+    (tmp_path / 'deployment.yaml').write_text(json.dumps({'benchmark': settings, 'groups': {'group': {}}}))
+    (group / '.active-stage').write_text('accuracy-long\n')
+    waiting = _report(tmp_path)
+    assert (waiting['stage'], waiting['status'], waiting['completed']) == ('accuracy-long', 'waiting', 0)
+    with tarfile.open(group / 'aisbench-results.tar.gz', 'w:gz') as archive:
+        for name, count in [('short', 1), ('long', 2)]:
+            file = tmp_path / 'GPQA_diamond.jsonl'
+            file.write_text(''.join(json.dumps({'data_abbr': 'GPQA_diamond', 'id': n, 'success': True,
+                                                'prediction': 'Answer: B', 'gold': 'B'}) + '\n' for n in range(count)))
+            stage = f'accuracy-{name}'
+            archive.add(file, arcname=f'run/group/{stage}/native/predictions/model/{file.name}')
+            (group / f'{stage}-input.json').write_text(json.dumps({'expected': count + 3}))
+    live = _report(tmp_path)
+    assert (live['stage'], live['completed'], live['total']) == ('accuracy-long', 2, 5)
+    selected = _report(group, '--stage', 'accuracy-short', '--mode', 'accuracy')
+    assert (selected['stage'], selected['completed'], selected['total']) == ('accuracy-short', 1, 4)
+    score = {'scores': {'model/math': {'pass_at_1': 0.75}}, 'scored': True, 'complete': True}
+    (group / 'benchmark-results.json').write_text(json.dumps({'accuracy-math': score}))
+    generic = _report(group, '--stage', 'accuracy-math')
+    assert (generic['stage'], generic['status'], generic['scores']) == ('accuracy-math', 'finished', score['scores'])
+    assert 'correct' not in generic
+
+
+def test_serve_only_status_reports_startup_record(tmp_path):
+    group = tmp_path / 'single'
+    group.mkdir()
+    (tmp_path / 'deployment.yaml').write_text('groups: {single: {}}\nbenchmark: {tasks: []}\n')
+    (group / 'startup.json').write_text('{"status":"ready"}')
+    row = _report(tmp_path)
+    assert (row['mode'], row['group'], row['startup_status']) == ('serve', 'single', 'ready')
+    assert row['log_paths']['startup'] == str(group / 'startup.json')
+    assert 'total' not in row and 'tasks' not in row
+
+
+def test_standalone_named_accuracy_reads_native_scores(tmp_path):
+    stage = tmp_path / 'group' / 'accuracy-math'
+    scores = stage / 'attempt' / 'results' / 'model'
+    scores.mkdir(parents=True)
+    (tmp_path / 'benchmark-plan.json').write_text(json.dumps({'tasks': [
+        {'name': 'math', 'config': 'gpqa.py', 'aisbench_args': ['--mode', 'all']},
+    ]}))
+    (scores / 'algebra.json').write_text('{"exact_match":75,"details":[]}')
+    for source in (tmp_path, stage.parent, stage):
+        report = _report(source, '--stage', 'accuracy-math')
+        assert (report['status'], report['scores']) == ('finished', {'model/algebra': {'exact_match': 75}})
+
+
+def test_standalone_gpqa_appears_after_native_predictions(tmp_path):
+    stage = tmp_path / 'group' / 'accuracy-quiz'
+    native = stage / 'attempt'
+    native.mkdir(parents=True)
+    (tmp_path / 'benchmark-plan.json').write_text(json.dumps({'tasks': [
+        {'name': 'quiz', 'config': 'arbitrary.py', 'aisbench_args': ['--mode', 'all']},
+    ]}))
+    report = _report(stage)
+    assert report['status'] == 'waiting' and 'correct' not in report
+    shard = native / 'predictions' / 'model' / 'tmp' / 'tmp_1.jsonl'
+    shard.parent.mkdir(parents=True)
+    shard.write_text(json.dumps({'data_abbr': 'GPQA_diamond', 'id': 0, 'success': True,
+                                 'prediction': 'Answer: C', 'gold': 'C'}) + '\n')
+    report = _report(stage)
+    assert (report['status'], report['stage'], report['correct']) == ('running', 'accuracy-quiz', 1)
+    score = native / 'results' / 'model' / 'GPQA_diamond.json'
+    score.parent.mkdir(parents=True)
+    score.write_text('{"accuracy":100,"details":{"0":{"correct":true}}}')
+    report = _report(stage)
+    assert (report['status'], report['total'], report['accuracy_percent']) == ('finished', 1, 100.0)
+
+
+def test_raw_pd_perf_waits_then_uses_archived_native_config_and_counts(tmp_path):
+    group = tmp_path / 'group'
+    group.mkdir()
+    stage = 'perf-workload-cauto'
+    (tmp_path / 'deployment.yaml').write_text(json.dumps({'groups': {'group': {}}, 'benchmark': {'tasks': [
+        {'name': 'workload', 'config': 'native.py', 'aisbench_args': ['-mperf']},
+    ]}}))
+    (group / '.active-stage').write_text(stage)
+    report = _report(group)
+    assert (report['stage'], report['status'], report['concurrency'], report['total']) == (stage, 'waiting', None, None)
+    native = tmp_path / 'native'
+    (native / 'configs').mkdir(parents=True)
+    (native / 'configs' / 'dump.py').write_text("cli_args = dict(mode='perf', batch_size=None, num_prompts=None)\n"
+                                                 "models = [dict(abbr='model', batch_size=7)]\n")
+    model = native / 'performances' / 'model'
+    model.mkdir(parents=True)
+    (model / 'dataset.json').write_text(json.dumps({key: {'total': count} for key, count in (
+        ('Total Requests', 11), ('Success Requests', 11), ('Failed Requests', 0))}))
+    with tarfile.open(group / 'aisbench-results.tar.gz', 'w:gz') as archive:
+        archive.add(native, arcname=f'id/group/{stage}/native')
+    report = _report(group)
+    assert (report['stage'], report['status'], report['concurrency'], report['total']) == (stage, 'finished', 7, 11)

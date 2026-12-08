@@ -17,7 +17,7 @@ def _cli(*args, **kwargs):
 
 
 def _status_cli(*args, **kwargs):
-    return subprocess.run([sys.executable, "-B", str(DEV), "multi-machine-pd-experiment", "status", *map(str, args)],
+    return subprocess.run([sys.executable, "-B", str(DEV), "experiment", "status", *map(str, args)],
                           text=True, capture_output=True, timeout=8, **kwargs)
 
 
@@ -168,8 +168,8 @@ def test_pd_progress_reads_output_from_run_snapshot(tmp_path, monkeypatch, capsy
     import argparse
 
     monkeypatch.syspath_prepend(str(DEV))
-    from multi_machine_pd_experiment import remote_process
-    from multi_machine_pd_experiment.orchestration import run as experiment, systemd_source
+    from experiment import remote_process
+    from experiment.orchestration import run as experiment, systemd_source
 
     directory = tmp_path / "remote results" / "native timestamp"
     predictions = directory / "predictions" / "model" / "tmp"
@@ -189,7 +189,7 @@ def test_pd_progress_reads_output_from_run_snapshot(tmp_path, monkeypatch, capsy
         if command[0] == "journalctl":
             if stopped:
                 assert command[-3:] == ["-u", "custom-pair.service", "-I"]
-                messages = f'python3 /custom/dev multi-machine-pd-experiment --output "{output}"\n'
+                messages = f'python3 /custom/dev experiment --output "{output}"\n'
                 return subprocess.CompletedProcess(command, 0, messages + "Step 3 test-group/accuracy exit=0\n", "")
             # The live unit redirects stdout to a file, so its journal has no stage marker.
             return subprocess.CompletedProcess(command, 1, "", "")
@@ -213,7 +213,7 @@ def test_pd_progress_reads_output_from_run_snapshot(tmp_path, monkeypatch, capsy
 
     def read_bytes(path):
         if path == Path("/proc/4242/cmdline"):
-            argv = [sys.executable, "-EP", "-B", str(DEV), "multi-machine-pd-experiment", "run",
+            argv = [sys.executable, "-EP", "-B", str(DEV), "experiment", "run",
                     "--prepared", str(tmp_path / "prepared"), "--group", "test-group",
                     "--stage", "accuracy", "--output", str(output)]
             return b"\0".join(os.fsencode(value) for value in argv) + b"\0"
@@ -241,3 +241,35 @@ def test_pd_progress_reads_output_from_run_snapshot(tmp_path, monkeypatch, capsy
     assert experiment.execute(args, args.command_parser) == 0
     report = json.loads(capsys.readouterr().out)
     assert (report["unit"], report["source"], report["correct"]) == ("custom-pair.service", str(archive_path), 1)
+
+
+def test_recovery_uses_native_request_total_and_keeps_unknowns(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(DEV))
+    from aisbench import summary
+
+    group = tmp_path / 'group'
+    for name, known in [('known', True), ('unknown', False)]:
+        run = group / f'perf-{name}-cauto' / name
+        (run / 'configs').mkdir(parents=True)
+        (run / 'configs' / 'run.py').write_text("cli_args = dict(mode='perf', num_prompts=None)\n"
+                                                "models = [dict(batch_size=2)]\n")
+        details = run / 'performances' / 'model' / 'dataset_details.jsonl'
+        details.parent.mkdir(parents=True)
+        details.write_text(''.join(json.dumps({'id': i, 'success': True}) + '\n' for i in range(5 if known else 2)))
+        if known:
+            (run / 'status_tmp').mkdir()
+            (run / 'status_tmp' / 'tmp_1.json').write_text('{"task_name":"model/dataset","total_count":5}')
+
+    def perf_viz(command, *, check):
+        archived = Path(command[-1]).parents[1]
+        assert archived.name == 'known'
+        model = archived / 'performances' / 'model'
+        (model / 'dataset.json').write_text('{"Total Requests":{"total":5}}')
+        (model / 'dataset.csv').write_text('Performance Parameters,Stage,N\nTTFT,total,5\n')
+
+    monkeypatch.setattr(summary.subprocess, 'run', perf_viz)
+    output = tmp_path / SUMMARY
+    assert summary.write_summary(group, output, recover=True)
+    known, unknown = _read_summary(output)
+    assert (known['stage'], known['concurrency'], known['total_requests']) == ('perf-known-cauto', '2', '5')
+    assert (unknown['stage'], unknown['concurrency'], unknown['total_requests']) == ('perf-unknown-cauto', '2', '')

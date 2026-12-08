@@ -1,4 +1,4 @@
-"""Find P/D runs from the local registry and historical output roots."""
+"""Find experiments from the local registry and historical output roots."""
 
 import os
 from pathlib import Path

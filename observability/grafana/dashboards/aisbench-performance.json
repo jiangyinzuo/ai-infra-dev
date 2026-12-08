@@ -109,48 +109,48 @@
       "id": 6,
       "type": "table",
       "title": "AISBench Summary",
-      "description": "每次运行的每个实验组、每档并发各占一行。等待汇总时，并发数和指标留空。",
+      "description": "每次运行的每个实验组、每项任务、每档并发各占一行。历史汇总中的默认任务显示为 perf。",
       "gridPos": {"x": 0, "y": 0, "w": 24, "h": 14},
       "pluginVersion": "13.3.2",
       "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
       "targets": [
         {
           "refId": "A",
-          "expr": "label_replace({__name__=~\"aisbench_perf_((input|output|total)_throughput_tok_s|(ttft|tpot|itl|e2el)_(median|p90|p99)_ms|(total|successful|failed)_requests|benchmark_duration_ms|(input|output)_tokens_mean|request_(output|prefill)_throughput_p90_tok_s)\",job=\"aisbench_perf\",site=~\"${site:regex}\",group=~\"${group:regex}\",prefill_host=~\"${prefill:regex}\",decode_host=~\"${decode:regex}\",concurrency!=\"\"}, \"metric\", \"$1\", \"__name__\", \"aisbench_perf_(.*)\")",
+          "expr": "label_replace(label_replace({__name__=~\"aisbench_perf_((input|output|total)_throughput_tok_s|(ttft|tpot|itl|e2el)_(median|p90|p99)_ms|(total|successful|failed)_requests|benchmark_duration_ms|(input|output)_tokens_mean|request_(output|prefill)_throughput_p90_tok_s)\",job=\"aisbench_perf\",site=~\"${site:regex}\",group=~\"${group:regex}\",prefill_host=~\"${prefill:regex}\",decode_host=~\"${decode:regex}\",concurrency!=\"\",stage=\"\"}, \"metric\", \"$1\", \"__name__\", \"aisbench_perf_(.*)\"), \"task\", \"perf\", \"task\", \"^$\")",
           "format": "time_series",
           "instant": true,
           "range": false
         },
         {
           "refId": "B",
-          "expr": "label_replace(group by (experiment, prefill_host, decode_host, group, concurrency) ({__name__=~\"aisbench_perf_.+\",job=\"aisbench_perf\",site=~\"${site:regex}\",group=~\"${group:regex}\",prefill_host=~\"${prefill:regex}\",decode_host=~\"${decode:regex}\",concurrency!=\"\",stage=\"\"}) or label_replace(aisbench_perf_summary_available{job=\"aisbench_perf\",site=~\"${site:regex}\",group=~\"${group:regex}\",prefill_host=~\"${prefill:regex}\",decode_host=~\"${decode:regex}\"} == 0, \"concurrency\", \"0\", \"__name__\", \".*\"), \"metric\", \"summary_status\", \"concurrency\", \".+\")",
+          "expr": "label_replace(\n  max by (experiment, prefill_host, decode_host, group, task, concurrency) (label_replace(aisbench_perf_summary_load_available{job=\"aisbench_perf\",site=~\"${site:regex}\",group=~\"${group:regex}\",prefill_host=~\"${prefill:regex}\",decode_host=~\"${decode:regex}\"}, \"task\", \"perf\", \"task\", \"^$\"))\n  or group by (experiment, prefill_host, decode_host, group, task, concurrency) (label_replace({__name__=~\"aisbench_perf_.+\",job=\"aisbench_perf\",site=~\"${site:regex}\",group=~\"${group:regex}\",prefill_host=~\"${prefill:regex}\",decode_host=~\"${decode:regex}\",concurrency!=\"\",stage=\"\"}, \"task\", \"perf\", \"task\", \"^$\"))\n  or label_replace(label_replace(max by (experiment, prefill_host, decode_host, group) (aisbench_perf_summary_available{job=\"aisbench_perf\",site=~\"${site:regex}\",group=~\"${group:regex}\",prefill_host=~\"${prefill:regex}\",decode_host=~\"${decode:regex}\"} == 0), \"concurrency\", \"0\", \"group\", \".+\"), \"task\", \"—\", \"task\", \"^$\"),\n  \"metric\", \"summary_status\", \"concurrency\", \".+\")",
           "format": "time_series",
           "instant": true,
           "range": false
         }
       ],
       "transformations": [
-        {"id": "labelsToFields", "options": {"mode": "columns", "keepLabels": ["experiment", "prefill_host", "decode_host", "group", "concurrency", "metric"], "valueLabel": "metric"}},
+        {"id": "labelsToFields", "options": {"mode": "columns", "keepLabels": ["experiment", "prefill_host", "decode_host", "group", "task", "concurrency", "metric"], "valueLabel": "metric"}},
         {"id": "merge", "options": {}},
         {"id": "convertFieldType", "options": {"conversions": [{"targetField": "concurrency", "destinationType": "number"}]}},
-        {"id": "sortBy", "options": {"sort": [{"field": "experiment", "desc": true}, {"field": "group"}, {"field": "concurrency"}]}},
+        {"id": "sortBy", "options": {"sort": [{"field": "experiment", "desc": true}, {"field": "group"}, {"field": "task"}, {"field": "concurrency"}]}},
         {
           "id": "organize",
           "options": {
             "excludeByName": {"Time": true},
             "indexByName": {
-              "group": 0, "concurrency": 1, "summary_status": 2, "prefill_host": 3, "decode_host": 4, "experiment": 5,
-              "output_throughput_tok_s": 6, "input_throughput_tok_s": 7, "total_throughput_tok_s": 8,
-              "ttft_median_ms": 9, "ttft_p90_ms": 10, "ttft_p99_ms": 11,
-              "tpot_median_ms": 12, "tpot_p90_ms": 13, "tpot_p99_ms": 14,
-              "itl_median_ms": 15, "itl_p90_ms": 16, "itl_p99_ms": 17,
-              "e2el_median_ms": 18, "e2el_p90_ms": 19, "e2el_p99_ms": 20,
-              "total_requests": 21, "successful_requests": 22, "failed_requests": 23, "benchmark_duration_ms": 24,
-              "input_tokens_mean": 25, "output_tokens_mean": 26,
-              "request_output_throughput_p90_tok_s": 27, "request_prefill_throughput_p90_tok_s": 28
+              "group": 0, "task": 1, "concurrency": 2, "summary_status": 3, "prefill_host": 4, "decode_host": 5, "experiment": 6,
+              "output_throughput_tok_s": 7, "input_throughput_tok_s": 8, "total_throughput_tok_s": 9,
+              "ttft_median_ms": 10, "ttft_p90_ms": 11, "ttft_p99_ms": 12,
+              "tpot_median_ms": 13, "tpot_p90_ms": 14, "tpot_p99_ms": 15,
+              "itl_median_ms": 16, "itl_p90_ms": 17, "itl_p99_ms": 18,
+              "e2el_median_ms": 19, "e2el_p90_ms": 20, "e2el_p99_ms": 21,
+              "total_requests": 22, "successful_requests": 23, "failed_requests": 24, "benchmark_duration_ms": 25,
+              "input_tokens_mean": 26, "output_tokens_mean": 27,
+              "request_output_throughput_p90_tok_s": 28, "request_prefill_throughput_p90_tok_s": 29
             },
             "renameByName": {
-              "group": "实验组", "concurrency": "并发数", "summary_status": "Summary 状态", "prefill_host": "Prefill", "decode_host": "Decode", "experiment": "运行 ID",
+              "group": "实验组", "task": "测评任务", "concurrency": "并发数", "summary_status": "Summary 状态", "prefill_host": "Prefill", "decode_host": "Decode", "experiment": "运行 ID",
               "output_throughput_tok_s": "输出吞吐 (tokens/s)", "input_throughput_tok_s": "输入吞吐 (tokens/s)", "total_throughput_tok_s": "总吞吐 (tokens/s)",
               "ttft_median_ms": "TTFT P50 (ms)", "ttft_p90_ms": "TTFT P90 (ms)", "ttft_p99_ms": "TTFT P99 (ms)",
               "tpot_median_ms": "TPOT P50 (ms)", "tpot_p90_ms": "TPOT P90 (ms)", "tpot_p99_ms": "TPOT P99 (ms)",
@@ -174,7 +174,7 @@
           {"matcher": {"id": "byRegexp", "options": "/^(总|成功|失败)请求数$/"}, "properties": [{"id": "decimals", "value": 0}]}
         ]
       },
-      "options": {"showHeader": true, "cellHeight": "sm", "enablePagination": true, "frozenColumns": {"left": 2}, "footer": {"show": false}}
+      "options": {"showHeader": true, "cellHeight": "sm", "enablePagination": true, "frozenColumns": {"left": 3}, "footer": {"show": false}}
     }
   ]
 }

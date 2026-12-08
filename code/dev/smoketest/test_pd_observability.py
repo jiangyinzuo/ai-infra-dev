@@ -1,7 +1,9 @@
+import io
 import json
 import os
 import subprocess
 import sys
+import tarfile
 from pathlib import Path
 
 import yaml
@@ -22,6 +24,20 @@ def _output(path, run_id, *, mode="perf"):
     return path
 
 
+def _archive(directory, members):
+    with tarfile.open(directory / "aisbench-results.tar.gz", "w:gz") as archive:
+        for path, text in members.items():
+            payload = text.encode()
+            info = tarfile.TarInfo(f"run/{directory.name}/{path}")
+            info.size = len(payload)
+            archive.addfile(info, io.BytesIO(payload))
+
+
+def _prediction(question, answer="A", *, success=True):
+    return json.dumps({"data_abbr": "GPQA_diamond", "id": question, "success": success,
+                       "prediction": f"Answer: {answer}", "gold": "A"}) + "\n"
+
+
 def test_status_all_lists_local_history_without_ssh(tmp_path):
     home = tmp_path / "home"
     state = tmp_path / "collector"
@@ -34,24 +50,73 @@ def test_status_all_lists_local_history_without_ssh(tmp_path):
         (registry / (run / "run-id").read_text()).symlink_to(run)
     (registry / "deleted").symlink_to(tmp_path / "deleted")
     (outside / "dcp-2").mkdir()
+    perf_dir = outside / "dcp-2"
+    (outside / "aisbench-performance-summary.csv").write_text(
+        "group,concurrency,total_requests,successful_requests,failed_requests\n"
+        "dcp-2,1,1,1,0\ndcp-2,8,,,\n"
+    )
+    (perf_dir / "benchmark-exits.json").write_text('{"perf-c01":0,"perf-c08":0,"perf-c16":0}')
+    def native_counts(total):
+        return json.dumps({"Total Requests": {"total": total}, "Success Requests": {"total": total},
+                           "Failed Requests": {"total": 0}})
+
+    details = "".join(json.dumps({"id": n, "success": ok, "data_abbr": "dataset"}) + "\n"
+                      for n, ok in ((0, True), (1, True), (2, False)))
+    _archive(perf_dir, {
+        "perf-c01/native/performances/model/dataset.json": native_counts(1),
+        "perf-c01/native/performances/model/dataset.csv": "Performance Parameters,Stage,N\nTTFT,total,1\n",
+        "perf-c02/native/performances/model/dataset.json": native_counts(2),
+        "perf-c02/native/performances/model/dataset.csv": "Performance Parameters,Stage,N\nTTFT,total,2\n",
+        "perf-c08/native/performances/model/dataset_details.jsonl": details,
+        "perf-c08/native/performances/model/tmp/tmp_shard.jsonl": details + '{"id":',
+    })
+    gpqa_dir = legacy / "dcp-4"
+    gpqa_dir.mkdir()
+    previous = tmp_path / "prior gpqa" / "dcp-4"
+    previous.mkdir(parents=True)
+    table = "accuracy/native/predictions/model"
+    _archive(previous, {f"{table}/GPQA_diamond.jsonl": _prediction(0) + _prediction(1, "B")})
+    _archive(gpqa_dir, {
+        f"{table}/GPQA_diamond.jsonl": _prediction(0) + _prediction(2),
+        f"{table}/tmp/tmp_shard.jsonl": _prediction(0) + _prediction(2) + _prediction(3, success=False),
+    })
+    (gpqa_dir / "gpqa-input.json").write_text(json.dumps({
+        "expected": 5, "reused": 2, "reused_from": str(previous),
+    }))
     (outside / "return-time.json").write_text(json.dumps({
         "status": "running", "pid": os.getpid(), "start_time": "0", "boot_id": "previous-boot",
     }))
     env = {**os.environ, "HOME": str(home), "OBSERVABILITY_STATE_DIR": str(state)}
-    command = [sys.executable, "-B", str(DEV), "multi-machine-pd-experiment", "status", "-a"]
+    command = [sys.executable, "-B", str(DEV), "experiment", "status", "-a"]
     rows = json.loads(subprocess.check_output(command, env=env, timeout=5))
     assert [row["output"] for row in rows] == list(map(str, (outside, current, legacy)))
     assert rows[0]["status"] == "interrupted"
     assert rows[0]["groups"] == ["dcp-2"]
+    assert rows[0]["results_by_group"]["dcp-2"]["perf"] == {
+        "complete_concurrencies": [1, 2], "complete_requests": 3,
+        "incomplete": {
+            "8": {"successful_requests": 2, "failed_requests": 1},
+            "16": {"successful_requests": None, "failed_requests": None},
+        },
+    }
+    assert rows[-1]["results_by_group"]["dcp-4"]["accuracy"] == {
+        "expected_questions": 5, "successful_questions": 2, "new_successful_questions": 1,
+        "reused_questions": 1, "failed_questions": 1, "correct_questions": 2, "accuracy_percent": 100.0,
+    }
     perf = json.loads(subprocess.check_output([*command, "--mode", "perf"], env=env, timeout=5))
     assert [row["output"] for row in perf] == list(map(str, (outside, current)))
+    (gpqa_dir / "gpqa-input.json").write_text(json.dumps({"expected": 5, "reused": 2}))
+    accuracy = json.loads(subprocess.check_output([*command, "--mode", "accuracy"], env=env, timeout=5))
+    assert [row["output"] for row in accuracy] == [str(legacy)]
+    scores = accuracy[0]["results_by_group"]["dcp-4"]["accuracy"]
+    assert scores["successful_questions"] == 2 and scores["new_successful_questions"] is None
 
 
 def test_collector_switches_groups_and_preserves_archived_metrics(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(REPO))
     monkeypatch.syspath_prepend(str(DEV))
-    from multi_machine_pd_experiment.orchestration.deadline import ReturnDeadline
-    from multi_machine_pd_experiment.orchestration.run_registry import (
+    from experiment.orchestration.deadline import ReturnDeadline
+    from experiment.orchestration.run_registry import (
         register,
         registered_runs,
     )
@@ -96,3 +161,80 @@ def test_collector_switches_groups_and_preserves_archived_metrics(tmp_path, monk
     assert status == 200
     assert b'aisbench_perf_output_throughput_tok_s{concurrency="64"} 319.73' in payload
     assert b"aisbench_perf_stage_info" not in payload
+
+
+def test_history_separates_tasks_with_same_concurrency(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(DEV))
+    monkeypatch.syspath_prepend(str(REPO))
+    from experiment.orchestration.history_results import group_results, summary_rows
+
+    group = tmp_path / 'group'
+    group.mkdir()
+    tasks = [{'name': name, 'config': 'workload.py', 'aisbench_args': [
+        '--mode', 'perf', '--batch-size', '2', '--num-prompts', str(count),
+    ]} for name, count in [('long', 40), ('short', 12)]]
+    (tmp_path / 'aisbench-performance-summary.csv').write_text(
+        'group,task,concurrency,total_requests,successful_requests,failed_requests\n'
+        'group,long,2,40,40,0\ngroup,short,2,2,2,0\ngroup,extra,2,8,8,0\n'
+    )
+    from observability.collect import _performance_summary
+
+    series = _performance_summary(tmp_path / 'aisbench-performance-summary.csv', 'group').decode().splitlines()
+    assert 'aisbench_perf_total_requests{concurrency="2",task="long"} 40' in series
+    assert 'aisbench_perf_total_requests{concurrency="2",task="short"} 2' in series
+    (group / 'benchmark-results.json').write_text('{"perf-extra-c02":{"expected":8}}')
+    counts = group_results(group, 'auto', {'tasks': tasks}, summary_rows(tmp_path)['group'])
+    assert counts['long']['complete_requests'] == 40
+    assert counts['extra']['complete_requests'] == 8
+    assert counts['short'] == {'complete_concurrencies': [], 'complete_requests': 0,
+                               'incomplete': {2: {'successful_requests': 2, 'failed_requests': 0}}}
+
+
+def test_history_and_metrics_retain_native_loads(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(REPO))
+    monkeypatch.syspath_prepend(str(DEV))
+    from aisbench.summary import SUMMARY_NAME, write_summary
+    from experiment.orchestration.history_results import group_results, summary_rows
+    from observability.collect import _performance_summary
+
+    group = tmp_path / 'group'
+    group.mkdir()
+    metrics = json.dumps({'Total Requests': {'total': 9}, 'Success Requests': {'total': 9},
+                          'Failed Requests': {'total': 0}, 'Max Concurrency': {'total': 3}})
+    percentiles = 'Performance Parameters,Stage,N\nTTFT,total,9\n'
+    _archive(group, {
+        'perf-batch-cauto/native/configs/config.py': "models = [dict(batch_size=4)]\n",
+        'perf-batch-cauto/native/performances/model/dataset.json': metrics,
+        'perf-batch-cauto/native/performances/model/dataset.csv': percentiles,
+        'perf-unknown-cauto/native/performances/model/dataset.json': metrics,
+        'perf-unknown-cauto/native/performances/model/dataset.csv': percentiles,
+    })
+    tasks = [{'name': name, 'config': 'native.py', 'aisbench_args': ['--mode=perf']} for name in ('batch', 'unknown')]
+    summary = tmp_path / SUMMARY_NAME
+    assert write_summary(group, summary)
+    rows = summary_rows(tmp_path)['group']
+    assert (rows['batch', None]['concurrency'], rows['unknown', None]['concurrency']) == ('4', '')
+    assert rows['unknown', None]['max_concurrency'] == '3'
+    counts = group_results(group, 'perf', {'tasks': tasks}, rows)
+    assert counts['batch']['complete_concurrencies'] == [4]
+    assert counts['unknown']['completed_with_unknown_concurrency'] is True
+    assert counts['unknown']['complete_requests'] == 9
+    series = _performance_summary(summary, group.name).decode().splitlines()
+    assert 'aisbench_perf_total_requests{concurrency="",task="unknown",stage="perf-unknown-cauto"} 9' in series
+
+
+def test_history_recovers_gpqa_kind_from_persisted_input_and_results(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(DEV))
+    from experiment.orchestration.history_results import group_results
+
+    group = tmp_path / 'group'
+    group.mkdir()
+    tasks = [{'name': name, 'config': 'native.py', 'aisbench_args': ['--mode', 'all']}
+             for name in ('from-input', 'from-result')]
+    _archive(group, {f'accuracy-{name}/run/predictions/model/GPQA_diamond.jsonl': _prediction(0)
+                     for name in ('from-input', 'from-result')})
+    (group / 'accuracy-from-input-input.json').write_text('{"expected": 3}')
+    (group / 'benchmark-results.json').write_text('{"accuracy-from-result":{"expected":4,"accuracy_percent":null}}')
+    results = group_results(group, 'accuracy', {'tasks': tasks}, {})
+    assert (results['from-input']['expected_questions'], results['from-result']['expected_questions']) == (3, 4)
+    assert results['from-result']['successful_questions'] == results['from-input']['successful_questions'] == 1

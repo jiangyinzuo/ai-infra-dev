@@ -20,7 +20,8 @@ def _load_config(path: Path) -> ModuleType:
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("config", type=Path, help="定义 prepare() 的 AISBench Python 配置")
-    parser.add_argument("arguments", nargs=argparse.REMAINDER, help="传给配置内 prepare() 的参数")
+    parser.add_argument("--source", "--model", type=Path, required=True, help="原始数据文件或生成数据所用的本地 tokenizer 目录")
+    parser.add_argument("--output", type=Path, required=True, help="准备好的数据文件路径")
 
 
 def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
@@ -31,9 +32,9 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     prepare = getattr(config, "prepare", None)
     if not callable(prepare):
         parser.error(f"{args.config} 未定义 prepare()")
-    task_parser = argparse.ArgumentParser(prog=f"{parser.prog} {args.config}", description=config.__doc__)
-    task_parser.add_argument("--output", type=Path, required=True, help="准备好的数据文件路径")
-    output = prepare(task_parser, args.arguments)
+    output = args.output.expanduser()
+    output.parent.mkdir(parents=True, exist_ok=True)
+    prepare(args.source.expanduser(), output)
     with output.open("rb") as file:
         print(hashlib.file_digest(file, "sha256").hexdigest(), output)
     return 0

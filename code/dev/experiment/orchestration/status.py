@@ -1,4 +1,4 @@
-"""Report deployment logs and AISBench status for P/D experiments."""
+"""Report deployment lifecycle and AISBench status for experiments."""
 
 import argparse
 import json
@@ -9,23 +9,33 @@ from pathlib import Path
 
 from aisbench.gpqa import progress as accuracy
 from aisbench.perf import progress as perf
+from aisbench.plan import stage_kind, tasks
 
-from .run_source import RunSource, native_source, pd_sources, standalone_sources
+from .run_source import (
+    RunSource,
+    experiment_sources,
+    native_source,
+    read_object,
+    standalone_sources,
+)
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("source", nargs="?", help="实验输出目录，也支持 AISBench 运行目录、GPQA 预测 JSONL、tar 归档和 -")
-    parser.add_argument("--mode", choices=("auto", "accuracy", "perf"), default="auto", help="默认自动识别 GPQA 精度或性能测评")
+    parser.add_argument("--mode", choices=("auto", "accuracy", "perf", "serve"), default="auto", help="按测评类型或纯启动筛选")
+    parser.add_argument("--stage", help="查询指定测评阶段，如 perf-short-c08 或 accuracy-gpqa")
     parser.add_argument("--unit", help="查询指定 systemd 服务最后一次运行，默认列出所有正在运行的组")
     parser.add_argument("--system", action="store_true", help="查询系统服务，默认查询 systemd 用户服务")
-    parser.add_argument("-a", "--all", action="store_true", help="列出本地执行过的 P/D 实验及结果目录")
+    parser.add_argument("-a", "--all", action="store_true", help="列出本地实验及各组已保存的测评结果")
     accuracy.add_arguments(parser)
+    parser.set_defaults(total=None)
 
 
 def _performance(source: RunSource) -> dict:
     directory = source.directory
     if source.archive and source.stage:
-        data = perf.archived_snapshot(source.archive, source.group, source.stage, directory.name if directory else None)
+        run = directory.name if directory and directory != source.archive else None
+        data = perf.archived_snapshot(source.archive, source.group, source.stage, run)
     elif source.decode:
         from ..remote_process import in_container
 
@@ -34,7 +44,7 @@ def _performance(source: RunSource) -> dict:
                                str(directory), "pressure" if source.pressure else "perf")
         data = json.loads(subprocess.check_output(command, timeout=30))
     elif directory:
-        data = perf.snapshot(directory, pressure=source.pressure)
+        data = perf.snapshot(directory, pressure=source.pressure, known=source.stage is not None)
     else:
         data = {**dict.fromkeys(perf.COUNTS), "tasks": [], "observed_at": None, "concurrency": None,
                 "status": "waiting" if source.stage else "starting"}
@@ -42,7 +52,13 @@ def _performance(source: RunSource) -> dict:
             data["status"] = "failed"
     if source.exit_code is not None:
         data["status"] = "failed" if source.exit_code else perf.terminal_status(data)
-    if source.concurrency is not None:
+    native_expected = data.pop("expected", None)
+    expected = source.expected or native_expected
+    if expected is not None and not source.pressure and len(data["tasks"]) <= 1:
+        if data["status"] == "finished" and data["successful"] != expected:
+            data["status"] = "incomplete"
+        data["total"] = expected
+    if data["concurrency"] is None:
         data["concurrency"] = source.concurrency
     path = source.archive or directory or source.group_dir
     return {"mode": "perf", "source": str(path) if path else None, "unit": source.unit,
@@ -67,35 +83,85 @@ def _remote_accuracy(decode: tuple[str, str], directory: str):
 
 def _accuracy(args: argparse.Namespace, source: RunSource) -> dict:
     directory = str(source.directory) if source.directory is not None else None
+    if source.generic_accuracy:
+        result = source.result or {}
+        status = ("failed" if source.exit_code or source.startup_failed else "finished" if result.get("complete")
+                  else "incomplete" if source.exit_code == 0 or source.archive or result.get("scored")
+                  else "running" if result.get("scores") else "waiting")
+        path = directory or (str(source.group_dir) if source.group_dir else None)
+        return {**result, "mode": "accuracy", "source": path, "unit": source.unit, "group": source.group,
+                "stage": source.stage, "status": status}
     if directory is None:
         rows, observed_at = {}, args.at
     elif source.decode is not None:
         rows, write_time = _remote_accuracy(source.decode, directory)
         observed_at = args.at or write_time
     else:
-        rows, observed_at = accuracy.snapshot(directory, args.at)
-    report = {"source": directory, "unit": source.unit, **accuracy.report(args, rows, observed_at)}
+        try:
+            rows, observed_at = accuracy.snapshot(directory, args.at, stage=source.stage if source.archive else None)
+        except accuracy.NoPredictions:
+            if not (source.stage or (source.directory and source.directory.is_dir())):
+                raise
+            rows, observed_at = {}, args.at
+    report = {"source": directory, "unit": source.unit, **accuracy.report(args, rows, observed_at, stage=source.stage)}
+    if source.stage and source.stage != "accuracy":
+        report.update(mode="accuracy", stage=source.stage)
+    if source.stage or source.mode == "accuracy":
+        if source.exit_code or source.startup_failed:
+            report["status"] = "failed"
+        elif (source.result or {}).get("complete") or (report["successful"] == args.total and not report["failed"]):
+            report["status"] = "finished"
+        elif source.exit_code == 0 or source.archive:
+            report["status"] = "incomplete" if rows else "completed_without_results"
+        else:
+            report["status"] = "running" if rows else "waiting"
     if source.unit or source.group:
         report["group"] = source.group
     return report
+
+
+def _serve(source):
+    from .deadline import controller_state
+
+    directory = source.group_dir
+    record = read_object(directory / "startup.json")
+    state = controller_state(directory.parent)
+    pending = "starting" if state == "running" else "unknown"
+    startup = "failed" if source.startup_failed or (directory / "error.txt").is_file() else pending
+    return {"mode": "serve", "unit": source.unit, "group": source.group, "source": str(directory),
+            "status": state, "startup_status": record.get("status", startup), "elapsed_seconds": record.get("elapsed_seconds")}
 
 
 def _inputs(args):
     if args.source is None:
         from .systemd_source import discover
 
-        return discover(args.unit, system=args.system, mode=args.mode)
+        return discover(args.unit, system=args.system, mode=args.mode, stage=args.stage)
     path = Path(args.source).expanduser()
     if path.is_dir():
-        if groups := pd_sources(path, mode=args.mode):
+        if groups := experiment_sources(path, mode=args.mode, stage=args.stage):
             return groups
+        if stage_kind(path.name) and args.stage in {None, path.name} and (
+            sources := standalone_sources(path.parent, mode=args.mode, stage=path.name)
+        ):
+            return sources
         native = native_source(path)
-        if not native.mode and not (path / "predictions").is_dir() and (standalone := standalone_sources(path, mode=args.mode)):
+        if not native.mode and not (path / "predictions").is_dir() and (
+            standalone := standalone_sources(path, mode=args.mode, stage=args.stage)
+        ):
             return standalone
+        if args.stage:
+            if args.stage != path.parent.name:
+                raise ValueError(f"{path} 中没有测评阶段 {args.stage}")
+            return [native_source(path, stage=args.stage)]
         return [native]
     if args.source != "-" and not path.is_file():
         raise ValueError(f"AISBench 结果路径不存在：{path}")
-    return [RunSource(None, path, mode="accuracy")]
+    if args.stage and path.name.endswith((".tar", ".tgz", ".tar.gz")):
+        if path.name == "aisbench-results.tar.gz" and (groups := experiment_sources(path.parent, stage=args.stage)):
+            return groups
+        return [RunSource(None, path, stage=args.stage, mode=stage_kind(args.stage), archive=path)]
+    return [RunSource(None, path, stage=args.stage, mode="accuracy")]
 
 
 def _log_paths(source: RunSource) -> dict[str, str | list[str]]:
@@ -103,6 +169,8 @@ def _log_paths(source: RunSource) -> dict[str, str | list[str]]:
     if source.stage_log is not None:
         paths["aisbench"] = [str(source.stage_log.absolute())]
     if source.group_dir is not None:
+        if (startup := source.group_dir / "startup.json").is_file():
+            paths["startup"] = str(startup.absolute())
         for role in ("prefill", "decode", "proxy"):
             path = source.group_dir / f"{role}.log"
             if path.is_file():
@@ -123,6 +191,7 @@ def _history(mode: str) -> list[dict]:
 
     from ..deployment import load_snapshot
     from .deadline import controller_state
+    from .history_results import group_results, summary_rows
     from .run_registry import historical_runs, registered_runs, state_dir
 
     reports = []
@@ -131,27 +200,43 @@ def _history(mode: str) -> list[dict]:
             run_id = (output / "run-id").read_text().strip()
             config = load_snapshot(output / "deployment.yaml")
             status = controller_state(output)
-            prefill_host, decode_host = (config[role]["host"] for role in ("prefill", "decode"))
+            hosts = {f"{role}_host": config[role]["host"] for role in ("prefill", "decode") if role in config}
         except (OSError, ValueError, TypeError, KeyError, yaml.YAMLError) as error:
             print(f"{output}: {error}", file=sys.stderr)
             continue
         benchmark = config.get("benchmark", {})
-        if mode != "auto" and not benchmark.get(f"{mode}_config"):
+        modes = {task["kind"] for task in tasks(benchmark)}
+        if benchmark.get("tasks") == []:
+            modes.add("serve")
+        if mode != "auto" and mode not in modes:
             continue
+        groups = [name for name in config.get("groups", {}) if (output / name).is_dir()]
+        summaries = {}
+        if mode != "accuracy" and modes != {"serve"}:
+            try:
+                summaries = summary_rows(output)
+            except (OSError, ValueError, KeyError) as error:
+                print(f"{output}: {error}", file=sys.stderr)
         reports.append({
             "run_id": run_id,
             "output": str(output),
             "status": status,
-            "prefill_host": prefill_host,
-            "decode_host": decode_host,
-            "groups": [name for name in config.get("groups", {}) if (output / name).is_dir()],
+            **hosts,
+            "groups": groups,
+            "results_by_group": {
+                name: group_results(output / name, mode, benchmark, summaries.get(name, {})) if modes != {"serve"} else {}
+                for name in groups
+            },
         })
+        paths = {name: str(output / name / "startup.json") for name in groups if (output / name / "startup.json").is_file()}
+        if paths:
+            reports[-1]["startup_by_group"] = paths
     return sorted(reports, key=lambda report: (report["run_id"], report["output"]), reverse=True)
 
 
 def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     if args.all:
-        if args.source is not None or args.unit or args.system or args.total != 198 or any(
+        if args.source is not None or args.unit or args.system or args.stage or args.total is not None or any(
             getattr(args, key) is not None for key in ("start", "at", "previous", "previous_at", "target_correct")
         ):
             parser.error("--all 仅支持与 --mode 一起使用")
@@ -159,16 +244,21 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         return 0
     if args.source is not None and (args.unit or args.system):
         parser.error("有显式输入时无需指定 --unit 或 --system")
-    accuracy.validate(args, parser)
+    if args.stage and (not stage_kind(args.stage) or args.mode not in {"auto", stage_kind(args.stage)}):
+        parser.error(f"无效的测评阶段或与 --mode 不匹配：{args.stage}")
     automatic = args.source is None and args.unit is None
     if automatic and args.previous:
         parser.error("--previous 只比较同一次运行，请指定 --unit 或预测文件、目录或归档")
-    errors = (OSError, ValueError, subprocess.SubprocessError, tarfile.TarError)
+    errors = (OSError, TypeError, ValueError, subprocess.SubprocessError, tarfile.TarError)
     reports = []
     failed = False
     try:
         for source in _inputs(args):
             try:
+                if args.stage and source.stage != args.stage:
+                    if automatic:
+                        continue
+                    raise ValueError(f"没有测评阶段 {args.stage}")
                 if args.mode == "perf" and source.mode is None:
                     if automatic:
                         continue
@@ -177,7 +267,15 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                     if automatic:
                         continue
                     raise ValueError(f"测评模式为 {source.mode}，与 --mode {args.mode} 不匹配")
-                report = _performance(source) if source.mode == "perf" else _accuracy(args, source)
+                default_total = source.expected if source.mode == "accuracy" and source.expected else 198
+                options = argparse.Namespace(**{**vars(args), "total": default_total if args.total is None else args.total})
+                accuracy.validate(options, parser)
+                if source.mode == "serve":
+                    report = _serve(source)
+                elif source.mode == "perf":
+                    report = _performance(source)
+                else:
+                    report = _accuracy(options, source)
             except accuracy.NoPredictions:
                 if automatic:
                     continue

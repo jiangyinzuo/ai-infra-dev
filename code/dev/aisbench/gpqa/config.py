@@ -3,19 +3,15 @@
 # MMEngine 先检查 _base_，再决定是否按惰性方式解析导入。
 _base_ = []
 
-import argparse  # noqa: E402
 import csv  # noqa: E402
 import json  # noqa: E402
 import pathlib  # noqa: E402
 from copy import deepcopy  # noqa: E402
 
 
-def prepare(parser: argparse.ArgumentParser, argv: list[str]) -> pathlib.Path:
-    parser.add_argument("--source", type=pathlib.Path, required=True, help="GPQA JSONL 数据源")
-    args = parser.parse_args(argv)
-    args.output.parent.mkdir(parents=True, exist_ok=True)
+def prepare(source: pathlib.Path, output: pathlib.Path) -> None:
     columns = ("Question", "Correct Answer", *(f"Incorrect Answer {i}" for i in range(1, 4)))
-    with args.source.open(encoding="utf-8") as inputs, args.output.open("w", encoding="utf-8", newline="") as file:
+    with source.open(encoding="utf-8") as inputs, output.open("w", encoding="utf-8", newline="") as file:
         writer = csv.writer(file)
         # AISBench 的 GPQA 读取器按固定偏移读取题目与答案列。
         writer.writerow([""] * 7 + list(columns))
@@ -23,7 +19,6 @@ def prepare(parser: argparse.ArgumentParser, argv: list[str]) -> pathlib.Path:
             if line.strip():
                 row = json.loads(line)
                 writer.writerow([""] * 7 + [row[key] for key in columns])
-    return args.output
 
 
 # 生成 CSV 只需要标准库，AISBench 加载任务时再导入评测预设。

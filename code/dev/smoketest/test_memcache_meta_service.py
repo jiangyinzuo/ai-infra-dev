@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 DEV = Path(__file__).resolve().parents[1]
-EXPERIMENT = DEV / "multi_machine_pd_experiment"
+EXPERIMENT = DEV / "experiment"
 PERF_MANIFEST = EXPERIMENT / "deployment-a5-perf-128-129.pkl"
 
 
@@ -40,8 +40,8 @@ def _config():
 
 def test_perf_manifest_manages_meta_service_for_kvoffload(monkeypatch):
     monkeypatch.syspath_prepend(str(DEV))
-    from multi_machine_pd_experiment.deployment import load_deployment
-    from multi_machine_pd_experiment.memcache_meta_service import (
+    from experiment.deployment import load_deployment
+    from experiment.memcache_meta_service import (
         managed_memcache_meta_service,
     )
 
@@ -56,7 +56,7 @@ def test_perf_manifest_manages_meta_service_for_kvoffload(monkeypatch):
 
 def test_meta_service_starts_waits_for_all_ports_and_is_cleaned(monkeypatch, tmp_path, capsys):
     monkeypatch.syspath_prepend(str(DEV))
-    from multi_machine_pd_experiment import memcache_meta_service, remote_process
+    from experiment import memcache_meta_service, remote_process
 
     events = []
     process = SimpleNamespace(poll=lambda: None)
@@ -103,7 +103,7 @@ def test_meta_service_starts_waits_for_all_ports_and_is_cleaned(monkeypatch, tmp
 
 def test_meta_service_not_started_for_selected_groups_without_memcache(monkeypatch, tmp_path):
     monkeypatch.syspath_prepend(str(DEV))
-    from multi_machine_pd_experiment import memcache_meta_service, remote_process
+    from experiment import memcache_meta_service, remote_process
 
     monkeypatch.setattr(remote_process, "launch", lambda *args, **kwargs: pytest.fail("unexpected MetaService"))
     with memcache_meta_service.hold_memcache_meta_service(
@@ -115,7 +115,7 @@ def test_meta_service_not_started_for_selected_groups_without_memcache(monkeypat
 
 def test_meta_service_startup_failure_still_closes_remote_process(monkeypatch, tmp_path):
     monkeypatch.syspath_prepend(str(DEV))
-    from multi_machine_pd_experiment import memcache_meta_service, remote_process
+    from experiment import memcache_meta_service, remote_process
 
     process = SimpleNamespace(poll=lambda: 1)
     closed = []
@@ -136,7 +136,7 @@ def test_meta_service_startup_failure_still_closes_remote_process(monkeypatch, t
 
 def test_managed_meta_service_requires_pool_config_and_local_client_config(monkeypatch, tmp_path):
     monkeypatch.syspath_prepend(str(DEV))
-    from multi_machine_pd_experiment.memcache_meta_service import (
+    from experiment.memcache_meta_service import (
         validate_memcache_meta_service,
     )
 
@@ -155,8 +155,8 @@ def test_prepared_run_dry_run_reports_managed_pool_service(monkeypatch, tmp_path
     import yaml
 
     monkeypatch.syspath_prepend(str(DEV))
-    from multi_machine_pd_experiment.deployment import load_deployment
-    from multi_machine_pd_experiment.orchestration.snapshot import freeze
+    from experiment.deployment import load_deployment
+    from experiment.orchestration.snapshot import freeze
 
     prepared = tmp_path / "prepared"
     prepared.mkdir()
@@ -172,7 +172,7 @@ def test_prepared_run_dry_run_reports_managed_pool_service(monkeypatch, tmp_path
     }))
 
     result = subprocess.run(
-        [sys.executable, "-B", str(DEV), "multi-machine-pd-experiment", "run", "--prepared", str(prepared),
+        [sys.executable, "-B", str(DEV), "experiment", "run", "--prepared", str(prepared),
          "--group", "kvoffload", "--stage", "perf-c01", "--dry-run"],
         capture_output=True, text=True, timeout=8, check=False,
     )

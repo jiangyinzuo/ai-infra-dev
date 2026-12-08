@@ -10,4 +10,3 @@ groups {
     decode = import("vllm-ascend/pd-hisparse/p-dcp-d-hisparse/decode.pkl").serve
   }
 }
-benchmark { gpqa_dataset = "ais_bench/datasets/gpqa/gpqa_diamond.csv" }

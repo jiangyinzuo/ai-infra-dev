@@ -239,6 +239,14 @@ def _check_scripts(active: Sequence[subprocess.Popen[bytes]]) -> None:
             raise RuntimeError(f"{_script_name(process)} 已退出（{code}）")
 
 
+def wait_for_shutdown(active: Sequence[subprocess.Popen[bytes]], check: Callable[[], None]) -> None:
+    """Hold a ready deployment until a child exits, the deadline fires, or the user stops it."""
+    while True:
+        check()
+        _check_scripts(active)
+        time.sleep(1)
+
+
 def _finish_script(process: subprocess.Popen[bytes]) -> None:
     if process.stdin is not None:
         process.stdin.close()
