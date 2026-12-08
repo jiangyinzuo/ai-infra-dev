@@ -102,11 +102,13 @@ def _build_extension(python: str, checkout: Path) -> None:
     subprocess.run(["cmake", "--install", str(build)], cwd=checkout, check=True)
 
 
-def _check_model(model: Path) -> None:
+def _check_model(model: Path, *, tiny: bool = False) -> None:
     print(f"检查模型目录 {model}", flush=True)
     with (model / "config.json").open("rb"):
         pass
     print("模型 config.json 可读", flush=True)
+    if tiny:
+        return
     for name in ("quant_model_weights.safetensors.index.json", "model.safetensors.index.json"):
         index = model / name
         try:
@@ -123,11 +125,11 @@ def _check_model(model: Path) -> None:
 
 
 def _prepare(model: Path, python: str, check: str, worktree: str, revision: str,
-             core: str, core_commit: str, *symbols: str, frozen: bool = False) -> None:
+             core: str, core_commit: str, *symbols: str, frozen: bool = False, tiny: bool = False) -> None:
     runtime = Path(python).parent.parent
     projects = [worktree, core] if core else [worktree]
     probe = [python, "-c", check, worktree, revision, core, core_commit, *symbols]
-    _check_model(model)
+    _check_model(model, tiny=tiny)
     try:
         runtime.mkdir(parents=True)
     except FileExistsError:
@@ -173,13 +175,18 @@ def _prepare(model: Path, python: str, check: str, worktree: str, revision: str,
 if __name__ == "__main__":
     try:
         args = sys.argv[1:]
-        if args[0] == "--model-only":
-            _check_model(Path(args[1]))
+        model_only = args[0] == "--model-only"
+        frozen = args[0] == "--frozen"
+        if model_only or frozen:
+            args = args[1:]
+        tiny = args[0] == "--tiny-model"
+        if tiny:
+            args = args[1:]
+        model = Path(args[0])
+        if model_only:
+            _check_model(model, tiny=tiny)
         else:
-            frozen = args[0] == "--frozen"
-            if frozen:
-                args = args[1:]
-            _prepare(Path(args[0]), *args[1:], frozen=frozen)
+            _prepare(model, *args[1:], frozen=frozen, tiny=tiny)
     except subprocess.CalledProcessError as error:
         sys.exit(f"runtime 准备失败（退出码 {error.returncode}）。如需重建现有环境，请先检查或移走其目录。")
     except (OSError, KeyError, ValueError) as error:

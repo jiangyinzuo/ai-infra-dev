@@ -1,0 +1,42 @@
+amends "deployment-a5-common.pkl"
+import "deployment-a5-perf-hidevlab-3-51-4-52.pkl" as site
+import "../serve_config_v2/vllm-ascend/pd-hisparse/tiny-glm53/common.pkl" as tiny
+
+image_tag = site.image_tag
+vllm_ascend_worktree = site.vllm_ascend_worktree
+runtime_dir = "~/ai-infra-dev-runtime-data/glm53-tiny-pd-hidevlab"
+tiny_random = "../tinyrandom_model/glm-5.3.json"
+benchmark { tasks = new {} }
+env { ["ASCEND_GLOBAL_RESOURCE_CONFIG"] = site.env["ASCEND_GLOBAL_RESOURCE_CONFIG"] }
+
+prefill {
+  host = site.prefill.host
+  container = site.prefill.container
+  model = site.prefill.model
+  devices = new { 0 }
+  port = 18301
+  rpc_port = 19660
+  kv_port = 36000
+}
+decode {
+  host = site.decode.host
+  container = site.decode.container
+  model = site.decode.model
+  devices = new { 0 }
+  port = 18302
+  rpc_port = 19661
+  kv_port = 36100
+}
+proxy { port = 18300 }
+
+local singleRank = (tiny.base) {
+  `tensor-parallel-size` = 1
+  `no-enable-prefix-caching` = true
+}
+local transfer = (tiny.mooncake) { kv_load_failure_policy = "fail" }
+groups {
+  ["tiny-glm53-pd"] {
+    prefill = (singleRank) { `kv-transfer-config` = (transfer) { kv_role = "kv_producer" } }
+    decode = (singleRank) { `kv-transfer-config` = (transfer) { kv_role = "kv_consumer" } }
+  }
+}

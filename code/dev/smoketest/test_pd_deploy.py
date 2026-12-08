@@ -59,6 +59,49 @@ def test_tiny_deployment_uses_selected_cards_for_both_roles(tmp_path):
     assert values("--model-loader-extra-config") == ["{}", "{}"]
 
 
+def test_tiny_hidevlab_recipe_survives_snapshot(tmp_path, monkeypatch):
+    import yaml
+
+    monkeypatch.syspath_prepend(str(DEV))
+    monkeypatch.syspath_prepend(str(ASCEND))
+    from deploy import services
+    from experiment.deployment import load_deployment, load_snapshot
+    from experiment.orchestration.snapshot import freeze
+
+    path = EXPERIMENT / "deployment-a5-tiny-glm53-hidevlab-3-51-4-52.pkl"
+    config = load_deployment(path)
+    group = "tiny-glm53-pd"
+    for role, address in (("prefill", "192.0.2.20"), ("decode", "192.0.2.21")):
+        config[role].update(home=f"/home/{role}", address=address)
+    snapshot = tmp_path / "ai-infra-dev"
+    freeze(snapshot, config, EXPERIMENT)
+    (tmp_path / "deployment.yaml").write_text(yaml.safe_dump(config))
+    (tmp_path / "prepared.json").write_text(json.dumps({
+        "runtime_layout": 1,
+        "prepared_groups": [group],
+        "revisions": {config["vllm_ascend_worktree"]: "a" * 40},
+        "script_snapshot": {"remote": {role: f"/frozen/{role}/ai-infra-dev" for role in ("prefill", "decode")}},
+    }))
+    result = subprocess.run(
+        [sys.executable, "-B", str(snapshot / "code/dev"), "experiment", "run", "--prepared", str(tmp_path), "--dry-run"],
+        check=True, capture_output=True, text=True, timeout=10,
+    )
+    argv = shlex.split(result.stdout)
+
+    def values(flag):
+        return [value for key, value in zip(argv, argv[1:]) if key == flag]
+
+    assert "hidevlab-3-51/" in result.stdout and "hidevlab-4-52/" in result.stdout
+    plan = services(load_snapshot(tmp_path / "deployment.yaml"), group, tmp_path, dry_run=True)
+    assert [service.environment["ASCEND_RT_VISIBLE_DEVICES"] for service in plan] == ["0", "0", ""]
+    assert all(yaml.safe_load(Path(service.config_file).read_bytes())["tensor-parallel-size"] == 1 for service in plan[:2])
+    assert values("--load-format") == ["dummy", "dummy"]
+    assert values("--served-model-name") == ["tiny-glm-5.3", "tiny-glm-5.3"]
+    assert [json.loads(value)["kv_role"] for value in values("--kv-transfer-config")] == ["kv_producer", "kv_consumer"]
+    assert "http://192.0.2.21:18300" in result.stdout
+    assert "Step " not in result.stdout and "MemCache MetaService" not in result.stdout
+
+
 def test_devices_override_without_switching_to_dummy():
     result = _preview("--devices", "0,2,3,5")
     assert result.returncode == 0, result.stderr

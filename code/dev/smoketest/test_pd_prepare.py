@@ -458,6 +458,16 @@ def test_prepare_checks_the_effective_nfs_mount(monkeypatch, mount, model, fstyp
         assert prepare(node, check_only=True) == {"action": "reuse"}
 
 
+def test_tiny_model_runtime_preflight_needs_only_model_config(tmp_path):
+    (tmp_path / "config.json").write_text("{}")
+    (tmp_path / "model.safetensors.index.json").write_text('{"weight_map":{"weight":"missing.safetensors"}}')
+    command = [sys.executable, "-B", str(INSTALLER), "--model-only"]
+    tiny = subprocess.run([*command, "--tiny-model", str(tmp_path)], capture_output=True, text=True, timeout=5)
+    assert tiny.returncode == 0, tiny.stderr
+    full = subprocess.run([*command, str(tmp_path)], capture_output=True, text=True, timeout=5)
+    assert full.returncode != 0 and "missing.safetensors" in full.stderr
+
+
 @pytest.mark.parametrize("explicit_core", [False, True])
 def test_prepare_can_retry_after_install_failure_without_reinstalling_a_ready_runtime(tmp_path, monkeypatch, explicit_core):
     prepare = runpy.run_path(str(INSTALLER))["_prepare"]

@@ -83,6 +83,8 @@ groups: Mapping<Name, Group>(!isEmpty) = new {
 benchmark: Benchmark
 memcache_meta_service: MemcacheMetaService?
 served_model: Text
+// Optional dummy-weight preset JSON, resolved relative to the deployment manifest.
+tiny_random: Text?
 // 各后端共享的 Docker tag，节点的 image_tag 可以覆盖。
 image_tag: ImageTag?
 parallel_start: Boolean = false

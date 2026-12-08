@@ -84,9 +84,8 @@ class Service:
         return f"http://{self.address}:{self.port}"
 
 
-def _tiny_arguments(path: Path) -> list[str]:
-    preset = read_tiny_preset(path)
-    preset["hf_overrides"]["quantization_config"] = None
+def _tiny_arguments(preset: dict) -> list[str]:
+    preset = {**preset, "hf_overrides": {**preset["hf_overrides"], "quantization_config": None}}
     return [
         *tiny_model_args(preset),
         "--quantization", "None", "--quantization-config", "None", "--model-loader-extra-config", "{}",
@@ -215,10 +214,9 @@ def services(config, group, directory, *, tiny_random=None, devices=None, dry_ru
     if not dry_run and (prepare or model_only):
         installer = Path(__file__).with_name("runtime_prepare.py").read_text(encoding="utf-8")
     check = Path(__file__).with_name("runtime_check.py").read_text(encoding="utf-8") if worktree and not dry_run else ""
-    model_args = (
-        ["--served-model-name", config["served_model"]]
-        if tiny_random is None else _tiny_arguments(tiny_random)
-    )
+    preset = config.get("tiny_random") if tiny_random is None else read_tiny_preset(tiny_random)
+    model_args = ["--served-model-name", config["served_model"]] if preset is None else _tiny_arguments(preset)
+    model_mode = ["--tiny-model"] if preset is not None else []
     if prepare and not dry_run:
         print("读取容器 HOME 并解析部署源码路径", flush=True)
     homes = {role: container_home(config[role], dry_run=dry_run) for role in roles}
@@ -283,13 +281,15 @@ def services(config, group, directory, *, tiny_random=None, devices=None, dry_ru
                 probe = [str(python), "-c", check, *check_args]
                 if prepare:
                     frozen = ["--frozen"] if script_dirs is not None else []
-                    probe = ["python3", "-c", installer, *frozen, model, probe[0], *probe[2:]]
-        model_check = shlex.join(["python3", "-c", installer, "--model-only", model]) + "\n" if model_only else ""
+                    probe = ["python3", "-c", installer, *frozen, *model_mode, model, probe[0], *probe[2:]]
+        model_check = ""
+        if model_only:
+            model_check = shlex.join(["python3", "-c", installer, "--model-only", *model_mode, model]) + "\n"
         preflight = ("bash", "-ec", setup + "\n" + model_check + shlex.join(probe))
         shell_exec = 'exec "$@"'
         prefix = [*entrypoint, "serve", model]
         temp_dirs = _CACHE_DIRS
-        if tiny_random is not None:
+        if preset is not None:
             # vLLM 读取模型元数据，Ascend 也从这里自动探测 ModelSlim；只复制启动所需的文件。
             prefix = [model]
             temp_dirs += ("VLLM_TINY_MODEL_DIR",)
@@ -313,13 +313,13 @@ exec {shlex.join(entrypoint)} serve "$VLLM_TINY_MODEL_DIR" --tokenizer "$1" "${{
         if split:
             transfer = scenarios[role]["kv-transfer-config"]
             # CLI 覆盖完整连接器配置，使 MultiConnector 的子端口随部署变化。
-            _bind_kv_transfer(transfer, node["kv_port"], tiny=tiny_random is not None)
+            _bind_kv_transfer(transfer, node["kv_port"], tiny=preset is not None)
             command.extend(["--kv-transfer-config", json.dumps(transfer)])
         command.extend([
             "--config",
             str(synced_path(config_file, script_dir)) if isinstance(config_file, Path) else f"<generated>/{group}-{role}.yaml",
         ])
-        if setup or tiny_random is not None:
+        if setup or preset is not None:
             command = ["bash", "-c", setup + "\n" + shell_exec, "vllm", *command]
         return Service(
             role, node["host"], node["container"], address, port, command, environment, script_dir,
@@ -724,8 +724,10 @@ def main() -> int:
                     image = config[service.role]["image"]
                     print(f"{service.role}  {service.host}/{service.container}  镜像 {image}，runtime {service.python or 'vllm'}")
                 print("prepare 检查后端宿主机，按需同步工具、拉取镜像、用 bindfs 创建或恢复并启动容器，核对 /mnt 直挂和 NFS")
+                tiny = config.get("tiny_random") is not None or args.tiny_random is not None
+                model_check = "模型配置（随机权重）" if tiny else "模型配置与分片"
                 if not worktree:
-                    print("检查模型配置与分片，确认容器内 vllm 命令可用")
+                    print(f"检查{model_check}，确认容器内 vllm 命令可用")
                     return 0
                 print("按需同步部署脚本和选定工作树，不同步模型权重")
                 if core := core_worktree(config, args.group):
@@ -733,7 +735,7 @@ def main() -> int:
                 else:
                     print("复用容器内已有的 vLLM Core，不同步、固化或安装 Core")
                 print("冻结目录缺少原生产物时按需构建 Ascend 扩展，不全量编译 ACLNN 算子")
-                print("检查工作树提交、模型配置与分片、Python 导入路径及清单要求的原生算子")
+                print(f"检查工作树提交、{model_check}、Python 导入路径及清单要求的原生算子")
                 return 0
             if parallel_start:
                 print("P/D 并行启动，两端就绪后启动 Proxy")

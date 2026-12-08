@@ -5,6 +5,7 @@ from pathlib import Path
 import yaml
 from aisbench.plan import stages
 from pkl_config import evaluate
+from tiny_random import read_tiny_preset
 
 from .network import deployment_networks
 from .topology import backend_roles
@@ -22,6 +23,9 @@ def load_deployment(path: Path) -> dict:
     config = evaluate(manifest, Path(__file__).with_name("deployment-schema.pkl"))
     try:
         _check_deployment(config, manifest.parent)
+        if preset := config.pop("tiny_random"):
+            config["tiny_random"] = read_tiny_preset(manifest.parent / preset)
+            config["served_model"] = config["tiny_random"]["served_model_name"]
     except ValueError as error:
         raise ValueError(f"{manifest}：{error}") from error
     roles = backend_roles(config)
