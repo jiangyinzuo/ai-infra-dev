@@ -1,4 +1,4 @@
-// 节点路径中的 ~/ 使用容器 HOME；服务 IPv4 从 HCCL_SOCKET_IFNAME 指定网卡获取。
+// 节点路径中的 ~/ 使用容器 HOME。
 amends "deployment-a5.pkl"
 
 local containerName = "jiangyinzuo-glm53-a5"

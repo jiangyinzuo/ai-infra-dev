@@ -3,12 +3,9 @@ amends "deployment-common.pkl"
 // A5 hardware and runtime defaults shared by the accuracy and performance manifests.
 parallel_start = true
 runtime_dir = "~/ai-infra-dev-runtime-data/glm53-hisparse-pd"
-local dataInterface = "data0.3001"
+// prepare 探测各节点的数据网卡和 IPv4，并写进实验快照。
 env {
   ["HCCL_BUFFSIZE"] = "400"
-  ["HCCL_SOCKET_IFNAME"] = dataInterface
-  ["GLOO_SOCKET_IFNAME"] = dataInterface
-  ["TP_SOCKET_IFNAME"] = dataInterface
   ["ASCEND_LOCAL_COMM_RES"] = #"{"version":"1.3"}"#
 }
 image_tag = "nightly-ci-main-a5-openeuler-cann9.3.0_20261203200000-20261204-r223"

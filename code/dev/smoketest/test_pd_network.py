@@ -1,4 +1,5 @@
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -43,7 +44,44 @@ def test_discover_service_address_from_the_selected_host_interface(tmp_path, mon
         "decode": {"host": "site-node", "container": "test-container", "env": {"HCCL_SOCKET_IFNAME": "data0.172"}},
     }
     if error is None:
-        assert network.service_address(config, "decode") == "192.0.2.21"
+        assert network.service_network(config, "decode").address == "192.0.2.21"
     else:
         with pytest.raises(ValueError, match=error):
-            network.service_address(config, "decode")
+            network.service_network(config, "decode")
+
+
+@pytest.mark.parametrize(("candidates", "expected", "error"), [
+    ([("data0.172", "192.0.2.21")], "data0.172", None),
+    ([("data0", "192.0.2.21")], "data0", None),
+    ([], None, "候选：无"),
+    ([("data0.172", "192.0.2.21"), ("data0.3001", "192.0.2.22")], None,
+     "data0.172=192.0.2.21, data0.3001=192.0.2.22"),
+    ([("data0.172", "192.0.2.21"), ("data0.172", "192.0.2.22")], None,
+     "data0.172=192.0.2.21, data0.172=192.0.2.22"),
+])
+def test_discover_unconfigured_data_interface(monkeypatch, candidates, expected, error):
+    monkeypatch.syspath_prepend(str(DEV))
+    from experiment import network
+
+    def query(command, **kwargs):
+        assert command[-3:] == ("test-container", network._SYSTEM_IP_PATH, "up")
+        addresses = {"enp161s0f0": [{"local": "198.51.100.21"}], "data0.10": []}
+        for name, address in candidates:
+            addresses.setdefault(name, []).append({"local": address})
+        output = [{"ifname": name, "addr_info": entries} for name, entries in addresses.items()]
+        return subprocess.CompletedProcess(command, 0, json.dumps(output), "")
+
+    monkeypatch.setattr(network, "on_host", lambda _host, *command: command)
+    monkeypatch.setattr(network.subprocess, "run", query)
+    config = {
+        "env": {"GLOO_SOCKET_IFNAME": "control0"},
+        "decode": {"host": "site-node", "container": "test-container"},
+    }
+    if error is not None:
+        with pytest.raises(ValueError) as failure:
+            network.service_network(config, "decode")
+        assert error in str(failure.value)
+    else:
+        binding = network.service_network(config, "decode")
+        assert binding.address == "192.0.2.21"
+        assert binding.env == {"HCCL_SOCKET_IFNAME": expected, "TP_SOCKET_IFNAME": expected}

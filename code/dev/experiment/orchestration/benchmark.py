@@ -21,7 +21,7 @@ from aisbench.run import build_command
 from experiment.deployment import load_deployment, load_snapshot
 from experiment.directories import run_directory, runtime_root
 from experiment.launch_record import launch_services
-from experiment.network import service_address
+from experiment.network import service_network
 from experiment.orchestration.results import (
     Accuracy,
     gpqa_questions,
@@ -418,7 +418,7 @@ def main() -> int:
         if args.stage is None or not full_gpqa_stage(stage) or (not dry_run and not stage.gpqa_dataset):
             parser.error("--reuse 需要用 --stage 选择完整 GPQA Diamond 精度任务")
     results_dir = results / group_dir
-    address = service_address(config, role, preview=dry_run)
+    address = service_network(config, role, preview=dry_run).address
     commands = _commands(config, directory, checkout, home, results_dir, steps, address)
     if args.dry_run:
         for step, stage, _, command in commands:

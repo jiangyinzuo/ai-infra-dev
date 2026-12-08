@@ -6,7 +6,7 @@ import yaml
 from aisbench.plan import stages
 from pkl_config import evaluate
 
-from .network import deployment_addresses
+from .network import deployment_networks
 from .topology import backend_roles
 
 # network loads remote_process, which adds the repository's ssh directory for direct CLI invocations.
@@ -63,7 +63,7 @@ def _check_deployment(config: dict, directory: Path) -> None:
         raise ValueError("部署须指定 server，或同时指定 prefill、decode 和 proxy，不能混用")
     roles = backend_roles(config)
     standalone = roles == ("server",)
-    deployment_addresses(config, preview=True)
+    deployment_networks(config, preview=True)
     if standalone:
         if config.get("memcache_meta_service") is not None:
             raise ValueError("memcache_meta_service 需要 P/D 部署")

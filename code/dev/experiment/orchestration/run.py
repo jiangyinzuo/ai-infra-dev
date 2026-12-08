@@ -177,16 +177,21 @@ def _prepare(args: argparse.Namespace, parser: argparse.ArgumentParser, manifest
         if args.check:
             return 0
 
-        from ..network import deployment_addresses
+        from ..network import deployment_networks
         from .benchmark import check_inputs
         from .snapshot import EXPERIMENT_DIR, freeze, publish
         from .source_prepare import prepare_sources
 
+        for role, network in zip(roles, deployment_networks(config), strict=True):
+            node = config[role]
+            node["address"] = network.address
+            node["env"].update(network.env)
+            if interface := network.env.get("HCCL_SOCKET_IFNAME"):
+                print(f"{role} {node['host']} 自动探测到数据网卡 {interface}，IPv4 {network.address}", flush=True)
+
         print(title("【prepare 2/5】同步选定 worktree" if ascend_names else "【prepare 2/5】使用容器镜像内的 vLLM"), flush=True)
         source = _run_source()
         revisions, core_revisions = prepare_sources(config, ascend_names, core_names)
-        for role, address in zip(roles, deployment_addresses(config), strict=True):
-            config[role]["address"] = address
 
         frozen = output / "ai-infra-dev"
         print(title(f"【prepare 3/5】固化本地脚本和配置 · {frozen}"), flush=True)

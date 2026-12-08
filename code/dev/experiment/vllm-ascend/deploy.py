@@ -27,7 +27,7 @@ from experiment.deployment import (
     load_snapshot,
 )
 from experiment.directories import new_id, prepared_directory, run_directory, runtime_root
-from experiment.network import deployment_addresses
+from experiment.network import deployment_networks
 from experiment.remote_process import (
     CLEANUP_FAILED,
     CleanupError,
@@ -200,10 +200,10 @@ def services(config, group, directory, *, tiny_random=None, devices=None, dry_ru
             _sync_mooncake_topology(scenarios)
     selections = devices if devices is not None else {role: config[role]["devices"] for role in roles}
     validate_vllm_serve_group(scenarios, directory, group, {role: len(selections[role]) for role in roles})
-    addresses = deployment_addresses(config, preview=dry_run or prepare)
+    networks = deployment_networks(config, preview=dry_run or prepare)
     direct_hosts = ("127.0.0.1", "localhost")
     if not prepare:
-        direct_hosts += addresses
+        direct_hosts += tuple(network.address for network in networks)
     direct = ",".join(dict.fromkeys(direct_hosts))
     no_proxy = {"NO_PROXY": direct, "no_proxy": direct}
     worktree = ascend_worktree(config, group)
@@ -252,13 +252,15 @@ def services(config, group, directory, *, tiny_random=None, devices=None, dry_ru
     if core_name:
         runtime_suffix += "-core-" + (core_commit[:12] if core_commit else "<Core HEAD前12位>")
 
-    def vllm(role, address):
+    def vllm(role, network):
+        address = network.address
         node, home, script_dir = config[role], homes[role], scripts[role]
         port = node["port"]
         environment = {
             **no_proxy,
             **config.get("env", {}),
             **node.get("env", {}),
+            **network.env,
         }
         # 单机的 HTTP 绑定独立于集合通信，保留镜像或清单指定的数据网卡。
         if split and not prepare:
@@ -325,7 +327,7 @@ exec {shlex.join(entrypoint)} serve "$VLLM_TINY_MODEL_DIR" --tokenizer "$1" "${{
             worktree=checkout, python=python, core=core, core_commit=core_commit,
         )
 
-    backends = {role: vllm(role, address) for role, address in zip(roles, addresses, strict=True)}
+    backends = {role: vllm(role, network) for role, network in zip(roles, networks, strict=True)}
     if not split:
         return tuple(backends.values())
     prefill = backends["prefill"]

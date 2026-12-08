@@ -282,8 +282,8 @@ def test_experiment_preview_shares_worktree_but_keeps_group_configs(manifest):
         for role in ("prefill", "decode"):
             assert f"<generated>/{group}-{role}.yaml" in result.stdout
     assert result.stdout.count("runtime-<HEAD前12位>/bin/python") == 4
-    assert "--prefiller-hosts '<prefill IPv4 on data0.3001>'" in result.stdout
-    assert "--host-ip '<decode IPv4 on data0.3001>'" in result.stdout
+    assert "--prefiller-hosts '<prefill IPv4 on auto-detected data interface>'" in result.stdout
+    assert "--host-ip '<decode IPv4 on auto-detected data interface>'" in result.stdout
 
 
 def test_deployment_amends_nested_defaults_and_can_replace_lists(tmp_path, monkeypatch):

@@ -199,6 +199,7 @@ def test_prepare_publishes_ready_only_after_inputs_and_runtime_pass(tmp_path, mo
         manifest = tmp_path / "deployment.pkl"
         perf_configs = "\n".join(f'[{idx}] {{ config = "{EXPERIMENT.parent}/aisbench/perf/config.py" }}' for idx in range(6))
         manifest.write_text(f'''amends "{MANIFEST.as_uri()}"
+env = Map("HCCL_BUFFSIZE", "200").toMapping()
 vllm_worktree = "core-dev"
 groups {{ ["{group}"] {{ vllm_worktree = null }} }}
 benchmark {{
@@ -216,6 +217,8 @@ benchmark {{
     monkeypatch.setattr(source_prepare, "prepare_sources", lambda *_: (revisions, cores))
     addresses = {"suzhou-a3-team1-133": "192.0.2.10", "suzhou-a3-team1-135": "192.0.2.11"}
     monkeypatch.setattr(network, "_interface_address", lambda host, _box, _nic: addresses[host])
+    interfaces = {"suzhou-a3-team1-133": "data0.172", "suzhou-a3-team1-135": "data0.3001"}
+    monkeypatch.setattr(network, "_discover_data_interface", lambda host, _box: (interfaces[host], addresses[host]))
 
     def publish(root, config, _preparation_id, files, selected, selected_cores):
         assert selected == revisions
@@ -271,7 +274,14 @@ benchmark {{
         assert record["revisions"] == revisions and record["core_revisions"] == cores
         from experiment.deployment import load_snapshot
 
-        benchmark = load_snapshot(output / "deployment.yaml")["benchmark"]
+        config = load_snapshot(output / "deployment.yaml")
+        for role in ("prefill", "decode"):
+            node = config[role]
+            assert node["address"] == addresses[node["host"]]
+            effective_env = {**config["env"], **node["env"]}
+            for name in ("HCCL_SOCKET_IFNAME", "GLOO_SOCKET_IFNAME", "TP_SOCKET_IFNAME"):
+                assert effective_env[name] == (interfaces[node["host"]] if mixed_core else "data0.172")
+        benchmark = config["benchmark"]
         if failure == "serve-only":
             assert benchmark["tasks"] == []
         else:
