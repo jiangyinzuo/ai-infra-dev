@@ -32,6 +32,53 @@ docker pull swr.cn-north-12.myhuaweicloud.com/atlas_inference/vllm-ascend:nightl
 
 swr.cn-north-12.myhuaweicloud.com/atlas_inference/vllm-ascend -> harbor.computing.lab.rnd.huawei.com/hisecr/vllm-ascend
 
+/etc/hosts配置加上
+```
+80.5.1.30 harbor.computing.lab.rnd.huawei.com sh-harbor.computing.lab.rnd.huawei.com
+80.5.1.30 sz-harbor.computing.lab.rnd.huawei.com
+```
+
+/etc/docker/daemon.json 的`insecure-registries`加上
+```json
+{
+  "runtimes": {
+    "ascend": {
+      "path": "/usr/local/Ascend/Ascend-Docker-Runtime/ascend-docker-runtime",
+      "runtimeArgs": []
+    }
+  },
+  "data-root": "/data3/docker_root",
+  "default-runtime": "ascend",
+  "exec-opts": [
+    "native.cgroupdriver=systemd"
+  ],
+  "insecure-registries": [
+    "quay.io",
+    "ghcr.io",
+    "nabo.codimd.dev",
+    "cr.rnd.huawei.com",
+    "registry-cbu.huawei.com",
+    "https://quay.io",
+    "https://registry-1.docker.io",
+    "swr.cn-southwest-2.myhuaweicloud.com",
+    "quay.nju.edu.cn",
+    "harbor.computing.lab.rnd.huawei.com" <- 加载这里
+  ],
+  "registry-mirrors": [
+    "https://proxy.1panel.live",
+    "https://docker.1ms.run",
+    "https://docker.ketches.cn",
+    "https://registry.hub.docker.com",
+    "https://mirror.baidubce.com",
+    "https://hub-mirror.c.163.com",
+    "https://docker.mirrors.ustc.edu.cn",
+    "https://quay.io",
+    "https://registry-1.docker.io"
+  ],
+  "live-restore": true
+}
+```
+
 ## Quay Registry
 
 ```bash
