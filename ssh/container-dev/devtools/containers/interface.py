@@ -4,6 +4,7 @@
 from ssh_common.config import REMOTE_USER
 
 import argparse
+import os
 import sys
 from contextlib import redirect_stdout
 from .commands import create, delete, ls, recovery_and_start
@@ -57,6 +58,8 @@ def register(subparsers) -> None:
     listing.add_argument(
         "--json", action="store_true", help="JSON 输出；命令日志写 stderr"
     )
+    # SSH 执行远端命令时通常没有 TTY，按控制端的输出终端决定是否着色。
+    listing.add_argument("--color", action=argparse.BooleanOptionalAction, help=argparse.SUPPRESS)
     add_host_argument(listing)
     listing.set_defaults(handler=execute, container_handler=ls.execute)
 
@@ -88,6 +91,9 @@ def execute(args: argparse.Namespace):
             return dispatch_create(args, options[2:])
         if args.container_action == "recover-and-start":
             options += ["--connection-host", args.host]
+        if args.container_action == "ls" and not args.json:
+            tty = sys.stdout.isatty() if args.color is None else args.color
+            options.append("--color" if tty and "NO_COLOR" not in os.environ else "--no-color")
         with (
             redirect_stdout(sys.stderr)
             if getattr(args, "json", False)

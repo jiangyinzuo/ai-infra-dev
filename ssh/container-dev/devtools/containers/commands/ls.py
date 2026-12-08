@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
-from ssh_common.terminal import run, title
+from ssh_common.terminal import color, run, title
 
 from ..core.mappings import MappingStore, mount_table
 from ..core.process import containers
@@ -32,7 +32,10 @@ def _image_tags(image_ids: set[str]) -> dict[str, list[str]]:
     return tags
 
 
-def _print_host_filesystem(origin: Path, table: dict, nfs_mounts: dict) -> None:
+NFS_TYPES = ("nfs", "nfs4")
+
+
+def _print_host_filesystem(origin: Path, table: dict, nfs_mounts: dict, tty=None) -> None:
     try:
         path = origin.resolve(strict=True)
     except (OSError, RuntimeError):
@@ -41,16 +44,18 @@ def _print_host_filesystem(origin: Path, table: dict, nfs_mounts: dict) -> None:
     for parent in (path, *path.parents):
         if str(parent) in table:
             fstype, device = table[str(parent)]
+            if fstype in NFS_TYPES:
+                fstype = color(fstype, "31", tty=tty)
             print(f" | 宿主机 {fstype} ({device})")
             break
     else:
         print(" | 宿主机文件系统未知")
     for target, (fstype, device) in nfs_mounts.items():
         if path in target.parents:
-            print(f"      宿主机子挂载 {target}: {fstype} ({device})")
+            print(f"      宿主机子挂载 {target}: {color(fstype, '31', tty=tty)} ({device})")
 
 
-def _print_bind_mounts(mounts: list, views: dict, table: dict, nfs_mounts: dict) -> None:
+def _print_bind_mounts(mounts: list, views: dict, table: dict, nfs_mounts: dict, tty=None) -> None:
     for mount in sorted(mounts, key=lambda item: item["Destination"]):
         if mount["Type"] != "bind":
             continue
@@ -67,7 +72,7 @@ def _print_bind_mounts(mounts: list, views: dict, table: dict, nfs_mounts: dict)
         else:
             origin = source
             print(f"    直接挂载: {source} -> {destination}", end="")
-        _print_host_filesystem(origin, table, nfs_mounts)
+        _print_host_filesystem(origin, table, nfs_mounts, tty)
 
 
 def execute(args: argparse.Namespace) -> None:
@@ -81,7 +86,7 @@ def execute(args: argparse.Namespace) -> None:
     rows = []
     if not args.json:
         views = {Path(m["target"]): m for m in mappings}
-        nfs_mounts = {Path(p): fs for p, fs in sorted(table.items()) if fs[0] in ("nfs", "nfs4")}
+        nfs_mounts = {Path(p): fs for p, fs in sorted(table.items()) if fs[0] in NFS_TYPES}
         print(title(f"{REMOTE_USER} 容器："))
         if not owned:
             print("  无")
@@ -101,7 +106,7 @@ def execute(args: argparse.Namespace) -> None:
             ))
         else:
             print(f"  {name} [{status}] {image}")
-            _print_bind_mounts(container.get("Mounts", []), views, table, nfs_mounts)
+            _print_bind_mounts(container.get("Mounts", []), views, table, nfs_mounts, args.color)
     if args.json:
         print(
             json.dumps(

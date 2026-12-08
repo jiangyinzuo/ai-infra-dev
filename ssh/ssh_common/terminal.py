@@ -7,9 +7,10 @@ import sys
 from typing import Any, Optional, TextIO
 
 
-def color(text: str, code: str, stream: Optional[TextIO] = None) -> str:
-    stream = stream or sys.stdout
-    if stream.isatty() and "NO_COLOR" not in os.environ:
+def color(text: str, code: str, stream: Optional[TextIO] = None, *, tty: Optional[bool] = None) -> str:
+    if tty is None:
+        tty = (stream or sys.stdout).isatty()
+    if tty and "NO_COLOR" not in os.environ:
         return f"\033[{code}m{text}\033[0m"
     return text
 

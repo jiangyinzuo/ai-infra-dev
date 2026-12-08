@@ -204,3 +204,36 @@ def test_host_filesystems_follow_bindfs_origins_and_nested_nfs(tmp_path, capsys)
         f"    直接挂载: {link} -> /model | 宿主机 nfs4 (server:/export)",
         f"    直接挂载: {data}/removed -> /old | 宿主机文件系统未知（源路径不可访问）",
     ]
+
+
+@pytest.mark.parametrize("fstype", ["nfs", "nfs4"])
+@pytest.mark.parametrize("tty,no_color", [(True, False), (False, False), (True, True)])
+def test_remote_ls_colors_only_nfs_types(tmp_path, monkeypatch, capsys, fstype, tty, no_color):
+    share = tmp_path / "weights"
+    share.mkdir()
+    mounts = [{"Type": "bind", "Source": str(p), "Destination": dest}
+              for p, dest in [(tmp_path, "/mnt"), (share, "/weights")]]
+    monkeypatch.setattr(ls, "containers", lambda: [
+        {"Name": "/jiangyinzuo-dev", "State": {"Status": "running"}, "Mounts": mounts},
+    ])
+    monkeypatch.setattr(ls, "scan", lambda *_: [])
+    monkeypatch.setattr(ls, "mount_table", lambda: {"/": ("ext4", "/dev/root"), str(share): (fstype, "server:/weights")})
+    parser = build_parser()
+
+    def remote_cli(host, options):
+        monkeypatch.setattr(sys.stdout, "isatty", lambda: False)
+        monkeypatch.delenv("NO_COLOR", raising=False)  # SSH need not forward this variable.
+        ls.execute(parser.parse_args(options))
+
+    monkeypatch.setattr(interface, "run_remote_cli", remote_cli)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: tty)
+    if no_color:
+        monkeypatch.setenv("NO_COLOR", "1")
+    else:
+        monkeypatch.delenv("NO_COLOR", raising=False)
+    interface.execute(parser.parse_args(["containers", "ls", "--host", "xiaoqiaoling-a3-25"]))
+    output = capsys.readouterr().out
+    expected = f"\033[31m{fstype}\033[0m" if tty and not no_color else fstype
+    assert f"宿主机 {expected} (server:/weights)" in output
+    assert f"宿主机子挂载 {share}: {expected} (server:/weights)" in output
+    assert "宿主机 ext4 (/dev/root)" in output
