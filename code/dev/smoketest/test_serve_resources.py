@@ -196,11 +196,15 @@ def test_smi_failure_does_not_use_sudo_or_fallback(resources, monkeypatch):
     assert len(commands) == 1
 
 
-def test_numbered_selection_and_cancellation(resources, monkeypatch):
-    monkeypatch.setattr(resources.sys, "stdin", SimpleNamespace(isatty=lambda: False))
-    answers = iter(["bad", "0", "2,4"])
+@pytest.mark.parametrize("answer", ["7,3,6", "7 3 6", " 7, 3  6 "])
+def test_npu_picker_uses_runtime_ids_in_input_order(resources, monkeypatch, answer):
+    # Runtime IDs are 2, 3, 6 and 7. A menu position or a physical card ID is invalid.
+    answers = iter(["bad", "1,2,3", "8,3,6", "7,7,3", "7,3", "7,,3,6", answer])
     monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
-    assert resources.choose_devices(None, "vllm-ascend") == "3,7"
+    assert resources.choose_devices(None, "vllm-ascend", count=3) == "7,3,6"
+
+
+def test_interactive_device_selection_cancels(resources, monkeypatch):
     monkeypatch.setattr("builtins.input", lambda prompt: "q")
     with pytest.raises(EOFError):
         resources.choose_devices(None, "vllm-ascend")
@@ -221,7 +225,7 @@ def test_fzf_uses_hardcoded_home_path(resources, monkeypatch, tmp_path):
         return SimpleNamespace(returncode=0, stdout="two\n")
 
     monkeypatch.setattr(resources.subprocess, "run", run)
-    assert resources._select(["one", "two"], "Model") == ["two"]
+    assert resources._select_model(["one", "two"]) == "two"
     assert commands[0][0] == str(fzf)
     monkeypatch.setattr(
         resources.subprocess,
@@ -229,7 +233,7 @@ def test_fzf_uses_hardcoded_home_path(resources, monkeypatch, tmp_path):
         lambda *a, **kw: SimpleNamespace(returncode=130, stdout=""),
     )
     with pytest.raises(EOFError):
-        resources._select(["one"], "Model")
+        resources._select_model(["one"])
 
 
 GPU_A = "GPU-aaaaaaaa-1111-2222-3333-444444444444"
@@ -285,9 +289,8 @@ def test_gpu_utilization_blocks_without_processes(gpu_resources, monkeypatch):
 
 def test_gpu_uuid_visibility_and_selection_order(gpu_resources, monkeypatch):
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", f"{GPU_B},GPU-aaaaaaaa")
-    monkeypatch.setattr(gpu_resources.sys, "stdin", SimpleNamespace(isatty=lambda: False))
-    monkeypatch.setattr("builtins.input", lambda prompt: "1,2")
-    assert gpu_resources.choose_devices(None, "vllm") == f"{GPU_B},{GPU_A}"
+    monkeypatch.setattr("builtins.input", lambda prompt: "7 2")
+    assert gpu_resources.choose_devices(None, "vllm", count=2) == f"{GPU_B},{GPU_A}"
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", GPU_B)
     with pytest.raises(ValueError):
         gpu_resources.choose_devices("2", "vllm")
@@ -298,9 +301,8 @@ def test_gpu_numeric_mask_uses_pci_ordinals_not_smi_indices(gpu_resources, monke
     with pytest.raises(ValueError):
         gpu_resources.choose_devices("7", "vllm")
     monkeypatch.setenv("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
-    monkeypatch.setattr(gpu_resources.sys, "stdin", SimpleNamespace(isatty=lambda: False))
-    monkeypatch.setattr("builtins.input", lambda prompt: "1,2")
-    assert gpu_resources.choose_devices(None, "vllm") == f"{GPU_A},{GPU_B}"
+    monkeypatch.setattr("builtins.input", lambda prompt: "2,7")
+    assert gpu_resources.choose_devices(None, "vllm", count=2) == f"{GPU_A},{GPU_B}"
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
     assert gpu_resources.choose_devices("7", "vllm") == GPU_B
     with pytest.raises(ValueError):

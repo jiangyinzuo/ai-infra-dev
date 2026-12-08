@@ -172,6 +172,7 @@ def test_direct_create_without_bindfs_sudo_or_package_setup(
 
     monkeypatch.setattr(module, "detect_local_platform", detect_platform)
     monkeypatch.setenv("SSH_HOSTNAME_ALIAS", "suzhou-one")
+    monkeypatch.setenv("LESSCHARSET", "ascii")
     monkeypatch.setattr("builtins.input", lambda _: pytest.fail("unexpected create prompt"))
     for key in ("PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL", "PIP_TRUSTED_HOST"):
         monkeypatch.setenv(key, "host-value")
@@ -243,6 +244,7 @@ def test_direct_create_without_bindfs_sudo_or_package_setup(
     ]
     assert not any(value.startswith("PIP_") for value in environment)
     assert "SSH_HOSTNAME_ALIAS" in environment
+    assert "LESSCHARSET=utf-8" in environment
     assert f"{tmp_path}:{tmp_path}" in command
     assert "/tmp:/tmp" not in command
     assert [

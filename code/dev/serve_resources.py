@@ -43,9 +43,9 @@ def _discover_models() -> list[str]:
     return discover_models()
 
 
-def _select(options: list[str], prompt: str, *, multiple: bool = False) -> list[str]:
+def _select_model(options: list[str]) -> str:
     if not options:
-        raise RuntimeError(f"No candidates available: {prompt}")
+        raise RuntimeError("No model candidates available")
     fzf = Path.home() / "plugged/fzf/bin/fzf"
     if (
         sys.stdin.isatty()
@@ -53,15 +53,9 @@ def _select(options: list[str], prompt: str, *, multiple: bool = False) -> list[
         and fzf.is_file()
         and os.access(fzf, os.X_OK)
     ):
-        command = [str(fzf), "--prompt", prompt + ": "]
-        if multiple:
-            command.extend([
-                "--multi",
-                "--header", "↑/↓ 移动；Tab 选中/取消；Enter 提交；Esc 取消",
-            ])
         try:
             result = subprocess.run(
-                command,
+                [str(fzf), "--prompt", "Model: "],
                 input="\n".join(options) + "\n",
                 text=True,
                 stdout=subprocess.PIPE,
@@ -76,11 +70,9 @@ def _select(options: list[str], prompt: str, *, multiple: bool = False) -> list[
         selected = result.stdout.splitlines()
         if not selected:
             raise EOFError("Selection cancelled")
-        if any(value not in options for value in selected) or (
-            not multiple and len(selected) != 1
-        ):
-            raise RuntimeError("fzf returned an invalid selection")
-        return list(dict.fromkeys(selected))
+        if len(selected) != 1 or selected[0] not in options:
+            raise RuntimeError("fzf returned an invalid model selection")
+        return selected[0]
     print(
         "Using numbered selection (fzf missing/not executable or terminal is not a TTY).",
         file=sys.stderr,
@@ -88,30 +80,18 @@ def _select(options: list[str], prompt: str, *, multiple: bool = False) -> list[
     for index, value in enumerate(options, 1):
         print(f"{index}. {value}", file=sys.stderr)
     while True:
-        answer = input(
-            prompt
-            + (
-                " [comma-separated numbers, q cancels]: "
-                if multiple
-                else " [number, q cancels]: "
-            )
-        ).strip()
+        answer = input("Model [number, q cancels]: ").strip()
         if not answer or answer.lower() in {"q", "quit"}:
             raise EOFError("Selection cancelled")
-        parts = answer.split(",")
-        if (multiple or len(parts) == 1) and all(
-            part.strip().isdigit() for part in parts
-        ):
-            indices = [int(part.strip()) - 1 for part in parts]
-            if all(0 <= index < len(options) for index in indices):
-                return list(dict.fromkeys(options[index] for index in indices))
+        if answer.isascii() and answer.isdecimal() and 1 <= int(answer) <= len(options):
+            return options[int(answer) - 1]
         print("Invalid selection; choose listed numbers only.", file=sys.stderr)
 
 
 def choose_model(model: str | None) -> str:
     """Return an absolute local directory; remote HF IDs are intentionally rejected."""
     if model is None:
-        model = _select(_discover_models(), "Model")[0]
+        model = _select_model(_discover_models())
     path = Path(model).expanduser()
     if not path.is_dir():
         raise ValueError(
@@ -145,6 +125,25 @@ def parse_npu_ids(value: str, label: str) -> list[int]:
     return ids
 
 
+def _prompt_device_ids(label: str, available: set[str], count: int | None) -> str:
+    if not available or (count is not None and len(available) < count):
+        raise RuntimeError(f"{label} 可选数量不足：可选 {len(available)} 个，至少需要 {count or 1} 个")
+    required = f"（需选 {count} 个）" if count is not None else ""
+    while True:
+        answer = input(f"输入空闲的 {label}{required}，用逗号或空格分隔，q 取消：").strip()
+        if not answer or answer.lower() in {"q", "quit"}:
+            raise EOFError("Selection cancelled")
+        ids = re.split(r"\s*,\s*|\s+", answer)
+        if not available.issuperset(ids):
+            print("请输入上方标记为 idle/selectable 的设备编号。", file=sys.stderr)
+        elif len(set(ids)) != len(ids):
+            print("设备编号重复，请重新输入。", file=sys.stderr)
+        elif count is not None and len(ids) != count:
+            print(f"需要 {count} 个设备编号，请重新输入。", file=sys.stderr)
+        else:
+            return ",".join(ids)
+
+
 def _choose_npu_devices(devices: str | None, count: int | None) -> str:
     """Select only fully reported idle cards, returning global runtime device IDs.
 
@@ -172,18 +171,8 @@ def _choose_npu_devices(devices: str | None, count: int | None) -> str:
         state = "idle/selectable" if device in available else "busy/unavailable"
         print(f"Runtime={device} {summary.format_row(row)} [{state}]", file=sys.stderr)
     if devices is None:
-        choices = [
-            f"{device}: card={mapping[device][0]} chip={mapping[device][1]} idle"
-            for device in visible
-            if device in available
-        ]
-        prompt = "Idle devices"
-        if count is not None:
-            prompt += f"（需选 {count} 个 device）"
-        selected = _select(choices, prompt, multiple=True)
-        chosen = [int(value.split(":", 1)[0]) for value in selected]
-    else:
-        chosen = parse_npu_ids(devices, "--devices")
+        devices = _prompt_device_ids("NPU Runtime ID", {str(device) for device in available}, count)
+    chosen = parse_npu_ids(devices, "--devices")
     if any(device not in available for device in chosen):
         raise ValueError(
             f"Selected devices are busy, unavailable, unknown, or outside {variable}"
@@ -342,7 +331,6 @@ def _choose_gpu_devices(devices: str | None, count: int | None) -> str:
         "memory remains occupied. This snapshot does not reserve devices.",
         file=sys.stderr,
     )
-    choices: list[str] = []
     for uuid in visible:
         gpu = by_uuid[uuid]
         state = "idle/selectable" if uuid in available else "busy/unavailable"
@@ -352,18 +340,9 @@ def _choose_gpu_devices(devices: str | None, count: int | None) -> str:
             f"utilization={gpu.utilization}% [{state}]"
         )
         print(description, file=sys.stderr)
-        if uuid in available:
-            choices.append(description)
-    prompt = "Idle GPUs"
-    if count is not None:
-        prompt += f"（需选 {count} 张卡）"
-    chosen = (
-        [
-            value.split(":", 1)[0]
-            for value in _select(choices, prompt, multiple=True)
-        ]
-        if devices is None else _gpu_ids(devices, gpus, "--devices")
-    )
+    if devices is None:
+        devices = _prompt_device_ids("GPU index", {by_uuid[uuid].index for uuid in available}, count)
+    chosen = _gpu_ids(devices, gpus, "--devices")
     if any(uuid not in available for uuid in chosen):
         raise ValueError("Selected GPUs are busy or outside CUDA_VISIBLE_DEVICES")
     print("已选择 GPU devices: " + ",".join(chosen), file=sys.stderr)

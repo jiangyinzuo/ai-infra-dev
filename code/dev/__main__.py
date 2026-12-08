@@ -166,7 +166,7 @@ def parse_args(argv=None):
             serve.add_argument(
                 "--devices",
                 help=("GPU index/UUID" if resource == "vllm" else "NPU 全局 ID")
-                     + "，逗号分隔；本机 P/D 按顺序先分给 P 再分给 D；省略时选择空闲卡",
+                     + "，逗号分隔；省略时按提示输入空闲设备编号，用逗号或空格分隔；本机 P/D 按顺序先分给 P 再分给 D",
             )
             serve.add_argument(
                 "--no-hints", action="store_true", help=argparse.SUPPRESS

@@ -159,6 +159,9 @@ def docker_command(name: str, home: str) -> list[str]:
         "USER=root",
         "--env",
         "LOGNAME=root",
+        # 正确显示vllm日志
+        "--env",
+        "LESSCHARSET=utf-8",
         "--env",
         "NODE_TLS_REJECT_UNAUTHORIZED="
         + os.environ.get(

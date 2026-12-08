@@ -2,6 +2,8 @@
 
 `--config` 接受发起端上的 Pkl 文件路径。NVIDIA GPU 使用 `vllm/` 下的配方，Ascend NPU 使用同级目录 `vllm-ascend/` 下的配方。发起命令的环境需要安装 Pkl CLI。
 
+省略 `--devices` 时，直接输入列表中标记为 `idle/selectable` 的设备编号，例如 `3,1` 或 `3 1`。Ascend 输入 `Runtime` 编号，NVIDIA 输入 `index`。单机 P/D 按输入顺序先分给 Prefill，再分给 Decode。
+
 ## 单机配方
 
 | 模型与用途 | NVIDIA GPU | Ascend NPU |

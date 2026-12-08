@@ -49,6 +49,7 @@ else:
     monkeypatch.setattr(log_view, "SSH_DIR", tmp_path)
     monkeypatch.setattr(log_view, "checked_command", lambda host, command: command)
     monkeypatch.setattr(log_view.sys, "stdin", SimpleNamespace(isatty=lambda: True))
+    output = []
     monkeypatch.setattr(
         log_view.sys,
         "stdout",
@@ -57,7 +58,7 @@ else:
             (),
             {
                 "isatty": lambda self: True,
-                "write": lambda self, text: None,
+                "write": lambda self, text: output.append(text),
                 "flush": lambda self: None,
             },
         )(),
@@ -90,6 +91,7 @@ env: Mapping<String, String> = new {}
     query, _ = cli.parse_args(shlex.split((tmp_path / "query").read_text())[3:])
     assert query.print_log and query.config is None and query.rendered_config["runtime_dir"] == runtime_dir
     assert (tmp_path / "captured").read_text() == "live service log"
+    assert " | less -R +F\n" in "".join(output)
 
 
 @pytest.mark.parametrize("count", [1, 3, 4])

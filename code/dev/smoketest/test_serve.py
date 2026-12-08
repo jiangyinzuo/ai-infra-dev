@@ -17,6 +17,7 @@ import pytest
 def service_environment(monkeypatch, tmp_path):
     path = Path(__file__).resolve().parents[1] / "serve.py"
     monkeypatch.syspath_prepend(str(path.parent))
+    monkeypatch.syspath_prepend(str(path.parents[2] / "ssh"))
     spec = importlib.util.spec_from_file_location("serve_smoke", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -170,9 +171,13 @@ def test_ascend_serve_rejects_removed_flags(cli, capsys, flag):
     assert flag in capsys.readouterr().err
 
 
-@pytest.mark.parametrize(("resource", "forwarded"), [("vllm", False), ("vllm-ascend", True)])
-def test_role_config_reaches_vllm_and_survives_stop(service, cli, monkeypatch, tmp_path, resource, forwarded):
+@pytest.mark.parametrize(("resource", "forwarded", "in_container"), [
+    ("vllm", False, False), ("vllm", False, True), ("vllm-ascend", True, True),
+])
+def test_role_config_reaches_vllm_and_survives_stop(service, cli, monkeypatch, tmp_path, capsys, resource, forwarded, in_container):
     import yaml
+
+    monkeypatch.setattr("ssh_common.container.is_container", lambda: in_container)
 
     recipe = tmp_path / "single role's config.pkl"
     recipe.write_text('''runtime_dir = "~/runtime root"
@@ -197,6 +202,13 @@ env: Mapping<String, String> = new { ["TEST_ROLE_ENV"] = "some 'quoted' value" }
     )
     assert service.execute(args) == 0
     state = json.loads((tmp_path / "service.json").read_text())
+    kind = "容器环境" if in_container else "宿主机环境"
+    header = f"在{kind}（{service.socket.gethostname()}）执行以下命令查看日志："
+    viewer = capsys.readouterr().out.split(header + "\n")[1].splitlines()[0]
+    expected = ["less", "-R", "+F", "--", state["log"]]
+    if resource == "vllm":
+        expected.insert(0, "LESSCHARSET=utf-8")
+    assert shlex.split(viewer) == expected
     saved = Path(state["config"])
     assert f"some 'quoted' value {saved}" in Path(state["log"]).read_text()
     args.serve_action = "stop"

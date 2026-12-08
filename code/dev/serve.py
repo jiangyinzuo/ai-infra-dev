@@ -1,4 +1,4 @@
-"""Manage only this tool's container-local vLLM process group."""
+"""Manage the local vLLM process group started by this tool."""
 
 import fcntl
 import importlib.util
@@ -170,6 +170,9 @@ def add_memfabric_library_path(environment: dict[str, str]) -> None:
 
 
 def start_service(args, directory, recipe, launch):
+    from ssh_common.container import is_container
+    from log_view import less_command
+
     state_file = directory / "service.json"
     model, visibility, devices = select_resources(args, recipe)
     path, command, content = launch
@@ -190,7 +193,9 @@ def start_service(args, directory, recipe, launch):
         + shlex.quote(devices),
         flush=True,
     )
-    print("执行：" + shlex.join(command), flush=True)
+    kind = "容器环境" if is_container() else "宿主机环境"
+    location = f"{kind}（{socket.gethostname()}）"
+    print(f"在{location}执行：{shlex.join(command)}", flush=True)
     log = directory / (
         time.strftime("serve-%Y%m%d-%H%M%S-") + str(time.time_ns()) + ".log"
     )
@@ -200,10 +205,10 @@ def start_service(args, directory, recipe, launch):
     if process.poll() is not None:
         state_file.unlink(missing_ok=True)
         raise RuntimeError(
-            f"服务启动失败，退出码 {process.returncode}；日志：{log}"
+            f"服务启动失败，退出码 {process.returncode}；{location}中的日志：{log}"
         )
     print(f"后台进程已启动 PID={process.pid}，设备={devices}（不代表 API 已就绪）")
-    print(f"查看日志：LESSCHARSET=utf-8 less -R +F -- {shlex.quote(str(log))}")
+    print(f"在{location}执行以下命令查看日志：\n{less_command(args.resource, log)}")
     return 0
 
 

@@ -16,6 +16,14 @@ def ssh_args(host, command):
     return ssh_arguments(host, command, tty=False, ssh_dir=SSH_DIR)
 
 
+def less_command(resource, path=None):
+    command = ["less", "-R", "+F"]
+    if path is not None:
+        command.extend(["--", str(path)])
+    prefix = "LESSCHARSET=utf-8 " if resource == "vllm" else ""
+    return prefix + shlex.join(command)
+
+
 def attach(args, query):
     command = shlex.join(container_exec(args.container, ["bash", "-lc", query]))
     command = args.remote_dependencies.prepare_command(args.host, command, checked_command)
@@ -32,7 +40,7 @@ def attach(args, query):
         container_exec(args.container, ["tail", "-n", "100", "-f", "--", log])
     )
     transport = ssh_args(args.host, command)
-    reattach = shlex.join(transport) + " | LESSCHARSET=utf-8 less -R +F"
+    reattach = shlex.join(transport) + " | " + less_command(args.resource)
     try:
         if (
             not sys.stdin.isatty()
@@ -72,7 +80,7 @@ def attach(args, query):
                     stream.wait()
     finally:
         print(
-            "已退出日志查看，未向服务发送停止信号。\n重新查看日志：\n" + reattach,
+            "已退出日志查看，未向服务发送停止信号。\n从 WSL 重新查看远程日志：\n" + reattach,
             flush=True,
         )
 
