@@ -78,6 +78,7 @@ swr.cn-north-12.myhuaweicloud.com/atlas_inference/vllm-ascend -> harbor.computin
   "live-restore": true
 }
 ```
+修改完后执行：`sudo systemctl reload docker`
 
 ## Quay Registry
 
