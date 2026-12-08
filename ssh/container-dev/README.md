@@ -111,6 +111,8 @@ python3 ~/ai-infra-dev/ssh/container-dev/devtools/ containers ls
 python3 ~/ai-infra-dev/ssh/container-dev/devtools/ containers ls --json
 ```
 
+`containers ls` 在每个容器下显示 Docker 的绑定挂载。直接挂载显示「宿主机路径 -> 容器路径」，bindfs 显示「宿主机原目录 -> bindfs 视图 -> 容器路径」。
+
 创建支持 Atlas 800I A2、A3 和 Ascend 950DT/A5，并根据宿主机上实际存在的昇腾设备生成挂载选项。在服务器宿主机上使用有 Docker 权限的普通用户运行，可用 `--npu-platform a2`、`a3` 或 `a5` 显式选择。A5 会额外挂载 `/dev/ummu` 和 `/dev/uburma`，同时传入所有已发现的 `/dev/davinci*` 设备。通过 `--host` 远程执行时，平台取自机器清单，显式参数必须与清单一致。
 
 创建容器时直接使用镜像提供的软件包和软件源配置。

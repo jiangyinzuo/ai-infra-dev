@@ -149,3 +149,29 @@ def test_ls_displays_tags_for_the_actual_image(options, monkeypatch, capsys):
     else:
         for name, image in expected.items():
             assert f"  {name} [exited] {image}" in output.splitlines()
+
+
+def test_ls_shows_mount_paths_for_each_container(monkeypatch, capsys):
+    view = "/var/tmp/registry/key/view"
+    mappings = [{"source": "/mnt", "target": view, "kind": "managed", "mounted": True,
+                 "source_exists": True, "containers": ["jiangyinzuo-old", "jiangyinzuo-new"],
+                 "cleanup_allowed": False}]
+    old = {"Name": "/jiangyinzuo-old", "State": {"Status": "exited"}, "Mounts": [
+        {"Type": "bind", "Source": view, "Destination": "/mnt"},
+        {"Type": "bind", "Source": view + "/models", "Destination": "/weights"},
+    ]}
+    new = {"Name": "/jiangyinzuo-new", "State": {"Status": "running"}, "Mounts": [
+        {"Type": "bind", "Source": "/mnt", "Destination": "/mnt"},
+        {"Type": "bind", "Source": "/", "Destination": "/host"},
+        {"Type": "volume", "Source": "/var/lib/docker/volumes/v", "Destination": "/scratch"},
+    ]}
+    monkeypatch.setattr(ls, "containers", lambda: [old, new])
+    monkeypatch.setattr(ls, "scan", lambda *_: mappings)
+    ls.execute(build_parser().parse_args(["containers", "ls"]))
+    old_text, new_text = capsys.readouterr().out.split("  jiangyinzuo-new [running]")
+    assert f"bindfs: /mnt -> {view} -> /mnt" in old_text
+    assert f"bindfs: /mnt/models -> {view}/models -> /weights" in old_text
+    mounts = new_text.split("bindfs 映射")[0]
+    assert "直接挂载: /mnt -> /mnt" in mounts
+    assert "直接挂载: / -> /host" in mounts
+    assert view not in mounts and "/scratch" not in mounts

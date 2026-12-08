@@ -5,6 +5,7 @@ from ssh_common.container import managed
 import argparse
 from contextlib import redirect_stdout
 import json
+from pathlib import Path
 import subprocess
 import sys
 from ssh_common.terminal import run, title
@@ -31,6 +32,24 @@ def _image_tags(image_ids: set[str]) -> dict[str, list[str]]:
     return tags
 
 
+def _print_bind_mounts(mounts: list, views: dict) -> None:
+    for mount in sorted(mounts, key=lambda item: item["Destination"]):
+        if mount["Type"] != "bind":
+            continue
+        source = Path(mount["Source"])
+        destination = mount["Destination"]
+        # 挂载 view 的子目录也经过 bindfs；挂载 / 等上级目录只展示实际的 Docker 挂载。
+        for path in (source, *source.parents):
+            mapping = views.get(path)
+            if mapping is not None:
+                origin = Path(mapping["source"]) / source.relative_to(path)
+                kind = "待核实的旧映射" if mapping["kind"] == "unverified-legacy" else "bindfs"
+                print(f"    {kind}: {origin} -> {source} -> {destination}")
+                break
+        else:
+            print(f"    直接挂载: {source} -> {destination}")
+
+
 def execute(args: argparse.Namespace) -> None:
     # JSON stdout is exclusively machine-readable; actual commands remain visible.
     with redirect_stdout(sys.stderr):
@@ -39,20 +58,28 @@ def execute(args: argparse.Namespace) -> None:
         owned = [container for container in snapshot if managed(container["Name"])]
         tags_by_id = _image_tags({c["Image"] for c in owned if c.get("Image")})
     rows = []
+    if not args.json:
+        views = {Path(m["target"]): m for m in mappings}
+        print(title(f"{REMOTE_USER} 容器："))
+        if not owned:
+            print("  无")
     for container in owned:
         name = container["Name"].lstrip("/")
         image_id = container.get("Image", "")
         reference = container.get("Config", {}).get("Image", "")
         tags = tags_by_id.get(image_id, ())
         image = reference if reference in tags else min(tags, default=image_id or reference)
-        rows.append(
-            dict(
+        status = container["State"]["Status"]
+        if args.json:
+            rows.append(dict(
                 name=name,
-                status=container["State"]["Status"],
+                status=status,
                 image=image,
                 mappings=[m["target"] for m in mappings if name in m["containers"]],
-            )
-        )
+            ))
+        else:
+            print(f"  {name} [{status}] {image}")
+            _print_bind_mounts(container.get("Mounts", []), views)
     if args.json:
         print(
             json.dumps(
@@ -60,11 +87,4 @@ def execute(args: argparse.Namespace) -> None:
             )
         )
         return
-    print(title(f"{REMOTE_USER} 容器："))
-    if not rows:
-        print("  无")
-    for row in rows:
-        print("  {name} [{status}] {image}".format(**row))
-        for target in row["mappings"]:
-            print("    bindfs: " + target)
     print_mappings(mappings)
