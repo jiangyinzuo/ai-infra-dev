@@ -39,6 +39,7 @@ from experiment.remote_process import (
     launch,
     synced_path,
 )
+from experiment.topology import backend_roles, client_role, endpoint_port
 
 
 def _run(
@@ -64,12 +65,12 @@ def _run(
 
 def _commands(config, directory: Path, checkout: Path, home: Path, results_dir: Path, steps, address: str):
     settings = config["benchmark"]
-    decode = config["decode"]
-    tokenizer = settings.get("tokenizer_path") or decode["model"]
+    client = config[client_role(config)]
+    tokenizer = settings.get("tokenizer_path") or client["model"]
     for step, stage in steps.items():
         config_file = (directory / stage.config).resolve()
         yield step, stage, config_file, build_command(
-            stage, synced_path(config_file, checkout), address=address, port=config["proxy"]["port"],
+            stage, synced_path(config_file, checkout), address=address, port=endpoint_port(config),
             model_name=config["served_model"], tokenizer_path=expand_home(tokenizer, home), work_dir=results_dir / stage.id,
         )
 
@@ -94,9 +95,10 @@ def _archive_and_check(config, group_dir: Path, logs: Path) -> int:
                  if not _has_options(stage, "--search", "-s") and (logs / f"{stage.id}.log").is_file()}
     if not attempted:
         return 0
-    home = container_home(config["decode"])
+    client = config[client_role(config)]
+    home = container_home(client)
     results = Path(expand_home(config["runtime_dir"], home)) / "results"
-    if _archive(config["decode"], results, group_dir, logs):
+    if _archive(client, results, group_dir, logs):
         return 1
     attempted = {label: stage for label, stage in attempted.items() if _expects_results(stage)}
     if not attempted:
@@ -138,8 +140,8 @@ def dataset_cache(config: dict, home: Path) -> Path:
 
 
 def read_gpqa(config: dict, dataset: Path) -> bytes:
-    decode = config["decode"]
-    command = in_container(decode["host"], decode["container"], "cat", "--", str(dataset))
+    client = config[client_role(config)]
+    command = in_container(client["host"], client["container"], "cat", "--", str(dataset))
     return subprocess.check_output(command, stdin=subprocess.DEVNULL, timeout=20)
 
 
@@ -245,20 +247,21 @@ print("\0" + json.dumps(found))
 def _inspect_inputs(config: dict, selected: dict[Stage, Path], home: Path, *, upload: bool) -> dict[str, str]:
     if not selected:
         return {}
-    decode = config["decode"]
+    role = client_role(config)
+    node = config[role]
     cache = dataset_cache(config, home)
     candidates = {stage.id: path for stage, path in selected.items() if full_gpqa_stage(stage)}
     eligible = set(candidates.values())
     command = ["env", "ASCEND_RT_VISIBLE_DEVICES=", "HF_HUB_OFFLINE=1", "TRANSFORMERS_OFFLINE=1",
                f"AIS_BENCH_DATASETS_CACHE={cache}", "python3", "-B", "-c", _CHECK_INPUTS]
-    print(f"decode {decode['host']}/{decode['container']} · 数据缓存：{cache}", flush=True)
+    print(f"{role} {node['host']}/{node['container']} · 数据缓存：{cache}", flush=True)
     try:
         files = {str(path): (path in eligible, base64.b64encode(path.read_bytes()).decode() if upload else None)
                  for path in dict.fromkeys(selected.values())}
         payload = json.dumps(files)
         if not upload:
             command.append(payload)
-        transport = in_container(decode["host"], decode["container"], "bash", "-lc", shlex.join(command),
+        transport = in_container(node["host"], node["container"], "bash", "-lc", shlex.join(command),
                                  attach_stdin=upload)
         stdin = {"input": payload} if upload else {"stdin": subprocess.DEVNULL}
         process = subprocess.run(transport, stdout=subprocess.PIPE, text=True, timeout=60, **stdin)
@@ -273,33 +276,33 @@ def _inspect_inputs(config: dict, selected: dict[Stage, Path], home: Path, *, up
                 print(f"  GPQA：{dataset}（{count} 题）", flush=True)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         detail = str(error) if not isinstance(error, subprocess.SubprocessError) else type(error).__name__
-        raise RuntimeError(f"{decode['host']}/{decode['container']} 的 AISBench 输入预检失败：{detail}") from error
+        raise RuntimeError(f"{node['host']}/{node['container']} 的 AISBench 输入预检失败：{detail}") from error
     return resolved
 
 
-def check_inputs(config: dict, local_snapshot: Path, decode_snapshot: Path, stage_ids: set[str]) -> dict[str, str]:
-    """在 Decode 容器加载冻结的测评配置并检查数据路径。"""
+def check_inputs(config: dict, local_snapshot: Path, client_snapshot: Path, stage_ids: set[str]) -> dict[str, str]:
+    """在测评容器中加载冻结的配置并检查数据路径。"""
     if not stage_ids:
         return {}
     selected = {
-        stage: decode_snapshot / (local_snapshot.parent / stage.config).resolve().relative_to(local_snapshot)
+        stage: client_snapshot / (local_snapshot.parent / stage.config).resolve().relative_to(local_snapshot)
         for stage in stages(config["benchmark"]) if stage.id in stage_ids
     }
-    return _inspect_inputs(config, selected, container_home(config["decode"]), upload=False)
+    return _inspect_inputs(config, selected, container_home(config[client_role(config)]), upload=False)
 
 
 def discover_gpqa_inputs(config: dict, directory: Path, selected: list[Stage], home: Path) -> dict[str, str]:
-    """在 Decode 临时加载本机的任务文件，用于 prepare --reuse。"""
+    """在测评容器临时加载本机任务文件，用于 prepare --reuse。"""
     return _inspect_inputs(config, {stage: (directory / stage.config).resolve() for stage in selected}, home, upload=True)
 
 
 def _prepare_accuracy(config, stage, home, config_file, logs, command, reuse):
-    decode = config["decode"]
-    host, container = decode["host"], decode["container"]
+    client = config[client_role(config)]
+    host, container = client["host"], client["container"]
     content = read_gpqa(config, dataset_cache(config, home) / stage.gpqa_dataset)
     questions = gpqa_questions(content)
     model = {"served": config["served_model"], "tokenizer": option_value(command, "--path")}
-    roles = ("prefill", "decode")
+    roles = backend_roles(config)
     launch_entries = launch_services(logs)
     for role in roles:
         launch_command = launch_entries[role]["command"]
@@ -376,14 +379,15 @@ def main() -> int:
     archive.add_argument("--output", type=Path, required=True, help="本组的本地测评日志目录")
     args = parser.parse_args()
     config = load_snapshot(args.config) if args.config.suffix == ".yaml" else load_deployment(args.config)
-    decode = config["decode"]
+    role = client_role(config)
+    node = config[role]
     group_dir = Path(args.run_id or "dry-run") / args.group
     if args.mode == "run" and not args.dry_run and not (args.run_id and args.output):
         parser.error("run requires --run-id and --output")
     dry_run = args.mode == "run" and args.dry_run
     if args.mode == "archive":
         return _archive_and_check(config, group_dir, args.output)
-    home = container_home(decode, dry_run=dry_run)
+    home = container_home(node, dry_run=dry_run)
     runtime_root = Path(expand_home(config["runtime_dir"], home))
     results = runtime_root / "results"
     directory = args.config_dir or args.config.resolve().parent
@@ -399,7 +403,7 @@ def main() -> int:
         if args.stage is None or not full_gpqa_stage(stage) or (not dry_run and not stage.gpqa_dataset):
             parser.error("--reuse 需要用 --stage 选择完整 GPQA Diamond 精度任务")
     results_dir = results / group_dir
-    address = service_address(config, "decode", preview=dry_run)
+    address = service_address(config, role, preview=dry_run)
     commands = _commands(config, directory, checkout, home, results_dir, steps, address)
     if args.dry_run:
         for step, stage, _, command in commands:
@@ -430,7 +434,7 @@ def main() -> int:
             pending.write_text(label + "\n", encoding="utf-8")
             pending.replace(active)
             status[label] = _run(
-                decode["host"], decode["container"], command, args.output / f"{label}.log",
+                node["host"], node["container"], command, args.output / f"{label}.log",
                 checkout=checkout, config_file=config_file, environment=environment,
             )
         except (KeyboardInterrupt, OSError, RuntimeError, subprocess.SubprocessError):

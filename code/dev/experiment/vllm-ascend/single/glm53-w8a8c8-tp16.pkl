@@ -1,0 +1,20 @@
+import "../model_loader.pkl"
+
+serve: Dynamic = (model_loader.nfsModelLoader) {
+  `tensor-parallel-size` = 16
+  `data-parallel-size` = 1
+  `enable-expert-parallel` = true
+  quantization = "ascend"
+  `kv-cache-dtype` = "int8"
+  `attention-config` { indexer_kv_dtype = "int8" }
+  `block-size` = 128
+  `max-model-len` = 32768
+  `max-num-batched-tokens` = 8192
+  `max-num-seqs` = 12
+  `gpu-memory-utilization` = 0.92
+  `trust-remote-code` = true
+  `enforce-eager` = true
+}
+
+// pkl eval -f yaml 可直接查看生成的 vLLM serve 配置。
+output { value = serve }

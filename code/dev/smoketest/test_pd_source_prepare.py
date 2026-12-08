@@ -9,7 +9,7 @@ import pytest
 
 
 @pytest.mark.parametrize("mode", [
-    "repeat", "behind", "detached", "dirty", "untracked", "ignored", "ahead", "diverged", "other-branch",
+    "repeat", "standalone", "behind", "detached", "dirty", "untracked", "ignored", "ahead", "diverged", "other-branch",
     "diverged-detached", "replace-ignored",
     "explicit-core",
 ])
@@ -73,10 +73,11 @@ def test_prepare_stages_selected_commits_without_copying_weights(tmp_path, monke
     monkeypatch.setenv("PATH", str(bin_path), prepend=":")
     monkeypatch.setattr(remote, "SSH_DIR", bin_path)
     monkeypatch.setattr(source_prepare, "REPO_ROOT", local)
-    homes = {f"pd-{role}": tmp_path / f"{role} home" for role in ("prefill", "decode")}
+    roles = ("server",) if mode == "standalone" else ("prefill", "decode")
+    homes = {f"pd-{role}": tmp_path / f"{role} home" for role in roles}
     monkeypatch.setattr(source_prepare, "container_home", lambda node: homes[node["host"]])
     monkeypatch.setattr(source_prepare, "in_container", lambda host, container, *args: on_host(host, "docker", "exec", "--user", "root", container, *args))
-    config = {role: {"host": f"pd-{role}", "container": role} for role in ("prefill", "decode")}
+    config = {role: {"host": f"pd-{role}", "container": role} for role in roles}
     core_names = [core_name] if core_name else []
     destinations = [home / "ai-infra-dev" for home in homes.values()]
 
@@ -98,7 +99,7 @@ def test_prepare_stages_selected_commits_without_copying_weights(tmp_path, monke
     staging = destinations[0] / workspace
     target = staging / "feature-a"
     source = main.with_name("feature-a")
-    if mode in {"repeat", "explicit-core"}:
+    if mode in {"repeat", "standalone", "explicit-core"}:
         source_prepare.prepare_sources(config, list(selected), core_names)
         return
     if mode == "detached":

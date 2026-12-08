@@ -12,6 +12,8 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
+from ..topology import backend_roles, client_role
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -53,7 +55,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     prepare = commands.add_parser(
         "prepare", help="同步源码、固化实验目录并安装隔离 runtime",
         description="控制端需要 Pkl CLI（https://pkl-lang.org/）。"
-        "准备 P/D 容器、同步工作区并固化脚本和源码，检查 Decode 的 AISBench 输入，再安装隔离 runtime。"
+        "准备容器、同步并冻结工作区，检查所选测评输入和模型 runtime。"
         "测评数据可用 aisbench prepare 单独生成。按需补建 Ascend 扩展，不全量编译算子，不传输模型权重。",
     )
     run_options = run.add_argument_group("实验编排参数")
@@ -64,8 +66,12 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         options.add_argument("--output", type=Path,
                              help="新建的实验准备目录" if command is prepare else "本地测评结果目录（新目录或空目录）")
         options.add_argument("--dry-run", action="store_true", help="打印执行计划，无需连接远端")
-        options.add_argument("--serve-only", action="store_true",
-                             help="跳过测评，run 记录 startup.json 并保持服务直到停止")
+        lifecycle = options if command is prepare else options.add_mutually_exclusive_group()
+        lifecycle.add_argument("--serve-only", action="store_true",
+                               help="跳过测评，run 记录 startup.json 并保持服务直到停止")
+        if command is run:
+            lifecycle.add_argument("--startup-only", action="store_true",
+                                   help="只测启动耗时，全组健康就绪后写入 startup.json 并立即回收服务")
         command.set_defaults(command_parser=command)
     run_options.add_argument("--prepared", type=Path, metavar="DIR", help="prepare 生成的就绪目录，不需要 Pkl CLI")
     selection = run_options.add_mutually_exclusive_group()
@@ -88,7 +94,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     add_status_arguments(status)
     status.set_defaults(command_parser=status)
     checks = prepare.add_mutually_exclusive_group()
-    checks.add_argument("--check", action="store_true", help="只读检查宿主机容器、镜像和 Docker 空间，不执行准备操作")
+    checks.add_argument("--check", action="store_true", help="只读检查容器、镜像、Docker 空间和 /mnt 的 NFS 挂载")
     checks.add_argument("--reuse", type=Path, metavar="RUN_DIR", help="只读校验指定组与已有 GPQA 归档是否兼容")
     prepare.add_argument("--stage", help="配合 --reuse 指定要校验的 GPQA 阶段")
 
@@ -102,6 +108,7 @@ def _prepare(args: argparse.Namespace, parser: argparse.ArgumentParser, manifest
 
     from ..deployment import ascend_worktree, core_worktree
 
+    roles = backend_roles(config)
     if args.stage and not args.reuse:
         parser.error(f"prepare --stage {args.stage} 需要同时指定 --reuse")
     if args.serve_only:
@@ -123,8 +130,8 @@ def _prepare(args: argparse.Namespace, parser: argparse.ArgumentParser, manifest
         return subprocess.run(command, check=False).returncode
 
     if args.check and args.dry_run:
-        print("Ansible 只读检查计划：核对 P/D 容器、镜像与 Docker 存储空间")
-        for role in ("prefill", "decode"):
+        print("Ansible 只读检查计划：核对容器、镜像、Docker 存储空间和 /mnt 的 NFS 挂载")
+        for role in roles:
             node = config[role]
             print(f"{role}  {node['host']}/{node['container']}  镜像 {node['image']}")
         return 0
@@ -134,7 +141,6 @@ def _prepare(args: argparse.Namespace, parser: argparse.ArgumentParser, manifest
         from ..vllm_serve_config_validate import validate_vllm_serve_group
 
         for group in groups:
-            roles = ("prefill", "decode")
             try:
                 validate_vllm_serve_group(
                     {role: config["groups"][group][role]["config"] for role in roles}, manifest, group,
@@ -146,16 +152,19 @@ def _prepare(args: argparse.Namespace, parser: argparse.ArgumentParser, manifest
     # 任一选择不同就分别准备，避免切组时用错源码。run 仍按组加载各自的配置。
     worktrees = {}
     for group in groups:
-        if not (worktree := ascend_worktree(config, group)):
+        worktree = ascend_worktree(config, group)
+        if not worktree and roles != ("server",):
             parser.error(f"prepare 需要在 {group} 配置 vllm_ascend_worktree")
         worktrees.setdefault((worktree, core_worktree(config, group)), group)
-    ascend_names = list(dict.fromkeys(ascend for ascend, _ in worktrees))
+    ascend_names = list(dict.fromkeys(ascend for ascend, _ in worktrees if ascend is not None))
     core_names = list(dict.fromkeys(core for _, core in worktrees if core is not None))
     if set(ascend_names).intersection(core_names):
         parser.error("不同部署组的 vllm_worktree 与 vllm_ascend_worktree 也不能使用同一目录")
     if args.dry_run:
         checks = " → 检查 AISBench 输入" if measurements else ""
-        print(title(f"【prepare 计划】准备容器 → 同步 ~/ai-infra-dev → 固化脚本和源码{checks} → 安装隔离 runtime"), flush=True)
+        runtime = "同步 ~/ai-infra-dev → 固化脚本和源码" if ascend_names else "固化脚本和服务配置"
+        action = "安装隔离 runtime" if ascend_names else "校验镜像 runtime 和权重"
+        print(title(f"【prepare 计划】准备容器 → {runtime}{checks} → {action}"), flush=True)
         for group in worktrees.values():
             command = _script("vllm-ascend/deploy.py", manifest, "--group", group, "--prepare", "--dry-run")
             if status := subprocess.run(command, check=False).returncode:
@@ -172,7 +181,7 @@ def _prepare(args: argparse.Namespace, parser: argparse.ArgumentParser, manifest
     from .host_prepare import prepare_hosts
 
     try:
-        heading = "【prepare · 只读宿主机检查】" if args.check else "【prepare 1/5】准备 P/D 容器"
+        heading = "【prepare · 只读宿主机检查】" if args.check else "【prepare 1/5】准备实验容器"
         print(title(f"{heading} · {output}"), flush=True)
         prepare_hosts(config, output, check_only=args.check)
         if args.check:
@@ -183,11 +192,11 @@ def _prepare(args: argparse.Namespace, parser: argparse.ArgumentParser, manifest
         from .snapshot import EXPERIMENT_DIR, freeze, publish
         from .source_prepare import prepare_sources
 
-        print(title("【prepare 2/5】同步两端 ~/ai-infra-dev 和选定 worktree"), flush=True)
+        print(title("【prepare 2/5】同步选定 worktree" if ascend_names else "【prepare 2/5】使用容器镜像内的 vLLM"), flush=True)
         source = _run_source()
         revisions, core_revisions = prepare_sources(config, ascend_names, core_names)
-        prefill_ip, decode_ip = deployment_addresses(config)
-        config["prefill"]["address"], config["decode"]["address"] = prefill_ip, decode_ip
+        for role, address in zip(roles, deployment_addresses(config), strict=True):
+            config[role]["address"] = address
 
         frozen = output / "ai-infra-dev"
         print(title(f"【prepare 3/5】固化本地脚本和配置 · {frozen}"), flush=True)
@@ -196,16 +205,16 @@ def _prepare(args: argparse.Namespace, parser: argparse.ArgumentParser, manifest
         roots, digest = publish(frozen, config, preparation_id, files, revisions, core_revisions)
         snapshot = output / "deployment.yaml"
         if measurements:
-            print(title("【prepare 4/5】检查 Decode 的 AISBench 任务与输入"), flush=True)
-            config["benchmark"]["gpqa_inputs"] = check_inputs(config, frozen, roots["decode"], {stage.id for stage in measurements})
+            print(title("【prepare 4/5】检查 AISBench 任务与输入"), flush=True)
+            config["benchmark"]["gpqa_inputs"] = check_inputs(config, frozen, roots[client_role(config)], {stage.id for stage in measurements})
         else:
             print(title("【prepare 4/5】仅部署，跳过测评输入检查"), flush=True)
         snapshot.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
-        print(title("【prepare 5/5】从固化源码安装并校验两端隔离 runtime"), flush=True)
+        print(title("【prepare 5/5】准备并校验模型 runtime"), flush=True)
         for (worktree, core), group in worktrees.items():
             command = _script("vllm-ascend/deploy.py", snapshot, "--group", group, "--prepare",
-                              "--output", output / "prepare-logs" / group, "--script-dirs", roots["prefill"], roots["decode"],
-                              *_revision_options(revisions[worktree], core_revisions.get(core)), root=frozen / EXPERIMENT_DIR)
+                              "--output", output / "prepare-logs" / group, "--script-dirs", *(roots[role] for role in roles),
+                              *_revision_options(revisions.get(worktree), core_revisions.get(core)), root=frozen / EXPERIMENT_DIR)
             subprocess.run(command, check=True)
         source.update(preparation_id=preparation_id, prepared_groups=groups, revisions=revisions, core_revisions=core_revisions,
                       script_snapshot={"local": frozen.name, "remote": {role: str(path) for role, path in roots.items()},
@@ -228,8 +237,8 @@ def _prepare(args: argparse.Namespace, parser: argparse.ArgumentParser, manifest
     return 0
 
 
-def _revision_options(ascend: str, core: str | None) -> list[str]:
-    options = ["--expected-commit", ascend]
+def _revision_options(ascend: str | None, core: str | None) -> list[str]:
+    options = ["--expected-commit", ascend] if ascend is not None else []
     if core is not None:
         options += ["--expected-core-commit", core]
     return options
@@ -256,7 +265,7 @@ def _enter_snapshot(args: argparse.Namespace, prepared: Path, script_root: Path)
     # An old immutable snapshot must execute the command shipped with its own controller.
     command = [sys.executable, "-EP", "-B", str(script_root.parent), script_root.name.replace("_", "-"), "run",
                "--prepared", str(prepared)]
-    for key in ("group", "step", "stage", "reuse", "output", "allow_low_activity_processes", "serve_only"):
+    for key in ("group", "step", "stage", "reuse", "output", "allow_low_activity_processes", "serve_only", "startup_only"):
         if (value := getattr(args, key)) is not None and value is not False:
             option = "--" + key.replace("_", "-")
             command.append(option)
@@ -328,9 +337,9 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                 script_root = script_root.with_name("multi_machine_pd_experiment")  # prior frozen layout
                 if not script_root.is_dir():
                     raise ValueError(f"缺少固化实验模块：{prepared}")
-                if args.serve_only:
-                    parser.error("这个旧快照没有 --serve-only，请用 experiment prepare 生成新快照")
-            roots = {role: Path(source["script_snapshot"]["remote"][role]) for role in ("prefill", "decode")}
+                if args.serve_only or args.startup_only:
+                    parser.error("这个旧快照尚未支持纯启动选项，请用 experiment prepare 生成新快照")
+            roots = {role: Path(path) for role, path in source["script_snapshot"]["remote"].items()}
             prepared_groups = source["prepared_groups"]
             revisions = source["revisions"]
             if not all(path.is_absolute() for path in roots.values()):
@@ -345,10 +354,15 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     except (OSError, TypeError, ValueError, yaml.YAMLError) as error:
         parser.error(str(error))
     groups = list(config["groups"])
+    roles = backend_roles(config)
     if source is not None:
+        if set(roots) != set(roles):
+            parser.error(f"prepare 固化的角色与清单不一致：{prepared}")
         if not isinstance(prepared_groups, list) or not prepared_groups or any(group not in groups for group in prepared_groups):
             parser.error(f"prepare 就绪记录与固化清单的部署组不一致：{prepared}")
-        if not isinstance(revisions, dict) or any(ascend_worktree(config, group) not in revisions for group in prepared_groups):
+        if not isinstance(revisions, dict) or any(
+            tree not in revisions for group in prepared_groups if (tree := ascend_worktree(config, group)) is not None
+        ):
             parser.error(f"prepare 就绪记录缺少工作树提交：{prepared}")
         core_revisions = source.get("core_revisions", {})
         if not isinstance(core_revisions, dict) or any(
@@ -366,14 +380,14 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                 if (args.group is None or args.group == group)
                 and (source is None or group in prepared_groups)]
     measurements = stages(config["benchmark"])
-    serve_only = args.serve_only or not measurements
+    serve_only = args.serve_only or args.startup_only or not measurements
     selected_stages = set()
     step = args.step if args.step is not None else 1
     stage_options = []
     if serve_only:
         if args.step is not None or args.stage or args.reuse:
             parser.error("仅部署模式不能选择 --step、--stage 或 --reuse")
-        if len(selected) != 1:
+        if not args.startup_only and len(selected) != 1:
             parser.error("仅部署时服务会一直运行。请用 --group 选择一个部署组")
     else:
         total = len(groups) * len(measurements)
@@ -401,13 +415,15 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
 
     def deployment_command(group, *options):
         extra = ["--allow-low-activity-processes"] if args.allow_low_activity_processes else []
+        if args.startup_only:
+            extra.append("--require-fresh-start")
         if roots is not None:
-            versions = _revision_options(revisions[ascend_worktree(config, group)], core_revisions.get(core_worktree(config, group)))
-            extra += ["--script-dirs", roots["prefill"], roots["decode"], *versions]
+            versions = _revision_options(revisions.get(ascend_worktree(config, group)), core_revisions.get(core_worktree(config, group)))
+            extra += ["--script-dirs", *(roots[role] for role in roles), *versions]
         return _script("vllm-ascend/deploy.py", manifest, "--group", group, *options, *extra, root=script_root)
 
     def benchmark_command(group, *options):
-        extra = ["--script-dir", roots["decode"]] if roots is not None else []
+        extra = ["--script-dir", roots[client_role(config)]] if roots is not None else []
         return _script("orchestration/benchmark.py", manifest, "run", "--group", group,
                        "--step", str(step), *stage_options, *options, *extra, root=script_root)
 
@@ -419,6 +435,8 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     if args.dry_run:
         heading = ("启动服务 → 记录 startup.json → 保持服务直到停止" if serve_only else
                    "检查测评输入 → 管理池化服务（如配置）→ 检查 NPU 并启动服务 → 执行测评 → 归档结果")
+        if args.startup_only:
+            heading = "启动服务 → 健康就绪 → 记录 startup.json → 回收服务"
         print(title(f"【run 计划】{heading}"), flush=True)
         if args.return_at is not None:
             print(f"  归还时间：{args.return_at.isoformat()}（提前 6 分钟停测）", flush=True)
@@ -450,7 +468,7 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
 
     recorded_config = deepcopy(config)
     for group in recorded_config["groups"].values():
-        for role in ("prefill", "decode"):
+        for role in roles:
             group[role]["config"] = str(prepared / group[role]["config"])
     if serve_only:
         recorded_config["benchmark"]["tasks"] = []
@@ -473,7 +491,7 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         deadline.check()
         if selected_stages:
             print(title("【run 1/4】检查所选 AISBench 任务与输入"), flush=True)
-            gpqa_inputs = check_inputs(config, script_root.parents[2], roots["decode"], selected_stages)
+            gpqa_inputs = check_inputs(config, script_root.parents[2], roots[client_role(config)], selected_stages)
             frozen_inputs = config["benchmark"].get("gpqa_inputs", {})
             if gpqa_inputs != {label: path for label, path in frozen_inputs.items() if label in selected_stages}:
                 raise ValueError("所选 Python 配置解析出的 GPQA 输入已变化，请重新 prepare")
@@ -496,8 +514,9 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                     with hold_script(deployment_command(group, *options), check=deadline.check) as deployment:
                         active = (deployment, memcache_meta) if memcache_meta is not None else (deployment,)
                         if serve_only:
-                            print(title(f"【服务就绪】启动计时 {group_logs / 'startup.json'}，按 Ctrl+C 回收服务"), flush=True)
-                            wait_for_shutdown(active, deadline.check)
+                            print(title(f"【服务就绪】启动计时 {group_logs / 'startup.json'}"), flush=True)
+                            if not args.startup_only:
+                                wait_for_shutdown(active, deadline.check)
                         else:
                             print(title(f"【run 3/4】运行选定的 AISBench 测评 · {group}"), flush=True)
                             benchmark = benchmark_command(group, *options, "--run-id", run_id)

@@ -5,8 +5,8 @@ Supports querying system power/health/POST state, reading recent SEL entries,
 triggering PowerCycle/ForcePowerCycle (optionally waiting for SSH recovery),
 and capturing a KVM screenshot.
 
-Never hardcode credentials here; pass --password, BMC_PASSWORD env var, or
-enter interactively.
+Never hardcode credentials here; use an SSH config entry, CLI flags, or
+enter the password interactively.
 """
 
 import argparse
@@ -25,6 +25,7 @@ import sys
 import time
 import threading
 from typing import Any, Dict, List, Optional
+
 DEFAULT_SSH_CONFIG = Path.home() / ".ssh" / "config"
 
 DEFAULT_CONCURRENCY = 2
@@ -77,6 +78,7 @@ def confirm_reset(reset_type: str, target: str, bmc_host: str) -> bool:
     )
     reply = input("确认执行该操作？请输入 y/yes 继续 [y/N]: ").strip()
     return reply.lower() in ("y", "yes")
+
 
 class BMCClient:
     """Minimal Huawei iBMC Redfish client with keep-alive reuse (proxy-free)."""
@@ -275,6 +277,7 @@ class BMCClient:
         output_path.write_bytes(data)
         return len(data)
 
+
 def _parse_single_value(raw: str, field: str) -> str:
     try:
         values = shlex.split(raw, comments=True)
@@ -285,75 +288,94 @@ def _parse_single_value(raw: str, field: str) -> str:
     return values[0]
 
 
-def lookup_bmc_from_ssh_config(
-    target: str,
-    config_path: Path,
-) -> Optional[Dict[str, Optional[str]]]:
-    """Look up BMCIP and BMCPassword for an exact Host alias in ssh config."""
+def _read_ssh_hosts(config_path: Path) -> dict[str, dict[str, str]]:
+    """Read the first explicit Host block per alias without expanding patterns."""
+    hosts: dict[str, dict[str, str]] = {}
     if not config_path.is_file():
-        return None
-    bmc_ip: Optional[str] = None
-    bmc_password: Optional[str] = None
-    matched = False
-    for raw_line in config_path.read_text(encoding="utf-8-sig").splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#"):
-            continue
-        line = re.sub(r"^(\w+)\s*=\s*", r"\1 ", line)
-        parts = line.split(None, 1)
-        if len(parts) != 2:
-            continue
-        key, value = parts[0].lower(), parts[1]
-        if key == "host":
-            if matched:
-                break
-            try:
-                aliases = shlex.split(value, comments=True)
-            except ValueError:
-                aliases = []
-            matched = target in aliases
-            continue
-        if not matched:
-            continue
-        if key == "bmcip" and bmc_ip is None:
-            bmc_ip = _parse_single_value(value, "BMCIP")
-        elif key == "bmcpassword" and bmc_password is None:
-            bmc_password = _parse_single_value(value, "BMCPassword")
-    if not matched:
-        return None
-    return {"bmc_ip": bmc_ip, "bmc_password": bmc_password}
+        return hosts
+    entry: Optional[dict[str, str]] = None
+    with config_path.open(encoding="utf-8-sig") as config:
+        for raw_line in config:
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            line = re.sub(r"^(\w+)\s*=\s*", r"\1 ", line)
+            parts = line.split(None, 1)
+            if len(parts) != 2:
+                continue
+            key, value = parts[0].lower(), parts[1]
+            if key == "host":
+                entry = {}
+                for alias in shlex.split(value, comments=True):
+                    if not any(char in alias for char in "*?!["):
+                        hosts.setdefault(alias, entry)
+            elif key == "match":
+                entry = None
+            elif entry is not None and key in {
+                "bmchost",
+                "hostname",
+                "user",
+                "password",
+            }:
+                entry.setdefault(key, value)
+    return hosts
 
 
 def resolve_target(
     target: str,
+    arg_user: Optional[str],
     arg_password: Optional[str],
     ssh_config: Path,
-) -> tuple:
-    """Resolve (bmc_host, password, matched_ssh_alias) from args/env/ssh_config."""
-    entry = lookup_bmc_from_ssh_config(target, ssh_config)
-    if entry is not None:
-        bmc_host = entry["bmc_ip"]
-        if not bmc_host:
+) -> tuple[str, str, str, Optional[str]]:
+    """Resolve the BMC endpoint, credentials, and optional SSH recovery alias."""
+    hosts = _read_ssh_hosts(ssh_config)
+    entry = hosts.get(target)
+    if entry is None:
+        user = DEFAULT_USER if arg_user is None else arg_user
+        return target, user, resolve_password(arg_password), None
+
+    ssh_alias = None
+    bmc_alias = target
+    if "bmchost" in entry:
+        ssh_alias = target
+        bmc_alias = _parse_single_value(entry["bmchost"], "BMCHost")
+        entry = hosts.get(bmc_alias)
+        if entry is None:
             raise RuntimeError(
-                f"Host '{target}' in {ssh_config} has no BMCIP configured"
+                f"BMCHost '{bmc_alias}' for '{target}' not found in {ssh_config}"
             )
-        password = arg_password
-        if password is None:
-            password = os.environ.get("BMC_PASSWORD")
-        if password is None:
-            password = entry["bmc_password"]
-        if password is None:
-            password = resolve_password(None)
-        return bmc_host, password, target
-    return target, resolve_password(arg_password), None
+    elif not any(
+        "bmchost" in host and _parse_single_value(host["bmchost"], "BMCHost") == target
+        for host in hosts.values()
+    ):
+        raise RuntimeError(f"Host '{target}' in {ssh_config} has no BMCHost configured")
+
+    if "hostname" not in entry:
+        raise RuntimeError(
+            f"BMC Host '{bmc_alias}' in {ssh_config} has no HostName configured"
+        )
+    bmc_host = _parse_single_value(entry["hostname"], "HostName")
+    user = arg_user
+    if user is None:
+        user = (
+            _parse_single_value(entry["user"], "User")
+            if "user" in entry
+            else DEFAULT_USER
+        )
+    password = resolve_password(arg_password, entry.get("password"))
+    return bmc_host, user, password, ssh_alias
 
 
-def resolve_password(arg_password: Optional[str]) -> str:
+def resolve_password(
+    arg_password: Optional[str], configured_password: Optional[str] = None
+) -> str:
     if arg_password is not None:
         return arg_password
     env_password = os.environ.get("BMC_PASSWORD")
     if env_password is not None:
         return env_password
+    if configured_password is not None:
+        return _parse_single_value(configured_password, "Password")
     if sys.stdin.isatty():
         return getpass.getpass("BMC password: ")
     raise RuntimeError("Missing password: pass --password or set BMC_PASSWORD")
@@ -399,17 +421,21 @@ def build_parser() -> argparse.ArgumentParser:
         epilog=(
             "Note: This script only wraps common BMC operations. For additional "
             + "capabilities, explore the self-describing Redfish tree starting at "
-            + "https://<BMCIP>/redfish/v1/ (follow @odata.id, Actions, and Oem.Huawei) "
+            + "https://<BMC_HOST>/redfish/v1/ (follow @odata.id, Actions, and Oem.Huawei) "
             + "or use iBMC SSH CLI (ipmcget/ipmcset)."
         ),
     )
-    parser.add_argument("host", help="SSH Host alias (with BMCIP) or BMC IP/hostname")
-    parser.add_argument("-u", "--user", default=DEFAULT_USER, help="BMC username")
+    parser.add_argument(
+        "host", help="SSH Host with BMCHost, linked BMC alias, or BMC IP/hostname"
+    )
+    parser.add_argument(
+        "-u", "--user", help=f"BMC username (default: BMC Host User or {DEFAULT_USER})"
+    )
     parser.add_argument(
         "-p",
         "--password",
         default=None,
-        help="BMC password (default: BMC_PASSWORD env var or interactive prompt)",
+        help="BMC password (default: BMC_PASSWORD, BMC Host Password, or interactive prompt)",
     )
     parser.add_argument(
         "--timeout",
@@ -421,7 +447,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--ssh-config",
         type=Path,
         default=DEFAULT_SSH_CONFIG,
-        help=f"SSH config path for BMCIP/BMCPassword (default: {DEFAULT_SSH_CONFIG})",
+        help=f"SSH config path for BMCHost and BMC credentials (default: {DEFAULT_SSH_CONFIG})",
     )
 
     sub = parser.add_subparsers(dest="command", required=True)
@@ -458,7 +484,7 @@ def build_parser() -> argparse.ArgumentParser:
         nargs="?",
         const="",
         default=None,
-        help="Wait for SSH after reset (defaults to the SSH Host alias when omitted)",
+        help="Wait for SSH after reset (defaults to the server alias that has BMCHost)",
     )
     reset_p.add_argument(
         "--ssh-bin",
@@ -489,7 +515,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="Skip running npu-smi info once SSH comes back",
     )
 
-    shot_p = sub.add_parser("screenshot", help="Capture and download KVM JPEG screenshot")
+    shot_p = sub.add_parser(
+        "screenshot", help="Capture and download KVM JPEG screenshot"
+    )
     shot_p.add_argument(
         "-o",
         "--output",
@@ -510,12 +538,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = parser.parse_args(argv)
     client: Optional[BMCClient] = None
     try:
-        bmc_host, password, matched_alias = resolve_target(
+        bmc_host, user, password, ssh_alias = resolve_target(
             args.host,
+            args.user,
             args.password,
             args.ssh_config,
         )
-        client = BMCClient(bmc_host, args.user, password, timeout=args.timeout)
+        client = BMCClient(bmc_host, user, password, timeout=args.timeout)
 
         if args.command == "status":
             print(
@@ -537,17 +566,19 @@ def main(argv: Optional[List[str]] = None) -> int:
             return 0
 
         if args.command == "reset":
+            wait_target = None
+            if args.wait_ssh is not None:
+                wait_target = args.wait_ssh or ssh_alias
+                if not wait_target:
+                    raise RuntimeError(
+                        "--wait-ssh requires a server alias when targeting the BMC directly"
+                    )
             if not args.yes and not confirm_reset(args.reset_type, args.host, bmc_host):
                 print("Aborted.")
                 return 1
             resp = client.reset(args.reset_type)
             print(json.dumps(resp, ensure_ascii=False))
-            if args.wait_ssh is not None:
-                wait_target = args.wait_ssh or matched_alias
-                if not wait_target:
-                    raise RuntimeError(
-                        "--wait-ssh requires a host value when target is a raw BMC IP"
-                    )
+            if wait_target:
                 return wait_for_ssh(
                     ssh_host=wait_target,
                     ssh_bin=args.ssh_bin,
@@ -557,7 +588,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                     check_npu=not args.no_npu_check,
                 )
             return 0
-    except RuntimeError as exc:
+    except (RuntimeError, OSError, ValueError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
     finally:

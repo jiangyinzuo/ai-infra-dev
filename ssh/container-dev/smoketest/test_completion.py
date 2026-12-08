@@ -282,7 +282,7 @@ def test_experiment_completion(tmp_path):
     run = [*experiment, "run"]
     assert set(complete(tmp_path, [*run, "--"])) == {
         "--help", "--prepared", "--config", "--step", "--group", "--stage", "--reuse",
-        "--output", "--dry-run", "--return-at", "--serve-only", "--allow-low-activity-processes",
+        "--output", "--dry-run", "--return-at", "--serve-only", "--startup-only", "--allow-low-activity-processes",
     }
     (tmp_path / "site deployment.pkl").touch()
     (tmp_path / "site deployment.yaml").touch()

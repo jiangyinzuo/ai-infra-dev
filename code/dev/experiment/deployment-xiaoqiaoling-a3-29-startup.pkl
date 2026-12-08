@@ -1,0 +1,36 @@
+amends "deployment-schema.pkl"
+
+// GLM-5.3 W8A8C8 的 A3 单机启动计时。使用镜像内的 vLLM 和 Ascend 插件。
+served_model = "glm"
+runtime_dir = "~/ai-infra-dev-runtime-data/glm53-startup"
+server {
+  host = "xiaoqiaoling-a3-29"
+  container = "jiangyinzuo-glm53-a3-startup"
+  image = "quay.io/ascend/vllm-ascend:v0.34.0rc1-a3"
+  model = "/mnt/weight/GLM-5.3-w8a8c8"
+  devices { for (id in IntSeq(0, 15)) { id } }
+  address = "127.0.0.1"
+  port = 18929
+}
+setup = #"""
+  set -e
+  source /usr/local/Ascend/ascend-toolkit/set_env.sh
+  source "${ASCEND_HOME_PATH}/share/info/ascendnpu-ir/bin/set_env.sh"
+  source /usr/local/Ascend/nnal/atb/set_env.sh --cxx_abi="${ATB_CXX_ABI:-1}"
+  """#
+env {
+  ["HF_HUB_OFFLINE"] = "1"
+  ["VLLM_USE_V2_MODEL_RUNNER"] = "1"
+  ["PYTORCH_NPU_ALLOC_CONF"] = "expandable_segments:True"
+  ["HCCL_BUFFSIZE"] = "200"
+  ["HCCL_OP_EXPANSION_MODE"] = "AIV"
+  ["HCCL_SOCKET_IFNAME"] = "enp162s0f0"
+  ["GLOO_SOCKET_IFNAME"] = "enp162s0f0"
+  ["TP_SOCKET_IFNAME"] = "enp162s0f0"
+}
+groups {
+  ["glm53"] {
+    server = import("vllm-ascend/single/glm53-w8a8c8-tp16.pkl").serve
+  }
+}
+benchmark { tasks = new {} }

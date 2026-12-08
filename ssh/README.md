@@ -16,7 +16,7 @@ sudo apt install sshpass
 
 `$HOME/.ssh/config`
 ```sshconfig
-IgnoreUnknown Password
+IgnoreUnknown Password,BMCHost
 Host xiaoqiaoling-a3-xx
     Hostname 10.246.63.xx
     User root
@@ -106,6 +106,26 @@ python3 npu-top/ query -i /path/to/inventory --containers
 ```
 
 ## BMC管理：bmc.py
+
+主机的 `BMCHost` 指向独立的 BMC `Host` 段。文件开头的 `IgnoreUnknown` 需包含 `Password,BMCHost`，让 OpenSSH 接受这两个自定义字段。
+
+```sshconfig
+IgnoreUnknown Password,BMCHost
+Host lianqiuhu-a5-xx
+    HostName 192.0.2.10
+    User root
+    BMCHost bmc-lianqiuhu-a5-xx
+
+Host bmc-lianqiuhu-a5-xx
+    HostName 192.0.2.20
+    User Administrator
+    Password example-password
+```
+
+`python3 bmc.py lianqiuhu-a5-xx status` 和 `python3 bmc.py bmc-lianqiuhu-a5-xx status` 都会读取 BMC 段的账号。`--user` 可覆盖 `User`。密码依次取 `--password`、`BMC_PASSWORD`、BMC 段的 `Password`，最后交互输入。
+
+`reset --wait-ssh` 默认等待带 `BMCHost` 的服务器别名。直接指定 BMC 别名或地址时，使用 `reset --wait-ssh lianqiuhu-a5-xx`。
+
 ## createuser: 批量创建用户
 
 ## container-dev: 初始化容器开发环境

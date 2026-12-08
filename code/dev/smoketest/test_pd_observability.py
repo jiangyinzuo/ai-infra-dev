@@ -163,6 +163,46 @@ def test_collector_switches_groups_and_preserves_archived_metrics(tmp_path, monk
     assert b"aisbench_perf_stage_info" not in payload
 
 
+def test_startup_run_scrapes_only_vllm_in_its_own_network_namespace(tmp_path, monkeypatch):
+    import shlex
+
+    monkeypatch.syspath_prepend(str(REPO))
+    monkeypatch.syspath_prepend(str(DEV))
+    from experiment.orchestration.deadline import ReturnDeadline
+    from observability import collect
+
+    output = tmp_path / "startup"
+    group = output / "single"
+    group.mkdir(parents=True)
+    (output / "run-id").write_text("startup")
+    (output / "deployment.yaml").write_text(yaml.safe_dump({
+        "server": {"host": "test-host"}, "groups": {"single": {}}, "benchmark": {"tasks": []},
+    }))
+    (group / "launch.json").write_text(json.dumps([{
+        "role": "server", "host": "test-host", "container": "test-box",
+        "command": ["vllm", "serve", "model", "--host", "127.0.0.1", "--port", "18929"],
+    }]))
+    (output / ".active-group").symlink_to(group.name)
+    deadline = ReturnDeadline(output, None)
+    try:
+        routes, jobs = collect._register({output}, "127.0.0.1:19120")
+        assert not jobs["aisbench"] and not jobs["aisbench_perf"]
+        target, = jobs["vllm"]
+        assert target["labels"]["role"] == "server"
+        commands = []
+
+        def read(*command, **_kwargs):
+            commands.append(shlex.split(command[-1]))
+            return b"vllm:num_requests_running 0\n"
+
+        monkeypatch.setattr(collect, "_read", read)
+        assert routes[target["labels"]["endpoint"]].read() == (200, b"vllm:num_requests_running 0\n")
+        assert commands == [["docker", "exec", "--", "test-box", "curl", "--noproxy", "*", "-fsS",
+                             "--max-time", "5", "http://127.0.0.1:18929/metrics"]]
+    finally:
+        deadline.finish()
+
+
 def test_history_separates_tasks_with_same_concurrency(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(DEV))
     monkeypatch.syspath_prepend(str(REPO))

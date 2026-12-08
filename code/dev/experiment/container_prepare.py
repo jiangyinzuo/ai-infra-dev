@@ -80,6 +80,36 @@ def _incompatible(node: dict, reason: str) -> ValueError:
     return ValueError(reason + node.get("rebuild_hint", ""))
 
 
+def _check_mnt_bind(node: dict, container: dict) -> None:
+    mount = next((m for m in container.get("Mounts", []) if m["Destination"] == "/mnt"), {})
+    if mount.get("Type") != "bind" or mount.get("Source") != "/mnt":
+        actual = f"{mount.get('Type')} {mount.get('Source')}" if mount else "缺少挂载"
+        raise _incompatible(node, f"容器 {node['container']} 的 /mnt 必须从宿主机 /mnt 直接挂载，实际为 {actual}。请用新版 containers create 重建。")
+    print(f"容器 {node['container']}：宿主机 /mnt 直接挂载到 /mnt", flush=True)
+
+
+def _check_mnt_nfs(node: dict, *, in_container: bool) -> None:
+    model = Path(node["model"])
+    path = model if model.is_relative_to("/mnt") else Path("/mnt")
+    prefix = ["docker", "exec", node["container"]] if in_container else []
+    location = f"容器 {node['container']}" if in_container else "宿主机"
+    # stat 访问实际路径，触发 /mnt/weight 等 autofs 子挂载并返回最内层文件系统。
+    fstype = subprocess.check_output([*prefix, "stat", "-f", "-c", "%T", "--", str(path)], text=True).strip()
+    if fstype in {"nfs", "nfs4"}:
+        print(f"{location} NFS 检查通过：{path} ({fstype})", flush=True)
+        return
+    if path == Path("/mnt"):
+        # 模型在其他目录时仍检查 /mnt，可接受其下单独挂载的 NFS 共享。
+        mounts = subprocess.check_output([*prefix, "findmnt", "-rn", "-o", "FSTYPE,TARGET"], text=True)
+        for line in mounts.splitlines():
+            fs, target = line.split(maxsplit=1)
+            if fs in {"nfs", "nfs4"} and Path(target).is_relative_to("/mnt"):
+                print(f"{location} NFS 检查通过：{target} ({fs})", flush=True)
+                return
+    inspect = shlex.join([*prefix, "findmnt", "-T", str(path)])
+    raise ValueError(f"{location} 的 {path} 未检测到所需 NFS，实际文件系统为 {fstype}。请核对 NFS 挂载：\n{inspect}")
+
+
 def _recover_stopped(node: dict, container_id: str, *, check_only: bool) -> None:
     cli = _host_cli()
     sys.path[:0] = [str(cli.parent), str(cli.parents[2])]
@@ -123,15 +153,23 @@ def _prepare(node: dict, *, check_only: bool = False) -> dict:
                 raise _incompatible(node, f"容器 {name} 的网络模式为 {mode}，自动发现地址需要 host 网络")
         state = container["State"]["Status"]
         if state == "running":
+            _check_mnt_bind(node, container)
+            _check_mnt_nfs(node, in_container=True)
             print(f"复用容器 {name}（{reference}）", flush=True)
             return {"action": "reuse"}
         if state == "dead":
             raise _incompatible(node, f"容器 {name} 当前为 dead，不能恢复启动")
         if state not in ("created", "exited"):
             raise ValueError(f"容器 {name} 当前为 {state}，不能自动启动")
+        _check_mnt_bind(node, container)
+        _check_mnt_nfs(node, in_container=False)
         action = "检查恢复条件" if check_only else "恢复并启动"
         print(f"容器 {name} 当前为 {state}，{action}", flush=True)
         _recover_stopped(node, container["Id"], check_only=check_only)
+        if check_only:
+            print("容器启动后将复查容器内的 NFS", flush=True)
+        else:
+            _check_mnt_nfs(node, in_container=True)
         return {"action": "recover-and-start"}
 
     required = None
@@ -153,11 +191,12 @@ def _prepare(node: dict, *, check_only: bool = False) -> dict:
     if not (bindfs := shutil.which("bindfs")):
         raise HostBindfsRequired("宿主机缺少 bindfs，无法创建容器")
     print(f"宿主机 bindfs：{bindfs}", flush=True)
+    _check_mnt_nfs(node, in_container=False)
     plan = {"action": "create", "pull_min_free_bytes": required}
     if check_only:
         if required is not None:
             print(f"计划拉取镜像 {reference}", flush=True)
-        print(f"计划使用 bindfs 创建容器 {name}", flush=True)
+        print(f"计划使用 bindfs 创建容器 {name}，/mnt 直挂，启动后复查容器内的 NFS", flush=True)
         return plan
     if required is not None:
         print(f"空间检查通过，拉取镜像 {reference}", flush=True)
@@ -170,6 +209,8 @@ def _prepare(node: dict, *, check_only: bool = False) -> dict:
         create += ["--connection-host", node["host"]]
     print(f"使用 bindfs 创建容器 {name}", flush=True)
     subprocess.run(create, check=True)
+    _check_mnt_bind(node, _inspect("container", name) or {})
+    _check_mnt_nfs(node, in_container=True)
     print(f"容器 {name} 准备通过", flush=True)
     return plan
 

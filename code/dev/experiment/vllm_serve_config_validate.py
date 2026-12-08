@@ -1,4 +1,4 @@
-"""Validate vLLM serve mappings and their P/D parallel topology before launch."""
+"""Validate vLLM serve mappings and their parallel topology before launch."""
 
 from collections.abc import Mapping
 from math import prod
@@ -93,14 +93,15 @@ def _check_mooncake_topology(configs: Mapping[str, dict], sizes: Mapping[str, di
 
 def validate_vllm_serve_group(configs: Mapping[str, dict], source: Path | str, group: str,
                               device_counts: Mapping[str, int] | None = None) -> None:
-    """Validate P/D configs, card counts, and any declared Mooncake topology metadata."""
-    if not isinstance(configs, Mapping) or set(configs) != {"prefill", "decode"}:
-        raise ValueError(f"{source} [{group}]: 必须同时提供 prefill 和 decode 配置")
+    """Validate card counts and, for P/D, any declared Mooncake topology metadata."""
+    if not isinstance(configs, Mapping) or set(configs) not in ({"server"}, {"prefill", "decode"}):
+        raise ValueError(f"{source} [{group}]: 必须提供 server 或同时提供 prefill 和 decode 配置")
     sizes = {}
     for role, config in configs.items():
         context = _context(source, group, role)
-        if not isinstance(config, dict) or not config:
-            raise ValueError(f"{context}: 场景配置必须是非空映射")
+        if not isinstance(config, dict) or (role != "server" and not config):
+            requirement = "映射" if role == "server" else "非空映射"
+            raise ValueError(f"{context}: 场景配置必须是{requirement}")
         sizes[role] = _parallelism(config, context)
     if device_counts is not None:
         for role, count in device_counts.items():
@@ -111,6 +112,7 @@ def validate_vllm_serve_group(configs: Mapping[str, dict], source: Path | str, g
             ))
             if world_size != count:
                 raise ValueError(f"{_context(source, group, role)}: TP×PP×PCP×DP={world_size}，但选择了 {count} 张 NPU")
-    _check_mooncake_topology(configs, sizes, source, group)
+    if "prefill" in configs:
+        _check_mooncake_topology(configs, sizes, source, group)
 
 

@@ -128,4 +128,10 @@ python3 code/dev experiment run --prepared "$HOME/ai-infra-dev-runtime-data/star
 
 每组的 `startup.json` 保存各服务从启动到健康检查成功的耗时、复用标记和带 rank 的原生权重加载日志。并行启动时分别探测 P 和 D。分析 checkpoint 时查看 `load_samples` 中的 `checkpoint_weights`，整组的 `elapsed_seconds` 还包括设备检查、模型初始化和 Proxy 就绪等步骤。
 
-`experiment` 当前的部署清单描述双机 P/D。单机服务可用 `code/dev vllm serve` 或 `code/dev vllm-ascend serve` 启动，独立 `code/dev aisbench run --plan` 可测已经就绪的服务地址。
+单机部署在清单中定义 `server` 和 `groups[组名].server`。以 29 号机的 GLM-5.3 TP16 为例，以下命令会在 `/health` 成功后立即回收服务，保留计时和日志。每次 `prepare` 与 `run` 各用一个新目录。
+
+```bash
+job="$HOME/ai-infra-dev-runtime-data/glm53-startup-$(date +%Y%m%d-%H%M%S)"
+python3 code/dev experiment prepare --config code/dev/experiment/deployment-xiaoqiaoling-a3-29-startup.pkl --output "$job"
+python3 code/dev experiment run --prepared "$job" --startup-only --output "$job/run"
+```

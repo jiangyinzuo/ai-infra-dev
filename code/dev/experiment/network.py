@@ -5,6 +5,7 @@ import subprocess
 from ipaddress import IPv4Address
 
 from .remote_process import on_host
+from .topology import backend_roles
 
 _SYSTEM_IP_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
 _DISCOVER = """\
@@ -45,7 +46,10 @@ def _interface_address(host: str, container: str, interface: str) -> str:
 
 def service_address(config: dict, role: str, *, preview: bool = False) -> str:
     node = config[role]
-    if (address := node.get("address")) is None:
+    address = node.get("address")
+    if address is None and role == "server":
+        address = "127.0.0.1"
+    if address is None:
         interface = node.get("env", {}).get("HCCL_SOCKET_IFNAME", config.get("env", {}).get("HCCL_SOCKET_IFNAME"))
         if not isinstance(interface, str) or not interface or any(char.isspace() for char in interface):
             raise ValueError(f"{role} 请设置单一网卡名 HCCL_SOCKET_IFNAME 或显式指定 address")
@@ -53,12 +57,16 @@ def service_address(config: dict, role: str, *, preview: bool = False) -> str:
             return f"<{role} IPv4 on {interface}>"
         address = _interface_address(node["host"], node["container"], interface)
     ip = IPv4Address(address)
-    if ip.is_loopback or ip.is_unspecified or ip.is_multicast:
-        raise ValueError(f"{role} 的 IPv4 地址 {ip} 必须可供 P/D 节点互访")
+    if ip.is_unspecified or ip.is_multicast or (ip.is_loopback and role != "server"):
+        requirement = "能绑定具体单播地址" if role == "server" else "可供 P/D 节点互访"
+        raise ValueError(f"{role} 的 IPv4 地址 {ip} 必须{requirement}")
     return str(ip)
 
 
-def deployment_addresses(config: dict, *, preview: bool = False) -> tuple[str, str]:
+def deployment_addresses(config: dict, *, preview: bool = False) -> tuple[str, ...]:
+    roles = backend_roles(config)
+    if len(roles) == 1:
+        return (service_address(config, roles[0], preview=preview),)
     if config["prefill"]["host"] == config["decode"]["host"]:
         raise ValueError("P 和 D 需要不同的 SSH 别名")
     prefill = service_address(config, "prefill", preview=preview)

@@ -1,10 +1,10 @@
 ---
-- name: 检查 P/D 宿主机容器与 Docker 镜像
+- name: 检查实验宿主机容器与 Docker 镜像
   hosts: all
   gather_facts: false
   any_errors_fatal: true
   tasks:
-    - name: 核对容器状态、镜像和磁盘空间
+    - name: 核对容器状态、镜像、磁盘空间和 /mnt 的 NFS 挂载
       ansible.builtin.raw: >-
         python3 -B -c
         {{ lookup('ansible.builtin.file', playbook_dir ~ '/container_prepare.py') | quote }}

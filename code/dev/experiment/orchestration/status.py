@@ -11,6 +11,7 @@ from aisbench.gpqa import progress as accuracy
 from aisbench.perf import progress as perf
 from aisbench.plan import stage_kind, tasks
 
+from ..topology import backend_roles
 from .run_source import (
     RunSource,
     experiment_sources,
@@ -171,7 +172,7 @@ def _log_paths(source: RunSource) -> dict[str, str | list[str]]:
     if source.group_dir is not None:
         if (startup := source.group_dir / "startup.json").is_file():
             paths["startup"] = str(startup.absolute())
-        for role in ("prefill", "decode", "proxy"):
+        for role in ("server", "prefill", "decode", "proxy"):
             path = source.group_dir / f"{role}.log"
             if path.is_file():
                 paths[role] = str(path.absolute())
@@ -200,7 +201,7 @@ def _history(mode: str) -> list[dict]:
             run_id = (output / "run-id").read_text().strip()
             config = load_snapshot(output / "deployment.yaml")
             status = controller_state(output)
-            hosts = {f"{role}_host": config[role]["host"] for role in ("prefill", "decode") if role in config}
+            hosts = {f"{role}_host": config[role]["host"] for role in backend_roles(config) if role in config}
         except (OSError, ValueError, TypeError, KeyError, yaml.YAMLError) as error:
             print(f"{output}: {error}", file=sys.stderr)
             continue

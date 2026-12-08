@@ -130,7 +130,7 @@ def test_kvoffload_and_dcp_use_matched_serve_options(monkeypatch):
     shared = (
         "quantization", "kv-cache-dtype", "no-enable-prefix-caching", "enable-expert-parallel",
         "api-server-count", "max-model-len", "max-num-batched-tokens", "max-num-seqs",
-        "gpu-memory-utilization", "reasoning-parser", "safetensors-load-strategy",
+        "gpu-memory-utilization", "reasoning-parser", "safetensors-load-strategy", "model-loader-extra-config",
         "block-size", "cp-kv-cache-interleave-size",
     )
     for role in ("prefill", "decode"):
@@ -363,6 +363,12 @@ def test_deployment_rejects_nonleaf_worktree_paths(tmp_path, monkeypatch, name):
     ('parallel_start = "false"', 'parallel_start'),
     ('prefill { address = "127.0.0.1" }', '必须可供 P/D 节点互访'),
     ('proxy { port = 18200 }', 'Proxy 与 D 共用容器'),
+    ('server { host = "single"; container = "test"; image = "test"; model = "/weights"; devices { 0 }; port = 10000 }',
+     '部署须指定 server，或同时指定 prefill、decode 和 proxy'),
+    ('proxy = null', '部署须指定 server，或同时指定 prefill、decode 和 proxy'),
+    ('prefill { rpc_port = null }', 'prefill 缺少 rpc_port'),
+    ('groups { ["p-dcp-d"] { decode = null } }', '服务配置必须与部署角色一致'),
+    ('groups { ["p-dcp-d"] { server { `tensor-parallel-size` = 8 } } }', '服务配置必须与部署角色一致'),
     ('prefill { env { ["HCCL_SOCKET_IFNAME"] = "" } }', 'prefill 请设置单一网卡名'),
     ('vllm_worktree = "../core"', 'vllm_worktree'),
     ('vllm_worktree = "vllm-ascend-p-dcp-d-hisparse-v2"', 'vllm_worktree 需要与 vllm_ascend_worktree 分别指定不同目录'),
@@ -531,7 +537,7 @@ def test_experiment_rejects_step_outside_measurement_plan(step):
     assert "--step 必须在 1 到 14 之间" in result.stderr
 
 
-@pytest.mark.parametrize("outcome", ["complete", "missing-inputs", "deadline", "empty-plan", "serve-only"])
+@pytest.mark.parametrize("outcome", ["complete", "missing-inputs", "deadline", "empty-plan", "serve-only", "startup-only"])
 def test_resume_checks_each_group_before_running_its_measurements(tmp_path, monkeypatch, capsys, outcome):
     from contextlib import contextmanager
     from datetime import datetime, timedelta, timezone
@@ -587,6 +593,8 @@ def test_resume_checks_each_group_before_running_its_measurements(tmp_path, monk
         output = tmp_path / "logs"
         assert (output / ".active-group").resolve() == output / group
         events.append(("check", group))
+        if outcome == "startup-only":
+            assert "--require-fresh-start" in command
         if outcome in {"serve-only", "empty-plan"}:
             return_time(output, datetime.now(timezone.utc) + timedelta(minutes=1))
         try:
@@ -642,6 +650,13 @@ def test_resume_checks_each_group_before_running_its_measurements(tmp_path, monk
 
     parser = argparse.ArgumentParser()
     run.add_arguments(parser)
+    if outcome == "startup-only":
+        output = tmp_path / "logs"
+        args = parser.parse_args(["run", "--prepared", str(prepared), "--startup-only", "--output", str(output)])
+        assert run.execute(args, parser) == 0
+        assert events == [(action, group) for group in config["groups"] for action in ("check", "release")]
+        assert not archive_groups and not (output / "aisbench-performance-summary.csv").exists()
+        return
     if outcome in {"serve-only", "empty-plan"}:
         output = tmp_path / "logs"
         args = parser.parse_args(["run", "--prepared", str(prepared), "--group", "p-dcp-d", "--output", str(output),
@@ -772,6 +787,11 @@ def test_deployment_reuses_matching_roles_and_refuses_unknown_listener(tmp_path,
             pytest.fail("已有未知身份的服务时不能开始测试")
     assert events == [("inspect", "prefill"), ("inspect", "decode")]
     del occupied["decode"]
+    events.clear()
+    with pytest.raises(RuntimeError, match="prefill.*已运行"):
+        with deploy.running_services(plan, tmp_path, require_fresh=True):
+            pytest.fail("启动计时不能复用已运行的服务")
+    assert events == [("inspect", "prefill")]
     events.clear()
     with deploy.running_services(plan, tmp_path):
         assert events == [

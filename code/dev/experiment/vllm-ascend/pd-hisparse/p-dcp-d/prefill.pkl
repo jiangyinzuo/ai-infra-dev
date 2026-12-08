@@ -1,4 +1,6 @@
-serve: Dynamic = new {
+import "../../model_loader.pkl"
+
+serve: Dynamic = (model_loader.nfsModelLoader) {
   quantization = "ascend"
   `kv-cache-dtype` = "fp8"
   `no-enable-prefix-caching` = true
@@ -9,7 +11,6 @@ serve: Dynamic = new {
   `max-num-seqs` = 20
   `gpu-memory-utilization` = 0.9
   `reasoning-parser` = "glm47"
-  `model-loader-extra-config` { enable_multithread_load = true }
   `tensor-parallel-size` = 2
   `data-parallel-size` = 4
   `block-size` = 128

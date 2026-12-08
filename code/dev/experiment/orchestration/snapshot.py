@@ -13,9 +13,9 @@ from ssh_common.remote import REPO_ROOT
 
 from ..remote_process import container_home, expand_home, in_container
 from ..scenario_config import render_scenario
+from ..topology import backend_roles
 
 EXPERIMENT_DIR = Path("code/dev/experiment")
-_ROLES = ("prefill", "decode")
 NPU_SUMMARY = "ssh/npu-top/npu_smi_summary.py"
 _CONTROL = (
     str(EXPERIMENT_DIR), "code/dev/aisbench", "code/dev/__main__.py", "code/dev/container_command.py",
@@ -80,8 +80,9 @@ def freeze(root: Path, config: dict, directory: Path) -> set[Path]:
     # Freeze every role config so group ordering and step numbers stay stable when only one runtime is prepared.
     generated = root / "generated-scenarios"
     generated.mkdir()
+    roles = backend_roles(config)
     for group, settings in config["groups"].items():
-        for role in _ROLES:
+        for role in roles:
             target = generated / f"{group}-{role}.yaml"
             target.write_bytes(render_scenario(settings[role]["config"]))
             relative = target.relative_to(root)
@@ -108,27 +109,28 @@ def publish(root: Path, config: dict, preparation_id: str, files: set[Path], rev
     data = archive.getvalue()
     digest = hashlib.sha256(data).hexdigest()
     roots = {}
-    for role in _ROLES:
+    for role in backend_roles(config):
         node = config[role]
         home = container_home(node)
         if not home.is_absolute():
             raise ValueError(f"{node['host']}/{node['container']} 的容器 HOME 必须是绝对路径")
         node["home"] = str(home)
         target = home / "ai-infra-dev-runtime-data" / "runs" / preparation_id / role / "ai-infra-dev"
-        native_dir = expand_home(node["native_artifacts_dir"], home) if node.get("native_artifacts_dir") else ""
-        print(f"{role} {node['host']}/{node['container']} 固化脚本和源码（detached 部署 worktree）：{target}", flush=True)
-        print(f"  冻结后的 runtime 目录：{target.parent / 'runtimes'}", flush=True)
+        print(f"{role} {node['host']}/{node['container']} 固化实验脚本和配置：{target}", flush=True)
         command = in_container(node["host"], node["container"], "python3", "-B", "-c", _INSTALL,
                                str(target), digest, attach_stdin=True)
         status = subprocess.run(command, input=data, timeout=60, check=False).returncode
         if status:
             raise RuntimeError(f"{node['host']}/{node['container']} 无法安装本次实验脚本（{status}）：{target}")
-        source = in_container(node["host"], node["container"], "python3", "-I", "-B",
-                              str(target / EXPERIMENT_DIR / "orchestration/freeze_sources.py"),
-                              str(home / "ai-infra-dev"), str(target), json.dumps(revisions), json.dumps(core_revisions), native_dir)
-        status = subprocess.run(source, stdin=subprocess.DEVNULL, timeout=600, check=False).returncode
-        if status:
-            raise RuntimeError(f"{node['host']}/{node['container']} 无法固化源码（{status}）：{target}")
-        print("  部署 worktree 共享主仓的 Git 对象；保留主仓，清理实验时先在容器内用 git worktree remove 注销。", flush=True)
+        if revisions or core_revisions:
+            native_dir = expand_home(node["native_artifacts_dir"], home) if node.get("native_artifacts_dir") else ""
+            print(f"  冻结后的 runtime 目录：{target.parent / 'runtimes'}", flush=True)
+            source = in_container(node["host"], node["container"], "python3", "-I", "-B",
+                                  str(target / EXPERIMENT_DIR / "orchestration/freeze_sources.py"),
+                                  str(home / "ai-infra-dev"), str(target), json.dumps(revisions), json.dumps(core_revisions), native_dir)
+            status = subprocess.run(source, stdin=subprocess.DEVNULL, timeout=600, check=False).returncode
+            if status:
+                raise RuntimeError(f"{node['host']}/{node['container']} 无法固化源码（{status}）：{target}")
+            print("  部署 worktree 共享主仓的 Git 对象；保留主仓，清理实验时先在容器内用 git worktree remove 注销。", flush=True)
         roots[role] = target
     return roots, digest

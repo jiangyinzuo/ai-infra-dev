@@ -25,8 +25,8 @@ class Node {
   model: Text
   devices: Listing<Int(this >= 0)>(!isEmpty, isDistinct)
   port: Port
-  rpc_port: Port
-  kv_port: Port
+  rpc_port: Port?
+  kv_port: Port?
   address: Text?
   home: Text?
   native_artifacts_dir: String(startsWith("/") || startsWith("~/"))?
@@ -42,8 +42,9 @@ class ProxyCommand {
 }
 
 class Group {
-  prefill: Dynamic
-  decode: Dynamic
+  server: Dynamic? = Null(new Dynamic {})
+  prefill: Dynamic? = Null(new Dynamic {})
+  decode: Dynamic? = Null(new Dynamic {})
   vllm_ascend_worktree: Worktree?
   vllm_worktree: Worktree?
   proxy: ProxyCommand?
@@ -55,9 +56,11 @@ class Benchmark {
   dataset_cache: Text?
 }
 
-prefill: Node
-decode: Node
-proxy: Proxy
+// A role stays absent until amended with `server { ... }` or its P/D equivalent.
+server: Node? = Null(new Node {})
+prefill: Node? = Null(new Node {})
+decode: Node? = Null(new Node {})
+proxy: Proxy? = Null(new Proxy {})
 // 新组用 ["名称"] { ... } 继承顶层 worktree；显式 null 才改用镜像内安装。
 groups: Mapping<Name, Group>(!isEmpty) = new {
   default = (_) -> new Group {

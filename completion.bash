@@ -252,7 +252,7 @@ _build_complete() {
             *)
                 case $action in
                     prepare) _complete_values -h --help --config --group --check --reuse --stage --serve-only --output --dry-run ;;
-                    run) _complete_values -h --help --prepared --config --step --group --stage --reuse --serve-only --allow-low-activity-processes --output --return-at --dry-run ;;
+                    run) _complete_values -h --help --prepared --config --step --group --stage --reuse --serve-only --startup-only --allow-low-activity-processes --output --return-at --dry-run ;;
                     return-time) _complete_values -h --help --output --at ;;
                 esac
                 ;;

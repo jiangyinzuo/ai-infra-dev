@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""从 WSL 启动两台已有容器中的 vLLM-Ascend PD 服务，Ctrl-C 停止本次部署。"""
+"""从 WSL 启动已有容器中的 vLLM-Ascend 服务，Ctrl-C 停止本次部署。"""
 
 import argparse
 import hashlib
@@ -45,6 +45,7 @@ from experiment.remote_process import (
 )
 from experiment.scenario_config import scenario_file
 from experiment.startup_timing import StartupTiming
+from experiment.topology import backend_roles, client_role, endpoint_port
 from experiment.vllm_serve_config_validate import (
     validate_vllm_serve_group,
 )
@@ -147,13 +148,14 @@ def _sync_mooncake_topology(scenarios: dict[str, dict]) -> None:
                     metadata.update(values)
 
 
-def _parse_devices(value: str) -> dict[str, list[int]]:
-    prefill, separator, decode = value.partition(":")
-    try:
-        p = parse_npu_ids(prefill, "--devices P")
-        d = parse_npu_ids(decode, "--devices D") if separator else p
-    except ValueError as error:
-        raise argparse.ArgumentTypeError(str(error)) from error
+def _parse_devices(value: str, roles: tuple[str, ...]) -> dict[str, list[int]]:
+    first, separator, second = value.partition(":")
+    if len(roles) == 1:
+        if separator:
+            raise ValueError("server 的 --devices 只接受一组 NPU ID")
+        return {roles[0]: parse_npu_ids(first, "--devices")}
+    p = parse_npu_ids(first, "--devices P")
+    d = parse_npu_ids(second, "--devices D") if separator else p
     return {"prefill": p, "decode": d}
 
 
@@ -180,16 +182,18 @@ def _node_revision(node: dict, home: Path, worktree: str, *, report: bool = Fals
 
 def services(config, group, directory, *, tiny_random=None, devices=None, dry_run=False, prepare=False,
              script_dirs=None, expected_commit=None, expected_core_commit=None):
-    p, d = config["prefill"], config["decode"]
+    """Return the server, or the prefill, decode and proxy in startup order."""
+    roles = backend_roles(config)
+    split = len(roles) > 1
+    if script_dirs is not None and len(script_dirs) != len(roles):
+        raise ValueError(f"--script-dirs 需要为 {'、'.join(roles)} 各指定一个路径")
     selected = config["groups"][group]
     scenarios, scenario_files = {}, {}
-    for role in ("prefill", "decode"):
+    for role in roles:
         scenarios[role], scenario_files[role] = scenario_file(selected[role]["config"], directory)
     validate_vllm_serve_group(scenarios, directory, group)
-    if devices is None:
-        device_counts = {role: len(config[role]["devices"]) for role in ("prefill", "decode")}
-    else:
-        for role in ("prefill", "decode"):
+    if devices is not None:
+        for role in roles:
             rank_size = prod(scenarios[role].get(key, 1) for key in (
                 "tensor-parallel-size", "pipeline-parallel-size", "prefill-context-parallel-size",
             ))
@@ -197,68 +201,75 @@ def services(config, group, directory, *, tiny_random=None, devices=None, dry_ru
             if remainder:
                 raise ValueError(f"{role} 的 --devices 数量必须是 TP×PP×PCP（{rank_size}）的整数倍")
             scenarios[role]["data-parallel-size"] = dp
-        _sync_mooncake_topology(scenarios)
-        device_counts = {role: len(devices[role]) for role in ("prefill", "decode")}
-    validate_vllm_serve_group(scenarios, directory, group, device_counts)
-    p_ip, d_ip = deployment_addresses(config, preview=dry_run or prepare)
-    direct = "127.0.0.1,localhost" if prepare else f"127.0.0.1,localhost,{p_ip},{d_ip}"
+        if split:
+            _sync_mooncake_topology(scenarios)
+    selections = devices if devices is not None else {role: config[role]["devices"] for role in roles}
+    validate_vllm_serve_group(scenarios, directory, group, {role: len(selections[role]) for role in roles})
+    addresses = deployment_addresses(config, preview=dry_run or prepare)
+    direct_hosts = ("127.0.0.1", "localhost")
+    if not prepare:
+        direct_hosts += addresses
+    direct = ",".join(dict.fromkeys(direct_hosts))
     no_proxy = {"NO_PROXY": direct, "no_proxy": direct}
     worktree = ascend_worktree(config, group)
     core_name = core_worktree(config, group)
     runtime_dir = config.get("runtime_dir")
     symbols = config.get("required_op_symbols", [])
     setup = config.get("setup") or ""
-    installer = Path(__file__).with_name("runtime_prepare.py").read_text(encoding="utf-8") if prepare and not dry_run else ""
+    model_only = not dry_run and not split and not (prepare and worktree)
+    installer = ""
+    if not dry_run and (prepare or model_only):
+        installer = Path(__file__).with_name("runtime_prepare.py").read_text(encoding="utf-8")
     check = Path(__file__).with_name("runtime_check.py").read_text(encoding="utf-8") if worktree and not dry_run else ""
     model_args = (
         ["--served-model-name", config["served_model"]]
         if tiny_random is None else _tiny_arguments(tiny_random)
     )
     if prepare and not dry_run:
-        print("读取 P/D 容器 HOME 并解析部署源码路径", flush=True)
-    p_home, d_home = (container_home(node, dry_run=dry_run) for node in (p, d))
-    p_scripts, d_scripts = script_dirs or (checkout_path(p_home), checkout_path(d_home))
-    commit, core_commit = expected_commit, expected_core_commit if core_name else None
-    # 按 worktree 选择源码；只有同一次 prepare 完成的快照须固定 HEAD，修复后可重新 prepare。
-    if worktree and not dry_run:
-        p_commit, d_commit = (
-            _node_revision(node, home, worktree, report=prepare, script_dir=script_dir)
-            for node, home, script_dir in ((p, p_home, p_scripts), (d, d_home, d_scripts))
-        )
-        if p_commit != d_commit:
-            raise ValueError(f"{worktree} 的 P/D 提交不一致：P={p_commit}，D={d_commit}")
-        if expected_commit is not None and p_commit != expected_commit:
-            raise ValueError(f"固化工作树 {worktree} 的 HEAD={p_commit}，预期={expected_commit}；请重新 prepare")
-        commit = p_commit
-        if prepare:
-            print(f"P/D 工作树提交一致（{commit}）", flush=True)
-    if core_name and not dry_run:
-        p_core, d_core = (
-            _node_revision(node, home, core_name, report=prepare, script_dir=script_dir)
-            for node, home, script_dir in ((p, p_home, p_scripts), (d, d_home, d_scripts))
-        )
-        if p_core != d_core:
-            raise ValueError(f"vLLM Core {core_name} 的 P/D 提交不一致：P={p_core}，D={d_core}")
-        if expected_core_commit is not None and p_core != expected_core_commit:
-            raise ValueError(f"固化 Core 工作树 {core_name} 的 HEAD={p_core}，预期={expected_core_commit}；请重新 prepare")
-        core_commit = p_core
+        print("读取容器 HOME 并解析部署源码路径", flush=True)
+    homes = {role: container_home(config[role], dry_run=dry_run) for role in roles}
+    scripts = (dict(zip(roles, script_dirs, strict=True)) if script_dirs is not None
+               else {role: checkout_path(home) for role, home in homes.items()})
+
+    def worktree_revision(name, expected, *, core=False):
+        if not name:
+            return None
+        if dry_run:
+            return expected
+        revisions = [
+            _node_revision(config[role], homes[role], name, report=prepare, script_dir=scripts[role])
+            for role in roles
+        ]
+        revision = revisions[0]
+        if split and revision != revisions[1]:
+            label = "vLLM Core " if core else ""
+            raise ValueError(f"{label}{name} 的 P/D 提交不一致：P={revision}，D={revisions[1]}")
+        if expected is not None and revision != expected:
+            label = "固化 Core 工作树" if core else "固化工作树"
+            raise ValueError(f"{label} {name} 的 HEAD={revision}，预期={expected}；请重新 prepare")
+        return revision
+
+    # 只有同一次 prepare 完成的快照须固定 HEAD，修复后可重新 prepare。
+    commit = worktree_revision(worktree, expected_commit)
+    if split and prepare and not dry_run and worktree:
+        print(f"P/D 工作树提交一致（{commit}）", flush=True)
+    core_commit = worktree_revision(core_name, expected_core_commit, core=True)
     runtime_suffix = commit[:12] if commit else "<HEAD前12位>"
     if core_name:
         runtime_suffix += "-core-" + (core_commit[:12] if core_commit else "<Core HEAD前12位>")
 
-    def vllm(role, node, ip, home, script_dir):
-        address, port = ip, node["port"]
+    def vllm(role, address):
+        node, home, script_dir = config[role], homes[role], scripts[role]
+        port = node["port"]
         environment = {
             **no_proxy,
             **config.get("env", {}),
             **node.get("env", {}),
-            **({} if prepare else {"VLLM_HOST_IP": address, "HCCL_IF_IP": address}),
         }
-        scenario = scenarios[role]
+        # 单机的 HTTP 绑定独立于集合通信，保留镜像或清单指定的数据网卡。
+        if split and not prepare:
+            environment.update(VLLM_HOST_IP=address, HCCL_IF_IP=address)
         config_file = scenario_files[role]
-        transfer = scenario["kv-transfer-config"]
-        # CLI 覆盖完整连接器配置，使 MultiConnector 的子端口随部署变化。
-        _bind_kv_transfer(transfer, node["kv_port"], tiny=tiny_random is not None)
         entrypoint = ["vllm"]
         model = expand_home(node["model"], home)
         probe = ["command", "-v", "vllm"]
@@ -277,7 +288,8 @@ def services(config, group, directory, *, tiny_random=None, devices=None, dry_ru
                 if prepare:
                     frozen = ["--frozen"] if script_dirs is not None else []
                     probe = ["python3", "-c", installer, *frozen, model, probe[0], *probe[2:]]
-        preflight = ("bash", "-ec", setup + "\n" + shlex.join(probe))
+        model_check = shlex.join(["python3", "-c", installer, "--model-only", model]) + "\n" if model_only else ""
+        preflight = ("bash", "-ec", setup + "\n" + model_check + shlex.join(probe))
         shell_exec = 'exec "$@"'
         prefix = [*entrypoint, "serve", model]
         temp_dirs = _CACHE_DIRS
@@ -292,24 +304,23 @@ if [[ -f "$1/generation_config.json" ]]; then
 fi
 exec {shlex.join(entrypoint)} serve "$VLLM_TINY_MODEL_DIR" --tokenizer "$1" "${{@:2}}"
 '''
-        command = [
-            *prefix, *model_args, "--host", address, "--port", str(port),
-            "--data-parallel-address", address, "--data-parallel-rpc-port", str(node["rpc_port"]),
-        ]
+        command = [*prefix, *model_args, "--host", address, "--port", str(port)]
+        if split:
+            command.extend(["--data-parallel-address", address, "--data-parallel-rpc-port", str(node["rpc_port"])])
+        visible_devices = ",".join(map(str, selections[role]))
         if devices is None:
-            environment.setdefault("ASCEND_RT_VISIBLE_DEVICES", ",".join(map(str, node["devices"])))
+            environment.setdefault("ASCEND_RT_VISIBLE_DEVICES", visible_devices)
         else:
-            selected_ids = devices[role]
-            rank_size = prod(scenario.get(key, 1) for key in (
-                "tensor-parallel-size", "pipeline-parallel-size", "prefill-context-parallel-size",
-            ))
-            dp, remainder = divmod(len(selected_ids), rank_size)
-            if remainder:
-                raise ValueError(f"{role} 的 --devices 数量必须是 TP×PP×PCP（{rank_size}）的整数倍")
-            environment["ASCEND_RT_VISIBLE_DEVICES"] = ",".join(map(str, selected_ids))
-            command.extend(["--data-parallel-size", str(dp), "--data-parallel-size-local", str(dp)])
+            environment["ASCEND_RT_VISIBLE_DEVICES"] = visible_devices
+            dp = str(scenarios[role]["data-parallel-size"])
+            command.extend(["--data-parallel-size", dp, "--data-parallel-size-local", dp])
+        if split:
+            transfer = scenarios[role]["kv-transfer-config"]
+            # CLI 覆盖完整连接器配置，使 MultiConnector 的子端口随部署变化。
+            _bind_kv_transfer(transfer, node["kv_port"], tiny=tiny_random is not None)
+            command.extend(["--kv-transfer-config", json.dumps(transfer)])
         command.extend([
-            "--kv-transfer-config", json.dumps(transfer), "--config",
+            "--config",
             str(synced_path(config_file, script_dir)) if isinstance(config_file, Path) else f"<generated>/{group}-{role}.yaml",
         ])
         if setup or tiny_random is not None:
@@ -320,23 +331,27 @@ exec {shlex.join(entrypoint)} serve "$VLLM_TINY_MODEL_DIR" --tokenizer "$1" "${{
             worktree=checkout, python=python, core=core, core_commit=core_commit,
         )
 
-    prefill = vllm("prefill", p, p_ip, p_home, p_scripts)
-    decode = vllm("decode", d, d_ip, d_home, d_scripts)
-    proxy = config["proxy"]
+    backends = {role: vllm(role, address) for role, address in zip(roles, addresses, strict=True)}
+    if not split:
+        return tuple(backends.values())
+    prefill = backends["prefill"]
+    decoder_role = client_role(config)
+    decode = backends[decoder_role]
+    proxy_port = endpoint_port(config)
     if proxy_spec := selected.get("proxy"):
-        proxy_command = [expand_home(arg, d_home) for arg in proxy_spec["command"]]
+        proxy_command = [expand_home(arg, homes[decoder_role]) for arg in proxy_spec["command"]]
     else:
         layerwise = _uses_layerwise_mooncake(scenarios["decode"]["kv-transfer-config"])
         script = _LAYERWISE_PROXY_SCRIPT if layerwise else _PROXY_SCRIPT
         proxy_command = ["python3", str(decode.worktree / script)]
     command = [
         *proxy_command,
-        "--host", decode.address, "--port", str(proxy["port"]),
+        "--host", decode.address, "--port", str(proxy_port),
         "--prefiller-hosts", prefill.address, "--prefiller-ports", str(prefill.port),
         "--decoder-hosts", decode.address, "--decoder-ports", str(decode.port),
     ]
     return prefill, decode, Service(
-        "proxy", decode.host, decode.container, decode.address, proxy["port"], command,
+        "proxy", decode.host, decode.container, decode.address, proxy_port, command,
         {**no_proxy, "ASCEND_RT_VISIBLE_DEVICES": ""},
         decode.checkout,
         commit=commit,
@@ -350,11 +365,11 @@ def check_running(processes, logs):
             raise RuntimeError(f"{role} 已退出（{code}），日志 {logs / (role + '.log')}")
 
 
-def wait_ready(service, decode, processes, logs, *, stop_at=None, cancel=None):
+def wait_ready(service, probe_source, processes, logs, *, stop_at=None, cancel=None):
     path = "/healthcheck" if service.role == "proxy" else "/health"
     url = service.url + path
     probe = in_container(
-        decode.host, decode.container, "curl", "--noproxy", "*", "-fsS",
+        probe_source.host, probe_source.container, "curl", "--noproxy", "*", "-fsS",
         "--max-time", "2", "-o", "/dev/null", url,
     )
     while cancel is None or not cancel.is_set():
@@ -391,16 +406,17 @@ def _check_resume(config: dict, group: str, directory: Path, previous: Path, can
     if not (previous / "aisbench-results.tar.gz").is_file():
         raise ValueError(f"未找到 GPQA 续跑归档：{previous / 'aisbench-results.tar.gz'}")
     resolved = {}
+    client = client_role(config)
     if len(candidates) == 1:
         stage = candidates[0]
     else:
-        decode_home = container_home(config["decode"])
-        resolved = discover_gpqa_inputs(config, directory, candidates, decode_home)
+        home = container_home(config[client])
+        resolved = discover_gpqa_inputs(config, directory, candidates, home)
         if len(resolved) != 1:
             raise ValueError("prepare --reuse 需要唯一的完整 GPQA Diamond 阶段，可通过 --stage 指定")
         stage = next(stage for stage in candidates if stage.id in resolved)
     settings = config["benchmark"]
-    roles = ("prefill", "decode")
+    roles = backend_roles(config)
     scenarios, scenario_configs = {}, {}
     for role in roles:
         scenario_configs[role], scenarios[role] = scenario_file(config["groups"][group][role]["config"], directory)
@@ -409,29 +425,32 @@ def _check_resume(config: dict, group: str, directory: Path, previous: Path, can
         {role: len(config[role]["devices"]) for role in roles},
     )
     task_config = directory / stage.config
-    tokenizer = settings.get("tokenizer_path") or config["decode"]["model"]
+    tokenizer = settings.get("tokenizer_path") or config[client]["model"]
     model = {"served": config["served_model"], "tokenizer": tokenizer, **{role: config[role]["model"] for role in roles}}
     # 绝对路径和普通参数可先与归档比较，容器 HOME 只在确实需要时读取。
-    print("核对 AISBench 精度配置、P/D 场景与模型路径", flush=True)
+    print("核对 AISBench 精度配置、服务配置与模型路径", flush=True)
     check_resume_config(previous, stage, task_config, scenarios, {
         key: value for key, value in model.items() if key == "served" or not (value == "~" or value.startswith("~/"))
     })
-    print("读取 P/D 容器 HOME 并解析模型和源码路径", flush=True)
+    print("读取服务容器 HOME 并解析模型和源码路径", flush=True)
     if not resolved:
-        decode_home = container_home(config["decode"])
-        resolved = discover_gpqa_inputs(config, directory, [stage], decode_home)
+        home = container_home(config[client])
+        resolved = discover_gpqa_inputs(config, directory, [stage], home)
         if stage.id not in resolved:
             raise ValueError(f"--reuse 需要完整 GPQA Diamond 精度任务：{stage.id}")
     dataset = Path(resolved[stage.id])
     stage = replace(stage, gpqa_dataset=str(dataset))
-    homes = {"prefill": container_home(config["prefill"]), "decode": decode_home}
-    for key, role in (("prefill", "prefill"), ("decode", "decode"), ("tokenizer", "decode")):
-        model[key] = expand_home(model[key], homes[role])
+    homes = {role: home if role == client else container_home(config[role]) for role in roles}
+    for role in roles:
+        model[role] = expand_home(model[role], homes[role])
+    model["tokenizer"] = expand_home(model["tokenizer"], home)
     worktree = ascend_worktree(config, group)
+    if not worktree:
+        raise ValueError("GPQA 续跑需要 vllm_ascend_worktree 以核对归档的源码提交")
     commits = [_node_revision(config[role], homes[role], worktree, report=True) for role in roles]
     core = core_worktree(config, group)
     core_commits = [_node_revision(config[role], homes[role], core, report=True) if core else None for role in roles]
-    print(f"读取并核对 D 容器 GPQA 数据集 {dataset}", flush=True)
+    print(f"读取并核对 {client} 容器 GPQA 数据集 {dataset}", flush=True)
     content = read_gpqa(config, dataset)
     questions = gpqa_questions(content)
     digest = hashlib.sha256(content).hexdigest()
@@ -440,11 +459,20 @@ def _check_resume(config: dict, group: str, directory: Path, previous: Path, can
     print(f"GPQA 归档兼容性校验通过，可复用 {len(run.predictions)}/{len(questions)} 条成功预测", flush=True)
 
 
+def _backends(plan):
+    return (service for service in plan if service.role != "proxy")
+
+
+def _probe_source(plan):
+    # P/D 从 Proxy 所在容器检查互访；单机服务从本容器检查（可绑定回环地址）。
+    return next(service for service in plan if service.role in {"decode", "server"})
+
+
 def _preflight(plan, logs: Path, *, stop_at: float | None = None, prepare: bool = False) -> None:
     logs.mkdir(parents=True, exist_ok=True)
     phase = "prepare" if prepare else "preflight"
     label = "准备" if prepare else "预检"
-    for service in plan[:2]:
+    for service in _backends(plan):
         if service.worktree is not None:
             action = "prepare · 安装" if prepare else "run · 启动目录"
             print(title(f"【{action} · {service.role}】{service.host}/{service.container}"), flush=True)
@@ -514,11 +542,12 @@ def _check_devices(service: Service, *, allow_low_activity_processes: bool = Fal
         raise RuntimeError(f"{service.role} {service.host} 目标 NPU 不可用，未启动本组服务：\n{error}") from error
 
 @contextmanager
-def running_services(plan, logs, *, stop_at=None, parallel_start=False, allow_low_activity_processes=False):
+def running_services(plan, logs, *, stop_at=None, parallel_start=False, allow_low_activity_processes=False, require_fresh=False):
     logs.mkdir(parents=True, exist_ok=True)
     print(f"本次部署日志在 {logs}", flush=True)
     processes = []
     states = []
+    probe_source = _probe_source(plan)
     with ExitStack() as cleanup:
         with StartupTiming(logs, (service.role for service in plan), parallel_start=parallel_start) as startup:
             for service in plan:
@@ -528,6 +557,8 @@ def running_services(plan, logs, *, stop_at=None, parallel_start=False, allow_lo
                     raise RuntimeError(f"{service.role} {service.url} 已占用，无法确认是当前组的服务")
                 reuse = status == identity
                 startup.services[service.role].reused = reuse
+                if require_fresh and reuse:
+                    raise RuntimeError(f"{service.role} {service.url} 已运行；测量启动耗时需要新启动的服务")
                 states.append((service, identity, reuse))
             # 先确认身份，再检查所有需要新启动的后端。不能把复用服务自己的 worker 当成冲突。
             for service, _, reuse in states:
@@ -535,12 +566,16 @@ def running_services(plan, logs, *, stop_at=None, parallel_start=False, allow_lo
                     _check_devices(service, allow_low_activity_processes=allow_low_activity_processes)
 
             def wait(service, cancel=None):
-                observed = wait_ready(service, plan[1], processes, logs, stop_at=stop_at, cancel=cancel)
+                observed = wait_ready(service, probe_source, processes, logs, stop_at=stop_at, cancel=cancel)
                 if observed is not None:
                     startup.ready(service.role, observed)
 
-            # P 和 D 的本地初始化互不依赖。Proxy 必须等两端就绪后才接收流量。
-            batches = (states[:2], states[2:]) if parallel_start else ((state,) for state in states)
+            # 后端可并行初始化，Proxy 等所有后端就绪后才接收流量。
+            if parallel_start:
+                backends = [state for state in states if state[0].role != "proxy"]
+                batches = (backends, *((state,) for state in states if state[0].role == "proxy"))
+            else:
+                batches = ((state,) for state in states)
             for batch in batches:
                 for service, identity, reuse in batch:
                     if service.worktree is not None and service.python is not None:
@@ -578,17 +613,17 @@ def running_services(plan, logs, *, stop_at=None, parallel_start=False, allow_lo
 
 
 def collect_metrics(plan, logs):
-    decode = plan[1]
-    for service in plan[:2]:
+    probe_source = _probe_source(plan)
+    for service in _backends(plan):
         command = in_container(
-            decode.host, decode.container, "curl", "--noproxy", "*", "-fsS",
+            probe_source.host, probe_source.container, "curl", "--noproxy", "*", "-fsS",
             "--max-time", "3", service.url + "/metrics",
         )
         with (logs / f"{service.role}-metrics.txt").open("wb") as output:
             subprocess.run(command, stdout=output, timeout=12, check=False)
 
 
-def deploy(plan, logs, *, ready_file=None, stop_at=None, parallel_start=False, allow_low_activity_processes=False):
+def deploy(plan, logs, *, ready_file=None, stop_at=None, parallel_start=False, allow_low_activity_processes=False, require_fresh=False):
     logs.mkdir(parents=True, exist_ok=True)
     (logs / "launch.json").write_text(json.dumps([
         {"role": s.role, "host": s.host, "container": s.container, "command": s.command, "env": s.environment, "commit": s.commit,
@@ -599,8 +634,9 @@ def deploy(plan, logs, *, ready_file=None, stop_at=None, parallel_start=False, a
     ], indent=2) + "\n", encoding="utf-8")
     _preflight(plan, logs, stop_at=stop_at)
     with running_services(plan, logs, stop_at=stop_at, parallel_start=parallel_start,
-                          allow_low_activity_processes=allow_low_activity_processes) as (processes, reused):
-        print(f"请求入口 {plan[2].url}/v1", flush=True)
+                          allow_low_activity_processes=allow_low_activity_processes, require_fresh=require_fresh) as (processes, reused):
+        endpoint = next(service for service in plan if service.role in {"proxy", "server"})
+        print(f"请求入口 {endpoint.url}/v1", flush=True)
 
         def check_active():
             check_running(processes, logs)
@@ -623,8 +659,8 @@ def main() -> int:
     parser.add_argument("--group", required=True, help="部署清单中的部署组")
     parser.add_argument("--tiny-random", type=Path, help="用 JSON 配方和各容器内的模型配置及 tokenizer 初始化随机权重")
     parser.add_argument(
-        "--devices", type=_parse_devices, metavar="P_IDS[:D_IDS]",
-        help="逗号分隔的 NPU 全局 ID，可用冒号分别指定 P/D。保持 TP 等规模并按选卡数调整 DP",
+        "--devices", metavar="IDS[:D_IDS]",
+        help="逗号分隔的 NPU 全局 ID，P/D 部署可用冒号分别指定。保持 TP 等规模并按选卡数调整 DP",
     )
     parser.add_argument(
         "--allow-low-activity-processes", action="store_true",
@@ -632,27 +668,36 @@ def main() -> int:
     )
     mode = parser.add_mutually_exclusive_group()
     parser.add_argument("--dry-run", action="store_true", help="打印命令或准备计划")
-    mode.add_argument("--preflight", action="store_true", help="只检查两端 runtime，不启动模型服务")
+    mode.add_argument("--preflight", action="store_true", help="只检查后端 runtime，不启动模型服务")
     mode.add_argument("--prepare", action="store_true", help="在已准备的容器中校验模型并安装缺失的 runtime")
     parser.add_argument("--reuse", type=Path, help="配合 --prepare，只读核对 GPQA 续跑归档与目标配置")
     parser.add_argument("--stage", help="配合 --prepare --reuse，选择完整 GPQA Diamond 阶段")
     parser.add_argument("--output", type=Path, help="本地服务日志目录")
     parser.add_argument("--ready-file", type=Path, help="部署就绪时创建此文件，收到 stdin EOF 时回收服务")
+    parser.add_argument("--require-fresh-start", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--config-dir", type=Path, help="部署清单中相对配置路径的基准目录")
-    parser.add_argument("--script-dirs", nargs=2, type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--script-dirs", nargs="+", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--expected-commit", help=argparse.SUPPRESS)
     parser.add_argument("--expected-core-commit", help=argparse.SUPPRESS)
     parser.add_argument("--stop-at", type=float, help="停止服务的 Unix 时间戳")
     args = parser.parse_args()
     try:
         config = load_snapshot(args.config) if args.script_dirs else load_deployment(args.config)
+        roles = backend_roles(config)
+        split = len(roles) > 1
+        try:
+            devices = _parse_devices(args.devices, roles) if args.devices is not None else None
+        except ValueError as error:
+            parser.error(str(error))
         directory = args.config_dir or args.config.resolve().parent
         worktree = ascend_worktree(config, args.group)
-        if args.prepare and not worktree:
+        if args.prepare and split and not worktree:
             raise ValueError(f"prepare 需要在 {args.group} 配置 vllm_ascend_worktree")
         if args.stage is not None and args.reuse is None:
             raise ValueError("--stage 需要 --prepare --reuse")
         if args.reuse is not None:
+            if not split:
+                raise ValueError("GPQA --reuse 需要 P/D 部署")
             from experiment.orchestration.benchmark import full_gpqa_stage
 
             candidates = [stage for stage in stages(config["benchmark"])
@@ -665,27 +710,31 @@ def main() -> int:
             else:
                 _check_resume(config, args.group, directory, args.reuse, candidates)
             return 0
-        parallel_start = config.get("parallel_start", False)
-        logs = None if args.dry_run else args.output or Path(tempfile.mkdtemp(prefix="vllm-pd-"))
+        parallel_start = split and config.get("parallel_start", False)
+        logs = None if args.dry_run else args.output or Path(tempfile.mkdtemp(prefix="vllm-pd-" if split else "vllm-"))
         plan = services(
-            config, args.group, directory, tiny_random=args.tiny_random, devices=args.devices,
+            config, args.group, directory, tiny_random=args.tiny_random, devices=devices,
             dry_run=args.dry_run, prepare=args.prepare,
             script_dirs=args.script_dirs, expected_commit=args.expected_commit, expected_core_commit=args.expected_core_commit,
         )
         if args.dry_run:
             if args.prepare:
-                print(f"{args.group}：校验模型并准备工作树 {worktree} 的 runtime")
-                for service in plan[:2]:
+                runtime = f"工作树 {worktree} 的 runtime" if worktree else "容器镜像中的 vLLM runtime"
+                print(f"{args.group}：校验模型并准备{runtime}")
+                for service in _backends(plan):
                     image = config[service.role]["image"]
-                    print(f"{service.role}  {service.host}/{service.container}  镜像 {image}，runtime {service.python}")
-                print("prepare 检查两端宿主机，按需同步工具、拉取镜像、用 bindfs 创建或恢复并启动容器")
+                    print(f"{service.role}  {service.host}/{service.container}  镜像 {image}，runtime {service.python or 'vllm'}")
+                print("prepare 检查后端宿主机，按需同步工具、拉取镜像、用 bindfs 创建或恢复并启动容器，核对 /mnt 直挂和 NFS")
+                if not worktree:
+                    print("检查模型配置与分片，确认容器内 vllm 命令可用")
+                    return 0
                 print("按需同步部署脚本和选定工作树，不同步模型权重")
                 if core := core_worktree(config, args.group):
                     print(f"同步、固化并安装显式指定的 vLLM Core 工作树：{core}")
                 else:
                     print("复用容器内已有的 vLLM Core，不同步、固化或安装 Core")
                 print("冻结目录缺少原生产物时按需构建 Ascend 扩展，不全量编译 ACLNN 算子")
-                print("检查 P/D 工作树提交、模型配置与分片、Python 导入路径及清单要求的原生算子")
+                print("检查工作树提交、模型配置与分片、Python 导入路径及清单要求的原生算子")
                 return 0
             if parallel_start:
                 print("P/D 并行启动，两端就绪后启动 Proxy")
@@ -694,7 +743,7 @@ def main() -> int:
                 if args.script_dirs and service.python:
                     print(f"  vLLM-Ascend：{service.worktree}\n  Python：{service.python}")
                 command = service.command
-                if args.devices is not None and service.role in args.devices:
+                if devices is not None and service.role in devices:
                     command = ["env", f"ASCEND_RT_VISIBLE_DEVICES={service.environment['ASCEND_RT_VISIBLE_DEVICES']}", *command]
                 print("  " + shlex.join(command))
             return 0
@@ -708,7 +757,7 @@ def main() -> int:
             print("Ctrl-C 停止本次部署", flush=True)
         signal.signal(signal.SIGTERM, interrupt_on_signal)
         deploy(plan, logs, ready_file=args.ready_file, stop_at=args.stop_at, parallel_start=parallel_start,
-               allow_low_activity_processes=args.allow_low_activity_processes)
+               allow_low_activity_processes=args.allow_low_activity_processes, require_fresh=args.require_fresh_start)
     except KeyboardInterrupt:
         return 130
     except CleanupError as error:

@@ -6,6 +6,8 @@ import yaml
 from aisbench.plan import stages
 from pkl_config import evaluate
 
+from .topology import backend_roles
+
 
 def load_deployment(path: Path) -> dict:
     """Evaluate the entire deployment (including its role modules) on the controller."""
@@ -17,9 +19,16 @@ def load_deployment(path: Path) -> dict:
         _check_deployment(config, manifest.parent)
     except ValueError as error:
         raise ValueError(f"{manifest}：{error}") from error
+    roles = backend_roles(config)
+    for role in ("server", "prefill", "decode", "proxy"):
+        if config[role] is None:
+            del config[role]
     for group in config["groups"].values():
-        for role in ("prefill", "decode"):
-            group[role] = {"config": group[role]}
+        for role in ("server", "prefill", "decode"):
+            if role in roles:
+                group[role] = {"config": group[role]}
+            else:
+                del group[role]
     return config
 
 
@@ -35,15 +44,33 @@ def _check_deployment(config: dict, directory: Path) -> None:
     from .memcache_meta_service import validate_memcache_meta_service
     from .network import deployment_addresses
 
+    node_roles = {role for role in ("server", "prefill", "decode", "proxy") if config[role] is not None}
+    if node_roles not in ({"server"}, {"prefill", "decode", "proxy"}):
+        raise ValueError("部署须指定 server，或同时指定 prefill、decode 和 proxy，不能混用")
+    roles = backend_roles(config)
+    standalone = roles == ("server",)
     deployment_addresses(config, preview=True)
-    if config["proxy"]["port"] == config["decode"]["port"]:
-        raise ValueError("Proxy 与 D 共用容器，需要不同的 HTTP 端口")
+    if standalone:
+        if config.get("memcache_meta_service") is not None:
+            raise ValueError("memcache_meta_service 需要 P/D 部署")
+    else:
+        for role in roles:
+            for port in ("rpc_port", "kv_port"):
+                if config[role][port] is None:
+                    raise ValueError(f"{role} 缺少 {port}")
+        if config["proxy"]["port"] == config["decode"]["port"]:
+            raise ValueError("Proxy 与 D 共用容器，需要不同的 HTTP 端口")
     stages(config["benchmark"])
     for name, group in config["groups"].items():
+        group_roles = {role for role in ("server", "prefill", "decode") if group[role] is not None}
+        if group_roles != set(roles):
+            raise ValueError(f"{name} 的服务配置必须与部署角色一致：{', '.join(roles)}")
+        if standalone and group["proxy"] is not None:
+            raise ValueError(f"{name} 的 proxy.command 需要 P/D 部署")
         ascend, core = ascend_worktree(config, name), core_worktree(config, name)
         if core is not None and (ascend is None or core == ascend):
             raise ValueError(f"{name} 的 vllm_worktree 需要与 vllm_ascend_worktree 分别指定不同目录")
-        if ascend is None and group["proxy"] is None:
+        if not standalone and ascend is None and group["proxy"] is None:
             raise ValueError(f"{name} 请指定 proxy.command 或 vllm_ascend_worktree")
     validate_memcache_meta_service(config, directory)
 

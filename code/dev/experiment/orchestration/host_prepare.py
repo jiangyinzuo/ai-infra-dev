@@ -12,10 +12,10 @@ from ssh_common.container import container_rebuild_hint
 from ssh_common.remote import SSH_DIR, devtools_command
 
 from ..remote_process import on_host, stream_prepare
+from ..topology import backend_roles
 
 _ROOT = Path(__file__).resolve().parents[1]
-_ROLES = ("prefill", "decode")
-_NODE_KEYS = ("host", "container", "image", "image_pull_min_free_bytes", "bindfs_home")
+_NODE_KEYS = ("host", "container", "image", "image_pull_min_free_bytes", "bindfs_home", "model")
 
 
 def _repair_command(action: str, host: str) -> list[str]:
@@ -24,12 +24,12 @@ def _repair_command(action: str, host: str) -> list[str]:
     return devtools_command("--no-hints", "binaries", "install-bindfs", host=host)
 
 
-def _node_options(node: dict) -> dict:
+def _node_options(node: dict, role: str) -> dict:
     host = node["host"]
     sync_all = shlex.join(devtools_command("sync-all", host=host))
     return {
         **{key: node[key] for key in _NODE_KEYS if node.get(key) is not None},
-        "require_host_network": node.get("address") is None,
+        "require_host_network": role != "server" and node.get("address") is None,
         "rebuild_hint": container_rebuild_hint(node["container"], host=host),
         "sync-repo_hint": f"\n同步宿主机的 ai-infra-dev：\n{shlex.join(_repair_command('sync-repo', host))}\n"
                           f"如需完整同步开发环境，从 WSL 执行：\n{sync_all}",
@@ -42,8 +42,8 @@ def _inventory(config: dict) -> dict:
     return {"all": {
         "hosts": {config[role]["host"]: {
             "pd_role": role,
-            "pd_node": _node_options(config[role]),
-        } for role in _ROLES},
+            "pd_node": _node_options(config[role], role),
+        } for role in backend_roles(config)},
         "vars": {
             "ansible_connection": "ssh",
             "ansible_user": REMOTE_USER,
@@ -58,6 +58,7 @@ def prepare_hosts(config: dict, logs: Path, *, check_only: bool = False) -> None
     if playbook is None:
         raise RuntimeError("prepare 需要控制端安装 ansible-core：\nuv tool install ansible-core")
     inventory = _inventory(config)
+    roles = backend_roles(config)
     hosts = inventory["all"]["hosts"]
     log = logs / "host-prepare.log"
     with TemporaryDirectory(prefix="pd-host-prepare-") as path:
@@ -66,13 +67,13 @@ def prepare_hosts(config: dict, logs: Path, *, check_only: bool = False) -> None
         inventory_file.write_text(json.dumps(inventory), encoding="utf-8")
         command = [playbook, "-i", str(inventory_file), str(_ROOT / "container_prepare.yml"), "--forks", "2", "--timeout", "8"]
         command += ["--extra-vars", json.dumps({"pd_plan_directory": path})]
-        print(f"Ansible 并行检查 P/D 宿主机 {', '.join(hosts)}，日志 {log}", flush=True)
+        print(f"Ansible 检查宿主机 {', '.join(hosts)}，日志 {log}", flush=True)
         environment = {**os.environ, "ANSIBLE_STDOUT_CALLBACK": "default", "ANSIBLE_CALLBACK_RESULT_FORMAT": "yaml"}
         attempted = set()
         while True:
             if status := stream_prepare(command, log, env=environment):
                 raise RuntimeError(f"宿主机检查失败（{status}），未开始准备操作，日志 {log}")
-            plans = {role: json.loads((directory / f"{role}.json").read_bytes()) for role in _ROLES}
+            plans = {role: json.loads((directory / f"{role}.json").read_bytes()) for role in roles}
             repairs = [(plan["action"], config[role]["host"]) for role, plan in plans.items()
                        if plan["action"] in {"sync-repo", "install-bindfs"}]
             if not repairs:
@@ -87,13 +88,13 @@ def prepare_hosts(config: dict, logs: Path, *, check_only: bool = False) -> None
                     raise RuntimeError(f"{host} {action} 失败（{status}），未开始容器准备，日志 {repair_log}")
                 attempted.add((action, host))
             log = logs / f"host-prepare-recheck-{len(attempted)}.log"
-            print(f"重新检查两端宿主机，日志 {log}", flush=True)
+            print(f"重新检查宿主机，日志 {log}", flush=True)
         if check_only:
             print("宿主机检查通过，未同步仓库、拉取镜像、创建或启动容器", flush=True)
             return
 
     source = None
-    for role in _ROLES:
+    for role in roles:
         plan = plans[role]
         if plan["action"] == "reuse":
             continue

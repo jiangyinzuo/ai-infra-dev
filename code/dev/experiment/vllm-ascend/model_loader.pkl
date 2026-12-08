@@ -1,0 +1,9 @@
+// 适用于容器直接挂载 NFS 权重目录。bindfs 会让 vLLM 看到 FUSE 文件系统，加载可能明显变慢。
+// 挂载与页缓存的实测记录见 ai-infra-dev#19：https://github.com/jiangyinzuo/ai-infra-dev/issues/19
+nfsModelLoader: Dynamic = new {
+  `safetensors-load-strategy` = "lazy"
+  `model-loader-extra-config` {
+    enable_multithread_load = true
+    num_threads = 8
+  }
+}

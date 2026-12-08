@@ -281,7 +281,8 @@ def _create_container(
         command = docker_command(args.name, home)
         for index, source in enumerate(sources):
             destination = home if index == 0 else str(source)
-            if bindfs is not None:
+            # 直接共享 /mnt 及显式指定的子目录，使容器看到宿主机的 NFS 文件系统。
+            if bindfs is not None and (index == 0 or not source.is_relative_to("/mnt")):
                 target = store.acquire(source, bindfs)
             else:
                 target = source

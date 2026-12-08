@@ -44,15 +44,18 @@ def _metrics(node: dict) -> bytes:
     argv = node["command"]
     address = IPv4Address(argv[argv.index("--host") + 1])
     port = int(argv[argv.index("--port") + 1])
-    return _remote_metrics(node["host"], address, port)
+    return _remote_metrics(node["host"], address, port, container=node.get("container"))
 
 
-def _remote_metrics(host: str, address: IPv4Address, port: int, *, timeout: int = 8) -> bytes:
+def _remote_metrics(host: str, address: IPv4Address, port: int, *, timeout: int = 8, container: str | None = None) -> bytes:
     url = f"http://{address}:{port}/metrics"
     # 固定为 GET /metrics；慢速 exporter 可加大有界超时，不转发请求体。
+    command = ["curl", "--noproxy", "*", "-fsS", "--max-time", str(timeout - 3), url]
+    if container is not None:
+        command = ["docker", "exec", "--", container, *command]
     return _read(str(_ROOT / "ssh/ssh2"), "-T", "-oBatchMode=yes", "-oConnectTimeout=5",
                  f"jiangyinzuo@{host}",
-                 shlex.join(["curl", "--noproxy", "*", "-fsS", "--max-time", str(timeout - 3), url]),
+                 shlex.join(command),
                  timeout=timeout)
 
 
@@ -229,6 +232,7 @@ def _register_run(routes, jobs, listener, output):
             summary_groups.update(row["group"] for row in csv.DictReader(file))
     from experiment.deployment import load_snapshot
     from experiment.launch_record import launch_services
+    from experiment.topology import backend_roles, client_role
 
     run_id = (output / "run-id").read_text().strip()
     config = load_snapshot(output / "deployment.yaml")
@@ -236,15 +240,15 @@ def _register_run(routes, jobs, listener, output):
     has_perf = any(task["kind"] == "perf" for task in tasks(benchmark))
     fallback_accuracy = "accuracy" if benchmark.get("tasks") is None else None
     plan = {stage.id: stage for stage in stages(benchmark)} if "tasks" in benchmark else {}
-    prefill_host, decode_host = (config[role]["host"] for role in ("prefill", "decode"))
+    hosts = {f"{role}_host": config[role]["host"] for role in backend_roles(config)}
+    site = config[client_role(config)]["host"].partition("-")[0]
     for group in config["groups"]:
         group_dir = output / group
         live = group == active_group and (group_dir / "launch.json").is_file()
         if not live and group not in summary_groups:
             continue
         key = hashlib.sha256(f"{output}/{group}".encode()).hexdigest()
-        labels = {"site": decode_host.partition("-")[0], "experiment": run_id, "group": group,
-                  "prefill_host": prefill_host, "decode_host": decode_host}
+        labels = {"site": site, "experiment": run_id, "group": group, **hosts}
 
         def active(group=group):
             return _active_group(output) == group

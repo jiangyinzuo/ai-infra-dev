@@ -40,6 +40,31 @@ def test_no_devices_refused_before_mount_or_create(monkeypatch, tmp_path):
         )
 
 
+@pytest.mark.parametrize("mapped", [True, False])
+def test_create_mounts_mnt_and_its_shares_directly(monkeypatch, tmp_path, mapped):
+    from argparse import Namespace
+    from unittest.mock import Mock
+
+    sources = [tmp_path, Path("/mnt"), Path("/mnt/weight"), Path("/mnt-backup")]
+    store = Mock()
+    store.acquire.side_effect = lambda path, _: Path("/views") / path.name
+    commands = []
+    monkeypatch.setattr(create, "_image_id", lambda _: "image-id")
+    monkeypatch.setattr(create, "runtime_mounts", lambda *_: [])
+    monkeypatch.setattr(create, "run", lambda *args, **kwargs: commands.append(args))
+    monkeypatch.setattr(create, "verify_identity", lambda *_: None)
+    create._create_container(Namespace(image="test", name="box"), str(tmp_path), sources,
+                             "/bin/bindfs" if mapped else None, store)
+
+    command, = (args for args in commands if args[:2] == ("docker", "create"))
+    volumes = [value for flag, value in zip(command, command[1:]) if flag == "--volume"]
+    home_source = Path("/views") / tmp_path.name if mapped else tmp_path
+    backup_source = "/views/mnt-backup" if mapped else "/mnt-backup"
+    assert volumes == [f"{home_source}:{tmp_path}", "/mnt:/mnt", "/mnt/weight:/mnt/weight",
+                       f"{backup_source}:/mnt-backup"]
+    assert [call.args[0] for call in store.acquire.call_args_list] == ([tmp_path, sources[-1]] if mapped else [])
+
+
 def test_create_local_platform_validation_precedes_handler(monkeypatch):
     from cli import build_parser
     from containers import interface

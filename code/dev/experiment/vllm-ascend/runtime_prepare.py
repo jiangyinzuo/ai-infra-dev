@@ -1,4 +1,4 @@
-"""Prepare one editable runtime inside an existing image container."""
+"""Validate a model and prepare an editable runtime inside an existing image container."""
 
 import json
 import os
@@ -173,10 +173,13 @@ def _prepare(model: Path, python: str, check: str, worktree: str, revision: str,
 if __name__ == "__main__":
     try:
         args = sys.argv[1:]
-        frozen = args[0] == "--frozen"
-        if frozen:
-            args = args[1:]
-        _prepare(Path(args[0]), *args[1:], frozen=frozen)
+        if args[0] == "--model-only":
+            _check_model(Path(args[1]))
+        else:
+            frozen = args[0] == "--frozen"
+            if frozen:
+                args = args[1:]
+            _prepare(Path(args[0]), *args[1:], frozen=frozen)
     except subprocess.CalledProcessError as error:
         sys.exit(f"runtime 准备失败（退出码 {error.returncode}）。如需重建现有环境，请先检查或移走其目录。")
     except (OSError, KeyError, ValueError) as error:

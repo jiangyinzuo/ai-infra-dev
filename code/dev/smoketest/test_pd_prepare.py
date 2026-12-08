@@ -71,6 +71,58 @@ def test_freeze_materializes_each_pkl_variant_as_native_yaml(tmp_path, monkeypat
                 assert "hisparse_config" in generated["attention-config"]
 
 
+def test_image_only_server_publishes_amended_serve_config_without_a_home_checkout(tmp_path, monkeypatch):
+    import yaml
+
+    monkeypatch.syspath_prepend(str(DEV))
+    from experiment.deployment import load_deployment
+    from experiment.orchestration import snapshot, source_prepare
+
+    home = tmp_path / "container-home"
+    base = tmp_path / "base.pkl"
+    base.write_text(f'''amends "{(EXPERIMENT / "deployment-schema.pkl").as_uri()}"
+server {{
+  host = "one-host"
+  container = "glm"
+  image = "vllm-ascend:glm"
+  model = "/mnt/models/GLM-5.3"
+  devices {{ 0; 1 }}
+  port = 8100
+  home = {json.dumps(str(home))}
+}}
+groups {{ ["glm53"] {{ server = new Dynamic {{ `tensor-parallel-size` = 2; `max-model-len` = 4096 }} }} }}
+benchmark {{ tasks {{}} }}
+served_model = "glm53"
+runtime_dir = "~/runtime"
+''')
+    manifest = tmp_path / "deployment.pkl"
+    manifest.write_text('''amends "base.pkl"
+server { port = 8200 }
+groups { ["glm53"] { server { `max-model-len` = 8192 } } }
+''')
+    config = load_deployment(manifest)
+    assert config["server"]["port"] == 8200
+    assert config["server"]["model"] == "/mnt/models/GLM-5.3"
+
+    # Reused images need neither a controller Git HEAD nor an ai-infra-dev checkout in the container.
+    def unexpected_git(*args, **kwargs):
+        pytest.fail("image-only prepare accessed Git source staging")
+
+    monkeypatch.setattr(source_prepare, "git", unexpected_git)
+    revisions, cores = source_prepare.prepare_sources(config, [], [])
+
+    root = tmp_path / "ai-infra-dev"
+    files = snapshot.freeze(root, config, tmp_path)
+    monkeypatch.setattr(snapshot, "in_container", lambda _host, _container, _python, *args, **kwargs: (sys.executable, *args))
+    roots, _ = snapshot.publish(root, config, "prep-test", files, revisions, cores)
+
+    target = home / "ai-infra-dev-runtime-data/runs/prep-test/server/ai-infra-dev"
+    assert roots == {"server": target}
+    assert not (target / "code/vllm-ascend-workspace").exists()
+    relative = Path(config["groups"]["glm53"]["server"]["config"]).relative_to(root.name)
+    assert yaml.safe_load((target / relative).read_text()) == {"tensor-parallel-size": 2, "max-model-len": 8192}
+
+
 @pytest.mark.parametrize("mixed_core", [False, True])
 @pytest.mark.parametrize("failure", [None, "inputs", "runtime", "serve-only"])
 def test_prepare_publishes_ready_only_after_inputs_and_runtime_pass(tmp_path, monkeypatch, failure, mixed_core, capsys):
@@ -197,7 +249,8 @@ def test_prepare_finishes_image_checks_before_bindfs_creation(
     cli.parent.mkdir(parents=True)
     cli.touch()
     image = "registry.test/project/image:r223"
-    node = {"container": "test-pd", "image": image, "bindfs_home": str(bindfs_home)}
+    model = "/mnt/weight/model"
+    node = {"container": "test-pd", "image": image, "bindfs_home": str(bindfs_home), "model": model}
     if explicit_budget:
         node["image_pull_min_free_bytes"] = 300
     events = []
@@ -205,10 +258,11 @@ def test_prepare_finishes_image_checks_before_bindfs_creation(
 
     def run(command, **kwargs):
         if command[:3] == ["docker", "container", "inspect"]:
-            if status == "absent":
+            if status == "absent" and "create" not in events:
                 return subprocess.CompletedProcess(command, 1, "", "Error: No such container: test-pd")
             container_image = "sha256:other" if status == "mismatch" else "sha256:installed"
-            result = [{"Image": container_image, "State": {"Status": "running"}}]
+            result = [{"Image": container_image, "State": {"Status": "running"},
+                       "Mounts": [{"Type": "bind", "Source": "/mnt", "Destination": "/mnt"}]}]
         elif command[:3] == ["docker", "image", "inspect"]:
             assert command[-1] == image
             if not cached:
@@ -226,6 +280,13 @@ def test_prepare_finishes_image_checks_before_bindfs_creation(
         return subprocess.CompletedProcess(command, 0, json.dumps(result), "")
 
     def check_output(command, **kwargs):
+        stat = ["stat", "-f", "-c", "%T", "--", model]
+        if command == stat:
+            events.append("host-nfs")
+            return "nfs\n"
+        if command == ["docker", "exec", "test-pd", *stat]:
+            events.append("container-nfs")
+            return "nfs\n"
         if command[-1] == "{{.DockerRootDir}}":
             return root
         if command[-1] == "{{.OSType}}/{{.Architecture}}":
@@ -260,12 +321,46 @@ def test_prepare_finishes_image_checks_before_bindfs_creation(
         expected = [] if cached else [*([] if explicit_budget else ["manifest"]), "space"]
         if status == "running":
             assert plan == {"action": "reuse"}
+            expected.append("container-nfs")
         else:
             need = None if cached else 300 if explicit_budget else 400
             assert plan == {"action": "create", "pull_min_free_bytes": need}
+            expected.append("host-nfs")
             if not check_only:
-                expected += [*(["pull"] if not cached else []), "create"]
+                expected += [*(["pull"] if not cached else []), "create", "container-nfs"]
         assert events == expected
+
+
+@pytest.mark.parametrize(("mount", "model", "fstype", "submounts", "error"), [
+    ({"Type": "bind", "Source": "/tmp/bindfs/view"}, "/mnt/weight/glm", "nfs", "", "直接挂载"),
+    ({"Type": "volume", "Source": "/mnt"}, "/mnt/weight/glm", "nfs", "", "直接挂载"),
+    (None, "/mnt/weight/glm", "nfs", "", "缺少挂载"),
+    ({"Type": "bind", "Source": "/mnt"}, "/mnt/weight/glm", "ext4", "nfs /mnt/other", "实际文件系统为 ext4"),
+    ({"Type": "bind", "Source": "/mnt"}, "/mnt/weight/glm", "nfs4", "", None),
+    ({"Type": "bind", "Source": "/mnt"}, "/data/glm", "xfs", "nfs4 /mnt/weight", None),
+    ({"Type": "bind", "Source": "/mnt"}, "/data/glm", "xfs", "nfs /mnt-other", "未检测到所需 NFS"),
+])
+def test_prepare_checks_the_effective_nfs_mount(monkeypatch, mount, model, fstype, submounts, error):
+    prepare = runpy.run_path(str(EXPERIMENT / "container_prepare.py"))["_prepare"]
+    node = {"container": "box", "image": "image", "model": model}
+    mounts = [dict(mount, Destination="/mnt")] if mount else []
+    container = {"Image": "image", "State": {"Status": "running"}, "Mounts": mounts}
+    monkeypatch.setitem(prepare.__globals__, "_inspect", lambda kind, _: container if kind == "container" else {"Id": "image"})
+
+    def output(command, **kwargs):
+        assert command[:3] == ["docker", "exec", "box"]
+        path = model if model.startswith("/mnt/") else "/mnt"
+        if command[3:] == ["stat", "-f", "-c", "%T", "--", path]:
+            return fstype
+        assert path == "/mnt" and command[3:] == ["findmnt", "-rn", "-o", "FSTYPE,TARGET"]
+        return submounts
+
+    monkeypatch.setattr(subprocess, "check_output", output)
+    if error:
+        with pytest.raises(ValueError, match=error):
+            prepare(node, check_only=True)
+    else:
+        assert prepare(node, check_only=True) == {"action": "reuse"}
 
 
 @pytest.mark.parametrize("explicit_core", [False, True])
@@ -474,7 +569,7 @@ def test_prepare_shows_remote_diagnostics_and_keeps_them_in_each_log(tmp_path, m
 
 
 @pytest.mark.parametrize("mode", [
-    "check", "apply", "wrong-image", "wrong-network", "missing-bindfs", "dead", "paused", "explicit-address",
+    "check", "standalone-check", "apply", "wrong-image", "wrong-network", "missing-bindfs", "dead", "paused", "explicit-address",
     "repair-bindfs", "repair-repo", "repo-read-only", "repo-sync-failure",
 ])
 def test_ansible_checks_both_hosts_before_creating_or_starting_containers(tmp_path, monkeypatch, capfdbinary, mode):
@@ -486,9 +581,12 @@ def test_ansible_checks_both_hosts_before_creating_or_starting_containers(tmp_pa
     docker = tmp_path / "docker"
     docker.write_text("""#!/bin/sh
 case "$1 $2 $3" in
-  'container inspect pd-p') echo 'Error: No such container: pd-p' >&2; exit 1 ;;
+  'container inspect pd-p')
+    if test ! -f "$HOME/created"; then echo 'Error: No such container: pd-p' >&2; exit 1; fi
+    printf '[{"Image":"sha256:ready","State":{"Status":"running"},"Mounts":[{"Type":"bind","Source":"/mnt","Destination":"/mnt"}]}]\\n' ;;
   'container inspect jiangyinzuo-pd-d')
-    printf '[{"Id":"decode-id","Image":"sha256:ready","State":{"Status":"%s"},"HostConfig":{"NetworkMode":"%s"}}]\\n' "$PD_STATUS_D" "$PD_NETWORK_D" ;;
+    printf '[{"Id":"decode-id","Image":"sha256:ready","State":{"Status":"%s"},"HostConfig":{"NetworkMode":"%s"},"Mounts":[{"Type":"bind","Source":"/mnt","Destination":"/mnt"}]}]\\n' "$PD_STATUS_D" "$PD_NETWORK_D" ;;
+  'exec pd-p stat'|'exec jiangyinzuo-pd-d stat') echo nfs ;;
   'image inspect image-p')
     if test ! -f "$HOME/pulled"; then echo 'Error: No such image: image-p' >&2; exit 1; fi
     printf '%s\\n' '[{"Id":"sha256:ready"}]' ;;
@@ -499,12 +597,15 @@ case "$1 $2 $3" in
 esac
 """)
     docker.chmod(0o755)
+    stat_cli = tmp_path / "stat"
+    stat_cli.write_text('#!/bin/sh\nif [ "$*" = "-f -c %T -- /mnt/weight/glm" ]; then echo nfs; else exec /usr/bin/stat "$@"; fi\n')
+    stat_cli.chmod(0o755)
     bindfs = tmp_path / "bindfs"
     bindfs.touch(mode=0o755)
     monkeypatch.setenv("PATH", str(tmp_path), prepend=":")
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("PD_IMAGE_D", "wrong" if mode == "wrong-image" else "ready")
-    monkeypatch.setenv("PD_NETWORK_D", "bridge" if mode in ("wrong-network", "explicit-address") else "host")
+    monkeypatch.setenv("PD_NETWORK_D", "bridge" if mode in ("wrong-network", "explicit-address", "standalone-check") else "host")
     monkeypatch.setenv("PD_STATUS_D", mode if mode in ("dead", "paused") else "exited")
     if mode in {"missing-bindfs", "repair-bindfs"}:
         (tmp_path / "bindfs-missing-on-decode").touch()
@@ -534,11 +635,13 @@ def recover_and_start(name, *, expected_stopped_id, check_only):
         print('recovered pd-d', flush=True)
 ''')
     config = {
-        "prefill": {"host": "pd-prefill", "container": "pd-p", "image": "image-p", "image_pull_min_free_bytes": 1},
-        "decode": {"host": "pd-decode", "container": "jiangyinzuo-pd-d", "image": "image-d"},
+        "prefill": {"host": "pd-prefill", "container": "pd-p", "image": "image-p", "image_pull_min_free_bytes": 1, "model": "/mnt/weight/glm"},
+        "decode": {"host": "pd-decode", "container": "jiangyinzuo-pd-d", "image": "image-d", "model": "/mnt/weight/glm"},
     }
     if mode == "explicit-address":
         config["decode"]["address"] = "192.0.2.2"
+    if mode == "standalone-check":
+        config = {"server": config["decode"]}
     build_inventory = host_prepare._inventory
 
     def inventory(nodes):
@@ -597,7 +700,7 @@ def recover_and_start(name, *, expected_stopped_id, check_only):
     host_log = (tmp_path / "host-prepare.log").read_bytes()
     terminal = capfdbinary.readouterr().out
     assert host_log in terminal
-    assert "计划使用 bindfs 创建容器 pd-p".encode() in host_log
+    assert ("计划使用 bindfs 创建容器 pd-p".encode() in host_log) == (mode != "standalone-check")
     expected = ("无法加载 recover-and-start" if mode in {"repair-repo", "repo-read-only", "repo-sync-failure"}
                 else "宿主机缺少 bindfs" if mode == "repair-bindfs" else blocked.get(mode, "plan recover pd-d"))
     assert expected.encode() in host_log

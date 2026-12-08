@@ -18,6 +18,7 @@ from worktree_sync import NON_FAST_FORWARD, sync_worktree
 from pyscript_common.dependency import DependencyWhenExecuteOnRemote
 
 from ..remote_process import checkout_path, container_home, in_container
+from ..topology import backend_roles
 
 _WORKSPACE = ASCEND.path.parent.relative_to(AI_INFRA_DEV.path)
 _REVISION = r"[a-f0-9]{40}"
@@ -64,6 +65,8 @@ def _revision(node: dict, path: Path) -> str | None:
 
 
 def prepare_sources(config: dict, worktrees: list[str], core_worktrees: list[str]) -> tuple[dict[str, str], dict[str, str]]:
+    if not worktrees and not core_worktrees:
+        return {}, {}
     workspace = REPO_ROOT / _WORKSPACE
     local_ascend = workspace / ASCEND.path.name
     cores = {}
@@ -84,7 +87,7 @@ def prepare_sources(config: dict, worktrees: list[str], core_worktrees: list[str
             raise ValueError(f"未找到本机 vLLM-Ascend 工作树：{source}")
         selected[name] = _local_revision(source)
 
-    for role in ("prefill", "decode"):
+    for role in backend_roles(config):
         node = config[role]
         host = node["host"]
         root = checkout_path(container_home(node))
