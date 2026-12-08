@@ -18,30 +18,59 @@ INSTALLER = EXPERIMENT / "vllm-ascend/runtime_prepare.py"
 MANIFEST = EXPERIMENT / "deployment-suzhou-a3-team1-133-135.pkl"
 
 
-@pytest.mark.parametrize(("manifest", "hosts", "image_platform"), [
-    (MANIFEST.name, ("suzhou-a3-team1-133", "suzhou-a3-team1-135"), "a3"),
-    ("deployment-xiaoqiaoling-a3-24-25.pkl", ("xiaoqiaoling-a3-24", "xiaoqiaoling-a3-25"), "a3"),
-    ("deployment-a5-128-129.pkl", ("lianqiuhu-a5-128", "lianqiuhu-a5-129"), "a5-openeuler"),
-    ("deployment-126-127.pkl", ("lianqiuhu-a5-126", "lianqiuhu-a5-127"), "a5-openeuler"),
+@pytest.mark.parametrize(("manifest", "hosts", "use_swr"), [
+    (MANIFEST.name, ("suzhou-a3-team1-133", "suzhou-a3-team1-135"), False),
+    ("deployment-xiaoqiaoling-a3-24-25.pkl", ("xiaoqiaoling-a3-24", "xiaoqiaoling-a3-25"), False),
+    ("deployment-a5-128-129.pkl", ("lianqiuhu-a5-128", "lianqiuhu-a5-129"), False),
+    ("deployment-126-127.pkl", ("lianqiuhu-a5-126", "lianqiuhu-a5-127"), False),
+    ("deployment-a5-perf-hidevlab-3-51-4-52.pkl", ("hidevlab-3-51", "hidevlab-4-52"), True),
 ])
-def test_prepare_preview_plans_one_shared_runtime_with_platform_r223(tmp_path, manifest, hosts, image_platform):
+def test_prepare_preview_plans_one_shared_runtime_with_configured_image_tag(
+    tmp_path, monkeypatch, manifest, hosts, use_swr,
+):
+    monkeypatch.syspath_prepend(str(DEV))
+    from pkl_config import evaluate
+
+    path = EXPERIMENT / manifest
+    config = evaluate(path, EXPERIMENT / "deployment-schema.pkl")
     result = subprocess.run(
         [sys.executable, "-B", str(DEV), "experiment", "prepare",
-         "--config", str(EXPERIMENT / manifest), "--dry-run"],
+         "--config", str(path), "--dry-run"],
         env={**os.environ, "HOME": str(tmp_path)}, check=False, capture_output=True, text=True, timeout=8,
     )
     assert result.returncode == 0, result.stderr
-    for host in hosts:
-        assert result.stdout.count(f"{host}/") == 1
     assert result.stdout.count("工作树 vllm-ascend-p-dcp-d-hisparse-v2 的 runtime") == 1
-    image_tag = f"nightly-ci-main-{image_platform}-cann9.3.0_20261203200000-20261204-r223"
-    assert result.stdout.count(image_tag) == 2
+    repository = ("swr.cn-north-12.myhuaweicloud.com/atlas_inference/vllm-ascend" if use_swr
+                  else "harbor.computing.lab.rnd.huawei.com/hisecr/vllm-ascend")
+    for role, host in zip(("prefill", "decode"), hosts, strict=True):
+        node = config[role]
+        tag = node["image_tag"] or config["image_tag"]
+        assert f"{role}  {host}/{node['container']}  镜像 {repository}:{tag}，" in result.stdout
     assert "固化脚本和源码 → 检查 AISBench 输入 → 安装隔离 runtime" in result.stdout
     assert "用 bindfs 创建" in result.stdout
     assert "模型配置与分片" in result.stdout
     assert "Python 导入路径" in result.stdout
     assert "复用容器内已有的 vLLM Core，不同步、固化或安装 Core" in result.stdout
     assert not (tmp_path / "ai-infra-dev-runtime-data").exists()
+
+
+def test_prepare_check_preview_routes_mixed_hosts_and_respects_tag_overrides(tmp_path):
+    manifest = tmp_path / "mixed.pkl"
+    manifest.write_text(f'''amends "{MANIFEST.as_uri()}"
+image_tag = "test-shared"
+prefill {{ host = "hidevlab-3-51" }}
+decode {{ image_tag = "test-decode" }}
+''')
+    result = subprocess.run(
+        [sys.executable, "-B", str(DEV), "experiment", "prepare",
+         "--config", str(manifest), "--check", "--dry-run"],
+        check=True, capture_output=True, text=True, timeout=8,
+    )
+    prefill, decode = (line for line in result.stdout.splitlines() if " 镜像 " in line)
+    assert prefill.startswith("prefill  hidevlab-3-51/")
+    assert prefill.endswith(" 镜像 swr.cn-north-12.myhuaweicloud.com/atlas_inference/vllm-ascend:test-shared")
+    assert decode.startswith("decode  suzhou-a3-team1-135/")
+    assert decode.endswith(" 镜像 harbor.computing.lab.rnd.huawei.com/hisecr/vllm-ascend:test-decode")
 
 
 def test_freeze_materializes_each_pkl_variant_as_native_yaml(tmp_path, monkeypatch):
@@ -90,7 +119,8 @@ def test_image_only_server_publishes_amended_serve_config_without_a_home_checkou
 server {{
   host = "one-host"
   container = "glm"
-  image = "vllm-ascend:glm"
+  image_url = "registry.test:5000/project/vllm-ascend"
+  image_tag = "glm"
   model = "/mnt/models/GLM-5.3"
   devices {{ 0; 1 }}
   port = 8100
@@ -107,6 +137,7 @@ server { port = 8200 }
 groups { ["glm53"] { server { `max-model-len` = 8192 } } }
 ''')
     config = load_deployment(manifest)
+    assert config["server"]["image"] == "registry.test:5000/project/vllm-ascend:glm"
     assert config["server"]["port"] == 8200
     assert config["server"]["model"] == "/mnt/models/GLM-5.3"
 
@@ -267,7 +298,7 @@ def test_prepare_finishes_image_checks_before_bindfs_creation(
     host_home = tmp_path / "host home"
     monkeypatch.setattr(Path, "home", lambda: host_home)
     bindfs_home = tmp_path / "mounted home"
-    image = "registry.test/project/image:r223"
+    image = "registry.test/project/image:test-build"
     model = "/mnt/weight/model"
     node = {"container": "test-pd", "image": image, "bindfs_home": str(bindfs_home), "model": model, "host": "pd-host"}
     if explicit_budget:

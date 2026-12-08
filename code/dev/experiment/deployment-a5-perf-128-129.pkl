@@ -1,6 +1,6 @@
 amends "deployment-a5-perf.pkl"
 
-local containerName = "jiangyinzuo-glm53-a5-r223"
+local containerName = "jiangyinzuo-glm53-a5"
 local modelPath = "/mnt/share/weights/GLM-5.3-w4a4c8-mxfp4"
 
 prefill {

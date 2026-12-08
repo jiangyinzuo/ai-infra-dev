@@ -6,7 +6,8 @@ runtime_dir = "~/ai-infra-dev-runtime-data/glm53-startup"
 server {
   host = "xiaoqiaoling-a3-29"
   container = "jiangyinzuo-glm53-a3-startup"
-  image = "quay.io/ascend/vllm-ascend:v0.34.0rc1-a3"
+  image_url = "quay.io/ascend/vllm-ascend"
+  image_tag = "v0.34.0rc1-a3"
   model = "/mnt/weight/GLM-5.3-w8a8c8"
   devices { for (id in IntSeq(0, 15)) { id } }
   address = "127.0.0.1"

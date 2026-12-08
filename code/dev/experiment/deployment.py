@@ -6,7 +6,12 @@ import yaml
 from aisbench.plan import stages
 from pkl_config import evaluate
 
+from .network import deployment_addresses
 from .topology import backend_roles
+
+# network loads remote_process, which adds the repository's ssh directory for direct CLI invocations.
+from ssh_common.config import is_internet_access_host
+from ssh_common.images import HARBOR_IMAGE, SWR_IMAGE
 
 
 def load_deployment(path: Path) -> dict:
@@ -20,6 +25,16 @@ def load_deployment(path: Path) -> dict:
     except ValueError as error:
         raise ValueError(f"{manifest}：{error}") from error
     roles = backend_roles(config)
+    default_tag = config.pop("image_tag")
+    for role in roles:
+        node = config[role]
+        tag = node.pop("image_tag") or default_tag
+        if tag is None:
+            raise ValueError(f"{manifest}：{role} 缺少 image_tag")
+        url = node.pop("image_url")
+        if url is None:
+            url = SWR_IMAGE if is_internet_access_host(node["host"]) else HARBOR_IMAGE
+        node["image"] = f"{url}:{tag}"
     for role in ("server", "prefill", "decode", "proxy"):
         if config[role] is None:
             del config[role]
@@ -42,7 +57,6 @@ def load_snapshot(path: Path) -> dict:
 
 def _check_deployment(config: dict, directory: Path) -> None:
     from .memcache_meta_service import validate_memcache_meta_service
-    from .network import deployment_addresses
 
     node_roles = {role for role in ("server", "prefill", "decode", "proxy") if config[role] is not None}
     if node_roles not in ({"server"}, {"prefill", "decode", "proxy"}):

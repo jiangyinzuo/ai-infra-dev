@@ -1,5 +1,7 @@
 amends "deployment-a5-perf.pkl"
 
+image_tag = "nightly-ci-main-a5-openeuler-cann9.3.0_20261203200000-20261207-r246"
+
 env {
   ["ASCEND_GLOBAL_RESOURCE_CONFIG"] = #"{"comm_resource_config.protocol_desc":["uboe:device"]}"#
 }

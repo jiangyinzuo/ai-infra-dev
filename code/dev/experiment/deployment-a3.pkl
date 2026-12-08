@@ -8,17 +8,15 @@ required_op_symbols {
   "aclnnKvQuantSparseFlashAttentionVllm"
 }
 env { ["HCCL_BUFFSIZE"] = "200" }
-local imageRef = "harbor.computing.lab.rnd.huawei.com/hisecr/vllm-ascend:nightly-ci-main-a3-cann9.3.0_20261203200000-20261204-r223"
+image_tag = "nightly-ci-main-a3-cann9.3.0_20261203200000-20261204-r223"
 // Docker 存储预算包括下载和解压，按完整镜像预留。
 local imagePullBudget = 36000000000
 local npuIds = new Listing { 0; 1; 2; 3; 4; 5; 6; 7; 8; 9; 10; 11; 12; 13; 14; 15 }
 prefill {
-  image = imageRef
   image_pull_min_free_bytes = imagePullBudget
   devices = npuIds
 }
 decode {
-  image = imageRef
   image_pull_min_free_bytes = imagePullBudget
   devices = npuIds
 }

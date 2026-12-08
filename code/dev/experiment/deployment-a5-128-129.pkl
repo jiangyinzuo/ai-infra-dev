@@ -1,7 +1,7 @@
 // 节点路径中的 ~/ 使用容器 HOME；服务 IPv4 从 HCCL_SOCKET_IFNAME 指定网卡获取。
 amends "deployment-a5.pkl"
 
-local containerName = "jiangyinzuo-glm53-a5-r223"
+local containerName = "jiangyinzuo-glm53-a5"
 local modelPath = "/mnt/share/weights/GLM-5.3-w4a4c8-mxfp4"
 
 prefill {

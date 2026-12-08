@@ -1,7 +1,7 @@
 // P 使用 129 的 950PR，D 使用 126 的 950DT。
 amends "deployment-a5-perf.pkl"
 
-local containerName = "jiangyinzuo-glm53-a5-r223"
+local containerName = "jiangyinzuo-glm53-a5"
 local modelPath = "/mnt/share/weights/GLM-5.3-w4a4c8-mxfp4"
 
 prefill {
