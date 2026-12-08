@@ -1,0 +1,19 @@
+amends "deployment-a5-perf.pkl"
+
+env {
+  ["ASCEND_GLOBAL_RESOURCE_CONFIG"] = #"{"comm_resource_config.protocol_desc":["uboe:device"]}"#
+}
+
+local containerName = "jiangyinzuo-glm53-a5-r246"
+local modelPath = "/mnt/share/weight/GLM-5.3-w4a4c8-mxfp4"
+
+prefill {
+  host = "hidevlab-3-51"
+  container = containerName
+  model = modelPath
+}
+decode {
+  host = "hidevlab-4-52"
+  container = containerName
+  model = modelPath
+}

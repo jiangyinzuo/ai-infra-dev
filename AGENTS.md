@@ -1,3 +1,13 @@
+# AI Infra Dev
+
+vLLM-Ascend, vLLM等大模型推理引擎的个人开发环境。
+
+两个重要脚本：
+```bash
+python3 ssh/container-dev/devtools/
+python3 code/dev/
+```
+
 ## systemd 服务命名
 
 ai-infra-dev 新建的 systemd 服务名统一用 `ai-infra-dev-` 前缀。使用 `systemd-run` 时显式指定 `--unit=ai-infra-dev-NAME`。历史服务继续按原名查询。
