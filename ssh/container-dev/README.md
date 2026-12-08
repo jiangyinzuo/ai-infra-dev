@@ -130,11 +130,11 @@ python3 ~/ai-infra-dev/ssh/container-dev/devtools/ containers ls --json
 ```bash
 python3 ~/ai-infra-dev/ssh/container-dev/devtools/ containers delete
 python3 ~/ai-infra-dev/ssh/container-dev/devtools/ containers delete --name jiangyinzuo-dev1 --keep-bindfs
-python3 ~/ai-infra-dev/ssh/container-dev/devtools/ containers delete --name jiangyinzuo-dev1 --remove-bindfs
+python3 ~/ai-infra-dev/ssh/container-dev/devtools/ containers delete --name jiangyinzuo-dev1 --cleanup-bindfs
 python3 ~/ai-infra-dev/ssh/container-dev/devtools/ containers delete --cleanup-bindfs
 ```
 
-残留映射清理默认交互确认，自动化可加 `--yes`。
+`--cleanup-bindfs` 的作用范围由 `--name` 决定。指定名称会删除该容器及匿名卷，并清理它释放的托管映射。省略名称则只清理当前用户未被容器引用的映射，输入 `y` 确认，也可加 `--yes` 跳过确认。直接运行 `containers delete` 时，如果没有可管理的容器，也会进入交互式映射清理。
 
 宿主机重启后，恢复托管 bindfs 映射并启动已有容器：
 ```bash

@@ -155,6 +155,7 @@ def test_two_containers_share_mapping_until_last_deletion(
 ):
     from argparse import Namespace
     from subprocess import CompletedProcess
+    from types import SimpleNamespace
     from containers.commands import delete
 
     store = mappings.MappingStore()
@@ -200,7 +201,7 @@ def test_two_containers_share_mapping_until_last_deletion(
     monkeypatch.setattr(mappings, "containers", lambda: snapshot.copy())
     monkeypatch.setattr(delete, "containers", lambda: snapshot.copy())
     monkeypatch.setattr(delete, "MappingStore", lambda: store)
-    monkeypatch.setattr(delete.os, "getuid", lambda: 1000)
+    monkeypatch.setattr(delete, "os", SimpleNamespace(getuid=lambda: 1000))
     with store.locked():
         target = store.acquire(source, "bindfs")
         assert store.acquire(source, "bindfs") == target
@@ -218,10 +219,9 @@ def test_two_containers_share_mapping_until_last_deletion(
         delete.execute(
             Namespace(
                 name=f"jiangyinzuo-bindfs-dev{index}",
-                cleanup_bindfs=False,
+                cleanup_bindfs=cleanup,
                 yes=False,
                 keep_bindfs=not cleanup,
-                remove_bindfs=cleanup,
             )
         )
 

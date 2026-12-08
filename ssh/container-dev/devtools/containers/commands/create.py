@@ -252,7 +252,7 @@ def print_instructions(
     print(yellow("删除容器（保留映射以便复用）："))
     print(container_delete_command(name))
     print(yellow("删除容器及未被其他容器引用的映射："))
-    print(container_delete_command(name, remove_bindfs=True))
+    print(container_delete_command(name, cleanup_bindfs=True))
 
 
 def _create_container(

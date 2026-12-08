@@ -80,7 +80,6 @@ printf '%s\\n' "${{COMPREPLY[@]}}"
                 "--host",
                 "--name",
                 "--keep-bindfs",
-                "--remove-bindfs",
                 "--cleanup-bindfs",
                 "--yes",
             },

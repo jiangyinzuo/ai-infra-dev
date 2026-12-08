@@ -37,19 +37,17 @@ def register(subparsers) -> None:
     recovery.add_argument("--connection-host", help=argparse.SUPPRESS)
     recovery.set_defaults(handler=execute, container_handler=recovery_and_start.execute)
     remover = commands.add_parser("delete", help="删除容器或清理未引用映射")
-    remover.add_argument("--name", help="容器名称；默认交互选择")
+    remover.add_argument("--name", help="容器名称；默认交互选择，无可管理容器时检查残留 bindfs 映射")
     mode = remover.add_mutually_exclusive_group()
     mode.add_argument(
         "--keep-bindfs", action="store_true", help="删除容器及匿名 volume，保留映射"
     )
     mode.add_argument(
-        "--remove-bindfs", action="store_true", help="同时清理未引用的托管映射"
+        "--cleanup-bindfs", action="store_true",
+        help="指定 --name 时删除容器并清理其未引用的托管映射；省略 --name 时仅清理未引用映射",
     )
     remover.add_argument(
-        "--cleanup-bindfs", action="store_true", help="仅清理未引用的残留映射"
-    )
-    remover.add_argument(
-        "--yes", action="store_true", help="确认残留清理，适用于自动化"
+        "--yes", action="store_true", help="跳过仅清理映射时的确认（--cleanup-bindfs 且省略 --name）"
     )
     add_host_argument(remover)
     remover.set_defaults(handler=execute, container_handler=delete.execute)
@@ -75,7 +73,6 @@ def execute(args: argparse.Namespace):
         for key in (
             "no_bindfs",
             "keep_bindfs",
-            "remove_bindfs",
             "cleanup_bindfs",
             "yes",
             "json",

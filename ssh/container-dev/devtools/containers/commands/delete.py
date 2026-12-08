@@ -15,13 +15,13 @@ from ..core.presentation import print_mappings
 
 
 def select_container(choices: list, name: Optional[str]) -> Optional[dict]:
-    if name:
+    if name is not None:
         for container in choices:
             if container["Name"].lstrip("/") == name:
                 return container
         raise ValueError(f"未找到指定的 {REMOTE_USER} 容器")
     if not choices:
-        print(f"没有可管理的容器；可用 {shlex.join(devtools_command('containers', 'ls'))} 检查映射")
+        print("没有可管理的容器")
         return None
     for index, container in enumerate(choices, 1):
         print(
@@ -38,8 +38,8 @@ def select_container(choices: list, name: Optional[str]) -> Optional[dict]:
 
 
 def select_removal(args: argparse.Namespace) -> Optional[bool]:
-    if args.keep_bindfs or args.remove_bindfs:
-        return args.remove_bindfs
+    if args.keep_bindfs or args.cleanup_bindfs:
+        return args.cleanup_bindfs
     while True:
         answer = (
             input(
@@ -53,8 +53,8 @@ def select_removal(args: argparse.Namespace) -> Optional[bool]:
             return answer == "2"
 
 
-def cleanup_mappings(store: MappingStore, yes: bool) -> None:
-    rows = scan(store, containers())
+def cleanup_mappings(store: MappingStore, snapshot: list, *, yes: bool = False) -> None:
+    rows = scan(store, snapshot)
     print_mappings(rows)
     unused = [row for row in rows if row["cleanup_allowed"]]
     if unused and (yes or input("清理以上未引用映射？[y/N]：").strip().lower() == "y"):
@@ -62,21 +62,22 @@ def cleanup_mappings(store: MappingStore, yes: bool) -> None:
 
 
 def execute(args: argparse.Namespace) -> None:
-    if args.cleanup_bindfs and (args.name or args.keep_bindfs or args.remove_bindfs):
-        raise ValueError("--cleanup-bindfs 不能与容器删除参数混用")
-    if args.yes and not args.cleanup_bindfs:
-        raise ValueError("--yes 仅用于 --cleanup-bindfs")
+    mappings_only = args.cleanup_bindfs and args.name is None
+    if args.yes and not mappings_only:
+        raise ValueError("--yes 仅用于单独清理映射，请使用 --cleanup-bindfs 并省略 --name")
     if os.getuid() == 0:
         raise ValueError("请以创建容器的普通用户运行，不要 sudo")
     store = MappingStore()
     with store.locked():
-        if args.cleanup_bindfs:
-            cleanup_mappings(store, args.yes)
+        snapshot = containers()
+        if mappings_only:
+            cleanup_mappings(store, snapshot, yes=args.yes)
             return
-        selected = select_container(
-            [c for c in containers() if managed(c["Name"])], args.name
-        )
+        choices = [c for c in snapshot if managed(c["Name"])]
+        selected = select_container(choices, args.name)
         if selected is None:
+            if not choices and not args.keep_bindfs:
+                cleanup_mappings(store, snapshot)
             return
         remove = select_removal(args)
         if remove is None:

@@ -133,7 +133,7 @@ _devtools_cli_complete() {
         binaries:sync) options+=(--apply --dry-run --prune) ;;
         containers:create) options+=(--image --name --no-bindfs --share --test-home --npu-platform) ;;
         containers:recover-and-start) options+=(--name) ;;
-        containers:delete) options+=(--name --keep-bindfs --remove-bindfs --cleanup-bindfs --yes) ;;
+        containers:delete) options+=(--name --keep-bindfs --cleanup-bindfs --yes) ;;
         images:upload) options+=(--archive) ;;
         containers:ls) options+=(--json) ;;
         models:discovery) options+=(--root --json --timeout) ;;

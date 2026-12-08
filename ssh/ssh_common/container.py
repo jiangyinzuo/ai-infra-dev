@@ -29,7 +29,7 @@ def managed(name: str) -> bool:
 
 
 def container_delete_command(
-    name: str, *, host: Optional[str] = None, remove_bindfs: bool = False
+    name: str, *, host: Optional[str] = None, cleanup_bindfs: bool = False
 ) -> str:
     options = ["containers", "delete"]
     if host:
@@ -38,7 +38,7 @@ def container_delete_command(
         options += ["--host", host]
     else:
         prefix = shlex.join(devtools_command())
-    options += ["--name", name, "--remove-bindfs" if remove_bindfs else "--keep-bindfs"]
+    options += ["--name", name, "--cleanup-bindfs" if cleanup_bindfs else "--keep-bindfs"]
     return prefix + " " + shlex.join(options)
 
 
