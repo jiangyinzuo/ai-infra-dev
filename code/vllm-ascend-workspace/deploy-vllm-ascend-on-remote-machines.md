@@ -56,7 +56,7 @@ python3 ssh/container-dev/devtools/ models discovery --host hidevlab-2
 
 python3 code/dev vllm-ascend install --worktree ...
 
-加 `--compile-ops` 时，如果工作树缺少 Catlass 头文件，安装命令会从镜像内已有的 Git 仓库检出工作树锁定的 Catlass 提交。镜像缺少该提交时，继续使用所选工作树原有的依赖获取流程。
+加 `--compile-ops` 时，安装命令按工作树锁定的提交初始化 Catlass，并核对工作树与镜像的 `csrc/cmake/third_party` 声明和补丁。匹配时从镜像 `csrc/third_party` 补齐本次构建的依赖目录及 `pkg/` 归档，已有文件保留。换用依赖声明不同的 worktree、镜像缺包或编译其它可选组件时，上游构建仍可能需要相应的下载源。
 
 ## 查询空余NPU
 

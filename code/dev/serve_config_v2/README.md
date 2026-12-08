@@ -102,6 +102,16 @@ python3 code/dev vllm-ascend serve show-log --config code/dev/serve_config_v2/vl
 python3 code/dev vllm-ascend serve stop --config code/dev/serve_config_v2/vllm-ascend/pd-hisparse/tiny-glm53/pd.pkl
 ```
 
+## Ascend A3 单机四卡 tiny-random GLM-5.3 P/D
+
+小桥岭 25 的 P 使用 DCP2，D 使用 HiSparse，P、D 通过 SDMA 传输 KV。配方从 `/mnt/weight/GLM-5.3-BF16` 读取配置和 tokenizer，自动选择四张空闲设备。用同一个 `--config` 查询状态、查看日志或停止服务。
+
+```bash
+python3 code/dev vllm-ascend serve \
+  --config code/dev/serve_config_v2/vllm-ascend/pd-hisparse/tiny-glm53/pd-single-machine-xiaoqiaoling-a3-25.pkl \
+  --host xiaoqiaoling-a3-25 --container jiangyinzuo-bindfs-dev1
+```
+
 ## GLM-5.3 P/D
 
 tiny random BF16，模型名 `tiny-glm-5.3`；两张 SM120 GPU，设备顺序 P、D。

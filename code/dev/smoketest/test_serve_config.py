@@ -86,11 +86,15 @@ def test_ascend_glm_mxfp4_tp8_preserves_native_launch_config():
     }
 
 
-def test_tiny_glm53_single_host_pd_teaching_recipe(tmp_path):
+@pytest.mark.parametrize(("name", "kv_dtype", "protocol"), [
+    ("pd.pkl", "fp8", "device_urma"),
+    ("pd-single-machine-xiaoqiaoling-a3-25.pkl", "int8", "sdma"),
+])
+def test_tiny_glm53_single_host_pd_teaching_recipe(tmp_path, name, kv_dtype, protocol):
     from serve import launch_config
     from serve_config_v2 import read_recipe
 
-    path = ROOT / "serve_config_v2/vllm-ascend/pd-hisparse/tiny-glm53/pd.pkl"
+    path = ROOT / "serve_config_v2/vllm-ascend/pd-hisparse/tiny-glm53" / name
     recipe = read_recipe(path)
     _, _, rendered = launch_config("vllm-ascend", tmp_path, recipe)
     assert recipe.device_count == 4
@@ -100,6 +104,9 @@ def test_tiny_glm53_single_host_pd_teaching_recipe(tmp_path):
     assert pd["tiny_random"]["served_model_name"] == "tiny-glm-5.3"
     assert pd["env"]["VLLM_USE_V2_MODEL_RUNNER"] == "1"
     p, d = pd["prefill"], pd["decode"]
+    for role in (p, d):
+        assert role["kv-cache-dtype"] == kv_dtype
+        assert role["attention-config"]["indexer_kv_dtype"] == kv_dtype
     assert [s["tensor-parallel-size"] for s in (p, d)] == [2, 2]
     assert [s["decode-context-parallel-size"] for s in (p, d)] == [2, 1]
     assert "hisparse_config" not in p["attention-config"]
@@ -112,6 +119,7 @@ def test_tiny_glm53_single_host_pd_teaching_recipe(tmp_path):
     assert (host["kv_connector"], host["kv_role"]) == ("HiSparseConnector", "kv_consumer")
     assert (pull["kv_connector"], pull["kv_role"]) == ("MooncakeConnectorV2", "kv_consumer")
     assert pull["kv_connector_extra_config"] == producer["kv_connector_extra_config"]
+    assert pull["kv_connector_extra_config"]["memfabric_transfer_protocol"] == protocol
     assert [p["port"], d["port"], pd["proxy"]["port"]] == [8100, 8200, 8192]
 
 

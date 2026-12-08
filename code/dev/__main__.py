@@ -117,7 +117,7 @@ def parse_args(argv=None):
             ),
             epilog=(
                 "未指定 --worktree 且默认源码目录不存在时，会从指定 Git URL 克隆源码。"
-                "离线执行请指定已有源码。--compile-ops 优先从镜像初始化工作树缺少的同版本 Catlass。"
+                "离线执行请指定已有源码。--compile-ops 自动复用镜像中匹配的 Catlass 与 CMake 第三方依赖缓存。"
                 if resource == "vllm-ascend" else None
             ),
         )
@@ -367,9 +367,9 @@ def install_ascend(args):
     ):
         raise ValueError("未找到 vllm-ascend 项目：" + str(project))
     if args.compile_ops:
-        from ascend_build import prepare_catlass
+        from ascend_build import prepare_build_dependencies
 
-        prepare_catlass(project)
+        prepare_build_dependencies(project)
     if args.remove_csrc_build:
         # 不同镜像的 Python/ninja 路径可能不同；仅显式要求时清理共享源码的构建目录。
         cleanup = ["rm", "-rf", "--", str(project / "csrc/build")]

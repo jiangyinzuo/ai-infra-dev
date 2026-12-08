@@ -1,0 +1,29 @@
+amends "pd.pkl"
+
+model_path = "/mnt/weight/GLM-5.3-BF16"
+devices = 4
+runtime_dir = "/tmp/tiny-glm53-a3-pd"
+
+// 容器配置了出站代理，单机 P/D 的 HTTP 请求直接访问本机端口。
+env {
+  ["NO_PROXY"] = "127.0.0.1,localhost"
+  ["no_proxy"] = "127.0.0.1,localhost"
+}
+
+// A3 的 C8 KV 和 indexer 均使用 INT8，P、D 通过 SDMA 交接 KV。
+prefill {
+  `kv-cache-dtype` = "int8"
+  `attention-config` { indexer_kv_dtype = "int8" }
+  `kv-transfer-config` { kv_connector_extra_config { memfabric_transfer_protocol = "sdma" } }
+}
+decode {
+  `kv-cache-dtype` = "int8"
+  `attention-config` { indexer_kv_dtype = "int8" }
+  `kv-transfer-config` {
+    kv_connector_extra_config {
+      connectors {
+        [1] { kv_connector_extra_config { memfabric_transfer_protocol = "sdma" } }
+      }
+    }
+  }
+}

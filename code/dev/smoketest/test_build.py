@@ -174,6 +174,55 @@ def test_install_catlass_from_image(builder, monkeypatch, tmp_path, case):
         assert not header.exists() and not (target / ".git").exists()
 
 
+@pytest.mark.parametrize("matching", [True, False])
+def test_compile_ops_seeds_matching_image_cache(builder, monkeypatch, tmp_path, matching):
+    import os
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    import ascend_build
+
+    image, project = tmp_path / "image", tmp_path / "project"
+    for repo in (project, image):
+        rules = repo / "csrc/cmake/third_party"
+        rules.mkdir(parents=True)
+        (rules / "package.cmake").write_text("v1" if matching or repo == image else "v2")
+    source, target = (repo / "csrc/third_party" for repo in (image, project))
+    for name in ("makeself/tool", "json/include/header", "pkg/a.tar.gz", "pkg/b.zip", "future/input", "owned/file"):
+        path = source / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(name)
+    (source / "future/link").symlink_to(tmp_path)
+    (target / "makeself").mkdir(parents=True)  # Empty after an interrupted FetchContent run.
+    (target / "pkg").mkdir()
+    (target / "pkg/b.zip").write_text("local")
+    (target / "owned").mkdir()
+    (target / "owned/local").touch()
+    (project / "setup.py").touch()
+    subprocess.run(["git", "init", "-q", str(project)], check=True)
+    subprocess.run(["git", "-C", str(project), "add", "csrc/third_party/owned"], check=True)
+    monkeypatch.setattr(ascend_build, "_image_checkouts", lambda: [image])
+    pip = tmp_path / "pip"
+    pip.write_text("#!/bin/sh\nexit 0\n")
+    pip.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path) + ":" + os.environ["PATH"])
+    args = ["vllm-ascend", "install", "--worktree", str(project), "--no-hints"]
+    assert builder.main(args) == 0
+    assert not (target / "makeself/tool").exists()
+    assert builder.main([*args, "--compile-ops"]) == 0
+    for name in ("makeself/tool", "json/include/header", "pkg/a.tar.gz", "future/input"):
+        if matching:
+            assert (target / name).read_text() == name
+        else:
+            assert not (target / name).exists()
+    assert (target / "pkg/b.zip").read_text() == "local"
+    assert not (target / "owned/file").exists() and not (target / "future/link").is_symlink()
+    if matching:
+        (target / "makeself/tool").write_text("local edit")
+        assert builder.main([*args, "--compile-ops"]) == 0
+        assert (target / "makeself/tool").read_text() == "local edit"
+        assert (source / "makeself/tool").read_text() == "makeself/tool"
+
+
 def test_vllm_dev_install_does_not_require_source_checkout(
     builder, monkeypatch, tmp_path
 ):
