@@ -10,7 +10,7 @@ import subprocess
 import sys
 from ssh_common.terminal import run, title
 
-from ..core.mappings import MappingStore
+from ..core.mappings import MappingStore, mount_table
 from ..core.process import containers
 from ..core.residuals import scan
 from ..core.presentation import print_mappings
@@ -32,7 +32,25 @@ def _image_tags(image_ids: set[str]) -> dict[str, list[str]]:
     return tags
 
 
-def _print_bind_mounts(mounts: list, views: dict) -> None:
+def _print_host_filesystem(origin: Path, table: dict, nfs_mounts: dict) -> None:
+    try:
+        path = origin.resolve(strict=True)
+    except (OSError, RuntimeError):
+        print(" | 宿主机文件系统未知（源路径不可访问）")
+        return
+    for parent in (path, *path.parents):
+        if str(parent) in table:
+            fstype, device = table[str(parent)]
+            print(f" | 宿主机 {fstype} ({device})")
+            break
+    else:
+        print(" | 宿主机文件系统未知")
+    for target, (fstype, device) in nfs_mounts.items():
+        if path in target.parents:
+            print(f"      宿主机子挂载 {target}: {fstype} ({device})")
+
+
+def _print_bind_mounts(mounts: list, views: dict, table: dict, nfs_mounts: dict) -> None:
     for mount in sorted(mounts, key=lambda item: item["Destination"]):
         if mount["Type"] != "bind":
             continue
@@ -44,22 +62,26 @@ def _print_bind_mounts(mounts: list, views: dict) -> None:
             if mapping is not None:
                 origin = Path(mapping["source"]) / source.relative_to(path)
                 kind = "待核实的旧映射" if mapping["kind"] == "unverified-legacy" else "bindfs"
-                print(f"    {kind}: {origin} -> {source} -> {destination}")
+                print(f"    {kind}: {origin} -> {source} -> {destination}", end="")
                 break
         else:
-            print(f"    直接挂载: {source} -> {destination}")
+            origin = source
+            print(f"    直接挂载: {source} -> {destination}", end="")
+        _print_host_filesystem(origin, table, nfs_mounts)
 
 
 def execute(args: argparse.Namespace) -> None:
     # JSON stdout is exclusively machine-readable; actual commands remain visible.
     with redirect_stdout(sys.stderr):
         snapshot = containers()
-        mappings = scan(MappingStore(), snapshot)
+        table = mount_table()
+        mappings = scan(MappingStore(), snapshot, table)
         owned = [container for container in snapshot if managed(container["Name"])]
         tags_by_id = _image_tags({c["Image"] for c in owned if c.get("Image")})
     rows = []
     if not args.json:
         views = {Path(m["target"]): m for m in mappings}
+        nfs_mounts = {Path(p): fs for p, fs in sorted(table.items()) if fs[0] in ("nfs", "nfs4")}
         print(title(f"{REMOTE_USER} 容器："))
         if not owned:
             print("  无")
@@ -79,7 +101,7 @@ def execute(args: argparse.Namespace) -> None:
             ))
         else:
             print(f"  {name} [{status}] {image}")
-            _print_bind_mounts(container.get("Mounts", []), views)
+            _print_bind_mounts(container.get("Mounts", []), views, table, nfs_mounts)
     if args.json:
         print(
             json.dumps(

@@ -52,7 +52,7 @@ def test_ls_json_filters_display_but_checks_all_references(
     }
     monkeypatch.setattr(ls, "containers", lambda: [foreign, own])
     monkeypatch.setattr(ls, "MappingStore", lambda: SimpleNamespace(root=root))
-    monkeypatch.setattr(residuals, "mount_table", lambda: {})
+    monkeypatch.setattr(ls, "mount_table", lambda: {})
     monkeypatch.setattr(residuals, "bindfs_processes", lambda: {})
 
     def forbidden(*args, **kwargs):
@@ -93,7 +93,7 @@ def test_ls_json_empty_registry_is_read_only(tmp_path, monkeypatch, capsys):
     root = tmp_path / "absent-registry"
     monkeypatch.setattr(ls, "containers", lambda: [])
     monkeypatch.setattr(ls, "MappingStore", lambda: SimpleNamespace(root=root))
-    monkeypatch.setattr(residuals, "mount_table", lambda: {})
+    monkeypatch.setattr(ls, "mount_table", lambda: {})
     monkeypatch.setattr(residuals, "bindfs_processes", lambda: {})
 
     def forbidden(*args, **kwargs):
@@ -175,3 +175,32 @@ def test_ls_shows_mount_paths_for_each_container(monkeypatch, capsys):
     assert "直接挂载: /mnt -> /mnt" in mounts
     assert "直接挂载: / -> /host" in mounts
     assert view not in mounts and "/scratch" not in mounts
+
+
+def test_host_filesystems_follow_bindfs_origins_and_nested_nfs(tmp_path, capsys):
+    data = tmp_path / "data"
+    data.mkdir()
+    weights = data / "weights"
+    weights.mkdir()
+    shard = weights / "shard"
+    shard.touch()
+    link = tmp_path / "model"
+    link.symlink_to(shard)
+    view = tmp_path / "registry/view"
+    nfs = ("nfs4", "server:/export")
+    table = {"/": ("ext4", "/dev/root"), str(data): ("xfs", "/dev/nvme1n1p1"),
+             str(weights): nfs, str(view): ("fuse.bindfs", str(data))}
+    views = {view: {"source": str(data), "kind": "managed"}}
+    mounts = [
+        {"Type": "bind", "Source": str(view), "Destination": "/data"},
+        {"Type": "bind", "Source": str(link), "Destination": "/model"},
+        {"Type": "bind", "Source": str(data / "removed"), "Destination": "/old"},
+    ]
+    ls._print_bind_mounts(mounts, views, table, {weights: nfs})
+    lines = capsys.readouterr().out.splitlines()
+    assert lines == [
+        f"    bindfs: {data} -> {view} -> /data | 宿主机 xfs (/dev/nvme1n1p1)",
+        f"      宿主机子挂载 {weights}: nfs4 (server:/export)",
+        f"    直接挂载: {link} -> /model | 宿主机 nfs4 (server:/export)",
+        f"    直接挂载: {data}/removed -> /old | 宿主机文件系统未知（源路径不可访问）",
+    ]

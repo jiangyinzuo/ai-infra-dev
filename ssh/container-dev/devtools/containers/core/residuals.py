@@ -21,8 +21,9 @@ def references(target: Path, snapshot: list) -> list:
     )
 
 
-def scan(store, snapshot: list) -> list:
-    mounts = mount_table()
+def scan(store, snapshot: list, mounts=None) -> list:
+    if mounts is None:
+        mounts = mount_table()
     processes = bindfs_processes()
     candidates = {}
     for metadata in store.root.glob("*/mapping.json"):
