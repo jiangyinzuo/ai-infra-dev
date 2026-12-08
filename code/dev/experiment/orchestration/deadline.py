@@ -11,6 +11,8 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
+from process_identity import process_identity
+
 _STATE = "return-time.json"
 _CLEANUP_SECONDS = 360
 
@@ -29,14 +31,6 @@ def parse_return_at(value: str) -> datetime:
     raise argparse.ArgumentTypeError("需要带时区的 ISO 8601 时间，例如 2026-12-06T18:00:00+08:00")
 
 
-def _start_time(pid: int) -> str | None:
-    try:
-        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
-        return fields[19] if fields[0] != "Z" else None
-    except FileNotFoundError:
-        return None
-
-
 def _boot_id() -> str:
     return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
 
@@ -52,7 +46,7 @@ def controller_state(output: Path) -> str:
         boot_id = state.get("boot_id")
         if boot_id is not None and boot_id != _boot_id():
             return "interrupted"
-        start = _start_time(state["pid"])
+        start = process_identity(state["pid"])
         if start is None or start != state["start_time"]:
             return "interrupted"
     return status
@@ -103,7 +97,7 @@ def return_time(output: Path, at: datetime | None) -> None:
         except FileNotFoundError:
             raise ValueError(f"{output} 没有在线归还时间记录；须用新版 run 启动") from None
         value = state["return_at"]
-        start_time = _start_time(state["pid"])
+        start_time = process_identity(state["pid"])
         live = state["status"] == "running" and start_time is not None and start_time == state["start_time"]
         stop = _stop_at(value)
         if live and stop is not None and stop <= time.time():
@@ -129,7 +123,7 @@ class ReturnDeadline:
             if self.path.exists():
                 raise ValueError(f"归还时间记录已存在：{self.path}")
             _write(self.path, {"return_at": self.last, "status": "running", "pid": pid,
-                               "start_time": _start_time(pid), "boot_id": _boot_id()})
+                               "start_time": process_identity(pid), "boot_id": _boot_id()})
         if self.last is not None:
             print(f"【归还时间】{_describe(self.last)}", flush=True)
 

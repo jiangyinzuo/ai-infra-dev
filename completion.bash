@@ -263,6 +263,12 @@ _build_complete() {
             vllm-ascend) _complete_values -h --help install serve ;;
             vllm-dev) _complete_values -h --help install ;;
         esac
+    elif [[ ( $resource == vllm || $resource == vllm-ascend ) && ${COMP_WORDS[start+1]:-} == serve && $previous == --config ]]; then
+        local candidate
+        while IFS= read -r candidate; do
+            [[ $candidate == *.pkl || -d $candidate ]] && COMPREPLY+=("$candidate")
+        done < <(compgen -f -- "$current")
+        compopt -o filenames +o default +o bashdefault 2>/dev/null || true
     else
         case $previous in
             --host) _ssh_usg_complete "$HOME/.ssh/config" ;;
@@ -282,7 +288,7 @@ _build_complete() {
                 done ;;
             *)
                 if [[ ( $resource == vllm || $resource == vllm-ascend ) && ${COMP_WORDS[start+1]:-} == serve ]]; then
-                    _complete_values -h --help stop status show-log --host --container --model --devices --script
+                    _complete_values -h --help stop status show-log --host --container --model --devices --script --config
                 elif [[ $resource == vllm && ${COMP_WORDS[start+1]:-} == install ]]; then
                     _complete_values -h --help --worktree
                 elif [[ $resource == vllm-ascend && ${COMP_WORDS[start+1]:-} == install ]]; then

@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import shlex
 import subprocess
 import sys
 import time
@@ -67,6 +68,46 @@ def test_start_log_decline_restart_and_stop(service, monkeypatch, tmp_path):
     assert not service.running(state)
     assert not (tmp_path / "service.json").exists()
     os.waitpid(state["pid"], 0)
+
+
+
+@pytest.mark.parametrize(("resource", "forwarded"), [("vllm", False), ("vllm-ascend", True)])
+def test_role_config_reaches_vllm_and_survives_stop(service, monkeypatch, tmp_path, resource, forwarded):
+    import runpy
+    import yaml
+
+    dev = Path(__file__).resolve().parents[1]
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    cli = runpy.run_path(str(dev / "__main__.py"))
+    recipe = tmp_path / "single role's config.pkl"
+    recipe.write_text('''serve: Dynamic = new {
+  `tensor-parallel-size` = 1
+  `attention-config` { indexer_kv_dtype = "fp8" }
+}
+env: Mapping<String, String> = new { ["TEST_ROLE_ENV"] = "some 'quoted' value" }
+''')
+    args, _ = cli["parse_args"]([resource, "serve", "--config", str(recipe), "--model", "/model"])
+    if forwarded:
+        words = shlex.split(cli["remote_command"](args))
+        args, _ = cli["parse_args"](words[3:])
+        recipe.unlink()
+        monkeypatch.setattr("serve_config_v2.read_recipe", lambda path: pytest.fail("Pkl invoked on target"))
+
+    (tmp_path / "vllm").write_text(
+        "#!" + sys.executable + "\nimport os,sys,time\n"
+        'assert sys.argv[1:4] == ["serve", "/model", "--config"]\n'
+        'print(os.environ["TEST_ROLE_ENV"], sys.argv[4], flush=True)\n'
+        'time.sleep(120)\n'
+    )
+    assert service.execute(args) == 0
+    state = json.loads((tmp_path / "service.json").read_text())
+    saved = Path(state["script"])
+    assert f"some 'quoted' value {saved}" in Path(state["log"]).read_text()
+    assert service.execute(options("stop", resource)) == 0
+    os.waitpid(state["pid"], 0)
+    assert yaml.safe_load(saved.read_bytes()) == {
+        "tensor-parallel-size": 1, "attention-config": {"indexer_kv_dtype": "fp8"},
+    }
 
 
 def test_stale_pid_identity_does_not_kill_unrelated_process(service, tmp_path):

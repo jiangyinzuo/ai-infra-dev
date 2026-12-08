@@ -22,7 +22,7 @@ if __name__ == "__main__":
 from serve_config import ServeConfig
 
 ROOT = Path(__file__).resolve().parent
-BASE = runpy.run_path(str(ROOT / "deepseek-v3.2-hisparse.py"))["config"]
+BASE = runpy.run_path(str(ROOT / "deepseek-v3.2-hisparse.py"))
 PROXY = (
     ROOT.parents[1]
     / "vllm-workspace/vllm/tests/v1/kv_connector/nixl_integration/toy_proxy_server.py"
@@ -30,19 +30,19 @@ PROXY = (
 PROXY_WRAPPER = ROOT.parents[2] / "note/hisparse/trace/proxy_wrapper.py"
 
 config = ServeConfig(
-    model=BASE.model,
+    model=BASE["config"].model,
     device_count=2,
     serve_command=[sys.executable, str(Path(__file__).resolve()), "{model}"],
 )
 
 
-def service_commands(model):
+def service_commands(model, *, tiny_args=None):
     # P、D 都继承单卡学习配置的 --disable-flashinfer-autotune。
-    common = [sys.executable, "-m", "vllm.entrypoints.cli.main", *BASE.serve_command[1:]]
-    common = [argument.replace("{model}", model) for argument in common]
+    common = [sys.executable, "-m", "vllm.entrypoints.cli.main", *BASE["serve_args"](model, tiny_args)]
+    if tiny_args is None:
+        common.extend(["--served-model-name", "tiny-dsa"])
     common.extend([
         "--seed", "42",
-        "--served-model-name", "tiny-dsa",
         "--host", "127.0.0.1",
         "--disable-extensible-kv-cache",
     ])

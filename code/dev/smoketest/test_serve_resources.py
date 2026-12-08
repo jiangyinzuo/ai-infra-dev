@@ -78,7 +78,7 @@ def test_discovery_uses_existing_one_level_scanner(resources, tmp_path, monkeypa
         monkeypatch.syspath_prepend(str(path))
     import models
 
-    monkeypatch.setattr(models, "DEFAULT_ROOTS", (str(root),))
+    monkeypatch.setattr(models, "_default_roots", lambda: [str(root)])
     monkeypatch.setattr(models, "is_wsl", lambda: False)
     assert resources._discover_models() == [str(direct)]
     monkeypatch.setattr(resources.sys, "stdin", SimpleNamespace(isatty=lambda: False))
@@ -119,6 +119,15 @@ def test_a5_device_level_metrics_do_not_require_npu_smi_mapping(resources, monke
 
     monkeypatch.setattr(resources, "_run_smi", run_smi)
     assert resources.choose_devices("0,1", "vllm-ascend") == "0,1"
+
+
+def test_a5_strict_selection_excludes_card_without_usage(resources, monkeypatch):
+    report = A5_METRICS.replace("| 1 | Ascend950DT | OK |", "| 1 | Ascend950DT | Critical |")
+    report = report.replace("|   | NA | 0 | 0 | 0 / 0 100 / 100 |\n| NPU ID | Process", "| NPU ID | Process")
+    monkeypatch.setattr(resources, "_run_smi", lambda: report)
+    assert resources.choose_devices("0", "vllm-ascend") == "0"
+    with pytest.raises(ValueError, match="unavailable"):
+        resources.choose_devices("1", "vllm-ascend")
 
 
 @pytest.mark.parametrize("value", ["", "-1", "1,", "2,2", "0-3", "x"])

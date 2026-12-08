@@ -1,0 +1,16 @@
+import "common.pkl"
+
+serve: Dynamic = (common.base) {
+  port = 8100
+  `data-parallel-rpc-port` = 19560
+  // 在两条 TP rank 间分片存放上下文 KV；DCP 复用这两张卡。
+  `decode-context-parallel-size` = 2
+  `kv-transfer-config` = (common.mooncake) {
+    kv_role = "kv_producer"
+    kv_port = 36000
+    kv_load_failure_policy = "fail"
+  }
+}
+
+// pkl eval -f yaml 可查看本角色的原生 vLLM 参数。
+output { value = serve }

@@ -16,13 +16,43 @@ vllm-workspace/vllm/.venv/bin/python dev vllm serve \
 
 完整的 `GLM-5.3-w4a4c8-mxfp4` 权重，适用于 8 张 96 GB Ascend950DT，配置为 DP1/TP8 与专家并行。模型服务监听 `127.0.0.1:8000`，服务名为 `glm`。[vLLM-Ascend 单机部署配方](../../vllm-ascend-workspace/vllm-ascend/docs/source/tutorials/models/GLM5.2.md#glm52-53-5-1-1-950dt)
 
-在部署容器内的仓库根目录运行，`GLM53_MODEL_DIR` 指向容器可见的完整权重目录。省略 `--model` 时会从发现的目录中交互选择。
+在部署容器内的仓库根目录运行。Pkl 配方复用直接挂载 NFS 的模型加载设置，`GLM53_MODEL_DIR` 指向容器可见的完整权重目录。省略 `--model` 时会从发现的目录中交互选择。
 
 ```bash
 python3 code/dev vllm-ascend serve \
-  --script glm-5.3-w4a4c8-mxfp4-ascend-tp8.py \
+  --config code/dev/serve_config_v2/vllm-ascend/single/glm53-w4a4c8-mxfp4-tp8.pkl \
   --model "${GLM53_MODEL_DIR:?请设置 GLM-5.3 MXFP4 权重目录}" \
   --devices 0,1,2,3,4,5,6,7
+```
+
+## Ascend A5 单机四卡教学示例：tiny-random GLM-5.3 P/D
+
+| 角色 | NPU | 配置与职责 |
+| --- | --- | --- |
+| Prefill | 0、1 | TP2、DCP2，计算 prompt，将 KV 分片保存在两条 TP rank 上。 |
+| Decode | 2、3 | TP2、DCP1，Mooncake 从 P 拉取 KV，HiSparse 管理 Host Source 与设备上的热 KV。 |
+| Proxy | CPU | 把一个请求依次交给 P 和 D，从同一 HTTP 入口返回生成结果。 |
+
+两端使用相同的六层 GLM-5.3 配置、BF16 随机权重和 FP8 KV。`--model` 指向本地 GLM-5.3 的模型配置和 tokenizer 目录，dummy 加载器负责初始化权重。随机模型适合观察请求如何跨越 P 和 D。[教学配方入口](../serve_config_v2/vllm-ascend/pd-hisparse/tiny-glm53/pd.pkl) · [模型尺寸](../tinyrandom_model/glm-5.3.json) · [Prefill](../serve_config_v2/vllm-ascend/pd-hisparse/tiny-glm53/prefill.pkl) · [Decode](../serve_config_v2/vllm-ascend/pd-hisparse/tiny-glm53/decode.pkl)
+
+在 NPU 服务器上已加载 CANN 环境、安装 Pkl CLI 和匹配版本 vLLM-Ascend 的环境中，从 `ai-infra-dev` 根目录执行。`pd.pkl` 中的 `proxy.script` 指向本机 vLLM-Ascend 源码里的官方 pull 代理脚本。HTTP 服务绑定本机回环地址。
+
+```bash
+python3 code/dev vllm-ascend serve \
+  --config code/dev/serve_config_v2/vllm-ascend/pd-hisparse/tiny-glm53/pd.pkl \
+  --model "${GLM53_MODEL_DIR:?请设置本机 GLM-5.3 模型目录}" \
+  --devices 0,1,2,3
+python3 code/dev vllm-ascend serve status
+```
+
+等 P、D 和 Proxy 的 API 就绪后，在同一容器内向 Proxy 发一个短请求。`show-log` 可以查看各角色的日志，`stop` 会停止整组进程。
+
+```bash
+curl --noproxy '*' http://127.0.0.1:8192/v1/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"tiny-glm-5.3","prompt":"The sky is","max_tokens":8,"temperature":0}'
+python3 code/dev vllm-ascend serve show-log
+python3 code/dev vllm-ascend serve stop
 ```
 
 ## GLM-5.3 P/D

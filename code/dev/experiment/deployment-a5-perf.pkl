@@ -1,8 +1,8 @@
 amends "deployment-a5-common.pkl"
-import "vllm-ascend/pd-hisparse/d-hisparse-p-kvoffload-vs-dcp/kvoffload-prefill.pkl" as kvoffloadPrefill
-import "vllm-ascend/pd-hisparse/d-hisparse-p-kvoffload-vs-dcp/kvoffload-decode.pkl" as kvoffloadDecode
-import "vllm-ascend/pd-hisparse/d-hisparse-p-kvoffload-vs-dcp/dcp-prefill.pkl" as dcpPrefill
-import "vllm-ascend/pd-hisparse/d-hisparse-p-kvoffload-vs-dcp/dcp-decode.pkl" as dcpDecode
+import "../serve_config_v2/vllm-ascend/pd-hisparse/d-hisparse-p-kvoffload-vs-dcp/kvoffload-prefill.pkl" as kvoffloadPrefill
+import "../serve_config_v2/vllm-ascend/pd-hisparse/d-hisparse-p-kvoffload-vs-dcp/kvoffload-decode.pkl" as kvoffloadDecode
+import "../serve_config_v2/vllm-ascend/pd-hisparse/d-hisparse-p-kvoffload-vs-dcp/dcp-prefill.pkl" as dcpPrefill
+import "../serve_config_v2/vllm-ascend/pd-hisparse/d-hisparse-p-kvoffload-vs-dcp/dcp-decode.pkl" as dcpDecode
 
 env { ["MMC_LOCAL_CONFIG_PATH"] = "/task/mmc-local.conf" }
 

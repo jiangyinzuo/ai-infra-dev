@@ -187,14 +187,6 @@ def parse_report(text: str) -> tuple[list[ChipUsage], set[int]]:
     return report.rows, report.critical_cards
 
 
-def parse_summary(text: str) -> list[ChipUsage]:
-    """返回供 runtime 预检使用的实测利用率；仅有健康状态不能用于预检。"""
-    rows, _ = parse_report(text)
-    if not rows:
-        raise ValueError("未识别到 NPU 利用率表，请检查 npu-smi info 输出格式。")
-    return rows
-
-
 def format_row(row: ChipUsage) -> str:
     usage = row["aicore"]
     if usage not in ("N/A", "NA"):
@@ -261,19 +253,29 @@ def parse_mapping(text: str) -> dict[int, tuple[int, int]]:
     return mapping
 
 
-def runtime_inventory(query: Callable[..., str]):
-    """query() 读取 info；只有芯片级表才需要额外查询 info -m。"""
+def _probe_runtime(query: Callable[..., str], *, include_usage: bool):
+    """Read npu-smi info and resolve global runtime IDs for either table format."""
     try:
-        rows = parse_summary(query())
+        report = _parse_report(query(), include_usage=include_usage)
     except ValueError as exc:
         raise RuntimeError(f"Cannot parse NPU occupancy: {exc}") from exc
+    mapping = ({card: (card, None) for card in report.card_health}
+               if report.device_level else parse_mapping(query("-m")))
+    return report, mapping
+
+
+def runtime_inventory(query: Callable[..., str]):
+    """Return measured usage rows and the global IDs available for strict selection."""
+    report, mapping = _probe_runtime(query, include_usage=True)
+    rows = report.rows
+    if not rows:
+        raise RuntimeError("Cannot parse NPU occupancy: 未识别到 NPU 利用率表，请检查 npu-smi info 输出格式。")
     reported = {(row["npu"], row["chip"]): row for row in rows}
     if len(reported) != len(rows):
         raise RuntimeError("Duplicate NPU occupancy rows")
-    if all(row["chip"] is None for row in rows):
-        mapping = {card: (card, None) for card, _ in reported}
-    else:
-        mapping = parse_mapping(query("-m"))
+    if report.device_level and len(reported) != len(mapping):
+        # A5 may report a Critical card's health without any utilization row.
+        mapping = {device: key for device, key in mapping.items() if key in reported}
     return reported, mapping
 
 
@@ -286,12 +288,7 @@ def require_unoccupied_devices(
     max_utilization_percent: float = 3.0,
 ) -> list[str]:
     """Strict by default; optionally allow small processes below a utilization cap."""
-    try:
-        report = _parse_report(query(), include_usage=allow_low_activity_processes)
-    except ValueError as exc:
-        raise RuntimeError(f"Cannot parse NPU occupancy: {exc}") from exc
-    mapping = ({card: (card, None) for card in report.card_health}
-               if report.device_level else parse_mapping(query("-m")))
+    report, mapping = _probe_runtime(query, include_usage=allow_low_activity_processes)
     pids_by_card: dict[int, set[int]] = {}
     memory_by_card: dict[int, dict[int, int]] = {}
     for (card, _), pids in report.pids.items():

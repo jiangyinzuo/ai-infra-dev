@@ -9,17 +9,18 @@ import subprocess
 import tarfile
 from pathlib import Path
 
+from serve_config_v2.native import render_scenario
 from ssh_common.remote import REPO_ROOT
 
 from ..remote_process import container_home, expand_home, in_container
-from ..scenario_config import render_scenario
 from ..topology import backend_roles
 
 EXPERIMENT_DIR = Path("code/dev/experiment")
 NPU_SUMMARY = "ssh/npu-top/npu_smi_summary.py"
 _CONTROL = (
-    str(EXPERIMENT_DIR), "code/dev/aisbench", "code/dev/__main__.py", "code/dev/container_command.py",
-    "code/dev/pkl_config.py",
+    str(EXPERIMENT_DIR), "code/dev/aisbench", "code/dev/serve_config_v2",
+    "code/dev/__main__.py", "code/dev/container_command.py",
+    "code/dev/pkl_config.py", "code/dev/process_identity.py", "code/dev/tiny_random.py",
     "code/dev/requirements-dev.txt", "code/dev/serve_resources.py", "ssh/ssh2", "ssh/ssh_common", "pyscript_common",
     NPU_SUMMARY,
 )
@@ -27,6 +28,7 @@ _REMOTE_FILES = {
     EXPERIMENT_DIR / "remote_process.py", EXPERIMENT_DIR / "service_state.py",
     EXPERIMENT_DIR / "orchestration/freeze_sources.py",
     Path("code/dev/container_command.py"), Path("ssh/ssh_common/__init__.py"),
+    Path("code/dev/process_identity.py"),
     Path("ssh/ssh_common/config.py"), Path("ssh/ssh_common/remote.py"),
 }
 _INSTALL = r'''

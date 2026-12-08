@@ -13,6 +13,9 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+if not __package__:  # deploy invokes this file directly inside the container.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from process_identity import process_identity
 
 _STATE_DIR = Path(tempfile.gettempdir())
 
@@ -21,19 +24,13 @@ def _marker(port: int) -> Path:
     return _STATE_DIR / f"ai-infra-pd-{port}.json"
 
 
-def _start_time(pid: int) -> str | None:
-    try:
-        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
-    except (FileNotFoundError, ProcessLookupError):
-        return None
-
-
 def _owner(port: int):
     try:
         owner = json.loads(_marker(port).read_text())
     except FileNotFoundError:
         return None
-    return owner if _start_time(owner["pid"]) == owner["start_time"] else None
+    start = process_identity(owner["pid"], include_zombies=True)
+    return owner if start is not None and start == owner["start_time"] else None
 
 
 def _port_state(address: str, port: int) -> str:
@@ -84,7 +81,8 @@ def record(port: int, identity: str) -> Iterator[None]:
         with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", delete=False) as file:
             temporary = Path(file.name)
             try:
-                json.dump({"pid": pid, "start_time": _start_time(pid), "identity": identity}, file)
+                start = process_identity(pid, include_zombies=True)
+                json.dump({"pid": pid, "start_time": start, "identity": identity}, file)
                 file.close()
                 temporary.replace(path)
             finally:

@@ -75,10 +75,10 @@ python3 ssh/container-dev/devtools/ images ls --host <机器>
 
 ## vLLM-Ascend部署方式
 
-单机8卡，部署脚本示例如下
-```python
+单机 8 卡部署示例。在仓库根目录运行。
+```bash
 python3 code/dev vllm-ascend serve \
-  --script glm-5.3-w4a4c8-mxfp4-ascend-tp8.py \
+  --config code/dev/serve_config_v2/vllm-ascend/single/glm53-w4a4c8-mxfp4-tp8.pkl \
   --model "${GLM53_MODEL_DIR:?请设置 GLM-5.3 MXFP4 权重目录}" \
   --devices 0,1,2,3,4,5,6,7
 ```

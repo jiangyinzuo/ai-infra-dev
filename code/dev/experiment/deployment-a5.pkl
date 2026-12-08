@@ -2,11 +2,11 @@ amends "deployment-a5-common.pkl"
 
 groups {
   ["p-dcp-d"] {
-    prefill = import("vllm-ascend/pd-hisparse/p-dcp-d/prefill.pkl").serve
-    decode = import("vllm-ascend/pd-hisparse/p-dcp-d/decode.pkl").serve
+    prefill = import("../serve_config_v2/vllm-ascend/pd-hisparse/p-dcp-d/prefill.pkl").serve
+    decode = import("../serve_config_v2/vllm-ascend/pd-hisparse/p-dcp-d/decode.pkl").serve
   }
   ["p-dcp-d-hisparse"] {
-    prefill = import("vllm-ascend/pd-hisparse/p-dcp-d-hisparse/prefill.pkl").serve
-    decode = import("vllm-ascend/pd-hisparse/p-dcp-d-hisparse/decode.pkl").serve
+    prefill = import("../serve_config_v2/vllm-ascend/pd-hisparse/p-dcp-d-hisparse/prefill.pkl").serve
+    decode = import("../serve_config_v2/vllm-ascend/pd-hisparse/p-dcp-d-hisparse/decode.pkl").serve
   }
 }

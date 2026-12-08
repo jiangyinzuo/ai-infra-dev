@@ -9,9 +9,11 @@ import signal
 import socket
 import subprocess
 import shlex
+import sys
 import time
 from urllib.error import URLError
 from urllib.request import urlopen
+from process_identity import process_identity
 from serve_config import ServeConfig
 
 
@@ -35,17 +37,6 @@ def load_config(path):
     ):
         raise ValueError("serve_command 必须为非空字符串参数列表")
     return config
-
-
-def process_identity(pid):
-    try:
-        text = Path(f"/proc/{pid}/stat").read_text()
-        fields = text[text.rfind(")") + 2 :].split()
-        if fields[0] == "Z":
-            return None
-        return fields[19]
-    except FileNotFoundError:
-        return None
 
 
 def state_directory(resource):
@@ -87,6 +78,35 @@ def resolve_script(script_name):
     if not script.is_file():
         raise ValueError("启动脚本不存在：" + str(script))
     return script
+
+
+def launch_config(args, directory):
+    if args.script:
+        script = resolve_script(args.script)
+        return script, load_config(script), None
+
+    from serve_config_v2 import PDRecipe, read_recipe, recipe_from_mapping
+    from serve_config_v2.native import render_scenario
+
+    rendered = args.rendered_config
+    recipe = read_recipe(args.config) if rendered is None else recipe_from_mapping(rendered)
+    if isinstance(recipe, PDRecipe):
+        if args.resource != "vllm-ascend":
+            raise ValueError("本机 Ascend P/D 配方请使用 vllm-ascend serve")
+        import local_pd
+
+        local_pd.proxy_path(recipe.proxy["script"])
+        path = directory / f"serve-{time.time_ns()}.json"
+        command = [sys.executable, local_pd.__file__, str(path), "{model}"]
+        return path, ServeConfig(recipe.device_count, command, env=recipe.env), json.dumps(vars(recipe)).encode()
+    path = directory / f"serve-{time.time_ns()}.yaml"
+    model = recipe.serve.get("model")
+    options = {k: v for k, v in recipe.serve.items() if k != "model"} if model is not None else recipe.serve
+    config = ServeConfig(
+        device_count=recipe.device_count, serve_command=["vllm", "serve", "{model}", "--config", str(path)],
+        model=model, env=recipe.env,
+    )
+    return path, config, render_scenario(options)
 
 
 def prepare_existing_service(state_file, stopping):
@@ -203,7 +223,7 @@ def start_service(args, script, config, directory):
     ]
     # 不要为日志跟随添加 PYTHONUNBUFFERED=1：它会改变 vLLM 进程的输出缓冲，
     # 可能增加写系统调用和 I/O 开销、影响性能；宁可接受日志延迟，也要保留 vLLM 进程原有环境。
-    environment = dict(os.environ, MODEL_PATH=model)
+    environment = {**os.environ, **config.env, "MODEL_PATH": model}
     environment[visibility] = devices
     if args.resource == "vllm-ascend":
         add_memfabric_library_path(environment)
@@ -217,12 +237,8 @@ def start_service(args, script, config, directory):
         flush=True,
     )
     print("执行：" + shlex.join(command), flush=True)
-    print(
-        "运行时目录："
-        + str(script.parent / "runtime")
-        + "（配置可在此生成运行时文件；已加入 .gitignore）",
-        flush=True,
-    )
+    if script.suffix == ".py":
+        print(f"运行时目录：{script.parent / 'runtime'}（配置可在此生成运行时文件；已加入 .gitignore）", flush=True)
     log = directory / (
         time.strftime("serve-%Y%m%d-%H%M%S-") + str(time.time_ns()) + ".log"
     )
@@ -281,7 +297,7 @@ def child_service_status(pid, *, check_health=True):
             "connectors", [transfer]
         )
         roles = {connector.get("kv_role") for connector in connectors}
-        name = "API"
+        name = environment.get("AI_INFRA_PD_ROLE", "API")
         if "kv_producer" in roles:
             name = "Prefill"
         elif "kv_consumer" in roles:
@@ -372,17 +388,16 @@ def show_service_logs(directory, resource):
 
 def execute(args):
     action = "log" if getattr(args, "print_log", False) else args.serve_action
+    directory = state_directory(args.resource)
     launch = None
     match action:
         case None:
             # 先验证配置，再考虑停止旧服务，避免无效配置打断现有服务。
-            script = resolve_script(args.script)
-            launch = (script, load_config(script))
+            launch = launch_config(args, directory)
         case "stop" | "status" | "log" | "show-log":
             pass
         case _:
             raise ValueError("不支持的服务动作：" + str(action))
-    directory = state_directory(args.resource)
     if action == "show-log":
         # 查看器可能持续运行；不能持有生命周期锁，阻塞停止服务。
         return show_service_logs(directory, args.resource)
@@ -401,5 +416,7 @@ def execute(args):
             case None:
                 if not prepare_existing_service(directory / "service.json", stopping=False):
                     return 0
-                script, config = launch
+                script, config, native_yaml = launch
+                if native_yaml is not None:
+                    script.write_bytes(native_yaml)
                 return start_service(args, script, config, directory)

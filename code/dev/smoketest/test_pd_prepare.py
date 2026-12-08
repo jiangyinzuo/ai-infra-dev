@@ -50,12 +50,16 @@ def test_freeze_materializes_each_pkl_variant_as_native_yaml(tmp_path, monkeypat
     monkeypatch.syspath_prepend(str(DEV))
     from experiment.deployment import load_deployment
     from experiment.orchestration.snapshot import freeze
+    from pkl_config import evaluate
 
-    config = load_deployment(EXPERIMENT / "deployment-a5-perf-128-129.pkl")
+    manifest = EXPERIMENT / "deployment-a5-perf-128-129.pkl"
+    config = load_deployment(manifest)
     variants = {"dcp-2": (2, 4, 2), "dcp-4": (4, 2, 4), "dcp-8": (8, 1, 8)}
     root = tmp_path / "prepared" / "ai-infra-dev"
     root.parent.mkdir()
     files = freeze(root, config, EXPERIMENT)
+    frozen_manifest = root / "code/dev/experiment" / manifest.name
+    frozen = evaluate(frozen_manifest, frozen_manifest.with_name("deployment-schema.pkl"))
     for group, (tp, dp, dcp) in variants.items():
         for role in ("prefill", "decode"):
             settings = config["groups"][group][role]
@@ -63,6 +67,7 @@ def test_freeze_materializes_each_pkl_variant_as_native_yaml(tmp_path, monkeypat
             relative = reference.relative_to(root.name)
             assert relative in files
             generated = yaml.safe_load((root.parent / reference).read_text())
+            assert generated == frozen["groups"][group][role]
             assert generated["tensor-parallel-size"] == tp
             assert generated["data-parallel-size"] == dp
             if role == "prefill":
@@ -75,6 +80,7 @@ def test_image_only_server_publishes_amended_serve_config_without_a_home_checkou
     import yaml
 
     monkeypatch.syspath_prepend(str(DEV))
+    from experiment import service_state
     from experiment.deployment import load_deployment
     from experiment.orchestration import snapshot, source_prepare
 
@@ -121,6 +127,17 @@ groups { ["glm53"] { server { `max-model-len` = 8192 } } }
     assert not (target / "code/vllm-ascend-workspace").exists()
     relative = Path(config["groups"]["glm53"]["server"]["config"]).relative_to(root.name)
     assert yaml.safe_load((target / relative).read_text()) == {"tensor-parallel-size": 2, "max-model-len": 8192}
+
+    # The controller invokes this file by path in a container with a separate sys.path.
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    monkeypatch.setattr(service_state, "_STATE_DIR", tmp_path)
+    with service_state.record(0, "frozen-service"):
+        owner = subprocess.check_output([
+            sys.executable, str(target / "code/dev/experiment/service_state.py"),
+            "inspect", "127.0.0.1", "0", "frozen-service",
+        ], cwd=tmp_path, text=True, timeout=5)
+    assert owner.strip() == "frozen-service"
 
 
 @pytest.mark.parametrize("mixed_core", [False, True])

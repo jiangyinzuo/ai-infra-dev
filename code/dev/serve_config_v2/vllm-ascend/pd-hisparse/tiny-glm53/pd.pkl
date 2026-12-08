@@ -1,0 +1,16 @@
+// 本机四张 Ascend 950。--devices 的前两张给 Prefill，后两张给 Decode。
+prefill = import("prefill.pkl").serve
+decode = import("decode.pkl").serve
+
+// 模型结构取自 --model 目录，以下 JSON 将 GLM-5.3 缩为六层并使用 BF16 随机权重。
+tiny_random = "../../../../tinyrandom_model/glm-5.3.json"
+env: Mapping<String, String> = new {
+  ["VLLM_USE_V2_MODEL_RUNNER"] = "1"
+}
+
+// 使用 vLLM-Ascend 的非 layerwise pull 代理。相对路径从目标机的 ai-infra-dev 根目录解析。
+proxy: Dynamic = new {
+  script = "code/vllm-ascend-workspace/vllm-ascend/examples/disaggregated_prefill_v1/load_balance_proxy_server_example.py"
+  host = "127.0.0.1"
+  port = 8192
+}

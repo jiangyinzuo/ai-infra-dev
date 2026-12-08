@@ -1,37 +1,13 @@
 """Validate vLLM serve mappings and their parallel topology before launch."""
 
 from collections.abc import Mapping
-from math import prod
 from pathlib import Path
 
-_PARALLEL_KEYS = {
-    "tensor-parallel-size": 1,
-    "data-parallel-size": 1,
-    "pipeline-parallel-size": 1,
-    "prefill-context-parallel-size": 1,
-    "decode-context-parallel-size": 1,
-}
+from serve_config_v2.parallelism import device_count, parallelism
 
 
 def _context(source: Path | str, group: str, role: str) -> str:
     return f"{source} [{group}/{role}]"
-
-
-def _parallelism(config: Mapping, context: str) -> dict[str, int]:
-    values = {}
-    for key, default in _PARALLEL_KEYS.items():
-        value = config.get(key, default)
-        if type(value) is not int or value < 1:
-            raise ValueError(f"{context}: {key} 必须是正整数")
-        values[key] = value
-    tp = values["tensor-parallel-size"]
-    pcp = values["prefill-context-parallel-size"]
-    dcp = values["decode-context-parallel-size"]
-    if pcp == 1 and tp % dcp:
-        raise ValueError(f"{context}: TP={tp} 必须能被 DCP={dcp} 整除")
-    if pcp > 1 and dcp not in (1, pcp, tp * pcp):
-        raise ValueError(f"{context}: PCP={pcp} 时 DCP={dcp} 必须为 1、PCP 或 TP×PCP")
-    return values
 
 
 def _connector_rows(config: Mapping, context: str) -> list[Mapping]:
@@ -102,14 +78,10 @@ def validate_vllm_serve_group(configs: Mapping[str, dict], source: Path | str, g
         if not isinstance(config, dict) or (role != "server" and not config):
             requirement = "映射" if role == "server" else "非空映射"
             raise ValueError(f"{context}: 场景配置必须是{requirement}")
-        sizes[role] = _parallelism(config, context)
+        sizes[role] = parallelism(config, context)
     if device_counts is not None:
         for role, count in device_counts.items():
-            parallel = sizes[role]
-            world_size = prod(parallel[key] for key in (
-                "tensor-parallel-size", "pipeline-parallel-size", "prefill-context-parallel-size",
-                "data-parallel-size",
-            ))
+            world_size = device_count(sizes[role])
             if world_size != count:
                 raise ValueError(f"{_context(source, group, role)}: TP×PP×PCP×DP={world_size}，但选择了 {count} 张 NPU")
     if "prefill" in configs:

@@ -1,0 +1,38 @@
+import "../model_loader.pkl"
+
+serve: Dynamic = (model_loader.nfsModelLoader) {
+  host = "127.0.0.1"
+  port = 8000
+  `api-server-count` = 1
+  `data-parallel-size` = 1
+  `tensor-parallel-size` = 8
+  `enable-expert-parallel` = true
+  `max-model-len` = 135000
+  `max-num-batched-tokens` = 16384
+  `max-num-seqs` = 20
+  `served-model-name` = "glm"
+  `gpu-memory-utilization` = 0.9
+  `enable-prefix-caching` = true
+  `trust-remote-code` = true
+  quantization = "ascend"
+  `enable-auto-tool-choice` = true
+  `tool-call-parser` = "glm47"
+  `reasoning-parser` = "glm47"
+  `kv-cache-dtype` = "fp8"
+  `attention-config` { indexer_kv_dtype = "fp8" }
+  `additional-config` {
+    enable_flashcomm1 = true
+    enable_cpu_binding = true
+    multistream_overlap_shared_expert = true
+  }
+}
+
+env: Mapping<String, String> = new {
+  ["HCCL_OP_EXPANSION_MODE"] = "AIV"
+  ["HCCL_BUFFSIZE"] = "400"
+  ["PYTORCH_NPU_ALLOC_CONF"] = "expandable_segments:True"
+  ["TASK_QUEUE_ENABLE"] = "1"
+  ["VLLM_USE_V2_MODEL_RUNNER"] = "1"
+}
+
+output { value = serve }

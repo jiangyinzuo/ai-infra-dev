@@ -157,12 +157,13 @@ def _choose_npu_devices(devices: str | None, count: int | None) -> str:
         raise RuntimeError("NPU metrics do not cover every mapped card/chip")
     idle = set(summary.idle_cards(reported.values()))
     visible = list(mapping)
-    mask = os.environ.get("ASCEND_RT_VISIBLE_DEVICES")
+    variable = device_visibility_variable("vllm-ascend")
+    mask = os.environ.get(variable)
     if mask is not None:
-        visible = parse_npu_ids(mask, "ASCEND_RT_VISIBLE_DEVICES")
+        visible = parse_npu_ids(mask, variable)
         if any(device not in mapping for device in visible):
             raise RuntimeError(
-                "ASCEND_RT_VISIBLE_DEVICES cannot be mapped to npu-smi global IDs"
+                f"{variable} cannot be mapped to npu-smi global IDs"
             )
     available = {device for device in visible if mapping[device][0] in idle}
     for device in visible:
@@ -185,7 +186,7 @@ def _choose_npu_devices(devices: str | None, count: int | None) -> str:
         chosen = parse_npu_ids(devices, "--devices")
     if any(device not in available for device in chosen):
         raise ValueError(
-            "Selected devices are busy, unavailable, unknown, or outside ASCEND_RT_VISIBLE_DEVICES"
+            f"Selected devices are busy, unavailable, unknown, or outside {variable}"
         )
     print("已选择 NPU devices: " + ",".join(map(str, chosen)), file=sys.stderr)
     return ",".join(map(str, chosen))

@@ -250,6 +250,7 @@ def test_shared_dev_resource_completion(tmp_path, entrypoint):
         options = complete(tmp_path, [*prefix, resource, "serve", "--"])
         assert "--devices" in options
         assert "--script" in options
+        assert "--config" in options
         assert "--compile-ops" not in options
         assert "stop" in complete(tmp_path, [*prefix, resource, "serve", ""])
         assert "status" in complete(tmp_path, [*prefix, resource, "serve", ""])
@@ -258,15 +259,42 @@ def test_shared_dev_resource_completion(tmp_path, entrypoint):
     assert "--compile-ops" in options
     assert "--remove-csrc-build" in options
     assert "--worktree" in options
+    assert "--config" not in options
     gpu_options = complete(tmp_path, [*prefix, "vllm", "install", "--"])
     assert "--worktree" in gpu_options
     assert "--host" not in gpu_options
+    assert "--config" not in gpu_options
     (tmp_path / "feature checkout").mkdir()
     for resource in ("vllm", "vllm-ascend"):
         assert complete(
             tmp_path, [*prefix, resource, "install", "--worktree", "feature"]
         ) == ["feature checkout"]
     assert "serve" not in complete(tmp_path, [*prefix, "vllm-dev", ""])
+
+
+@pytest.mark.parametrize("resource", ["vllm", "vllm-ascend"])
+def test_serve_config_and_script_completion(tmp_path, resource):
+    dev = tmp_path / "code/dev"
+    scripts = dev / "serve_config"
+    scripts.mkdir(parents=True)
+    (scripts / "custom.py").touch()
+    (scripts / "__init__.py").touch()
+    recipes = dev / "serve_config_v2/vllm-ascend/single"
+    recipes.mkdir(parents=True)
+    (recipes / "small model.pkl").touch()
+    (recipes / "small model.yaml").touch()
+    (tmp_path / "local model.pkl").touch()
+    (tmp_path / "local model.py").touch()
+    (tmp_path / "local configs").mkdir()
+
+    serve = ["python3", str(dev), resource, "serve"]
+    assert set(complete(tmp_path, [*serve, "--config", "local"])) == {
+        "local model.pkl", "local configs",
+    }
+    assert complete(tmp_path, [*serve, "--config", str(recipes / "small")]) == [
+        str(recipes / "small model.pkl")
+    ]
+    assert complete(tmp_path, [*serve, "--script", ""]) == ["custom.py"]
 
 
 def test_repo_update_completion(tmp_path):

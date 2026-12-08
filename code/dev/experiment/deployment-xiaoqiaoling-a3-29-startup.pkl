@@ -30,7 +30,7 @@ env {
 }
 groups {
   ["glm53"] {
-    server = import("vllm-ascend/single/glm53-w8a8c8-tp16.pkl").serve
+    server = import("../serve_config_v2/vllm-ascend/single/glm53-w8a8c8-tp16.pkl").serve
   }
 }
 benchmark { tasks = new {} }

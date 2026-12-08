@@ -2,6 +2,7 @@
 """管理 vLLM 开发仓库、安装、服务与源码上传。"""
 
 import argparse
+import json
 import os
 from functools import partial
 from pathlib import Path
@@ -156,13 +157,20 @@ def parse_args(argv=None):
             serve.add_argument(
                 "--model", help="本地模型目录；省略时使用配置默认模型或交互选择"
             )
-            serve.add_argument(
+            source = serve.add_mutually_exclusive_group()
+            source.add_argument(
                 "--script",
                 help="serve_config/ 下的 Python 配置文件名，例如 qwen3.5-0.8b.py",
             )
+            source.add_argument(
+                "--config", type=Path, metavar="FILE.pkl",
+                help="单服务或本机 Ascend P/D 配方；发起端需要 Pkl CLI（https://pkl-lang.org/）",
+            )
+            source.add_argument("--rendered-config", type=json.loads, help=argparse.SUPPRESS)
             serve.add_argument(
                 "--devices",
-                help="GPU index/UUID，逗号分隔；省略时选择空闲卡" if resource == "vllm" else "NPU 全局 IDs，逗号分隔；省略时选择空闲卡",
+                help="GPU index/UUID，逗号分隔；省略时选择空闲卡" if resource == "vllm" else
+                     "NPU 全局 ID，逗号分隔；本机 P/D 按顺序先分给 P 再分给 D；省略时选择空闲卡",
             )
             serve.add_argument(
                 "--no-hints", action="store_true", help=argparse.SUPPRESS
@@ -235,9 +243,11 @@ def validate_serve(args, parser):
         args.action == "serve"
         and args.serve_action is None
         and not args.script
+        and args.config is None
+        and args.rendered_config is None
         and not args.print_log
     ):
-        parser.error("启动服务必须指定 --script，命令及参数由用户维护")
+        parser.error("启动服务必须指定 --script 或 --config")
 
 
 def remote_command(args):
@@ -258,6 +268,12 @@ def remote_command(args):
         for key in ("model", "devices", "script"):
             if getattr(args, key):
                 command += " " + shlex.join(["--" + key, getattr(args, key)])
+        if args.config is not None and args.serve_action is None:
+            from serve_config_v2 import read_recipe
+
+            # 保留 SSH 的交互终端用于选模型、选卡。远端只接收已求值的数据。
+            recipe = read_recipe(args.config)
+            command += " " + shlex.join(["--rendered-config", json.dumps(vars(recipe))])
     return command
 
 

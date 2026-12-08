@@ -9,7 +9,7 @@ from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 
-from .scenario_config import scenario_file
+from serve_config_v2.native import scenario_file
 
 
 def _has_memcache_store(value: object) -> bool:

@@ -43,16 +43,18 @@ from experiment.remote_process import (
     stream_prepare,
     synced_path,
 )
-from experiment.scenario_config import scenario_file
 from experiment.startup_timing import StartupTiming
 from experiment.topology import backend_roles, client_role, endpoint_port
 from experiment.vllm_serve_config_validate import (
     validate_vllm_serve_group,
 )
-from serve_resources import load_npu_summary, parse_npu_ids
+from serve_config_v2.native import scenario_file
+from serve_resources import device_visibility_variable, load_npu_summary, parse_npu_ids
 from ssh_common.terminal import title
+from tiny_random import read_tiny_preset, tiny_model_args
 
 _CACHE_DIRS = ("TRITON_CACHE_DIR", "PROMETHEUS_MULTIPROC_DIR")
+_VISIBLE_DEVICES = device_visibility_variable("vllm-ascend")
 _WORKSPACE = Path("code/vllm-ascend-workspace")
 _PROXY_SCRIPT = "examples/disaggregated_prefill_v1/load_balance_proxy_server_example.py"
 _LAYERWISE_PROXY_SCRIPT = "examples/disaggregated_prefill_v1/load_balance_proxy_layerwise_server_example.py"
@@ -83,17 +85,10 @@ class Service:
 
 
 def _tiny_arguments(path: Path) -> list[str]:
-    path = path.expanduser()
-    preset = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(preset, dict) or preset.get("load_format") != "dummy":
-        raise ValueError(f"{path} 必须指定 load_format 为 dummy")
-    overrides = preset.get("hf_overrides")
-    if not isinstance(overrides, dict) or not overrides:
-        raise ValueError(f"{path} 必须通过 hf_overrides 定义小模型")
+    preset = read_tiny_preset(path)
+    preset["hf_overrides"]["quantization_config"] = None
     return [
-        "--served-model-name", preset["served_model_name"],
-        "--load-format", "dummy", "--dtype", preset["dtype"],
-        "--hf-overrides", json.dumps({**overrides, "quantization_config": None}),
+        *tiny_model_args(preset),
         "--quantization", "None", "--quantization-config", "None", "--model-loader-extra-config", "{}",
         "--max-model-len", "8192", "--max-num-batched-tokens", "512",
         "--max-num-seqs", "1", "--kv-cache-memory-bytes", str(256 * 1024**2),
@@ -309,9 +304,9 @@ exec {shlex.join(entrypoint)} serve "$VLLM_TINY_MODEL_DIR" --tokenizer "$1" "${{
             command.extend(["--data-parallel-address", address, "--data-parallel-rpc-port", str(node["rpc_port"])])
         visible_devices = ",".join(map(str, selections[role]))
         if devices is None:
-            environment.setdefault("ASCEND_RT_VISIBLE_DEVICES", visible_devices)
+            environment.setdefault(_VISIBLE_DEVICES, visible_devices)
         else:
-            environment["ASCEND_RT_VISIBLE_DEVICES"] = visible_devices
+            environment[_VISIBLE_DEVICES] = visible_devices
             dp = str(scenarios[role]["data-parallel-size"])
             command.extend(["--data-parallel-size", dp, "--data-parallel-size-local", dp])
         if split:
@@ -352,7 +347,7 @@ exec {shlex.join(entrypoint)} serve "$VLLM_TINY_MODEL_DIR" --tokenizer "$1" "${{
     ]
     return prefill, decode, Service(
         "proxy", decode.host, decode.container, decode.address, proxy_port, command,
-        {**no_proxy, "ASCEND_RT_VISIBLE_DEVICES": ""},
+        {**no_proxy, _VISIBLE_DEVICES: ""},
         decode.checkout,
         commit=commit,
         worktree=decode.worktree if script_dirs and proxy_spec is None else None,
@@ -523,8 +518,8 @@ def _service_control(service: Service, action: str, identity: str) -> str:
 
 
 def _check_devices(service: Service, *, allow_low_activity_processes: bool = False) -> None:
-    ids = service.environment["ASCEND_RT_VISIBLE_DEVICES"]
-    devices = parse_npu_ids(ids, "ASCEND_RT_VISIBLE_DEVICES")
+    ids = service.environment[_VISIBLE_DEVICES]
+    devices = parse_npu_ids(ids, _VISIBLE_DEVICES)
     print(f"{service.role} {service.host} 检查目标 NPU [{ids}] 的进程占用（宿主机 npu-smi）", flush=True)
 
     def query(*args: str) -> str:
@@ -744,7 +739,7 @@ def main() -> int:
                     print(f"  vLLM-Ascend：{service.worktree}\n  Python：{service.python}")
                 command = service.command
                 if devices is not None and service.role in devices:
-                    command = ["env", f"ASCEND_RT_VISIBLE_DEVICES={service.environment['ASCEND_RT_VISIBLE_DEVICES']}", *command]
+                    command = ["env", f"{_VISIBLE_DEVICES}={service.environment[_VISIBLE_DEVICES]}", *command]
                 print("  " + shlex.join(command))
             return 0
         assert logs is not None

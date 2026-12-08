@@ -1,0 +1,36 @@
+import "common.pkl"
+
+serve: Dynamic = (common.base) {
+  port = 8200
+  `data-parallel-rpc-port` = 19561
+  `decode-context-parallel-size` = 1
+  `attention-config` {
+    hisparse_config {
+      device_buffer_size = 2048
+      eager_host_mirror = true
+    }
+  }
+  `kv-transfer-config` {
+    kv_connector = "MultiConnector"
+    kv_role = "kv_consumer"
+    kv_port = 36100
+    kv_load_failure_policy = "fail"
+    kv_connector_extra_config {
+      connectors = new Listing {
+        // HiSparse 管理 Host Source 和设备上的热 KV；Mooncake 从 P 拉取请求的 KV。
+        new Dynamic {
+          kv_connector = "HiSparseConnector"
+          kv_role = "kv_consumer"
+          kv_connector_extra_config {
+            host_pool_gib = 4
+            transfer_backend = "memfabric"
+          }
+        }
+        (common.mooncake) { kv_role = "kv_consumer"; kv_port = 36100 }
+      }
+    }
+  }
+}
+
+// pkl eval -f yaml 可查看本角色的原生 vLLM 参数。
+output { value = serve }

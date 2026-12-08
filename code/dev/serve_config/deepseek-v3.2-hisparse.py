@@ -28,19 +28,16 @@ _hf_overrides = {
     "quantization_config": None,
 }
 
-config = ServeConfig(
-    model="deepseek-ai/DeepSeek-V3.2",
-    device_count=1,
-    serve_command=[
-        "vllm",
-        "serve",
-        "{model}",
-        "--load-format",
-        "dummy",
-        "--hf-overrides",
-        json.dumps(_hf_overrides),
-        "--dtype",
-        "bfloat16",
+
+def serve_args(model, tiny_args=None):
+    if tiny_args is None:
+        tiny_args = [
+            "--load-format", "dummy",
+            "--hf-overrides", json.dumps(_hf_overrides),
+            "--dtype", "bfloat16",
+        ]
+    return [
+        "serve", model, *tiny_args,
         "--kv-cache-dtype",
         "fp8_ds_mla",
         "--attention-config",
@@ -76,5 +73,11 @@ config = ServeConfig(
         "--enforce-eager",
         # 学习优先缩短启动：跳过 FlashInfer 策略搜索，不跳过首次必需的内核编译。
         "--disable-flashinfer-autotune",
-    ],
+    ]
+
+
+config = ServeConfig(
+    model="deepseek-ai/DeepSeek-V3.2",
+    device_count=1,
+    serve_command=["vllm", *serve_args("{model}")],
 )

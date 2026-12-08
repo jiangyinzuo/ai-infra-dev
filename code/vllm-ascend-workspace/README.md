@@ -33,7 +33,17 @@ python3 ~/ai-infra-dev/code/dev vllm-ascend install \
 
 ## 启动服务（容器、宿主机或虚拟环境）
 
-配置文件位于 `~/ai-infra-dev/code/dev/serve_config/`，仅通过 Python import 加载，不支持 Bash。例如 `qwen3.5-0.8b.py`：
+`vllm serve` 和 `vllm-ascend serve` 都可以用 `--config PATH` 启动 Pkl 配方。共享角色配方位于 `code/dev/serve_config_v2/`，实验部署也可直接导入这些配方。配方的 `serve` 定义原生 vLLM 选项，可用 `env` 定义服务环境变量。设备数由配方的并行设置计算。执行命令的机器需在 `PATH` 中安装 [Pkl](https://pkl-lang.org/)，从 WSL 控制容器时 `PATH` 和配方路径均在 WSL 上解析。
+
+在仓库根目录启动 Ascend 单机 TP8 配方：
+
+```bash
+python3 code/dev vllm-ascend serve \
+  --config code/dev/serve_config_v2/vllm-ascend/single/glm53-w4a4c8-mxfp4-tp8.pkl \
+  --model /mnt/share/weights/GLM-5.3-w4a4c8-mxfp4 --devices 0,1,2,3,4,5,6,7
+```
+
+自定义 Python 编排使用 `--script`，按文件名加载 `code/dev/serve_config/` 下的配置。例如 `qwen3.5-0.8b.py`：
 
 ```python
 from serve_config import ServeConfig

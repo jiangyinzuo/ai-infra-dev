@@ -1,0 +1,25 @@
+// P 和 D 各用两张 A5 卡。双方的 KV、indexer dtype 和 block 大小必须匹配才能交接 KV。
+base: Dynamic = new {
+  host = "127.0.0.1"
+  `tensor-parallel-size` = 2
+  `data-parallel-size` = 1
+  `max-model-len` = 8192
+  `max-num-batched-tokens` = 512
+  `max-num-seqs` = 1
+  `kv-cache-memory-bytes` = 268435456 // 每张卡的 KV cache 预算为 256 MiB。
+  `block-size` = 128
+  `cp-kv-cache-interleave-size` = 128
+  `kv-cache-dtype` = "fp8"
+  `attention-config` { indexer_kv_dtype = "fp8" }
+  `enforce-eager` = true
+  seed = 42
+}
+
+// 默认 pull 模式，由 D 向 P 读取 KV。device_urma 用于 Ascend 950。
+mooncake: Dynamic = new {
+  kv_connector = "MooncakeConnectorV2"
+  kv_connector_extra_config {
+    transfer_backend = "memfabric"
+    memfabric_transfer_protocol = "device_urma"
+  }
+}

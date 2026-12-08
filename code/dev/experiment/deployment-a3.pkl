@@ -23,14 +23,14 @@ decode {
   devices = npuIds
 }
 // 两组继承同一 Ascend 工作树，D 端均开启 HiSparse，仅 P 端 DCP 不同。
-local decodeServe = import("vllm-ascend/pd-hisparse/a3/decode.pkl").serve
+local decodeServe = import("../serve_config_v2/vllm-ascend/pd-hisparse/a3/decode.pkl").serve
 groups {
   ["p-dcp1-d-hisparse"] {
-    prefill = import("vllm-ascend/pd-hisparse/a3/prefill-dcp1.pkl").serve
+    prefill = import("../serve_config_v2/vllm-ascend/pd-hisparse/a3/prefill-dcp1.pkl").serve
     decode = decodeServe
   }
   ["p-dcp16-d-hisparse"] {
-    prefill = import("vllm-ascend/pd-hisparse/a3/prefill-dcp16.pkl").serve
+    prefill = import("../serve_config_v2/vllm-ascend/pd-hisparse/a3/prefill-dcp16.pkl").serve
     decode = decodeServe
   }
 }

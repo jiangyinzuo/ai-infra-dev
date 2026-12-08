@@ -30,6 +30,8 @@ def test_tiny_deployment_uses_selected_cards_for_both_roles(tmp_path):
     preset = json.loads((DEV / "tinyrandom_model/glm-5.3.json").read_text())
     preset["served_model_name"] = "ci-tiny"
     preset["hf_overrides"]["hidden_size"] = 384
+    preset["hf_overrides"]["quantization_config"] = {"quant_method": "custom"}
+    del preset["model"]  # The deployment manifest supplies each role's local model.
     path = tmp_path / "tiny preset.json"
     path.write_text(json.dumps(preset))
     result = _preview("--tiny-random", str(path), "--devices", "2,3:6,7")
@@ -45,7 +47,11 @@ def test_tiny_deployment_uses_selected_cards_for_both_roles(tmp_path):
     assert values("--served-model-name") == ["ci-tiny", "ci-tiny"]
     assert values("--load-format") == ["dummy", "dummy"]
     assert values("--data-parallel-size") == values("--data-parallel-size-local") == ["1", "1"]
-    assert [json.loads(value)["hidden_size"] for value in values("--hf-overrides")] == [384, 384]
+    overrides = [json.loads(value) for value in values("--hf-overrides")]
+    assert [(entry["hidden_size"], entry["quantization_config"]) for entry in overrides] == [(384, None)] * 2
+    assert values("--dtype") == [preset["dtype"]] * 2
+    assert values("--max-model-len") == ["8192"] * 2
+    assert values("--kv-cache-memory-bytes") == [str(256 * 1024**2)] * 2
     _, decode = map(json.loads, values("--kv-transfer-config"))
     assert decode["kv_connector"] == "MultiConnector"
     assert values("--quantization") == ["None", "None"]
