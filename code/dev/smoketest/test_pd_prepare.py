@@ -46,7 +46,7 @@ def test_prepare_preview_plans_one_shared_runtime_with_configured_image_tag(
         node = config[role]
         tag = node["image_tag"] or config["image_tag"]
         assert f"{role}  {host}/{node['container']}  镜像 {repository}:{tag}，" in result.stdout
-    assert "固化脚本和源码 → 检查 AISBench 输入 → 安装隔离 runtime" in result.stdout
+    assert "固化脚本和源码 → 准备并检查 AISBench 输入 → 安装隔离 runtime" in result.stdout
     assert "用 bindfs 创建" in result.stdout
     assert "模型配置与分片" in result.stdout
     assert "Python 导入路径" in result.stdout
@@ -227,7 +227,8 @@ benchmark {{
         assert (output / scenario).is_file() and Path(scenario).relative_to(root.name) in files
         return roots, "digest"
 
-    def check_inputs(config, local_snapshot, checkout, keys):
+    def check_inputs(config, local_snapshot, checkout, keys, *, prepare):
+        assert prepare
         assert failure != "serve-only", "纯部署无需 AISBench 输入"
         assert local_snapshot == output / "ai-infra-dev" and checkout == roots["decode"]
         assert keys == {"perf-c01", "perf-c08", "perf-c16", "perf-c32", "perf-c48", "perf-c64", "accuracy"}

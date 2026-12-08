@@ -16,6 +16,8 @@ SYNTHETIC_CONFIG = {
 }
 SEED = 1024
 TRUST_REMOTE_CODE = False
+# experiment prepare 可用清单中的 tokenizer 生成该任务的缓存文件。
+prepare_from_tokenizer = True
 
 
 def prepare(model: pathlib.Path, output: pathlib.Path) -> None:

@@ -43,16 +43,15 @@ python3 code/dev/ repo-update vllm-ascend-worktree --host lianqiuhu-a5-129 --wor
 
 ## 准备 AISBench 数据
 
-在 D 容器内生成合成性能样本和 GPQA CSV。`aisbench prepare` 读取指定 Python 配置的 `prepare(source, output)`。合成样本数、输入长度、共享前缀和随机种子在 `aisbench/perf/config.py` 中设定。`--model` 指定当地的 tokenizer 目录，`--source` 可指定待转换的原始数据文件。两组实验共用同一份准备结果。
+`experiment prepare` 在 D 容器中为所选性能任务生成缺失或为空的合成样本。它使用清单指定的任务配置和 tokenizer，按该任务解析出的数据路径写入缓存。各组共用准备好的样本。
+
+需要 GPQA 测评时，在 D 容器中用原始数据生成 CSV。
 
 ```bash
 ./ssh/ssh2 -T jiangyinzuo@lianqiuhu-a5-129 'docker exec -i jiangyinzuo-glm53-a5-r223 bash -s' <<'REMOTE'
 set -e
 dataset_cache="$HOME/ai-infra-dev-runtime-data/glm53-hisparse-pd/aisbench-inputs"
 cd "$HOME/ai-infra-dev"
-python3 code/dev aisbench prepare code/dev/aisbench/perf/config.py \
-  --model /mnt/share/weights/GLM-5.3-w4a4c8-mxfp4 \
-  --output "$dataset_cache/synthetic.jsonl"
 python3 code/dev aisbench prepare code/dev/aisbench/gpqa/config.py \
   --source /mnt/share/datasets/gpqa_diamond/train.jsonl \
   --output "$dataset_cache/ais_bench/datasets/gpqa/gpqa_diamond.csv"
@@ -61,7 +60,7 @@ REMOTE
 
 ## 固化部署清单
 
-数据准备好后，在控制端执行 `prepare`。例如，以下清单使用上面的 A5 节点和数据。使用小桥岭 A3 的 24、25 号节点时，改用 `code/dev/experiment/deployment-xiaoqiaoling-a3-24-25.pkl`。
+在控制端执行 `prepare`。例如，以下清单使用上面的 A5 节点。使用小桥岭 A3 的 24、25 号节点时，改用 `code/dev/experiment/deployment-xiaoqiaoling-a3-24-25.pkl`。
 
 ```bash
 python3 code/dev experiment prepare --config code/dev/experiment/deployment-a5-128-129.pkl

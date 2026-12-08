@@ -204,6 +204,14 @@ def full_diamond(dataset, cfg):
             and reader.get("test_range") is None and reader.get("test_split", "test") == "test"
             and len(cfg.get("models", ())) == 1 and not cfg.get("model_dataset_combinations"))
 
+tokenizer = None
+if len(sys.argv) > 2:
+    sys.path.insert(0, sys.argv[2])
+    from aisbench.prepare import prepare_missing
+
+    tokenizer = Path(sys.argv[3])
+
+
 def inspect(config_file, eligible, cache):
     cfg = Config.fromfile(str(config_file), format_python_code=False)
     datasets = cfg.get("datasets")
@@ -221,7 +229,10 @@ def inspect(config_file, eligible, cache):
             path /= filename
         readable_file = path.is_file() and os.access(path, os.R_OK) and path.stat().st_size
         if not (readable_file or not is_gpqa and path.is_dir() and os.access(path, os.R_OK | os.X_OK)):
-            sys.exit(f"AISBench 数据路径不存在、不可读或为空：{path}")
+            if tokenizer is None or not cfg.get("prepare_from_tokenizer"):
+                sys.exit(f"AISBench 数据路径不存在、不可读或为空：{path}")
+            if prepare_missing(config_file, tokenizer, path):
+                print(f"    已生成 AISBench 数据：{path}", flush=True)
         print(f"    数据路径可读：{path}", flush=True)
         if eligible and len(datasets) == 1 and kind == "GPQADataset" and full_diamond(dataset, cfg):
             diamond_path = str(path.absolute())
@@ -245,7 +256,8 @@ print("\0" + json.dumps(found))
 '''
 
 
-def _inspect_inputs(config: dict, selected: dict[Stage, Path], home: Path, *, upload: bool) -> dict[str, str]:
+def _inspect_inputs(config: dict, selected: dict[Stage, Path], home: Path, *, upload: bool,
+                    prepare_root: Path | None = None) -> dict[str, str]:
     if not selected:
         return {}
     role = client_role(config)
@@ -262,10 +274,14 @@ def _inspect_inputs(config: dict, selected: dict[Stage, Path], home: Path, *, up
         payload = json.dumps(files)
         if not upload:
             command.append(payload)
+        if prepare_root is not None:
+            tokenizer = config["benchmark"].get("tokenizer_path") or node["model"]
+            command.extend((str(prepare_root / "code/dev"), expand_home(tokenizer, home)))
         transport = in_container(node["host"], node["container"], "bash", "-lc", shlex.join(command),
                                  attach_stdin=upload)
         stdin = {"input": payload} if upload else {"stdin": subprocess.DEVNULL}
-        process = subprocess.run(transport, stdout=subprocess.PIPE, text=True, timeout=60, **stdin)
+        process = subprocess.run(transport, stdout=subprocess.PIPE, text=True,
+                                 timeout=600 if prepare_root is not None else 60, **stdin)
         checks, separator, metadata = process.stdout.rpartition("\0")
         print(checks if separator else process.stdout, end="", flush=True)
         process.check_returncode()
@@ -281,15 +297,17 @@ def _inspect_inputs(config: dict, selected: dict[Stage, Path], home: Path, *, up
     return resolved
 
 
-def check_inputs(config: dict, local_snapshot: Path, client_snapshot: Path, stage_ids: set[str]) -> dict[str, str]:
-    """在测评容器中加载冻结的配置并检查数据路径。"""
+def check_inputs(config: dict, local_snapshot: Path, client_snapshot: Path, stage_ids: set[str], *,
+                 prepare: bool = False) -> dict[str, str]:
+    """在测评容器检查冻结任务的数据路径，按需生成允许自动准备的输入。"""
     if not stage_ids:
         return {}
     selected = {
         stage: client_snapshot / (local_snapshot.parent / stage.config).resolve().relative_to(local_snapshot)
         for stage in stages(config["benchmark"]) if stage.id in stage_ids
     }
-    return _inspect_inputs(config, selected, container_home(config[client_role(config)]), upload=False)
+    return _inspect_inputs(config, selected, container_home(config[client_role(config)]), upload=False,
+                           prepare_root=client_snapshot if prepare else None)
 
 
 def discover_gpqa_inputs(config: dict, directory: Path, selected: list[Stage], home: Path) -> dict[str, str]:

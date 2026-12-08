@@ -29,6 +29,7 @@ _REMOTE_FILES = {
     EXPERIMENT_DIR / "remote_process.py", EXPERIMENT_DIR / "service_state.py",
     EXPERIMENT_DIR / "orchestration/freeze_sources.py",
     Path("code/dev/container_command.py"), Path("ssh/ssh_common/__init__.py"),
+    Path("code/dev/aisbench/prepare.py"),
     Path("code/dev/process_identity.py"),
     Path("ssh/ssh_common/config.py"), Path("ssh/ssh_common/remote.py"),
 }

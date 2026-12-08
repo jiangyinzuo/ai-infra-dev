@@ -55,8 +55,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     prepare = commands.add_parser(
         "prepare", help="同步源码、固化实验目录并安装隔离 runtime",
         description="控制端需要 Pkl CLI（https://pkl-lang.org/）。"
-        "准备容器、同步并冻结工作区，检查所选测评输入和模型 runtime。"
-        "测评数据可用 aisbench prepare 单独生成。按需补建 Ascend 扩展，不全量编译算子，不传输模型权重。",
+        "准备容器、同步并冻结工作区，自动生成支持从 tokenizer 准备的测评数据并检查输入。"
+        "按需补建 Ascend 扩展，不全量编译算子，不传输模型权重。",
     )
     run_options = run.add_argument_group("实验编排参数")
     for command, options in ((run, run_options), (prepare, prepare)):
@@ -155,7 +155,7 @@ def _prepare(args: argparse.Namespace, parser: argparse.ArgumentParser, manifest
     if set(ascend_names).intersection(core_names):
         parser.error("不同部署组的 vllm_worktree 与 vllm_ascend_worktree 也不能使用同一目录")
     if args.dry_run:
-        checks = " → 检查 AISBench 输入" if measurements else ""
+        checks = " → 准备并检查 AISBench 输入" if measurements else ""
         runtime = "同步 ~/ai-infra-dev → 固化脚本和源码" if ascend_names else "固化脚本和服务配置"
         action = "安装隔离 runtime" if ascend_names else "校验镜像 runtime 和权重"
         print(title(f"【prepare 计划】准备容器 → {runtime}{checks} → {action}"), flush=True)
@@ -199,8 +199,10 @@ def _prepare(args: argparse.Namespace, parser: argparse.ArgumentParser, manifest
         roots, digest = publish(frozen, config, preparation_id, files, revisions, core_revisions)
         snapshot = output / "deployment.yaml"
         if measurements:
-            print(title("【prepare 4/5】检查 AISBench 任务与输入"), flush=True)
-            config["benchmark"]["gpqa_inputs"] = check_inputs(config, frozen, roots[client_role(config)], {stage.id for stage in measurements})
+            print(title("【prepare 4/5】准备并检查 AISBench 任务输入"), flush=True)
+            config["benchmark"]["gpqa_inputs"] = check_inputs(
+                config, frozen, roots[client_role(config)], {stage.id for stage in measurements}, prepare=True,
+            )
         else:
             print(title("【prepare 4/5】仅部署，跳过测评输入检查"), flush=True)
         snapshot.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")

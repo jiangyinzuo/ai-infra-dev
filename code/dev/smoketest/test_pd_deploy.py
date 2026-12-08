@@ -1051,6 +1051,8 @@ def test_gpqa_resume_rejects_native_reuse_collision(monkeypatch, capsys):
     ("accuracy", "reader-range", None), ("accuracy", "other-type", None), ("accuracy", "native-reuse", None),
     ("accuracy", "relocated", None),
     ("perf", "full", None), ("perf", "full", "dataset"),
+    ("perf", "auto", "dataset"), ("perf", "auto", "empty"), ("perf", "auto", None),
+    ("perf", "broken-generator", "dataset"), ("accuracy", "prepare-no-source", "dataset"),
 ])
 def test_benchmark_preflight_checks_only_selected_inputs(tmp_path, monkeypatch, capfd, mode, selection, missing):
     monkeypatch.syspath_prepend(str(DEV))
@@ -1059,25 +1061,41 @@ def test_benchmark_preflight_checks_only_selected_inputs(tmp_path, monkeypatch, 
 
     config = load_deployment(A5_MANIFEST)
     config["decode"]["home"] = str(tmp_path)
+    prepare_inputs = selection in {"auto", "broken-generator", "prepare-no-source"}
+    generated = selection == "auto" and missing in {"dataset", "empty"}
+    synthetic_text = '{"question":"Generated from the tokenizer directory"}\n'
+    if prepare_inputs:
+        config["benchmark"]["dataset_cache"] = "~/relocated cache"
+    if mode == "perf":
+        tokenizer = tmp_path / "custom tokenizer"
+        tokenizer.mkdir()
+        (tokenizer / "question.jsonl").write_text(synthetic_text)
+        if missing == "empty":
+            config["decode"]["model"] = "~/custom tokenizer"
+        else:
+            config["benchmark"]["tokenizer_path"] = "~/custom tokenizer"
     cache = benchmark.dataset_cache(config, tmp_path)
     task = next(t for t in config["benchmark"]["tasks"] if t["name"] == mode)
-    task.update(name="selected", config=f"ai-infra-dev/{mode}.py")
+    filename = "relocated perf.py" if mode == "perf" else f"{mode}.py"
+    task.update(name="selected", config=f"ai-infra-dev/{filename}")
     if selection == "subset":
         task["aisbench_args"].append("--num-prompts=1")
     if selection == "native-reuse":
         task["aisbench_args"].append("-rsaved")
     relative_path = GPQA_SOURCE if selection != "relocated" else Path("external data/alternative.csv")
-    dataset = cache / ("synthetic.jsonl" if mode == "perf" else relative_path)
+    dataset = cache / ("nested inputs/requests.jsonl" if mode == "perf" else relative_path)
     full = selection in {"full", "relocated"}
     dataset.parent.mkdir(parents=True)
-    if missing != "dataset":
+    if missing == "empty":
+        dataset.touch()
+    elif missing != "dataset":
         content = '{"question":"Synthetic prompt"}\n' if mode == "perf" else ",,,,,,,Question?,Right,Wrong1,Wrong2,Wrong3\n"
-        dataset.write_text("bad csv\n" if missing == "gpqa" or not full else content)
+        dataset.write_text("bad csv\n" if mode == "accuracy" and (missing == "gpqa" or not full) else content)
     local_snapshot = tmp_path / "prepared/ai-infra-dev"
     checkout = tmp_path / "decode/ai-infra-dev"
     checkout.mkdir(parents=True)
     if mode == "perf":
-        datasets = [{"path": str(dataset)}]
+        datasets = [{"path": str(dataset.parent.relative_to(cache)), "file_name": dataset.name}]
     else:
         native = {"abbr": "GPQA_diamond", "path": f"{relative_path.parent}/", "name": relative_path.name,
                   "type": "ais_bench.benchmark.datasets.gpqa.GPQADataset"}
@@ -1090,7 +1108,20 @@ def test_benchmark_preflight_checks_only_selected_inputs(tmp_path, monkeypatch, 
             other = cache / "other.jsonl"
             other.write_text('{}\n')
             datasets.append({"abbr": "other", "path": str(other)})
-    (checkout / f"{mode}.py").write_text(f"datasets = {datasets!r}\nmodels = [{{'abbr': 'model'}}]\n")
+    source = f"datasets = {datasets!r}\nmodels = [{{'abbr': 'model'}}]\n"
+    if mode == "perf":
+        source += (
+            "prepare_from_tokenizer = True\n"
+            "def prepare(source, output):\n"
+            "    output.write_text((source / 'question.jsonl').read_text())\n"
+        )
+        if selection == "broken-generator":
+            source += "    raise ValueError('generator failed after writing')\n"
+    (checkout / filename).write_text(source)
+    if prepare_inputs:
+        package = checkout / "code/dev/aisbench"
+        package.mkdir(parents=True)
+        (package / "prepare.py").symlink_to(DEV / "aisbench/prepare.py")
     fake_mmengine = tmp_path / "mmengine"
     fake_mmengine.mkdir()
     (fake_mmengine / "config.py").write_text(
@@ -1116,19 +1147,29 @@ def test_benchmark_preflight_checks_only_selected_inputs(tmp_path, monkeypatch, 
 
     monkeypatch.setattr(benchmark, "in_container", in_container)
     keys = {"perf-selected-c01" if mode == "perf" else "accuracy-selected"}
-    if missing:
+    if missing and not generated:
         with pytest.raises(RuntimeError, match="AISBench 输入预检失败"):
-            benchmark.check_inputs(config, local_snapshot, checkout, keys)
+            benchmark.check_inputs(config, local_snapshot, checkout, keys, prepare=prepare_inputs)
     else:
         expected = {"accuracy-selected": str(dataset)} if mode == "accuracy" and full else {}
-        assert benchmark.check_inputs(config, local_snapshot, checkout, keys) == expected
+        assert benchmark.check_inputs(config, local_snapshot, checkout, keys, prepare=prepare_inputs) == expected
+        if generated:
+            assert dataset.read_text() == synthetic_text
+            assert benchmark.check_inputs(config, local_snapshot, checkout, keys, prepare=True) == expected
+        elif mode == "perf":
+            assert dataset.read_text() == content
     captured = capfd.readouterr()
     assert "unexpected benchmark invocation" not in captured.err
     if missing == "ais_bench":
         assert "未找到 ais_bench" in captured.err
-    elif missing == "dataset":
+    elif selection == "broken-generator":
+        assert "generator failed after writing" in captured.err
+        assert not dataset.exists()
+    elif missing == "dataset" and not generated:
         assert "数据路径不存在" in captured.err and str(dataset) in captured.err
-    elif missing is None:
+        assert not dataset.exists()
+    elif missing is None or generated:
+        assert captured.out.count("已生成 AISBench 数据") == int(generated)
         assert f"数据路径可读：{dataset}" in captured.out
         assert ("（1 题）" in captured.out) == bool(expected)
 
