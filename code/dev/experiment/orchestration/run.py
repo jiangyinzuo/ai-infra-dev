@@ -196,7 +196,7 @@ def _prepare(args: argparse.Namespace, parser: argparse.ArgumentParser, manifest
         frozen = output / "ai-infra-dev"
         print(title(f"【prepare 3/5】固化本地脚本和配置 · {frozen}"), flush=True)
         files = freeze(frozen, config, manifest.parent)
-        roots, digest = publish(frozen, config, preparation_id, files, revisions, core_revisions)
+        roots, digest = publish(frozen, config, preparation_id, files, revisions, core_revisions, groups=groups)
         snapshot = output / "deployment.yaml"
         if measurements:
             print(title("【prepare 4/5】准备并检查 AISBench 任务输入"), flush=True)
@@ -444,7 +444,7 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             node = config[service["role"]]
             print(
                 f"  MemCache MetaService：{node['host']}/{node['container']} "
-                f"配置 {service['config']} 端口 {','.join(map(str, service['ports']))}",
+                f"配置 {service.get('config') or '由 prepare 生成'} 端口 {','.join(map(str, service['ports']))}",
                 flush=True,
             )
         for index, group in selected:

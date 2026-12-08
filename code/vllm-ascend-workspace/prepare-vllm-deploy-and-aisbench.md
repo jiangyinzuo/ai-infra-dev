@@ -68,6 +68,10 @@ python3 code/dev experiment prepare --config code/dev/experiment/deployment-a5-1
 
 `prepare` 就绪时会打印本地目录 `<runtime_dir>/prepared/<prepare-id>`。同一次准备可用于多次运行。
 
+对于 A5 性能池化实验，`prepare` 根据 `memcache_meta_service.ports` 和 `local_service` 生成 `mmc-meta.conf` 与 `mmc-local.conf`，随快照分发。只有 MetaService 所在节点使用池化时监听回环地址。有跨机客户端时，使用 MetaService 节点的数据网 IPv4。`local_service.dram_size_gib` 是每个 vLLM worker 的 DRAM 池容量，`local_service.protocol` 按站点配置。
+
+已有容器内配置时，可以设置 `memcache_meta_service.config` 和使用池化节点的 `MMC_LOCAL_CONFIG_PATH`。切换到自动生成配置后，重新执行 `prepare` 并使用新快照。
+
 # 正式运行
 
 由 agent 通过 MindIE 工具为两台机器申请 NPU 租约并在窗口内持有；脚本只负责部署、测评和到点回收。

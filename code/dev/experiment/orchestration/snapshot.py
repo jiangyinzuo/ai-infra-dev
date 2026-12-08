@@ -13,6 +13,7 @@ from serve_config_v2.native import render_scenario
 from ssh_common.remote import REPO_ROOT
 
 from ..directories import prepared_directory
+from ..memcache_meta_service import freeze_memcache_configs
 from ..remote_process import container_home, expand_home, in_container
 from ..topology import backend_roles
 
@@ -104,14 +105,8 @@ def _copy(source: Path, target: Path) -> None:
 
 
 def publish(root: Path, config: dict, preparation_id: str, files: set[Path], revisions: dict[str, str],
-            core_revisions: dict[str, str]) -> tuple[dict[str, Path], str]:
+            core_revisions: dict[str, str], *, groups: list[str]) -> tuple[dict[str, Path], str]:
     """Install the same bytes at new paths; never update a shared checkout."""
-    archive = io.BytesIO()
-    with tarfile.open(fileobj=archive, mode="w") as bundle:
-        for path in sorted(files):
-            bundle.add(root / path, arcname=path.as_posix(), recursive=False)
-    data = archive.getvalue()
-    digest = hashlib.sha256(data).hexdigest()
     roots = {}
     for role in backend_roles(config):
         node = config[role]
@@ -119,7 +114,17 @@ def publish(root: Path, config: dict, preparation_id: str, files: set[Path], rev
         if not home.is_absolute():
             raise ValueError(f"{node['host']}/{node['container']} 的容器 HOME 必须是绝对路径")
         node["home"] = str(home)
-        target = prepared_directory(config, home, preparation_id) / role / "ai-infra-dev"
+        roots[role] = prepared_directory(config, home, preparation_id) / role / "ai-infra-dev"
+    files = files | freeze_memcache_configs(config, groups, root, roots)
+    archive = io.BytesIO()
+    with tarfile.open(fileobj=archive, mode="w") as bundle:
+        for path in sorted(files):
+            bundle.add(root / path, arcname=path.as_posix(), recursive=False)
+    data = archive.getvalue()
+    digest = hashlib.sha256(data).hexdigest()
+    for role, target in roots.items():
+        node = config[role]
+        home = Path(node["home"])
         print(f"{role} {node['host']}/{node['container']} 固化实验脚本和配置：{target}", flush=True)
         command = in_container(node["host"], node["container"], "python3", "-B", "-c", _INSTALL,
                                str(target), digest, attach_stdin=True)
@@ -136,5 +141,4 @@ def publish(root: Path, config: dict, preparation_id: str, files: set[Path], rev
             if status:
                 raise RuntimeError(f"{node['host']}/{node['container']} 无法固化源码（{status}）：{target}")
             print("  部署 worktree 共享主仓的 Git 对象；保留主仓，清理实验时先在容器内用 git worktree remove 注销。", flush=True)
-        roots[role] = target
     return roots, digest

@@ -48,13 +48,71 @@ def test_perf_manifest_manages_meta_service_for_kvoffload(monkeypatch):
     config = load_deployment(PERF_MANIFEST)
     service = config["memcache_meta_service"]
     assert service == {
-        "role": "prefill", "config": "/task/mmc-meta.conf", "ports": [18650, 18651, 18652],
+        "role": "prefill", "config": None, "ports": [18650, 18651, 18652],
+        "local_service": {"protocol": "device_urma", "dram_size_gib": 20, "world_size": 256},
         "startup_timeout_seconds": 30,
     }
     assert managed_memcache_meta_service(config, ["kvoffload"], PERF_MANIFEST.parent) == service
 
 
-def test_meta_service_starts_waits_for_all_ports_and_is_cleaned(monkeypatch, tmp_path, capsys):
+@pytest.mark.parametrize(("selection", "clients", "address"), [
+    ("pool", ("prefill",), "127.0.0.1"),
+    ("pool", ("prefill", "decode"), "192.0.2.20"),
+    ("pool", ("decode",), "192.0.2.20"),
+    ("no-pool", (), None),
+])
+def test_publish_memcache_config_for_selected_clients(monkeypatch, tmp_path, selection, clients, address):
+    monkeypatch.syspath_prepend(str(DEV))
+    from experiment.orchestration import snapshot
+
+    config = _config()
+    config.update(benchmark={"tasks": []}, runtime_dir="~/runtime", env={})
+    service = config["memcache_meta_service"]
+    service.update(config=None, ports=[19500, 19501, 19502],
+                   local_service={"protocol": "device_uboe", "dram_size_gib": 4, "world_size": 32})
+    pool = config["groups"]["pool"]
+    for role, ip in (("prefill", "192.0.2.20"), ("decode", "192.0.2.21")):
+        config[role].update(home=str(tmp_path / role), address=ip, env={})
+    if "decode" in clients:
+        pool["decode"] = pool["prefill"]
+    if "prefill" not in clients and clients:
+        pool["prefill"] = config["groups"]["no-pool"]["prefill"]
+
+    local = tmp_path / "prepared/ai-infra-dev"
+    local.parent.mkdir()
+    files = snapshot.freeze(local, config, tmp_path)
+    monkeypatch.setattr(snapshot, "in_container", lambda _host, _container, _python, *args, **kwargs: (sys.executable, *args))
+    roots, _ = snapshot.publish(local, config, "test", files, {}, {}, groups=[selection])
+
+    if address is None:
+        assert not (local / "generated-memcache").exists()
+        assert service["config"] is None
+        return
+    meta = Path(service["config"])
+    assert meta.is_relative_to(roots["prefill"])
+    assert meta.read_text().splitlines() == [
+        f"ock.mmc.meta_service_url = tcp://{address}:19500",
+        f"ock.mmc.meta_service.config_store_url = tcp://{address}:19501",
+        f"ock.mmc.meta_service.metrics_url = http://{address}:19502",
+        "ock.mmc.log_level = info",
+    ]
+    assert service["address"] == address
+    for role, root in roots.items():
+        path = config[role]["env"].get("MMC_LOCAL_CONFIG_PATH")
+        if role in clients:
+            assert Path(path).is_relative_to(root)
+            lines = Path(path).read_text().splitlines()
+            assert f"ock.mmc.meta_service_url = tcp://{address}:19500" in lines
+            assert f"ock.mmc.local_service.config_store_url = tcp://{address}:19501" in lines
+            assert "ock.mmc.local_service.protocol = device_uboe" in lines
+            assert "ock.mmc.local_service.dram.size = 4GB" in lines
+            assert "ock.mmc.local_service.world_size = 32" in lines
+        else:
+            assert path is None
+
+
+@pytest.mark.parametrize("address", [None, "192.0.2.20"])
+def test_meta_service_starts_waits_for_all_ports_and_is_cleaned(monkeypatch, tmp_path, capsys, address):
     monkeypatch.syspath_prepend(str(DEV))
     from experiment import memcache_meta_service, remote_process
 
@@ -76,8 +134,13 @@ def test_meta_service_starts_waits_for_all_ports_and_is_cleaned(monkeypatch, tmp
     monkeypatch.setattr(memcache_meta_service.subprocess, "run",
                         lambda *args, **kwargs: SimpleNamespace(returncode=0))
 
+    config = _config()
+    if address is not None:
+        config["memcache_meta_service"]["address"] = address
+    expected_ip = address or "127.0.0.1"
+
     with memcache_meta_service.hold_memcache_meta_service(
-        _config(), ["pool", "no-pool"], {"prefill": checkout}, tmp_path / "logs",
+        config, ["pool", "no-pool"], {"prefill": checkout}, tmp_path / "logs",
         directory=tmp_path,
         check=lambda: events.append(("check",)),
     ) as active:
@@ -93,8 +156,8 @@ def test_meta_service_starts_waits_for_all_ports_and_is_cleaned(monkeypatch, tmp
     assert kwargs["environment"] == {
         "ASCEND_RT_VISIBLE_DEVICES": "", "MMC_META_CONFIG_PATH": "/task/mmc-meta.conf",
     }
-    assert kwargs["bind"] == ("127.0.0.1", 18650)
-    assert events[1][3][-3:] == ("18650", "18651", "18652")
+    assert kwargs["bind"] == (expected_ip, 18650)
+    assert events[1][3][-4:] == (expected_ip, "18650", "18651", "18652")
     output = capsys.readouterr().out
     assert "【run · 启动 MemCache MetaService】" in output
     assert "启动命令（容器内）：env ASCEND_RT_VISIBLE_DEVICES=" in output

@@ -23,24 +23,21 @@ def _has_memcache_store(value: object) -> bool:
     return False
 
 
-def _groups_use_memcache_store(config: dict, groups: Sequence[str], directory: Path) -> bool:
-    """Return whether selected role configs instantiate AscendStore with MemCache."""
-    for name in groups:
-        group = config["groups"][name]
-        for role in ("prefill", "decode"):
-            settings = group[role]
-            scenario = settings.get("config", settings) if isinstance(settings, dict) else settings
-            if isinstance(scenario, str):
-                scenario, _ = scenario_file(scenario, directory)
-            if _has_memcache_store(scenario):
-                return True
-    return False
+def _memcache_roles(config: dict, groups: Sequence[str], directory: Path) -> tuple[str, ...]:
+    def uses_memcache(role: str, name: str) -> bool:
+        settings = config["groups"][name][role]
+        scenario = settings.get("config", settings) if isinstance(settings, dict) else settings
+        if isinstance(scenario, str):
+            scenario, _ = scenario_file(scenario, directory)
+        return _has_memcache_store(scenario)
+
+    return tuple(role for role in ("prefill", "decode") if any(uses_memcache(role, name) for name in groups))
 
 
 def managed_memcache_meta_service(config: dict, groups: Sequence[str], directory: Path) -> dict | None:
     """Return an explicitly managed service only when a selected group needs it."""
     service = config.get("memcache_meta_service")
-    return service if service is not None and _groups_use_memcache_store(config, groups, directory) else None
+    return service if service is not None and _memcache_roles(config, groups, directory) else None
 
 
 def validate_memcache_meta_service(config: dict, directory: Path) -> None:
@@ -54,7 +51,10 @@ def validate_memcache_meta_service(config: dict, directory: Path) -> None:
     if role not in {"prefill", "decode"}:
         raise ValueError("memcache_meta_service.role 必须是 prefill 或 decode")
     config_path = service.get("config")
-    if not isinstance(config_path, str) or not config_path.startswith("/"):
+    generated = service.get("local_service") is not None
+    if generated == (config_path is not None):
+        raise ValueError("memcache_meta_service 需要指定 config 或 local_service，且两者只能选一个")
+    if config_path is not None and (not isinstance(config_path, str) or not config_path.startswith("/")):
         raise ValueError("memcache_meta_service.config 必须是容器内绝对路径")
     ports = service.get("ports")
     if (not isinstance(ports, list) or not ports
@@ -64,12 +64,56 @@ def validate_memcache_meta_service(config: dict, directory: Path) -> None:
     timeout = service.get("startup_timeout_seconds", 30)
     if type(timeout) is not int or timeout <= 0:
         raise ValueError("memcache_meta_service.startup_timeout_seconds 必须是正整数")
-    if not _groups_use_memcache_store(config, list(config["groups"]), directory):
+    clients = _memcache_roles(config, list(config["groups"]), directory)
+    if not clients:
         raise ValueError("memcache_meta_service 只适用于包含 MemCache AscendStoreConnector 的部署组")
-    node = config[role]
-    env = {**config.get("env", {}), **node.get("env", {})}
-    if not env.get("MMC_LOCAL_CONFIG_PATH"):
-        raise ValueError(f"MemCache {role} 端缺少 MMC_LOCAL_CONFIG_PATH")
+    if generated and len(ports) != 3:
+        raise ValueError("自动生成 MemCache 配置需要三个端口，依次对应 MetaService、ConfigStore 和指标")
+    for client in clients:
+        env = {**config.get("env", {}), **config[client].get("env", {})}
+        if generated and "MMC_LOCAL_CONFIG_PATH" in env:
+            raise ValueError(f"MemCache {client} 端的 MMC_LOCAL_CONFIG_PATH 由 prepare 生成")
+        if not generated and not env.get("MMC_LOCAL_CONFIG_PATH"):
+            raise ValueError(f"MemCache {client} 端缺少 MMC_LOCAL_CONFIG_PATH")
+
+
+def freeze_memcache_configs(config: dict, groups: Sequence[str], root: Path, roots: dict[str, Path]) -> set[Path]:
+    """Render pool configs and bind snapshot paths after network discovery."""
+    service = config.get("memcache_meta_service")
+    if service is None or (local := service.get("local_service")) is None:
+        return set()
+    clients = _memcache_roles(config, groups, root.parent)
+    if not clients:
+        return set()
+    owner = service["role"]
+    address = "127.0.0.1" if clients == (owner,) else config[owner]["address"]
+    meta_port, store_port, metrics_port = service["ports"]
+    endpoints = f"ock.mmc.meta_service_url = tcp://{address}:{meta_port}\n"
+    logging = "ock.mmc.log_level = info\n"
+    dram = local["dram_size_gib"]
+    meta = Path("generated-memcache/mmc-meta.conf")
+    client = meta.with_name("mmc-local.conf")
+    (root / meta.parent).mkdir()
+    (root / meta).write_text(
+        endpoints + f"ock.mmc.meta_service.config_store_url = tcp://{address}:{store_port}\n"
+        f"ock.mmc.meta_service.metrics_url = http://{address}:{metrics_port}\n" + logging,
+        encoding="utf-8",
+    )
+    (root / client).write_text(
+        endpoints + f"ock.mmc.local_service.config_store_url = tcp://{address}:{store_port}\n"
+        f"ock.mmc.local_service.world_size = {local['world_size']}\n"
+        f"ock.mmc.local_service.protocol = {local['protocol']}\n"
+        f"ock.mmc.local_service.dram.size = {dram}GB\n"
+        f"ock.mmc.local_service.max.dram.size = {dram}GB\n"
+        "ock.mmc.local_service.hbm.size = 0GB\n"
+        "ock.mmc.local_service.max.hbm.size = 0GB\n"
+        "ock.mmc.local_service.storage.enabled = false\n" + logging,
+        encoding="utf-8",
+    )
+    service.update(config=str(roots[owner] / meta), address=address)
+    for role in clients:
+        config[role]["env"]["MMC_LOCAL_CONFIG_PATH"] = str(roots[role] / client)
+    return {meta, client}
 
 
 @contextmanager
@@ -94,6 +138,7 @@ def hold_memcache_meta_service(
 
     node = config[service["role"]]
     ports = service["ports"]
+    address = service.get("address", "127.0.0.1")
     log = logs / "memcache-meta.log"
     environment = {
         "ASCEND_RT_VISIBLE_DEVICES": "",
@@ -116,15 +161,15 @@ def hold_memcache_meta_service(
         node["host"], node["container"], command, log,
         checkout=Path(remote_checkouts[service["role"]]),
         environment=environment,
-        bind=("127.0.0.1", ports[0]),
+        bind=(address, ports[0]),
     )
     probe_source = (
         "import socket,sys\n"
-        "for port in sys.argv[1:]:\n"
-        "    with socket.create_connection(('127.0.0.1', int(port)), timeout=1):\n"
+        "for port in sys.argv[2:]:\n"
+        "    with socket.create_connection((sys.argv[1], int(port)), timeout=1):\n"
         "        pass\n"
     )
-    probe = in_container(node["host"], node["container"], "python3", "-c", probe_source, *map(str, ports))
+    probe = in_container(node["host"], node["container"], "python3", "-c", probe_source, address, *map(str, ports))
     deadline = time.monotonic() + service.get("startup_timeout_seconds", 30)
     ready = False
     try:

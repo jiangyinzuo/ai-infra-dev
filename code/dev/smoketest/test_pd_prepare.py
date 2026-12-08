@@ -39,7 +39,8 @@ def test_prepare_preview_plans_one_shared_runtime_with_configured_image_tag(
         env={**os.environ, "HOME": str(tmp_path)}, check=False, capture_output=True, text=True, timeout=8,
     )
     assert result.returncode == 0, result.stderr
-    assert result.stdout.count("工作树 vllm-ascend-p-dcp-d-hisparse-v2 的 runtime") == 1
+    worktree = config["vllm_ascend_worktree"]
+    assert result.stdout.count(f"工作树 {worktree} 的 runtime") == 1
     repository = ("swr.cn-north-12.myhuaweicloud.com/atlas_inference/vllm-ascend" if use_swr
                   else "harbor.computing.lab.rnd.huawei.com/hisecr/vllm-ascend")
     for role, host in zip(("prefill", "decode"), hosts, strict=True):
@@ -151,7 +152,7 @@ groups { ["glm53"] { server { `max-model-len` = 8192 } } }
     root = tmp_path / "ai-infra-dev"
     files = snapshot.freeze(root, config, tmp_path)
     monkeypatch.setattr(snapshot, "in_container", lambda _host, _container, _python, *args, **kwargs: (sys.executable, *args))
-    roots, _ = snapshot.publish(root, config, "prep-test", files, revisions, cores)
+    roots, _ = snapshot.publish(root, config, "prep-test", files, revisions, cores, groups=["glm53"])
 
     target = home / "runtime/prepared/prep-test/server/ai-infra-dev"
     assert roots == {"server": target}
@@ -220,7 +221,8 @@ benchmark {{
     interfaces = {"suzhou-a3-team1-133": "data0.172", "suzhou-a3-team1-135": "data0.3001"}
     monkeypatch.setattr(network, "_discover_data_interface", lambda host, _box: (interfaces[host], addresses[host]))
 
-    def publish(root, config, _preparation_id, files, selected, selected_cores):
+    def publish(root, config, _preparation_id, files, selected, selected_cores, *, groups):
+        assert groups == expected_groups
         assert selected == revisions
         assert selected_cores == cores
         scenario = config["groups"][group]["decode"]["config"]

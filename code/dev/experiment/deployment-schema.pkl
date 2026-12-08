@@ -11,9 +11,17 @@ typealias ImageUrl = String(matches(Regex("[A-Za-z0-9][A-Za-z0-9_.-]*((:[0-9]+)?
 typealias ImageTag = String(matches(Regex("[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}")))
 
 
+class MemcacheLocalService {
+  protocol: Name
+  dram_size_gib: Positive
+  world_size: Positive = 256
+}
+
 class MemcacheMetaService {
   role: String(matches(Regex("^(prefill|decode)$")))
-  config: Text(startsWith("/"))
+  // Specify a container config file or have prepare generate both service configs.
+  config: Text(startsWith("/"))?
+  local_service: MemcacheLocalService?
   ports: Listing<Port>(!isEmpty, isDistinct)
   startup_timeout_seconds: Positive = 30
 }
