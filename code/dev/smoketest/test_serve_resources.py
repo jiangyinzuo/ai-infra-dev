@@ -1,6 +1,7 @@
 import importlib.util
 from pathlib import Path
 import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -99,6 +100,39 @@ def test_busy_sibling_blocks_whole_card(resources, monkeypatch):
     with pytest.raises(ValueError, match="busy"):
         resources.choose_devices("2", "vllm-ascend")
     assert resources.choose_devices("6,7", "vllm-ascend") == "6,7"
+    monkeypatch.setenv("ASCEND_RT_VISIBLE_DEVICES", "3,7,6")
+    assert resources.choose_devices("auto", "vllm-ascend", 2) == "7,6"
+    with pytest.raises(RuntimeError, match="可选数量不足"):
+        resources.choose_devices("auto", "vllm-ascend", 3)
+
+
+def test_machine_recipe_selects_model_and_four_devices_without_prompt(resources, monkeypatch):
+    dev = Path(__file__).resolve().parents[1]
+    monkeypatch.syspath_prepend(str(dev))
+    monkeypatch.setitem(sys.modules, "serve_resources", resources)
+    from local_pd import role_devices
+    from serve import select_resources
+    from serve_config_v2 import read_recipe, recipe_from_mapping
+
+    path = dev / "serve_config_v2/vllm-ascend/pd-hisparse/tiny-glm53/pd-single-machine-xiaoqiaoling-a5-125.pkl"
+    recipe = read_recipe(path)
+    args = SimpleNamespace(resource="vllm-ascend", model=None, devices=None)
+    monkeypatch.setattr("builtins.input", lambda _: pytest.fail("unexpected interactive selection"))
+    monkeypatch.setenv("ASCEND_RT_VISIBLE_DEVICES", "7,3,6,2")
+    model, variable, devices = select_resources(args, recipe)
+    assert model == "/mnt/weight/GLM-5.3-BF16"
+    assert devices == "7,3,6,2"
+    monkeypatch.setenv(variable, devices)
+    assert role_devices(vars(recipe), variable) == {"prefill": "7,3", "decode": "6,2"}
+    recipe = recipe_from_mapping({**vars(recipe), "devices": [3, 2, 6, 7]})
+    assert select_resources(args, recipe)[2] == "3,2,6,7"
+    monkeypatch.setenv(variable, "7,3,6")
+    with pytest.raises(ValueError, match="outside"):
+        select_resources(args, recipe)
+    monkeypatch.setenv(variable, devices)
+    args.devices = "2,6,3,7"
+    assert select_resources(args, recipe)[2] == "2,6,3,7"
+
 
 
 def test_visibility_mask_preserves_global_ids(resources, monkeypatch):
@@ -275,6 +309,9 @@ def test_gpu_compute_process_blocks_selection(gpu_resources, monkeypatch):
     with pytest.raises(ValueError):
         gpu_resources.choose_devices("2", "vllm")
     assert gpu_resources.choose_devices("7", "vllm") == GPU_B
+    assert gpu_resources.choose_devices("auto", "vllm", 1) == GPU_B
+    with pytest.raises(RuntimeError, match="可选数量不足"):
+        gpu_resources.choose_devices("auto", "vllm", 2)
 
 
 def test_gpu_utilization_blocks_without_processes(gpu_resources, monkeypatch):

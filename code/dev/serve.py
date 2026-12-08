@@ -98,7 +98,10 @@ def select_resources(args, config):
     model = default_model if args.model is None and default_model is not None else choose_model(args.model)
     visibility = device_visibility_variable(args.resource)
     count = config.device_count
-    devices = choose_devices(args.devices, args.resource, count)
+    requested = args.devices
+    if requested is None and config.devices is not None:
+        requested = ",".join(map(str, config.devices)) if isinstance(config.devices, list) else "auto"
+    devices = choose_devices(requested, args.resource, count)
     if len(devices.split(",")) != count:
         raise ValueError(
             f"配置要求 {count} 个 device，所选数量不匹配"

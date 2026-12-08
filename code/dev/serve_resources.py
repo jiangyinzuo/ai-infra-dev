@@ -125,16 +125,20 @@ def parse_npu_ids(value: str, label: str) -> list[int]:
     return ids
 
 
-def _prompt_device_ids(label: str, available: set[str], count: int | None) -> str:
+def _select_idle_ids(label: str, available: list[str], count: int | None, *, automatic: bool) -> str:
     if not available or (count is not None and len(available) < count):
         raise RuntimeError(f"{label} 可选数量不足：可选 {len(available)} 个，至少需要 {count or 1} 个")
+    if automatic:
+        if count is None:
+            raise ValueError("自动选卡需要配方指定设备数量")
+        return ",".join(available[:count])
     required = f"（需选 {count} 个）" if count is not None else ""
     while True:
         answer = input(f"输入空闲的 {label}{required}，用逗号或空格分隔，q 取消：").strip()
         if not answer or answer.lower() in {"q", "quit"}:
             raise EOFError("Selection cancelled")
         ids = re.split(r"\s*,\s*|\s+", answer)
-        if not available.issuperset(ids):
+        if any(device not in available for device in ids):
             print("请输入上方标记为 idle/selectable 的设备编号。", file=sys.stderr)
         elif len(set(ids)) != len(ids):
             print("设备编号重复，请重新输入。", file=sys.stderr)
@@ -170,8 +174,9 @@ def _choose_npu_devices(devices: str | None, count: int | None) -> str:
         row = reported[(card, chip)]
         state = "idle/selectable" if device in available else "busy/unavailable"
         print(f"Runtime={device} {summary.format_row(row)} [{state}]", file=sys.stderr)
-    if devices is None:
-        devices = _prompt_device_ids("NPU Runtime ID", {str(device) for device in available}, count)
+    if devices is None or devices == "auto":
+        candidates = [str(device) for device in visible if device in available]
+        devices = _select_idle_ids("NPU Runtime ID", candidates, count, automatic=devices == "auto")
     chosen = parse_npu_ids(devices, "--devices")
     if any(device not in available for device in chosen):
         raise ValueError(
@@ -340,8 +345,9 @@ def _choose_gpu_devices(devices: str | None, count: int | None) -> str:
             f"utilization={gpu.utilization}% [{state}]"
         )
         print(description, file=sys.stderr)
-    if devices is None:
-        devices = _prompt_device_ids("GPU index", {by_uuid[uuid].index for uuid in available}, count)
+    if devices is None or devices == "auto":
+        candidates = [by_uuid[uuid].index for uuid in visible if uuid in available]
+        devices = _select_idle_ids("GPU index", candidates, count, automatic=devices == "auto")
     chosen = _gpu_ids(devices, gpus, "--devices")
     if any(uuid not in available for uuid in chosen):
         raise ValueError("Selected GPUs are busy or outside CUDA_VISIBLE_DEVICES")

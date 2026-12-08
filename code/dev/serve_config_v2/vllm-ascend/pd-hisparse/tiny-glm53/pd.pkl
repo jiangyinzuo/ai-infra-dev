@@ -1,5 +1,7 @@
 // 本机四张 Ascend 950。--devices 的前两张给 Prefill，后两张给 Decode。
 runtime_dir = "/tmp/tiny-glm53-pd"
+model_path: String? = null
+devices: (Int | Listing<Int> | List<Int>)? = null
 prefill = import("prefill.pkl").serve
 decode = import("decode.pkl").serve
 

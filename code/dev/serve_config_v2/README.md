@@ -2,7 +2,9 @@
 
 `--config` 接受发起端上的 Pkl 文件路径。NVIDIA GPU 使用 `vllm/` 下的配方，Ascend NPU 使用同级目录 `vllm-ascend/` 下的配方。发起命令的环境需要安装 Pkl CLI。
 
-省略 `--devices` 时，直接输入列表中标记为 `idle/selectable` 的设备编号，例如 `3,1` 或 `3 1`。Ascend 输入 `Runtime` 编号，NVIDIA 输入 `index`。单机 P/D 按输入顺序先分给 Prefill，再分给 Decode。
+配方顶层的 `devices = 4` 表示按可见顺序自动选择 4 张空闲卡，`devices = List(3, 1, 2, 0)` 表示按给定顺序使用这 4 个设备 ID。两种写法的卡数都应符合并行配置。Ascend 使用 `Runtime` 编号，NVIDIA 使用 `index`。单机 P/D 按顺序先分给 Prefill，再分给 Decode。
+
+命令行 `--devices` 优先于配方。`--devices 4` 选择 ID 为 4 的设备，`--devices auto` 按并行配置自动选卡。两处都省略时，终端提示输入空闲设备编号，可用逗号或空格分隔。
 
 ## 单机配方
 
@@ -87,6 +89,8 @@ python3 code/dev vllm-ascend serve \
   --devices 0,1,2,3
 python3 code/dev vllm-ascend serve status --config code/dev/serve_config_v2/vllm-ascend/pd-hisparse/tiny-glm53/pd.pkl
 ```
+
+`xiaoqiaoling-a5-125` 使用同目录的 `pd-single-machine-xiaoqiaoling-a5-125.pkl`。它从 `/mnt/weight/GLM-5.3-BF16` 读取模型配置和 tokenizer，自动选择 4 张空闲 NPU，前两张用于 P、后两张用于 D。启动时可省略 `--model` 和 `--devices`。
 
 该配方使用 `runtime_dir = "/tmp/tiny-glm53-pd"`，各角色的日志位于 `/tmp/tiny-glm53-pd/vllm-ascend-dev-<uid>-<hostname>/`。等 P、D 和 Proxy 的 API 就绪后，在同一容器内向 Proxy 发一个短请求。`show-log` 可以查看各角色的日志，`stop` 会停止整组进程。
 

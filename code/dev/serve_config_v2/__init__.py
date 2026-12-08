@@ -15,6 +15,7 @@ class RoleRecipe:
     env: dict[str, str]
     runtime_dir: str = "/tmp"
     platform: str | None = None
+    devices: int | list[int] | None = None
 
     def __post_init__(self):
         if not isinstance(self.serve, dict):
@@ -61,9 +62,13 @@ class PDRecipe:
     platform: str = "ascend"
     role_env: dict[str, dict[str, str]] = field(default_factory=dict)
     runtime_dir: str = "/tmp"
+    model_path: str | None = None
+    devices: int | list[int] | None = None
 
     def __post_init__(self):
         _validate_env(self.env)
+        if self.model_path is not None and (not isinstance(self.model_path, str) or not Path(self.model_path).is_absolute()):
+            raise ValueError("P/D 配方的 model_path 必须是目标机器上的绝对路径")
         if self.platform not in ("ascend", "cuda"):
             raise ValueError(f"不支持的 P/D platform：{self.platform!r}")
         if not isinstance(self.role_env, dict) or self.role_env.keys() - {"prefill", "decode"}:
@@ -95,6 +100,8 @@ class PDRecipe:
 
     @property
     def model(self) -> str | None:
+        if self.model_path is not None:
+            return self.model_path
         return self.tiny_random["model"] if self.platform == "cuda" else None
 
     @property
@@ -106,13 +113,30 @@ def recipe_from_mapping(data: dict) -> RoleRecipe | PDRecipe:
     runtime_dir = data.get("runtime_dir", "/tmp")
     if not isinstance(runtime_dir, str) or "\0" in runtime_dir or not runtime_dir.startswith(("/", "~/")):
         raise ValueError("runtime_dir 需要目标机器上的绝对路径或 ~/ 开头的路径")
-    keys = data.keys() - {"runtime_dir"}
-    if {"serve", "env"} <= keys <= {"serve", "env", "platform"}:
-        return RoleRecipe(**data)
+    keys = data.keys() - {"runtime_dir", "devices"}
     required = {"prefill", "decode", "proxy", "env", "tiny_random"}
-    if required <= keys <= required | {"platform", "role_env"}:
-        return PDRecipe(**data)
-    raise ValueError("Pkl 配方须提供 serve，或同时提供 prefill、decode、proxy 和 tiny_random")
+    if {"serve", "env"} <= keys <= {"serve", "env", "platform"}:
+        recipe = RoleRecipe(**data)
+    elif required <= keys <= required | {"platform", "role_env", "model_path"}:
+        recipe = PDRecipe(**data)
+    else:
+        raise ValueError("Pkl 配方须提供 serve，或同时提供 prefill、decode、proxy 和 tiny_random")
+    devices = recipe.devices
+    if devices is None:
+        return recipe
+    if isinstance(devices, list):
+        if any(type(i) is not int or i < 0 for i in devices):
+            raise ValueError("devices 列表只能包含非负整数设备 ID")
+        if len(set(devices)) != len(devices):
+            raise ValueError("devices 列表中的设备 ID 重复")
+        count = len(devices)
+    elif type(devices) is int:
+        count = devices
+    else:
+        raise ValueError("devices 必须是正整数卡数或设备 ID 列表")
+    if count != recipe.device_count:
+        raise ValueError(f"devices 数量须与并行配置一致，需要 {recipe.device_count} 张，收到 {count} 张")
+    return recipe
 
 
 def read_recipe(path: Path) -> RoleRecipe | PDRecipe:

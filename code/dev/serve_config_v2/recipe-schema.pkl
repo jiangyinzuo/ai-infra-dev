@@ -2,6 +2,8 @@ function render(recipe: Typed): String = new JsonRenderer { omitNullProperties =
 
 local function fields(recipe: Dynamic): Dynamic = new Dynamic {
   runtime_dir = recipe.getPropertyOrNull("runtime_dir")
+  model_path = recipe.getPropertyOrNull("model_path")
+  devices = recipe.getPropertyOrNull("devices")
   serve = recipe.getPropertyOrNull("serve")
   prefill = recipe.getPropertyOrNull("prefill")
   decode = recipe.getPropertyOrNull("decode")

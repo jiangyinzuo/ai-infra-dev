@@ -115,8 +115,32 @@ def test_tiny_glm53_single_host_pd_teaching_recipe(tmp_path):
     assert [p["port"], d["port"], pd["proxy"]["port"]] == [8100, 8200, 8192]
 
 
+@pytest.mark.parametrize("devices", [0, -1, 2, True, "4", [], [0, 1], [0, 1, 2, 2],
+                                     [0, 1, 2, -1], [0, 1, True, 3], [0, 1, "2", 3]])
+def test_invalid_recipe_devices_rejected(devices):
+    from serve_config_v2 import recipe_from_mapping
+
+    with pytest.raises(ValueError, match="devices"):
+        recipe_from_mapping({"serve": {"tensor-parallel-size": 4}, "env": {}, "devices": devices})
+
+
+@pytest.mark.parametrize(("setting", "expected"), [
+    ("4", 4), ("List(3, 1, 2, 0)", [3, 1, 2, 0]), ("new Listing { 3; 1; 2; 0 }", [3, 1, 2, 0]),
+])
+def test_pkl_devices_survive_remote_forwarding(tmp_path, setting, expected):
+    from serve_config_v2 import read_recipe, recipe_from_mapping
+
+    path = tmp_path / "role.pkl"
+    path.write_text(f"devices = {setting}\nserve: Dynamic = new {{ `tensor-parallel-size` = 4 }}\n")
+    recipe = recipe_from_mapping(json.loads(json.dumps(vars(read_recipe(path)))))
+    assert recipe.devices == expected
+    assert "devices" not in recipe.serve_options
+
+
 @pytest.mark.parametrize(("resource", "recipe", "count", "default_model"), [
     ("vllm-ascend", ROOT / "serve_config_v2/vllm-ascend/pd-hisparse/tiny-glm53/pd.pkl", 4, None),
+    ("vllm-ascend", ROOT / "serve_config_v2/vllm-ascend/pd-hisparse/tiny-glm53/pd-single-machine-xiaoqiaoling-a5-125.pkl",
+     4, "/mnt/weight/GLM-5.3-BF16"),
     ("vllm", GPU_PD / "deepseek-v3.2-hisparse-pd.pkl", 2, "deepseek-ai/DeepSeek-V3.2"),
 ])
 def test_forwarded_local_pd_needs_only_resolved_recipe(tmp_path, monkeypatch, resource, recipe, count, default_model):

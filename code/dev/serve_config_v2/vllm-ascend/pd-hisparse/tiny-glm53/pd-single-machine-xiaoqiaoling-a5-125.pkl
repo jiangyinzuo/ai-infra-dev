@@ -1,0 +1,5 @@
+amends "pd.pkl"
+
+model_path = "/mnt/weight/GLM-5.3-BF16"
+// 单机 A5：Prefill TP2/DCP2、Decode TP2/HiSparse，各占两张空闲 NPU。
+devices = 4
