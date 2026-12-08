@@ -115,6 +115,65 @@ def test_editable_install_runs_in_project_and_preserves_failure(
     assert builder.main(args) == 17
 
 
+@pytest.mark.parametrize("case", ["match", "missing", "wrong-commit", "different-build-pin", "existing", "no-compile"])
+def test_install_catlass_from_image(builder, monkeypatch, tmp_path, case):
+    import os
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    import ascend_build
+
+    def git(repo, *args):
+        return subprocess.check_output(["git", "-C", str(repo), *args], text=True).strip()
+
+    project = tmp_path / "project"
+    project.mkdir()
+    git(project, "init", "-q")
+    (project / "setup.py").touch()
+    sub = "csrc/third_party/catlass"
+    image = tmp_path / "image source"
+    source = image / sub
+    source.mkdir(parents=True)
+    git(source, "init", "-q")
+    (source / "include").mkdir()
+    (source / "include/header.h").write_text("pinned")
+    git(source, "add", "include")
+    git(source, "-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "-qm", "header")
+    pin = git(source, "rev-parse", "HEAD") if case != "wrong-commit" else "a" * 40
+    url = "https://offline.invalid/catlass.git"
+    for key, value in [("path", sub), ("url", url), ("commit", "b" * 40 if case == "different-build-pin" else pin)]:
+        git(project, "config", "--file", ".gitmodules", f"submodule.{sub}.{key}", value)
+    git(project, "add", ".gitmodules")
+    git(project, "update-index", "--add", "--cacheinfo", f"160000,{pin},{sub}")
+    monkeypatch.setattr(ascend_build, "_image_checkouts", lambda: [tmp_path / "missing" if case == "missing" else image])
+    target = project / sub
+    header = target / "include/header.h"
+    if case == "existing":
+        header.parent.mkdir(parents=True)
+        header.write_text("local edit")
+    elif case == "match":
+        (source / "include/header.h").write_text("uncommitted image change")
+    pip = tmp_path / "pip"
+    pip.write_text("#!/bin/sh\nexit 0\n")
+    pip.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path) + ":" + os.environ["PATH"])
+    monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "file")
+    args = ["vllm-ascend", "install", "--worktree", str(project)]
+    if case != "no-compile":
+        args.append("--compile-ops")
+    assert builder.main(args) == 0
+    if case == "match":
+        assert header.read_text() == "pinned"
+        assert git(target, "rev-parse", "HEAD") == pin
+        assert git(target, "config", "--get", "remote.origin.url") == url
+        header.write_text("local edit")
+        assert builder.main(args) == 0
+        assert header.read_text() == "local edit"
+    elif case == "existing":
+        assert header.read_text() == "local edit"
+    else:
+        assert not header.exists() and not (target / ".git").exists()
+
+
 def test_vllm_dev_install_does_not_require_source_checkout(
     builder, monkeypatch, tmp_path
 ):

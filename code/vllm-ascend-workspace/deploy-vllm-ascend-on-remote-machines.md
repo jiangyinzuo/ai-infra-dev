@@ -56,6 +56,8 @@ python3 ssh/container-dev/devtools/ models discovery --host hidevlab-2
 
 python3 code/dev vllm-ascend install --worktree ...
 
+加 `--compile-ops` 时，如果工作树缺少 Catlass 头文件，安装命令会从镜像内已有的 Git 仓库检出工作树锁定的 Catlass 提交。镜像缺少该提交时，继续使用所选工作树原有的依赖获取流程。
+
 ## 查询空余NPU
 
 `python3 ~/ai-infra-dev/ssh/npu-top/ query` 可以用于查询NPU使用情况。查询时最好指定--group缩小查询范围。
