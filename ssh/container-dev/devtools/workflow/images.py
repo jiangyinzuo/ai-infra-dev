@@ -8,15 +8,14 @@ import re
 import json
 import shlex
 import shutil
-import sys
 from ssh_common.config import NPU_PLATFORMS, REMOTE_USER, REMOTE_DIR
 from ssh_common.remote import (
     SSH_DIR,
     add_host_argument,
     checked_command,
+    devtools_ssh_arguments,
     is_wsl,
     is_remote_host,
-    host_alias,
     ssh_arguments,
 )
 from ssh_common.images import query_images
@@ -47,7 +46,7 @@ def register(subparsers):
     add_host_argument(listing)
     listing.set_defaults(handler=list_images)
     nightly = actions.add_parser(
-        "nightly", help="输出 GitHub CI 最新日构建的 docker pull 命令"
+        "nightly", help="按 SWR、Harbor 分组输出 GitHub CI 最新日构建的 docker pull 命令"
     )
     nightly.set_defaults(handler=nightly_images.print_commands, no_hints=True)
 
@@ -120,23 +119,10 @@ def image_from_archive(filename):
     return "vllm-ascend:" + match[1]
 
 
-REMOTE_LOAD = "from workflow.image_store import ensure_image; import json,sys; print(json.dumps({'status':ensure_image(sys.argv[1],sys.argv[2])}),flush=True)"
-
-
 def remote_load(host, image):
-    host_alias(host)
-    command = shlex.join(
-        [
-            "python3",
-            "-c",
-            "import sys; from pathlib import Path; sys.path.insert(0,str(Path.home()/'ai-infra-dev/ssh/container-dev/devtools')); "
-            + REMOTE_LOAD,
-            REMOTE_DIR + "/containers",
-            image,
-        ]
-    )
+    args = [REMOTE_DIR + "/containers", image]
     with subprocess.Popen(
-        ssh_arguments(host, checked_command(host, command), tty=False, ssh_dir=SSH_DIR),
+        devtools_ssh_arguments(host, "workflow/image_store.py", args, tty=False),
         stdout=subprocess.PIPE,
         text=True,
     ) as process:

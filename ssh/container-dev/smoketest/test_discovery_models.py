@@ -7,17 +7,16 @@ from unittest.mock import patch
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "devtools"))
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from devtools.__main__ import main
 import models as discovery
-import cli
 
 
 def run_cli(arguments):
     with patch.object(
-        sys, "argv", ["cli.py", "--no-hints", "models", "discovery", *arguments]
+        sys, "argv", ["devtools", "--no-hints", "models", "discovery", *arguments]
     ):
-        return cli.main()
+        return main()
 
 
 @pytest.fixture
@@ -30,6 +29,36 @@ def make_model(path, weight="model.safetensors"):
     (path / "config.json").write_text("{}", encoding="utf-8")
     (path / weight).write_bytes(b"smoke fixture")
     return str(path)
+
+
+def test_remote_discovery_preserves_quoted_roots_and_revision_check(tmp_path, monkeypatch):
+    import subprocess
+    from ssh_common import remote
+
+    repo = tmp_path / "ai-infra-dev"
+    tools = repo / "ssh/container-dev/devtools"
+    tools.parent.mkdir(parents=True)
+    tools.symlink_to(Path(discovery.__file__).parent, target_is_directory=True)
+    git = ["git", "-C", str(repo)]
+    subprocess.run([*git, "init", "-q"], check=True)
+    subprocess.run([*git, "-c", "user.name=Smoke", "-c", "user.email=smoke@example.test",
+                    "commit", "--allow-empty", "-qm", "fixture"], check=True)
+    revision = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+    ssh = tmp_path / "ssh2"
+    ssh.write_text('#!/bin/sh\n[ "$1" = -T ] || exit 1\nexec sh -c "$3"\n')
+    ssh.chmod(0o755)
+    monkeypatch.setattr(remote, "SSH_DIR", tmp_path)
+    monkeypatch.setattr(remote, "local_commit", lambda: revision)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / "sitecustomize.py").write_text('import platform\nplatform.release = lambda: "Linux"\n')
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    root = tmp_path / "models $(echo literal); 'quoted'"
+    expected = make_model(root / "candidate")
+    assert discovery.discover_models("suzhou-one", [root]) == [str(expected)]
+    monkeypatch.setattr(remote, "local_commit", lambda: "0" * 40)
+    with pytest.raises(subprocess.CalledProcessError) as error:
+        discovery.discover_models("suzhou-one", [root])
+    assert "远程仓库 commit 不一致" in error.value.stderr
 
 
 def test_discovers_models_at_default_roots(server, tmp_path, monkeypatch):

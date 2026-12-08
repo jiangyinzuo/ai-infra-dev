@@ -3,9 +3,8 @@ import sys
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "devtools"))
-from cli import build_parser
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from devtools.__main__ import build_parser
 from workflow import sync_all, binaries
 
 

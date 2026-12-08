@@ -124,10 +124,14 @@ def _published_image(api, variant, endpoint, run_number):
     return match[1] if match else None
 
 
+def _harbor_image(image):
+    return image.replace(SWR_IMAGE, HARBOR_IMAGE, 1)
+
+
 def image_for_host(image, host):
     if is_internet_access_host(host):
         return image
-    return image.replace(SWR_IMAGE, HARBOR_IMAGE, 1)
+    return _harbor_image(image)
 
 
 def latest_images(variants=_VARIANTS):
@@ -169,4 +173,9 @@ def latest_images(variants=_VARIANTS):
 
 def print_commands(_args):
     latest = latest_images()
-    print("\n".join(f"docker pull {latest[variant]}" for variant in _VARIANTS))
+    images = [latest[variant] for variant in _VARIANTS]
+    for image in images:
+        print(f"docker pull {image}")
+    print()
+    for image in images:
+        print(f"docker pull {_harbor_image(image)}")

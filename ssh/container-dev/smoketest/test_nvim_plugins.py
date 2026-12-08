@@ -6,9 +6,9 @@ import tarfile
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "devtools"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from devtools.__main__ import build_parser
 from workflow import nvim_plugins
-from cli import build_parser
 from workflow import binaries
 
 

@@ -2,8 +2,10 @@
 
 from ssh_common.config import REMOTE_USER
 from ssh_common.container import managed
+from ssh_common.remote import devtools_command
 import argparse
 import os
+import shlex
 from typing import Optional
 
 from ..core.mappings import MappingStore
@@ -19,7 +21,7 @@ def select_container(choices: list, name: Optional[str]) -> Optional[dict]:
                 return container
         raise ValueError(f"未找到指定的 {REMOTE_USER} 容器")
     if not choices:
-        print("没有可管理的容器；可用 cli.py containers ls 检查映射")
+        print(f"没有可管理的容器；可用 {shlex.join(devtools_command('containers', 'ls'))} 检查映射")
         return None
     for index, container in enumerate(choices, 1):
         print(
@@ -95,8 +97,6 @@ def execute(args: argparse.Namespace) -> None:
             store.remove_unused(sources, containers())
             for source in sources:
                 if "root-mapped-" in source:
-                    print(
-                        "旧版映射请使用 cli.py containers delete --cleanup-bindfs 检查清理："
-                        + source
-                    )
+                    command = shlex.join(devtools_command("containers", "delete", "--cleanup-bindfs"))
+                    print(f"旧版映射请使用 {command} 检查清理：{source}")
         print("完成：" + name)

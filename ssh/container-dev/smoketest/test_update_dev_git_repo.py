@@ -6,7 +6,7 @@ import sys
 
 import pytest
 
-SCRIPT = Path(__file__).resolve().parents[1] / "devtools/cli.py"
+DEVTOOLS = Path(__file__).resolve().parents[1] / "devtools"
 
 
 def git(*args, cwd=None, env=None):
@@ -91,7 +91,7 @@ def workspace(tmp_path):
 
 def run_script(env, *args):
     return subprocess.run(
-        [sys.executable, str(SCRIPT), "--no-hints", "git-repo", "update", *args],
+        [sys.executable, str(DEVTOOLS), "--no-hints", "git-repo", "update", *args],
         env=env,
         capture_output=True,
         text=True,

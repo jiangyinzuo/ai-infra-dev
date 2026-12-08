@@ -15,11 +15,10 @@ from ssh_common.config import REMOTE_USER
 from ssh_common.remote import (
     SSH_DIR,
     add_host_argument,
-    checked_command,
+    devtools_ssh_arguments,
     host_alias,
     is_remote_host,
     is_wsl,
-    ssh_arguments,
 )
 
 _MODEL_ROOTS_PATH = Path(__file__).with_name("model_roots.json")
@@ -32,6 +31,12 @@ def _default_roots() -> list[str]:
 def _raise_walk_error(error: OSError) -> None:
     if not isinstance(error, PermissionError):
         raise error
+
+
+def _read_remote_json(host, script, args, timeout):
+    transport = devtools_ssh_arguments(host, script, args, tty=False)
+    result = subprocess.run(transport, capture_output=True, text=True, check=True, timeout=timeout)
+    return json.loads(result.stdout)
 
 
 def discover_models(
@@ -52,21 +57,11 @@ def discover_models(
     search_roots = _default_roots() if roots is None else [os.fspath(root) for root in roots]
     if is_remote_host(host):
         host_alias(host)
-        command = 'python3 "$HOME"/ai-infra-dev/ssh/container-dev/devtools/cli.py --no-hints models discovery --json'
         # Repeatable --root cannot distinguish omitted roots from an empty list.
         if not search_roots:
             return []
-        command += " " + shlex.join([f"--root={root}" for root in search_roots])
-        result = subprocess.run(
-            ssh_arguments(
-                host, checked_command(host, command), tty=False, ssh_dir=SSH_DIR
-            ),
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=timeout,
-        )
-        return json.loads(result.stdout)
+        args = ["--no-hints", "models", "discovery", "--json", *(f"--root={root}" for root in search_roots)]
+        return _read_remote_json(host, ".", args, timeout)
 
     models = set()
     for value in search_roots:
@@ -220,20 +215,7 @@ def upload_model(args) -> int:
     roots = args.root if args.root is not None else _default_roots()
     if any(not Path(root).is_absolute() for root in roots):
         raise ValueError("--root 必须为远端绝对路径")
-    command = (
-        'python3 "$HOME"/ai-infra-dev/ssh/container-dev/devtools/model_paths.py '
-        + shlex.join([source.name, *roots])
-    )
-    result = subprocess.run(
-        ssh_arguments(
-            args.host, checked_command(args.host, command), tty=False, ssh_dir=SSH_DIR
-        ),
-        capture_output=True,
-        text=True,
-        check=True,
-        timeout=args.timeout,
-    )
-    rows = json.loads(result.stdout)
+    rows = _read_remote_json(args.host, "model_paths.py", [source.name, *roots], args.timeout)
     for index, row in enumerate(rows, 1):
         permissions = "/".join(
             f"{label}={'是' if row[key] else '否'}"

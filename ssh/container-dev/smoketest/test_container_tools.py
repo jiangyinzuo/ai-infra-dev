@@ -8,11 +8,10 @@ import sys
 import pytest
 
 CONTAINERS = Path(__file__).resolve().parents[1] / "devtools/containers"
-sys.path.insert(0, str(CONTAINERS.parent))
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+sys.path.insert(0, str(CONTAINERS.parents[1]))
+from devtools.__main__ import build_parser, main
 from containers import interface
 from containers.core import remote as common
-from cli import build_parser, main
 from ssh_common import remote as shared_remote
 from ssh_common.images import select_image
 
@@ -92,6 +91,8 @@ for repo, created, tag in [
 
 
 def test_create_prepare_uses_interactive_defaults(monkeypatch, tmp_path):
+    from unittest.mock import MagicMock
+
     module = load("create")
     monkeypatch.setattr(module, "require_host", lambda: None)
     calls = []
@@ -107,6 +108,9 @@ def test_create_prepare_uses_interactive_defaults(monkeypatch, tmp_path):
             return subprocess.CompletedProcess(
                 command, 0, "jiangyinzuo-dev2\njiangyinzuo-dev5\n"
             )
+        if command[:3] == ("docker", "image", "inspect"):
+            assert command[3] == "vllm-ascend:newest"
+            return subprocess.CompletedProcess(command, 0, '[{"Id":"sha256:selected"}]')
         return subprocess.CompletedProcess(command, 0, "")
 
     monkeypatch.setattr(subprocess, "run", run)
@@ -116,17 +120,20 @@ def test_create_prepare_uses_interactive_defaults(monkeypatch, tmp_path):
     answers = iter(("", ""))
     monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
 
-    args, home, sources, bindfs = module.prepare(
-        build_parser().parse_args(["containers", "create"])
-    )
+    store = MagicMock()
+    store.acquire.side_effect = lambda source, _: "/views/" + source.name
+    monkeypatch.setattr(module, "MappingStore", lambda: store)
+    monkeypatch.setattr(module, "discover_devices", lambda: [{"path": "/dev/davinci0"}])
+    monkeypatch.setattr(module, "verify_identity", lambda *_: None)
+    module.create_on_host(npu_platform="a3")
 
-    assert args.image == "vllm-ascend:newest"
-    assert args.name == "jiangyinzuo-bindfs-dev1"
-    assert home == str(tmp_path)
-    assert sources[0] == tmp_path
-    assert Path("/tmp") not in sources and Path("/mnt") in sources
-    assert bindfs == "/usr/bin/bindfs"
-    assert calls[-1] == ("sudo", "-n", "true")
+    command, = (call for call in calls if call[:2] == ("docker", "create"))
+    assert command[command.index("--name") + 1] == "jiangyinzuo-bindfs-dev1"
+    assert command[-1] == "sha256:selected"
+    assert f"/views/{tmp_path.name}:{tmp_path}" in command
+    assert "/mnt:/mnt" in command
+    assert not any(value.endswith(":/tmp") for flag, value in zip(command, command[1:]) if flag == "--volume")
+    assert ("sudo", "-n", "true") in calls
 
 
 @pytest.mark.parametrize("existing", [False, True])
@@ -142,31 +149,9 @@ def test_missing_bindfs_only_suggests_deleting_an_existing_container(monkeypatch
         return subprocess.CompletedProcess(command, 0, name if existing else "")
 
     monkeypatch.setattr(module, "run", list_names)
-    options = ["containers", "create", "--name", name, "--image", "image", "--connection-host", "a3-smoke"]
     with pytest.raises(ValueError, match="宿主机缺少 bindfs") as error:
-        module.prepare(build_parser().parse_args(options))
+        module.create_on_host(name=name, image="image", connection_host="a3-smoke", npu_platform="a3")
     assert (f"containers delete --host a3-smoke --name {name} --keep-bindfs" in str(error.value)) == existing
-
-
-@pytest.mark.parametrize("direct", [False, True])
-def test_default_shares_do_not_mount_container_tmp(monkeypatch, tmp_path, direct):
-    module = load("create")
-    monkeypatch.setattr(module, "require_host", lambda: None)
-    monkeypatch.setattr(module.os, "getuid", lambda: 1000)
-    monkeypatch.setattr(module.Path, "home", lambda: tmp_path)
-    monkeypatch.setattr(module.shutil, "which", lambda name: "/usr/bin/bindfs")
-    monkeypatch.setattr(
-        module,
-        "run",
-        lambda *command, **kwargs: subprocess.CompletedProcess(command, 0, ""),
-    )
-    monkeypatch.setattr("builtins.input", lambda prompt: "")
-    options = ["containers", "create", "--image", "image", "--name", "test-container"]
-    if direct:
-        options.append("--no-bindfs")
-    _, _, sources, _ = module.prepare(build_parser().parse_args(options))
-    assert Path("/tmp") not in sources
-    assert sources[0] == tmp_path
 
 
 @pytest.mark.parametrize("distribution", ["openeuler", "ubuntu"])
@@ -179,7 +164,13 @@ def test_direct_create_without_bindfs_sudo_or_package_setup(
     monkeypatch.setattr(module.Path, "home", lambda: tmp_path)
     monkeypatch.setattr(module.shutil, "which", lambda name: None)
     monkeypatch.setattr(interface, "is_wsl", lambda: False)
-    monkeypatch.setattr(common, "is_wsl", lambda: False)
+
+    def detect_platform():
+        if distribution == "ubuntu":
+            pytest.fail("explicit platform should skip probe")
+        return "a5"
+
+    monkeypatch.setattr(module, "detect_local_platform", detect_platform)
     monkeypatch.setenv("SSH_HOSTNAME_ALIAS", "suzhou-one")
     monkeypatch.setattr("builtins.input", lambda _: pytest.fail("unexpected create prompt"))
     for key in ("PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL", "PIP_TRUSTED_HOST"):
@@ -217,19 +208,18 @@ def test_direct_create_without_bindfs_sudo_or_package_setup(
         module,
         "discover_devices",
         lambda include_communication=False: [
-            {"path": device, "gid": 1000} for device in devices
+            {"path": device, "gid": 1000} for device in (devices if include_communication else devices[:-2])
         ],
     )
     monkeypatch.setattr(
         sys,
         "argv",
         [
-            "devtools/cli.py",
+            "devtools",
             "--no-hints",
             "containers",
             "create",
-            "--npu-platform",
-            "a5",
+            *(["--npu-platform", "a5"] if distribution == "ubuntu" else []),
             "--image",
             image,
             "--name",
@@ -254,6 +244,7 @@ def test_direct_create_without_bindfs_sudo_or_package_setup(
     assert not any(value.startswith("PIP_") for value in environment)
     assert "SSH_HOSTNAME_ALIAS" in environment
     assert f"{tmp_path}:{tmp_path}" in command
+    assert "/tmp:/tmp" not in command
     assert [
         command[index + 1] for index, flag in enumerate(command) if flag == "--device"
     ] == devices
@@ -267,7 +258,7 @@ def setup(tmp_path, monkeypatch):
     root = tmp_path / "ssh/container-dev/devtools/containers"
     root.mkdir(parents=True)
     monkeypatch.setattr(common, "ROOT", root)
-    monkeypatch.setattr(common, "is_wsl", lambda: True)
+    monkeypatch.setattr(interface, "is_wsl", lambda: True)
     return root
 
 
@@ -277,16 +268,14 @@ def args(host=None, npu=None):
     return Namespace(host=host, npu_platform=npu)
 
 
-def test_wsl_requires_explicit_target_and_local_platform(setup):
+@pytest.mark.parametrize("options", [[], ["--host", "localhost", "--npu-platform", "a3"]])
+def test_wsl_create_requires_server_target(setup, options):
+    parsed = build_parser().parse_args(["containers", "create", *options])
     with pytest.raises(ValueError, match="--host"):
-        common.dispatch(args(), "download", [])
-    with pytest.raises(ValueError, match="--npu-platform"):
-        common.dispatch(args("localhost"), "download", [])
-    assert common.dispatch(args("localhost", "a3"), "download", []) is None
+        interface.execute(parsed)
 
 
-def test_server_local_platform_uses_real_machine_probe(setup, monkeypatch, tmp_path):
-    monkeypatch.setattr(common, "is_wsl", lambda: False)
+def test_server_local_platform_uses_real_machine_probe(monkeypatch, tmp_path):
     import os
 
     binary = tmp_path / "npu-smi"
@@ -303,16 +292,12 @@ def test_server_local_platform_uses_real_machine_probe(setup, monkeypatch, tmp_p
     )
     binary.chmod(0o755)
     monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
-    options = args()
-    assert common.dispatch(options, "download", []) is None
-    assert options.npu_platform == "a3"
+    assert common.detect_local_platform() == "a3"
     binary.write_text("#!/bin/sh\nprintf 'PCI Device ID : 0xD802\\n'\n")
-    options = args()
-    assert common.dispatch(options, "create", []) is None
-    assert options.npu_platform == "a2"
+    assert common.detect_local_platform() == "a2"
     binary.write_text("#!/bin/sh\nprintf 'PCI Device ID : 0xFFFF\\n'\n")
     with pytest.raises(ValueError, match="无法识别本地"):
-        common.dispatch(args(), "download", [])
+        common.detect_local_platform()
 
 
 @pytest.mark.parametrize(
@@ -364,27 +349,22 @@ def test_remote_listing_and_create_find_cached_images(setup, monkeypatch, capsys
 
 
 @pytest.mark.parametrize(
-    "subcommand, options, platform, image",
+    "options, platform, image",
     [
         (
-            "create",
             ["--name", "jiangyinzuo-dev1"],
             "a3",
             "image with spaces",
         ),
         (
-            "create",
             ["--no-bindfs"],
             "a2",
             "registry.example/vllm-ascend:a2",
         ),
-        ("delete", ["--name", "jiangyinzuo-dev1", "--yes"], "a3", None),
-        ("download", ["--date", "20261012"], "a3", None),
-        ("ls", ["--json"], "a3", None),
     ],
 )
-def test_remote_dispatch_places_subcommand_before_options(
-    setup, monkeypatch, subcommand, options, platform, image
+def test_remote_create_places_subcommand_before_options(
+    setup, monkeypatch, options, platform, image
 ):
     directory = setup.parents[2] / "machine-info"
     directory.mkdir()
@@ -402,11 +382,10 @@ def test_remote_dispatch_places_subcommand_before_options(
     monkeypatch.setattr(common, "select_image", lambda *_: pytest.fail("unexpected image picker"))
     target = args("suzhou-one")
     target.image = image
-    assert common.dispatch(target, subcommand, options) == 7
-    image_option = ["--image", image] if image is not None else []
+    assert common.dispatch_create(target, options) == 7
     assert calls == [
         (
             "suzhou-one",
-            ["containers", subcommand, "--npu-platform", platform, *image_option, *options],
+            ["containers", "create", "--npu-platform", platform, "--image", image, *options],
         )
     ]

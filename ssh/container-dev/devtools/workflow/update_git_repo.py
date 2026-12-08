@@ -2,12 +2,13 @@
 """Register the container development repository update command."""
 
 from pathlib import Path
+from typing import Optional
 
 from ssh_common.git_command import git
 from ssh_common.git_repositories import (
     AI_INFRA_DEV, ASCEND, VIMRC, add_update_arguments, push_checkout, shell_path, update_host, update_repositories,
 )
-from ssh_common.remote import REPO_ROOT, is_wsl
+from ssh_common.remote import REPO_ROOT, is_remote_host, is_wsl
 
 
 def register(subparsers):
@@ -33,21 +34,31 @@ def register(subparsers):
 
 
 def execute(args):
-    host = update_host(args, args.command_parser)
-    only = getattr(args, "ai_infra_dev_only", False)
-    if only and host and not args.pull_from_github:
+    return update(
+        update_host(args, args.command_parser),
+        ai_infra_dev_only=getattr(args, "ai_infra_dev_only", False),
+        pull_from_github=args.pull_from_github, debug=args.debug,
+        with_vllm_ascend=args.with_vllm_ascend,
+    )
+
+
+def update(host: Optional[str] = None, *, ai_infra_dev_only=False, pull_from_github=False,
+           debug=False, with_vllm_ascend=False) -> int:
+    """Update the selected repositories, optionally pushing only committed ai-infra-dev HEAD."""
+    host = host if is_remote_host(host) else None
+    if ai_infra_dev_only and host and not pull_from_github:
         commit = git(REPO_ROOT, "rev-parse", "--verify", "HEAD", capture=True)
-        return push_checkout(AI_INFRA_DEV, REPO_ROOT, host, tip=("main", commit), debug=args.debug)
-    repositories = (AI_INFRA_DEV,) if only else (AI_INFRA_DEV, VIMRC)
-    if args.with_vllm_ascend:
+        return push_checkout(AI_INFRA_DEV, REPO_ROOT, host, tip=("main", commit), debug=debug)
+    repositories = (AI_INFRA_DEV,) if ai_infra_dev_only else (AI_INFRA_DEV, VIMRC)
+    if with_vllm_ascend:
         repositories = (*repositories, ASCEND)
     home = Path.home()
     # 自动准备只更新工具仓库；保护未跟踪文件，也不动 Vim 或 Ascend 主仓。
     checkout = shell_path(home / AI_INFRA_DEV.path if not host else AI_INFRA_DEV.path)
-    before = [f"if [[ -e {checkout} || -L {checkout} ]]; then check_clean {checkout}; fi"] if only else []
+    before = [f"if [[ -e {checkout} || -L {checkout} ]]; then check_clean {checkout}; fi"] if ai_infra_dev_only else []
     return update_repositories(
         {repo: home / repo.path for repo in repositories}, host,
-        pull_from_github=args.pull_from_github, debug=args.debug,
+        pull_from_github=pull_from_github, debug=debug,
         require_ncat=host is not None or not is_wsl(),
         before=before,
         push_sources={

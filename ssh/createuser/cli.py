@@ -16,10 +16,10 @@ from ssh_hosts import build_inventory, load_targets
 from bootstrap import ensure_root_access
 from ssh_common.config import (
     ARM64_TOOL_PLATFORM,
-    DEVTOOLS_DIR,
     INTERNET_ACCESS_GROUPS,
     devtools_data_root,
 )
+from ssh_common.remote import devtools_command
 
 
 def _managed_user(public_key: Path) -> dict:
@@ -128,9 +128,7 @@ def _local_socat_source(plan) -> Optional[Path]:
         return None
     source = devtools_data_root() / ARM64_TOOL_PLATFORM / "socat"
     if not source.is_file():
-        download = shlex.join(
-            ["python3", str(DEVTOOLS_DIR / "cli.py"), "binaries", "download"]
-        )
+        download = shlex.join(devtools_command("binaries", "download"))
         raise ValueError(f"本地缺少 socat 文件 {source}，请先运行 {download}")
     return source.resolve()
 

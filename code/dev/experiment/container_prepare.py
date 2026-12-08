@@ -67,13 +67,23 @@ class HostBindfsRequired(RuntimeError):
     """The host needs a bindfs executable before prepare can continue."""
 
 
-def _host_cli() -> Path:
+def _use_host_devtools() -> None:
     # 宿主机操作使用登录用户的工具仓库，不依赖容器 HOME。
-    cli = Path.home() / "ai-infra-dev/ssh/container-dev/devtools/cli.py"
-    print(f"检查宿主机容器管理入口 {cli}", flush=True)
-    if not cli.is_file():
-        raise HostRepoSyncRequired(f"宿主机缺少容器管理入口 {cli}")
-    return cli
+    cli = Path.home() / "ai-infra-dev/ssh/container-dev/devtools"
+    entrypoint = cli / "__main__.py"
+    print(f"检查宿主机容器管理入口 {entrypoint}", flush=True)
+    if not entrypoint.is_file():
+        raise HostRepoSyncRequired(f"宿主机缺少容器管理入口 {entrypoint}")
+    sys.path[:0] = [str(cli), str(cli.parents[1])]
+
+
+def _load_host_create():
+    _use_host_devtools()
+    try:
+        from containers.commands.create import create_on_host
+    except ImportError as error:
+        raise HostRepoSyncRequired(f"无法加载 containers create：{error}") from error
+    return create_on_host
 
 
 def _incompatible(node: dict, reason: str) -> ValueError:
@@ -111,8 +121,7 @@ def _check_mnt_nfs(node: dict, *, in_container: bool) -> None:
 
 
 def _recover_stopped(node: dict, container_id: str, *, check_only: bool) -> None:
-    cli = _host_cli()
-    sys.path[:0] = [str(cli.parent), str(cli.parents[2])]
+    _use_host_devtools()
     try:
         from containers.commands import recovery_and_start as recovery
         recover_and_start = recovery.recover_and_start
@@ -186,7 +195,7 @@ def _prepare(node: dict, *, check_only: bool = False) -> dict:
             command = [*node.get("ssh_prefix", []), shlex.join(["df", "-h", "--", root])]
             raise ValueError(f"Docker 存储 {root} 空间不足，缺少 {required - available} 字节\n"
                              f"查看 Docker 存储盘：\n{shlex.join(command)}")
-    cli = _host_cli()
+    create_on_host = _load_host_create()
     print("检查宿主机 bindfs", flush=True)
     if not (bindfs := shutil.which("bindfs")):
         raise HostBindfsRequired("宿主机缺少 bindfs，无法创建容器")
@@ -201,14 +210,9 @@ def _prepare(node: dict, *, check_only: bool = False) -> dict:
     if required is not None:
         print(f"空间检查通过，拉取镜像 {reference}", flush=True)
         subprocess.run(["docker", "pull", reference], check=True)
-    create = [sys.executable, str(cli), "--no-hints", "containers", "create",
-              "--name", name, "--image", reference]
-    if "bindfs_home" in node:
-        create += ["--test-home", str(Path(node["bindfs_home"]).expanduser())]
-    if "host" in node:
-        create += ["--connection-host", node["host"]]
     print(f"使用 bindfs 创建容器 {name}", flush=True)
-    subprocess.run(create, check=True)
+    create_on_host(name=name, image=reference, connection_host=node.get("host"),
+                   test_home=str(Path(node["bindfs_home"]).expanduser()) if "bindfs_home" in node else None)
     _check_mnt_bind(node, _inspect("container", name) or {})
     _check_mnt_nfs(node, in_container=True)
     print(f"容器 {name} 准备通过", flush=True)
@@ -231,9 +235,11 @@ if __name__ == "__main__":
             sys.exit(1)
         print("__PD_CONTAINER_PLAN__" + json.dumps({"action": action}), flush=True)
     except subprocess.CalledProcessError as error:
+        if error.stderr:
+            print(error.stderr.rstrip(), file=sys.stderr)
         command = shlex.join(error.cmd)
         if error.cmd[0] == "docker":
             command = shlex.join([*args.node.get("ssh_prefix", []), command])
         sys.exit(f"命令执行失败（{error.returncode}）：\n{command}")
-    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, KeyError, EOFError, RuntimeError, subprocess.SubprocessError) as error:
         sys.exit(str(error))

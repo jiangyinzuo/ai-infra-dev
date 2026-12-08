@@ -245,16 +245,19 @@ def test_prepare_finishes_image_checks_before_bindfs_creation(
     host_home = tmp_path / "host home"
     monkeypatch.setattr(Path, "home", lambda: host_home)
     bindfs_home = tmp_path / "mounted home"
-    cli = host_home / "ai-infra-dev/ssh/container-dev/devtools/cli.py"
-    cli.parent.mkdir(parents=True)
-    cli.touch()
     image = "registry.test/project/image:r223"
     model = "/mnt/weight/model"
-    node = {"container": "test-pd", "image": image, "bindfs_home": str(bindfs_home), "model": model}
+    node = {"container": "test-pd", "image": image, "bindfs_home": str(bindfs_home), "model": model, "host": "pd-host"}
     if explicit_budget:
         node["image_pull_min_free_bytes"] = 300
     events = []
     root = str(tmp_path / "docker-data")
+
+    def create_on_host(*, name, image, test_home, connection_host):
+        assert (name, image, test_home, connection_host) == ("test-pd", node["image"], str(bindfs_home), "pd-host")
+        events.append("create")
+
+    monkeypatch.setitem(prepare.__globals__, "_load_host_create", lambda: create_on_host)
 
     def run(command, **kwargs):
         if command[:3] == ["docker", "container", "inspect"]:
@@ -273,10 +276,7 @@ def test_prepare_finishes_image_checks_before_bindfs_creation(
             events.append("pull")
             return subprocess.CompletedProcess(command, 0)
         else:
-            assert command == [sys.executable, str(cli), "--no-hints", "containers", "create", "--name", "test-pd",
-                               "--image", image, "--test-home", str(bindfs_home)]
-            events.append("create")
-            return subprocess.CompletedProcess(command, 0)
+            pytest.fail(f"unexpected command: {command!r}")
         return subprocess.CompletedProcess(command, 0, json.dumps(result), "")
 
     def check_output(command, **kwargs):
@@ -329,6 +329,35 @@ def test_prepare_finishes_image_checks_before_bindfs_creation(
             if not check_only:
                 expected += [*(["pull"] if not cached else []), "create", "container-nfs"]
         assert events == expected
+
+
+@pytest.mark.parametrize("old_checkout", [False, True])
+def test_create_preflight_requests_checkout_before_pulling(tmp_path, monkeypatch, old_checkout):
+    node = {"container": "test-pd", "image": "new-image", "image_pull_min_free_bytes": 1}
+    monkeypatch.setenv("HOME", str(tmp_path))
+    docker = tmp_path / "docker"
+    docker.write_text('''#!/bin/sh
+case "$1 $2" in
+  'container inspect'|'image inspect') echo "No such $1: $3" >&2; exit 1 ;;
+  'info --format') echo "$HOME" ;;
+  *) touch "$HOME/unexpected-command"; exit 2 ;;
+esac
+''')
+    docker.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path), prepend=":")
+    if old_checkout:
+        cli = tmp_path / "ai-infra-dev/ssh/container-dev/devtools"
+        commands = cli / "containers/commands"
+        commands.mkdir(parents=True)
+        (cli / "__main__.py").touch()
+        (commands.parent / "__init__.py").touch()
+        (commands / "__init__.py").touch()
+        (commands / "create.py").write_text("def execute(args): pass\n")
+    result = subprocess.run([sys.executable, "-I", str(EXPERIMENT / "container_prepare.py"), json.dumps(node), "--check"],
+                            text=True, capture_output=True, check=True)
+    assert json.loads(result.stdout.split("__PD_CONTAINER_PLAN__")[1]) == {"action": "sync-repo"}
+    assert ("无法加载 containers create" if old_checkout else "宿主机缺少容器管理入口") in result.stderr
+    assert not (tmp_path / "unexpected-command").exists()
 
 
 @pytest.mark.parametrize(("mount", "model", "fstype", "submounts", "error"), [
@@ -610,11 +639,19 @@ esac
     if mode in {"missing-bindfs", "repair-bindfs"}:
         (tmp_path / "bindfs-missing-on-decode").touch()
     monkeypatch.setenv("ANSIBLE_LOCAL_TEMP", str(tmp_path / "ansible-tmp"))
-    cli = tmp_path / "ai-infra-dev/ssh/container-dev/devtools/cli.py"
+    cli = tmp_path / "ai-infra-dev/ssh/container-dev/devtools/__main__.py"
     cli.parent.mkdir(parents=True)
-    cli.write_text("from pathlib import Path\nPath.home().joinpath('created').touch()\nprint('bindfs ready', flush=True)\n")
+    cli.touch()
     recovery = cli.parent / "containers/commands/recovery_and_start.py"
     recovery.parent.mkdir(parents=True)
+    (recovery.parent / "create.py").write_text('''\
+from pathlib import Path
+
+def create_on_host(*, name, image, connection_host, test_home):
+    assert (name, image, connection_host) == ('pd-p', 'image-p', 'pd-prefill')
+    Path.home().joinpath('created').touch()
+    print('bindfs ready', flush=True)
+''')
     recovery.write_text('''\
 from pathlib import Path
 
@@ -651,33 +688,38 @@ def recover_and_start(name, *, expected_stopped_id, check_only):
 
     monkeypatch.setattr(host_prepare, "_inventory", inventory)
     monkeypatch.setattr(host_prepare, "on_host", lambda _host, _python, *args: [sys.executable, *args])
-    original_stream = host_prepare.stream_prepare
+    monkeypatch.syspath_prepend(str(host_prepare.DEVTOOLS_DIR))
+    from workflow import bindfs, update_git_repo
     repairs = []
     if mode in {"repair-repo", "repo-read-only", "repo-sync-failure"}:
         recovery.unlink()
 
-    def stream(command, log, **kwargs):
-        if "--no-hints" not in command:
-            return original_stream(command, log, **kwargs)
-        repairs.append(command)
+    def repair(action, host):
+        assert host == "pd-decode"
+        repairs.append(action)
         assert not any((tmp_path / name).exists() for name in ("pulled", "created", "started"))
         if mode == "repo-sync-failure":
-            log.write_text("remote checkout has local changes\n")
-            return 2
+            raise subprocess.CalledProcessError(2, ["git"], stderr="remote checkout has local changes\n")
         if mode == "repair-bindfs":
-            assert command[-4:] == ["binaries", "install-bindfs", "--host", "pd-decode"]
+            assert action == "install-bindfs"
             (tmp_path / "bindfs-missing-on-decode").unlink()
         else:
-            assert command[-5:] == ["git-repo", "update", "--ai-infra-dev-only", "--host", "pd-decode"]
+            assert action == "sync-repo"
             recovery.write_text("class ContainerRebuildRequired(ValueError): pass\n"
                                 "def recover_and_start(name, *, expected_stopped_id, check_only):\n"
                                 "    from pathlib import Path\n"
                                 "    if not check_only: Path.home().joinpath('started').touch()\n"
                                 "    print('recovered pd-d')\n")
-        log.write_text("repaired\n")
+        print("repaired", flush=True)
+        subprocess.run(["sh", "-c", "echo native-stdout; echo native-stderr >&2"], check=True)
         return 0
 
-    monkeypatch.setattr(host_prepare, "stream_prepare", stream)
+    def update(host, *, ai_infra_dev_only):
+        assert ai_infra_dev_only
+        return repair("sync-repo", host)
+
+    monkeypatch.setattr(update_git_repo, "update", update)
+    monkeypatch.setattr(bindfs, "install", lambda host: repair("install-bindfs", host))
     applies = mode in {"apply", "repair-bindfs", "repair-repo"}
     replacements = {
         "wrong-image": "与清单的 image-d 不匹配",
@@ -690,7 +732,8 @@ def recover_and_start(name, *, expected_stopped_id, check_only):
         with pytest.raises(RuntimeError, match="install-bindfs"):
             host_prepare.prepare_hosts(config, tmp_path, check_only=True)
     elif mode in {"repo-read-only", "repo-sync-failure"}:
-        with pytest.raises(RuntimeError, match="sync-repo"):
+        diagnostic = "sync-repo.*失败（2）" if mode == "repo-sync-failure" else "sync-repo"
+        with pytest.raises(RuntimeError, match=diagnostic):
             host_prepare.prepare_hosts(config, tmp_path, check_only=mode == "repo-read-only")
     elif mode in blocked:
         with pytest.raises(RuntimeError, match="宿主机检查失败.*未开始准备操作"):
@@ -704,11 +747,20 @@ def recover_and_start(name, *, expected_stopped_id, check_only):
     expected = ("无法加载 recover-and-start" if mode in {"repair-repo", "repo-read-only", "repo-sync-failure"}
                 else "宿主机缺少 bindfs" if mode == "repair-bindfs" else blocked.get(mode, "plan recover pd-d"))
     assert expected.encode() in host_log
-    command = (b'python3 "$HOME/ai-infra-dev/ssh/container-dev/devtools/cli.py" '
+    command = (b'python3 "$HOME/ai-infra-dev/ssh/container-dev/devtools" '
                b'containers delete --host pd-decode --name jiangyinzuo-pd-d --keep-bindfs')
     assert (command in {line.strip() for line in host_log.splitlines()}) == (mode in replacements or mode == "repair-bindfs")
     assert b"containers delete --host pd-prefill" not in host_log
     assert len(repairs) == int(mode in {"repair-bindfs", "repair-repo", "repo-sync-failure"})
+    if repairs:
+        repair_log = (tmp_path / f"pd-decode-{repairs[0]}.log").read_bytes()
+        assert repair_log in terminal
+        if mode == "repo-sync-failure":
+            assert b"remote checkout has local changes" in repair_log
+        else:
+            assert b"repaired\nnative-stdout\nnative-stderr\n" in repair_log
+    else:
+        assert not list(tmp_path.glob("pd-decode-*.log"))
     for name in ("pulled", "created", "started"):
         assert (tmp_path / name).is_file() == applies
     if applies:

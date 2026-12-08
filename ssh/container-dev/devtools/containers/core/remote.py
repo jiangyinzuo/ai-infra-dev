@@ -10,8 +10,6 @@ from ssh_common.inventory import read_machines, machine_record
 from ssh_common.remote import (
     add_host_argument,
     host_alias,
-    is_remote_host,
-    is_wsl,
     run_remote_cli,
 )
 
@@ -37,16 +35,7 @@ def detect_local_platform():
     return result["platform"]
 
 
-def dispatch(args, script, options):
-    wsl = is_wsl()
-    if wsl and not args.host:
-        raise ValueError("WSL 必须指定 --host（本地使用 localhost）")
-    if not is_remote_host(args.host):
-        if not args.npu_platform:
-            if wsl:
-                raise ValueError("WSL 本地操作必须指定 --npu-platform a2、a3 或 a5")
-            args.npu_platform = detect_local_platform()
-        return None
+def dispatch_create(args, options):
     host_alias(args.host)
     ssh_dir = ROOT.parents[2]
 
@@ -57,9 +46,8 @@ def dispatch(args, script, options):
         raise ValueError(f"{args.host}: 不支持或未探测到 NPU 平台 {npu!r}")
     if args.npu_platform and args.npu_platform != npu:
         raise ValueError("指定平台与机器 CSV 不一致")
-    if script == "create":
-        options = ["--image", args.image or select_image(args.host), *options]
+    image = args.image or select_image(args.host)
     return run_remote_cli(
         args.host,
-        ["containers", script, "--npu-platform", npu, *options],
+        ["containers", "create", "--npu-platform", npu, "--image", image, *options],
     )

@@ -39,7 +39,7 @@ def register(subparsers):
     sync.register(actions)
     bindfs = actions.add_parser("install-bindfs", help="从本机同步已校验的 bindfs，不覆盖现有文件")
     add_host_argument(bindfs, required=True)
-    bindfs.set_defaults(handler=install_bindfs)
+    bindfs.set_defaults(handler=lambda args: install_bindfs(args.host))
 
 
 def _extract_tree_sitter(directory):

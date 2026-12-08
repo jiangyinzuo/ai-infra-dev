@@ -3,7 +3,7 @@
 from pathlib import Path
 import shlex
 import sys
-from ssh_common.remote import is_wsl
+from ssh_common.remote import devtools_command, is_wsl
 from ssh_common.terminal import color
 
 
@@ -89,7 +89,6 @@ def show(args) -> None:
     if getattr(args, "no_hints", False) or getattr(args, "json", False):
         return
     stream = sys.stderr
-    cli = Path(__file__).resolve().parents[1] / "cli.py"
     print("\n" + color("接下来可以…", "1;35", stream), file=stream)
     host = getattr(args, "host", None)
     if isinstance(host, list) and len(host) > 1:
@@ -97,7 +96,7 @@ def show(args) -> None:
     for title, rows in groups(args):
         print("  " + color(title, "1;35", stream), file=stream)
         for label, command in rows:
-            line = shlex.join(["python3", str(cli), *command])
+            line = shlex.join(devtools_command(*command))
             if command[0] == "sync-all":
                 print("    " + color(f"★ {label}  {line}", "1;93", stream), file=stream)
             else:

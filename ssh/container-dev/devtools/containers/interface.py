@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Container command registration for devtools/cli.py."""
+"""Container command registration for the devtools CLI."""
 
 from ssh_common.config import REMOTE_USER
 
@@ -64,8 +64,6 @@ def register(subparsers) -> None:
 
 
 def execute(args: argparse.Namespace):
-    if args.container_action == "create" and is_wsl() and not is_remote_host(args.host):
-        raise ValueError("请通过 --host 指定服务器执行容器管理")
     if is_remote_host(args.host):
         options = ["containers", args.container_action]
         for key in ("name", "test_home"):
@@ -85,12 +83,12 @@ def execute(args: argparse.Namespace):
             if getattr(args, key, False):
                 options.append("--" + key.replace("_", "-"))
         if args.container_action == "create":
-            from .core.remote import dispatch
+            from .core.remote import dispatch_create
 
             if is_wsl():
                 options += ["--connection-host", args.host]
 
-            return dispatch(args, "create", options[2:])
+            return dispatch_create(args, options[2:])
         if args.container_action == "recover-and-start":
             options += ["--connection-host", args.host]
         with (
@@ -101,8 +99,4 @@ def execute(args: argparse.Namespace):
             return run_remote_cli(args.host, options)
     if is_wsl():
         raise ValueError("请通过 --host 指定服务器执行容器管理")
-    if args.container_action == "create":
-        from .core.remote import dispatch
-
-        dispatch(args, "create", [])
     return args.container_handler(args)

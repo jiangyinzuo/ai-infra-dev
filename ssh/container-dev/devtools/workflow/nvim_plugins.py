@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """下载 Neovim 插件源码归档，无需 Git，默认并发 8，保存到 devtools/nvim-plugins/。
 
-用法：cli.py binaries download [--lock PATH] [--output DIR] [--jobs N]
+用法：python3 ssh/container-dev/devtools binaries download [--lock PATH] [--output DIR] [--jobs N]
 仓库从 Lua 配置解析；有歧义时用 --repos JSON 指定，不自动猜测。
 按锁定 commit 复用缓存，失败时保留已完成下载。
 下载仅获取源码；提取使用系统 tar，并按归档内容和已安装文件状态增量跳过。

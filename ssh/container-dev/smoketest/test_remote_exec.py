@@ -28,7 +28,7 @@ def test_remote_cli_adds_entrypoint_and_disables_hints(monkeypatch):
     monkeypatch.setattr(remote_exec, "run_remote", run_remote)
     arguments = ["containers", "create", "--image", "image with spaces"]
     assert remote_exec.run_remote_cli("suzhou-one", arguments) == 7
-    assert calls == [("suzhou-one", "cli.py", ["--no-hints", *arguments])]
+    assert calls == [("suzhou-one", ".", ["--no-hints", *arguments])]
     assert arguments == ["containers", "create", "--image", "image with spaces"]
 
 
@@ -51,7 +51,7 @@ def test_remote_cli_quotes_arguments_and_preserves_exit_status(monkeypatch):
     assert 'actual=$(git -C "$repo" rev-parse HEAD' in command[2]
     assert shlex.split(command[2].rsplit("; fi; ", 1)[1]) == [
         "python3",
-        "$HOME/ai-infra-dev/ssh/container-dev/devtools/cli.py",
+        "$HOME/ai-infra-dev/ssh/container-dev/devtools",
         "--no-hints",
         *arguments,
     ]
@@ -109,7 +109,7 @@ def test_extract_dispatches_once_as_fixed_user(tmp_path, args):
     result = subprocess.run(
         [
             sys.executable,
-            str(tools / "cli.py"),
+            str(tools),
             "--no-hints",
             "binaries",
             "extract",
@@ -124,7 +124,7 @@ def test_extract_dispatches_once_as_fixed_user(tmp_path, args):
     assert result.returncode == 0, result.stderr
     assert "jiangyinzuo@suzhou-one" in result.stdout
     remote_command = (
-        'python3 "$HOME"/ai-infra-dev/ssh/container-dev/devtools/cli.py --no-hints '
+        'python3 "$HOME"/ai-infra-dev/ssh/container-dev/devtools --no-hints '
         + "binaries extract"
     )
     assert remote_command in result.stdout

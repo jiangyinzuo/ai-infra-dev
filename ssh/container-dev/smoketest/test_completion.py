@@ -7,6 +7,7 @@ import pytest
 
 
 SSH = Path(__file__).resolve().parents[2]
+DEVTOOLS = SSH / "container-dev/devtools"
 COMPLETION = SSH.parent / "completion.bash"
 
 
@@ -22,11 +23,9 @@ COMP_WORDS=({" ".join(shlex.quote(word) for word in words)})
 COMP_CWORD=$((${{#COMP_WORDS[@]}} - 1))
 COMP_LINE="${{COMP_WORDS[*]}}"
 COMP_POINT=${{#COMP_LINE}}
-if [[ ${{COMP_WORDS[0]##*/}} == python3 ]]; then
-    _cli_python_complete python3 "${{COMP_WORDS[COMP_CWORD]}}" "${{COMP_WORDS[COMP_CWORD-1]}}"
-else
-    _cli_complete
-fi
+spec=$(complete -p -- "${{COMP_WORDS[0]}}" 2>/dev/null) || spec=$(complete -p -- "${{COMP_WORDS[0]##*/}}") || exit 1
+[[ $spec =~ ' -F '([^[:space:]]+) ]] || exit 1
+"${{BASH_REMATCH[1]}}" "${{COMP_WORDS[0]}}" "${{COMP_WORDS[COMP_CWORD]}}" "${{COMP_WORDS[COMP_CWORD-1]}}"
 printf '%s\\n' "${{COMPREPLY[@]}}"
 """
     result = subprocess.run(
@@ -42,7 +41,7 @@ printf '%s\\n' "${{COMPREPLY[@]}}"
 
 @pytest.mark.parametrize(
     "prefix",
-    [["./ssh/container-dev/devtools/cli.py"], ["python3", "/some directory/devtools/cli.py"]],
+    [[str(DEVTOOLS / "__main__.py")], ["python3", str(DEVTOOLS)]],
 )
 @pytest.mark.parametrize(
     "args,expected",
@@ -122,19 +121,19 @@ def test_commands_and_options(tmp_path, prefix, args, expected):
     ],
 )
 def test_hosts_and_repeatable_sync_host(tmp_path, args):
-    assert complete(tmp_path, ["devtools/cli.py", *args, "--host", "server-"]) == [
+    assert complete(tmp_path, ["python3", str(DEVTOOLS), *args, "--host", "server-"]) == [
         "server-one",
         "server-two",
     ]
-    assert "--host" in complete(tmp_path, ["devtools/cli.py", *args, "--"])
+    assert "--host" in complete(tmp_path, ["python3", str(DEVTOOLS), *args, "--"])
 
 
 def test_platform_and_localhost(tmp_path):
     assert complete(
-        tmp_path, ["devtools/cli.py", "images", "ls", "--host", "local"]
+        tmp_path, ["python3", str(DEVTOOLS), "images", "ls", "--host", "local"]
     ) == ["localhost"]
     assert complete(
-        tmp_path, ["devtools/cli.py", "containers", "create", "--npu-platform", ""]
+        tmp_path, ["python3", str(DEVTOOLS), "containers", "create", "--npu-platform", ""]
     ) == ["a2", "a3", "a5"]
 
 
@@ -153,20 +152,48 @@ def test_npu_top_completes_new_subcommands(tmp_path, entry):
     assert "--inventory" in complete(tmp_path, [*prefix, "query", "--"])
     assert complete(tmp_path, [*prefix, "watch", "--host", "server-t"]) == ["server-two"]
 
-def test_bare_cli_in_devtools(tmp_path):
-    directory = tmp_path / "devtools"
-    directory.mkdir()
-    assert "binaries" in complete(tmp_path, ["cli.py", ""], cwd=directory)
-    assert "binaries" in complete(tmp_path, ["python3", "./cli.py", ""], cwd=directory)
+
+@pytest.mark.parametrize(
+    "cwd,entry",
+    [
+        (SSH.parent, "ssh/container-dev/devtools/"),
+        (SSH, "./container-dev/devtools"),
+        (DEVTOOLS.parent, "devtools"),
+        (DEVTOOLS.parent, "./devtools/__main__.py"),
+        (DEVTOOLS, "."),
+        (DEVTOOLS, "./"),
+        (DEVTOOLS, "__main__.py"),
+        (DEVTOOLS, "./__main__.py"),
+        (DEVTOOLS / "containers", "../"),
+        (DEVTOOLS / "containers", "../__main__.py"),
+    ],
+)
+def test_relative_devtools_entrypoints(tmp_path, cwd, entry):
+    assert complete(tmp_path, ["python3", entry, "bin"], cwd=cwd) == ["binaries"]
+
+
+def test_direct_main_in_devtools(tmp_path):
+    assert complete(tmp_path, ["./__main__.py", "bin"], cwd=DEVTOOLS) == ["binaries"]
+
+
+def test_absolute_devtools_entrypoint_with_spaces(tmp_path):
+    checkout = tmp_path / "some directory"
+    checkout.symlink_to(SSH.parent, target_is_directory=True)
+    entry = checkout / DEVTOOLS.relative_to(SSH.parent) / "__main__.py"
+    assert complete(tmp_path, ["python3", str(entry), "bin"]) == ["binaries"]
+
+
+def test_other_main_completion_preserved(tmp_path):
+    setup = "_other_main() { COMPREPLY=(other-result); }; complete -F _other_main __main__.py"
+    assert complete(tmp_path, ["./__main__.py", ""], setup=setup) == ["other-result"]
 
 
 def test_other_python_completion_preserved(tmp_path):
     setup = "_original_python() { COMPREPLY=(original-result); }; complete -o nospace -F _original_python python3"
-    assert complete(tmp_path, ["python3", "other.py", ""], setup=setup) == [
-        "original-result"
-    ]
+    for entry in ("other.py", "other/__main__.py"):
+        assert complete(tmp_path, ["python3", entry, ""], setup=setup) == ["original-result"]
     assert "binaries" in complete(
-        tmp_path, ["python3", "devtools/cli.py", ""], setup=setup
+        tmp_path, ["python3", str(DEVTOOLS), ""], setup=setup
     )
 
 
@@ -195,7 +222,7 @@ def test_python_file_completion_preserved(tmp_path):
 def test_path_values_preserve_spaces(tmp_path, action, option):
     (tmp_path / "plugin lock.json").touch()
     assert complete(
-        tmp_path, ["devtools/cli.py", "binaries", action, option, "plugin"]
+        tmp_path, ["python3", str(DEVTOOLS), "binaries", action, option, "plugin"]
     ) == ["plugin lock.json"]
 
 

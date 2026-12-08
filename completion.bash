@@ -365,16 +365,16 @@ _bmc_complete() {
 }
 
 _cli_complete() {
-    local command=${_cli_completion_command:-${COMP_WORDS[0]}} directory
+    local command=${COMP_WORDS[0]} directory
     case $command in
         */*) directory=${command%/*} ;;
         *) directory=$PWD ;;
     esac
     [[ $directory != . ]] || directory=$PWD
-    case ${directory##*/} in
-        devtools) _devtools_cli_complete ;;
-        createuser) _profile_cli_complete createuser ;;
-        npu-top) _npu_top_complete ;;
+    case ${command##*/}:${directory##*/} in
+        __main__.py:devtools) _devtools_cli_complete ;;
+        cli.py:createuser) _profile_cli_complete createuser ;;
+        cli.py:npu-top|__main__.py:npu-top) _npu_top_complete ;;
         *) COMPREPLY=() ;;
     esac
 }
@@ -384,6 +384,12 @@ _cli_python_complete() {
     _cli_completion_command=${_cli_completion_command%/}
     local directory=${_cli_completion_command%/*}
     [[ $_cli_completion_command == */* && $directory != . ]] || directory=$PWD
+    local devtools_directory=$_cli_completion_command
+    [[ ${_cli_completion_command##*/} != __main__.py ]] || devtools_directory=$directory
+    [[ $devtools_directory != . ]] || devtools_directory=$PWD
+    if ((COMP_CWORD > 1)) && [[ ${devtools_directory##*/} == devtools || $devtools_directory -ef "$_ssh_completion_dir/container-dev/devtools" ]]; then
+        _devtools_cli_complete; return
+    fi
     if ((COMP_CWORD > 1)) && { [[ ${_cli_completion_command##*/} == dev ]] || [[ $_cli_completion_command == */dev/__main__.py ]]; }; then
         _build_complete; return
     fi
@@ -394,10 +400,8 @@ _cli_python_complete() {
     if ((COMP_CWORD > 1)) && { [[ ${_cli_completion_command##*/} == bmc.py ]] && [[ ${directory##*/} == ssh ]]; }; then
         _bmc_complete; return
     fi
-    if ((COMP_CWORD > 1)) && [[ ${_cli_completion_command##*/} == cli.py ]]; then
-        case ${directory##*/} in
-            devtools|createuser) _cli_complete; return ;;
-        esac
+    if ((COMP_CWORD > 1)) && [[ ${_cli_completion_command##*/} == cli.py && ${directory##*/} == createuser ]]; then
+        _profile_cli_complete createuser; return
     fi
     if [[ -n ${_cli_python_original_function:-} ]]; then
         "$_cli_python_original_function" "$@"
@@ -410,14 +414,12 @@ _cli_python_complete() {
 }
 
 complete -F _cli_complete cli.py
+complete -F _devtools_cli_complete "$_ssh_completion_dir/container-dev/devtools/__main__.py"
+complete -p __main__.py >/dev/null 2>&1 || complete -o default -F _cli_complete __main__.py
 complete -F _build_complete "${_ssh_completion_dir%/ssh}/code/dev/__main__.py"
 complete -F _npu_top_complete ./ssh/npu-top/__main__.py ssh/npu-top/__main__.py "$_ssh_completion_dir/npu-top/__main__.py"
 complete -F _bmc_complete ./ssh/bmc.py ssh/bmc.py ./bmc.py bmc.py "$_ssh_completion_dir/bmc.py"
-for _completion_cli in createuser container-dev/devtools; do
-    complete -F _cli_complete "./$_completion_cli/cli.py" "$_completion_cli/cli.py" "$_ssh_completion_dir/$_completion_cli/cli.py"
-done
-complete -F _cli_complete ./devtools/cli.py devtools/cli.py "$HOME/ai-infra-dev/ssh/container-dev/devtools/cli.py"
-complete -F _cli_complete ./ssh/container-dev/devtools/cli.py ssh/container-dev/devtools/cli.py
+complete -F _cli_complete ./createuser/cli.py createuser/cli.py "$_ssh_completion_dir/createuser/cli.py"
 # 保留已加载的 Python 补全函数及其选项；其他脚本仍交给原补全处理。
 _cli_python_spec=$(complete -p python3 2>/dev/null) || _cli_python_spec=
 if [[ $_cli_python_spec != *' -F _cli_python_complete '* ]]; then
@@ -437,4 +439,4 @@ if [[ $_cli_python_spec != *' -F _cli_python_complete '* ]]; then
         complete -o default -F _cli_python_complete python3
     fi
 fi
-unset _completion_cli _cli_python_spec
+unset _cli_python_spec

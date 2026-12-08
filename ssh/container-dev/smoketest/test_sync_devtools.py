@@ -72,7 +72,7 @@ def run(workspace, *args):
     return subprocess.run(
         [
             "python3",
-            str(container / "devtools/cli.py"),
+            str(container / "devtools"),
             "--no-hints",
             "binaries",
             "sync",
@@ -111,7 +111,7 @@ def test_host_selects_platform_from_csv(workspace, mode):
         assert ("--dry-run" in args) == (mode == "--dry-run")
         assert str(container / "devtools/workflow") not in args
         assert str(container / "devtools/containers") not in args
-        assert str(container / "devtools/cli.py") not in args
+        assert str(container / "devtools/__main__.py") not in args
         assert str(data / "nvim-plugins") in args
         assert "--include=/nvim-plugins/lazy-lock.json" in args
         assert "--include=/openeuler24.03-lts-aarch64/*.gz" in args
@@ -262,7 +262,7 @@ def test_default_resources_do_not_depend_on_cwd(workspace, tmp_path, cwd_kind, k
     result = subprocess.run(
         [
             sys.executable,
-            str(container / "devtools/cli.py"),
+            str(container / "devtools"),
             "--no-hints",
             "binaries",
             "sync",

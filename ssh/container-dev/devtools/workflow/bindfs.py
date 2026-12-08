@@ -32,11 +32,11 @@ printf 'bindfs 已就绪：%s\n' "$target"
 '''
 
 
-def install(args) -> int:
+def install(host: str) -> int:
     """Verify the local release and stream it without a remote internet dependency."""
-    if not is_remote_host(args.host):
+    if not is_remote_host(host):
         raise ValueError("install-bindfs 需要指定远程 --host")
     path = Downloader(PLATFORM_DIR, Display(["bindfs"]))._bindfs()
     script = shlex.join(["bash", "-c", _INSTALL, "install-bindfs", _BINDFS_SHA256])
     with (PLATFORM_DIR / path).open("rb") as source:
-        return subprocess.run(ssh_arguments(args.host, script, tty=False), stdin=source, check=False).returncode
+        return subprocess.run(ssh_arguments(host, script, tty=False), stdin=source, check=False).returncode

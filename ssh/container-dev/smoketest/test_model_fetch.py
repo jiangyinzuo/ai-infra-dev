@@ -4,10 +4,9 @@ import shutil
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "devtools"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from devtools.__main__ import build_parser
 import models
-from cli import build_parser
 
 
 def args(tmp_path):
@@ -37,7 +36,6 @@ def test_fetch_selected_model_with_real_rsync(monkeypatch, tmp_path):
     ssh.write_text('#!/bin/sh\nif [ "$1" = -l ]; then shift 2; fi\nshift\nexec "$@"\n')
     ssh.chmod(0o755)
     monkeypatch.setattr(models, "SSH_DIR", tmp_path)
-    monkeypatch.setattr(models, "checked_command", lambda host, command: "rsync")
     from ssh_common import transfer
 
     monkeypatch.setattr(transfer, "checked_command", lambda host, command: "rsync")

@@ -85,7 +85,7 @@ SSH argv 统一由 `ssh_common.remote.ssh_arguments()` 构造，rsync 传输入�
 
 ## 模型发现
 
-使用 `container-dev/devtools/cli.py models discovery --host HOST --json`，参见 [容器开发工具](container-dev/README.md)。
+使用 `python3 container-dev/devtools/ models discovery --host HOST --json`，参见 [容器开发工具](container-dev/README.md)。
 
 ## machine-info: 查看机器基本情况
 
@@ -130,4 +130,4 @@ Host bmc-lianqiuhu-a5-xx
 
 ## container-dev: 初始化容器开发环境
 
-运行 `./container-dev/devtools/cli.py git-repo update --host HOST`，先从本机缓存的 `origin` 主线推送开发仓库，再同步资源。加 `--pull-from-github` 时由目标机从 GitHub 拉取。省略 `--host` 时更新本机。两端资源均默认保存在仓库的 devtools 目录。普通远程操作要求两端 `ai-infra-dev` 的 HEAD 一致，版本有差异时先更新，再重试。参见[开发环境说明](container-dev/README.md)。
+运行 `python3 ./container-dev/devtools/ git-repo update --host HOST`，先从本机缓存的 `origin` 主线推送开发仓库，再同步资源。加 `--pull-from-github` 时由目标机从 GitHub 拉取。省略 `--host` 时更新本机。两端资源均默认保存在仓库的 devtools 目录。普通远程操作要求两端 `ai-infra-dev` 的 HEAD 一致，版本有差异时先更新，再重试。参见[开发环境说明](container-dev/README.md)。

@@ -2,9 +2,8 @@ import shlex
 from pathlib import Path
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "devtools"))
-from cli import build_parser
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from devtools.__main__ import build_parser
 from containers import interface
 from containers.commands import create
 from containers.core import remote
@@ -15,7 +14,7 @@ def test_wsl_remote_create_forwards_origin_and_actual_name(monkeypatch, capsys):
     monkeypatch.setattr(interface, "is_wsl", lambda: True)
     calls = []
     monkeypatch.setattr(
-        remote, "dispatch", lambda args, action, options: calls.append(options) or 0
+        remote, "dispatch_create", lambda args, options: calls.append(options) or 0
     )
     args = build_parser().parse_args(
         ["containers", "create", "--host", "suzhou-one", "--no-bindfs"]

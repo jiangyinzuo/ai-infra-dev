@@ -16,9 +16,8 @@ def ncat_available(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(binaries) + ":" + os.environ["PATH"])
 
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "devtools"))
-from cli import build_parser
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from devtools.__main__ import build_parser
 from ssh_common import remote
 from workflow import update_git_repo
 
@@ -115,7 +114,8 @@ def test_updates_three_remote_checkouts(tmp_path, monkeypatch, from_github, setu
     assert (home / "setup-runs").read_text().splitlines() == ["setup"]
 
 
-def test_ai_infra_dev_only_push_preserves_untracked_remote_files(tmp_path, monkeypatch):
+@pytest.mark.parametrize("via_cli", [False, True])
+def test_ai_infra_dev_only_push_preserves_untracked_remote_files(tmp_path, monkeypatch, via_cli):
     def git(repo, *args):
         return subprocess.check_output(["git", "-C", str(repo), *args], text=True).strip()
 
@@ -139,7 +139,13 @@ def test_ai_infra_dev_only_push_preserves_untracked_remote_files(tmp_path, monke
     (source / "tracked").write_text("first\n")
     git(source, "add", "tracked")
     git(source, "commit", "-qm", "first")
-    assert run_update("suzhou-test", "--ai-infra-dev-only") == 0
+
+    def sync():
+        if via_cli:
+            return run_update("suzhou-test", "--ai-infra-dev-only")
+        return update_git_repo.update("suzhou-test", ai_infra_dev_only=True)
+
+    assert sync() == 0
     checkout = home / "ai-infra-dev"
     assert (checkout / "tracked").read_text() == "first\n"
     assert not (home / "vimrc").exists()
@@ -147,7 +153,7 @@ def test_ai_infra_dev_only_push_preserves_untracked_remote_files(tmp_path, monke
     (checkout / "untracked").write_text("keep\n")
     (source / "tracked").write_text("next\n")
     git(source, "commit", "-qam", "next")
-    assert run_update("suzhou-test", "--ai-infra-dev-only") != 0
+    assert sync() != 0
     assert (checkout / "tracked").read_text() == "first\n"
     assert (checkout / "untracked").read_text() == "keep\n"
 

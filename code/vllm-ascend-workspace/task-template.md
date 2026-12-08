@@ -70,7 +70,7 @@ hidevlab-2, jiangyinzuo-bindfs-dev2
 
 备注：可以提前通过以下命令查看镜像，创建容器
 ```bash
-python3 ssh/container-dev/devtools/cli.py  images ls --host <机器>
+python3 ssh/container-dev/devtools/ images ls --host <机器>
 ```
 
 ## vLLM-Ascend部署方式
@@ -99,6 +99,6 @@ python3 code/dev vllm-ascend serve \
 
 备注：可以通过以下命令启发式查找一台远程服务器下的模型目录
 ```bash
-python3 ssh/container-dev/devtools/cli.py  models discovery --host <机器>
+python3 ssh/container-dev/devtools/ models discovery --host <机器>
 ```
 

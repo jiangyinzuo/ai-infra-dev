@@ -6,9 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "devtools"))
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from cli import build_parser
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from devtools.__main__ import build_parser
 from containers.commands import recovery_and_start
 from containers.core import mappings
 from ssh_common.config import REMOTE_USER

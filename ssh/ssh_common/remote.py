@@ -11,10 +11,11 @@ import sys
 from pathlib import Path, PurePosixPath
 from typing import Optional
 
-from .config import REMOTE_USER
+from .config import DEVTOOLS_DIR, REMOTE_DIR, REMOTE_USER
 
 SSH_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = SSH_DIR.parent
+_REMOTE_DEVTOOLS = PurePosixPath(REMOTE_DIR.removeprefix("~/"))
 GIT_PROXY_HINT = "若上方有 Ncat 或 HTTP CONNECT 代理报错，请尝试更换DEVTOOLS_HTTP_PROXY，端口有时候是8080，有时候是8888。域名有时候是proxysg.huawei.com，有时候是proxyjp.huawei.com"
 
 
@@ -25,7 +26,7 @@ def local_commit() -> str:
 
 
 def devtools_command(*args: str, host: Optional[str] = None) -> list[str]:
-    command = ["python3", str(SSH_DIR / "container-dev/devtools/cli.py"), *args]
+    command = ["python3", str(DEVTOOLS_DIR), *args]
     return [*command, "--host", host] if host else command
 
 
@@ -109,21 +110,22 @@ def is_remote_host(host):
 
 def run_remote_cli(host, args=()):
     """Run explicit CLI arguments remotely without printing follow-up hints."""
-    return run_remote(host, "cli.py", ["--no-hints", *args])
+    return run_remote(host, ".", ["--no-hints", *args])
 
 
-def run_remote(host, script, args=()):
+def devtools_ssh_arguments(host, script, args=(), *, tty=None):
+    """Build one revision-checked SSH invocation, quoting arguments at the remote shell boundary."""
     host_alias(host)
     path = PurePosixPath(script)
     if path.is_absolute() or ".." in path.parts:
         raise ValueError("远程脚本必须位于仓库的 container-dev/devtools/ 下")
     interpreter = "bash" if path.suffix == ".sh" else "python3"
-    command = (
-        interpreter
-        + ' "$HOME"/ai-infra-dev/ssh/container-dev/devtools/'
-        + shlex.quote(script)
-    )
-    if args:
-        command += " " + shlex.join(list(args))
-    print(f"run repository script on {REMOTE_USER}@{host}: {script}", flush=True)
-    return ssh_command(host, checked_command(host, command))
+    repo_path = _REMOTE_DEVTOOLS / path
+    command = f'{interpreter} "$HOME"/{shlex.join([str(repo_path), *args])}'
+    return ssh_arguments(host, checked_command(host, command), tty=tty)
+
+
+def run_remote(host, script, args=()):
+    transport = devtools_ssh_arguments(host, script, args)
+    print(f"run repository script on {REMOTE_USER}@{host}: {_REMOTE_DEVTOOLS / script}", flush=True)
+    return subprocess.run(transport, check=False).returncode

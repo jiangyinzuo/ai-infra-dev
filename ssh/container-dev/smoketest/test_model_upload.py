@@ -1,17 +1,14 @@
-import json
-import os
 from pathlib import Path
 import shutil
-import subprocess
 import sys
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "devtools"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from devtools.__main__ import build_parser
 import models
 import model_paths
-from cli import build_parser
+from ssh_common import remote, transfer
 
 
 def test_path_inspection(tmp_path):
@@ -39,31 +36,26 @@ def test_upload_real_rsync_public_permissions(monkeypatch, tmp_path):
     blob = tmp_path / "blob"
     blob.write_bytes(b"weights")
     (source / "model.safetensors").symlink_to(blob)
-    parent = tmp_path / "remote"
+    parent = tmp_path / "remote dir; $(echo literal)"
     parent.mkdir(mode=0o755)
     ssh = tmp_path / "ssh2"
     ssh.write_text(
-        '#!/bin/sh\nif [ "$1" = -l ]; then shift 2; fi\nshift\nexec sh -c "$*"\n'
+        '#!/bin/sh\ncase "$1" in -T) shift ;; -l) shift 2 ;; esac\nshift\nexec sh -c "$*"\n'
     )
     ssh.chmod(0o755)
-    rows = model_paths.upload_paths([str(parent)], source.name)
     monkeypatch.setattr(models, "SSH_DIR", tmp_path)
     monkeypatch.setattr(models, "is_wsl", lambda: True)
-    monkeypatch.setattr(models, "checked_command", lambda host, command: command)
-    from ssh_common import transfer
-
+    monkeypatch.setattr(remote, "SSH_DIR", tmp_path)
     monkeypatch.setattr(transfer, "checked_command", lambda host, command: command)
-    original = subprocess.run
-
-    def run(command, **kwargs):
-        if command[0] == str(ssh):
-            return subprocess.CompletedProcess(command, 0, json.dumps(rows))
-        return original(command, **kwargs)
-
-    monkeypatch.setattr(models.subprocess, "run", run)
+    # Use the actual remote path probe in an isolated HOME, including roots with shell metacharacters.
+    monkeypatch.setenv("HOME", str(tmp_path))
+    tools = tmp_path / "ai-infra-dev/ssh/container-dev/devtools"
+    tools.mkdir(parents=True)
+    shutil.copy2(model_paths.__file__, tools / "model_paths.py")
+    monkeypatch.setattr(remote, "checked_command", lambda host, command: command)
     monkeypatch.setattr("builtins.input", lambda prompt: "1")
     args = build_parser().parse_args(
-        ["models", "upload", "--host", "suzhou-one", "--model", str(source)]
+        ["models", "upload", "--host", "suzhou-one", "--model", str(source), "--root", str(parent)]
     )
     assert models.upload_model(args) == 0
     destination = parent / source.name

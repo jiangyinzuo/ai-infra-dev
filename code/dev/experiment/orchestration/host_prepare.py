@@ -4,14 +4,17 @@ import json
 import os
 import shlex
 import shutil
+import sys
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from ssh_common.config import REMOTE_USER
+from ssh_common.command_errors import run_with_errors
+from ssh_common.config import DEVTOOLS_DIR, REMOTE_USER
 from ssh_common.container import container_rebuild_hint
 from ssh_common.remote import SSH_DIR, devtools_command
 
-from ..remote_process import on_host, stream_prepare
+from ..remote_process import on_host, stream_action, stream_prepare
 from ..topology import backend_roles
 
 _ROOT = Path(__file__).resolve().parents[1]
@@ -22,6 +25,21 @@ def _repair_command(action: str, host: str) -> list[str]:
     if action == "sync-repo":
         return devtools_command("--no-hints", "git-repo", "update", "--ai-infra-dev-only", host=host)
     return devtools_command("--no-hints", "binaries", "install-bindfs", host=host)
+
+
+def _repair_host(action: str, host: str, log: Path) -> int:
+    # 仅准备时加载开发工具；冻结的 run 控制脚本无需依赖整个 devtools。
+    if str(DEVTOOLS_DIR) not in sys.path:
+        sys.path.insert(0, str(DEVTOOLS_DIR))
+    if action == "sync-repo":
+        from workflow.update_git_repo import update
+
+        repair = partial(update, host, ai_infra_dev_only=True)
+    else:
+        from workflow.bindfs import install
+
+        repair = partial(install, host)
+    return stream_action(partial(run_with_errors, repair, host=host), log)
 
 
 def _node_options(node: dict, role: str) -> dict:
@@ -81,10 +99,10 @@ def prepare_hosts(config: dict, logs: Path, *, check_only: bool = False) -> None
             for action, host in repairs:
                 if check_only or (action, host) in attempted:
                     raise RuntimeError(f"{host} 缺少宿主机依赖（{action}），日志 {log}")
-                command_line = _repair_command(action, host)
+                command_line = _repair_command(action, host)  # Canonical command shown as a manual remedy.
                 repair_log = logs / f"{host}-{action}.log"
                 print(f"准备宿主机依赖，日志 {repair_log}\n{shlex.join(command_line)}", flush=True)
-                if status := stream_prepare(command_line, repair_log):
+                if status := _repair_host(action, host, repair_log):
                     raise RuntimeError(f"{host} {action} 失败（{status}），未开始容器准备，日志 {repair_log}")
                 attempted.add((action, host))
             log = logs / f"host-prepare-recheck-{len(attempted)}.log"

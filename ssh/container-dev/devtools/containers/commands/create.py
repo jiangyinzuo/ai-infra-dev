@@ -10,7 +10,7 @@ import re
 import shlex
 import shutil
 import socket
-from typing import Optional
+from typing import Iterable, Optional
 
 from ssh_common.config import CONTAINER_ENV_KEYS, HOST_ENV_DEFAULTS, REMOTE_USER
 from ssh_common.container import container_delete_command, container_rebuild_hint
@@ -20,6 +20,7 @@ from ..core.process import run
 from ssh_common.remote import devtools_command
 from ssh_common.terminal import green, yellow
 from ..core.host import require_host
+from ..core.remote import detect_local_platform
 from ssh_common.images import select_image
 
 
@@ -65,15 +66,23 @@ def select_container_name(names: list[str], mapped: bool = True) -> str:
     return input(green(f"容器名 [{default}]: ")) or default
 
 
-
-def prepare(
-    args: argparse.Namespace,
-) -> tuple[argparse.Namespace, str, list[Path], Optional[str]]:
+def create_on_host(
+    *,
+    name: Optional[str] = None,
+    image: Optional[str] = None,
+    no_bindfs: bool = False,
+    share: Iterable[str] = (),
+    test_home: Optional[str] = None,
+    npu_platform: Optional[str] = None,
+    connection_host: Optional[str] = None,
+) -> None:
+    """Create and start a container on its Docker host; prompt for omitted name/image."""
+    npu_platform = npu_platform or detect_local_platform()
     require_host()
     if os.getuid() == 0:
         raise ValueError("Run as the owning ordinary user, not sudo")
-    if not args.image:
-        args.image = select_image()
+    if not image:
+        image = select_image()
     existing_names = run(
         "docker",
         "container",
@@ -84,25 +93,23 @@ def prepare(
         capture_output=True,
         text=True,
     ).stdout.splitlines()
-    if not args.name:
-        args.name = select_container_name(existing_names, not args.no_bindfs)
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]+", args.name):
+    if not name:
+        name = select_container_name(existing_names, not no_bindfs)
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]+", name):
         raise ValueError("Invalid container name")
-    bindfs = None if args.no_bindfs else shutil.which("bindfs")
-    if args.name in existing_names:
-        message = f"容器 {args.name} 已存在"
-        if not args.no_bindfs and not bindfs:
+    bindfs = None if no_bindfs else shutil.which("bindfs")
+    if name in existing_names:
+        message = f"容器 {name} 已存在"
+        if not no_bindfs and not bindfs:
             message += "，且宿主机缺少 bindfs"
-        raise ValueError(message + container_rebuild_hint(args.name, host=args.connection_host))
-    if not args.no_bindfs and not bindfs:
-        if host := getattr(args, "connection_host", None):
-            command = shlex.join(devtools_command("binaries", "install-bindfs", host=host))
+        raise ValueError(message + container_rebuild_hint(name, host=connection_host))
+    if not no_bindfs and not bindfs:
+        if connection_host:
+            command = shlex.join(devtools_command("binaries", "install-bindfs", host=connection_host))
             raise ValueError(f"宿主机缺少 bindfs。请先同步：\n{command}")
         raise ValueError("宿主机缺少 bindfs。可从控制端运行 binaries install-bindfs，或使用 --no-bindfs 直接挂载")
     home = str(Path.home())
-    sources = [Path(args.test_home or home).resolve()] + [
-        Path(p).resolve() for p in args.share
-    ]
+    sources = [Path(test_home or home).resolve(), *(Path(p).resolve() for p in share)]
     for source in sources:
         if not source.is_dir() or not os.access(source, os.W_OK):
             raise ValueError(
@@ -118,7 +125,13 @@ def prepare(
     ]
     if bindfs is not None:
         run("sudo", "-n", "true")
-    return args, home, sources, bindfs
+    store = MappingStore()
+    # Hold the registry lock until Docker records its reference to each mapping.
+    with store.locked() if bindfs is not None else nullcontext():
+        _create_container(
+            name=name, image=image, home=home, sources=sources, bindfs=bindfs,
+            store=store, npu_platform=npu_platform, connection_host=connection_host,
+        )
 
 
 def docker_command(name: str, home: str) -> list[str]:
@@ -242,29 +255,23 @@ def print_instructions(
     print(container_delete_command(name, remove_bindfs=True))
 
 
-def create_container(
-    args: argparse.Namespace, home: str, sources: list[Path], bindfs: Optional[str]
-) -> None:
-    store = MappingStore()
-    # Serialize registry operations through container creation so deletion cannot
-    # unmount an acquired mapping before Docker records its reference.
-    with store.locked() if bindfs is not None else nullcontext():
-        _create_container(args, home, sources, bindfs, store)
-
-
 def _create_container(
-    args: argparse.Namespace,
+    *,
+    name: str,
+    image: str,
     home: str,
     sources: list[Path],
     bindfs: Optional[str],
     store: MappingStore,
+    npu_platform: str,
+    connection_host: Optional[str],
 ) -> None:
     created = False
-    image_id = _image_id(args.image)
-    mounts = runtime_mounts(home, getattr(args, "npu_platform", None))
+    image_id = _image_id(image)
+    mounts = runtime_mounts(home, npu_platform)
     try:
         print(
-            green(f"创建容器 {args.name}，镜像 {args.image} ({image_id})"), flush=True
+            green(f"创建容器 {name}，镜像 {image} ({image_id})"), flush=True
         )
         if bindfs is not None:
             print(
@@ -278,10 +285,11 @@ def _create_container(
                 ),
                 flush=True,
             )
-        command = docker_command(args.name, home)
+        command = docker_command(name, home)
         for index, source in enumerate(sources):
             destination = home if index == 0 else str(source)
             # 直接共享 /mnt 及显式指定的子目录，使容器看到宿主机的 NFS 文件系统。
+            # 通过Bindfs挂载/mnt，会导致权重加载非常慢，见 Github issue #19
             if bindfs is not None and (index == 0 or not source.is_relative_to("/mnt")):
                 target = store.acquire(source, bindfs)
             else:
@@ -291,18 +299,21 @@ def _create_container(
         command += mounts
         run(*command, "--entrypoint", "/bin/bash", "-it", image_id)
         created = True
-        run("docker", "start", args.name)
-        initialize_home(args.name, home)
-        verify_identity(args.name, home)
-        print_instructions(args.name, home, getattr(args, "connection_host", None))
+        run("docker", "start", name)
+        initialize_home(name, home)
+        verify_identity(name, home)
+        print_instructions(name, home, connection_host)
     except BaseException:
         print(yellow("创建失败或中断，正在清理本次创建的资源。"), flush=True)
         if created:
-            run("docker", "rm", "-f", "-v", args.name)
+            run("docker", "rm", "-f", "-v", name)
         if bindfs is not None:
             print(yellow("bindfs 映射已保留，可在下次创建时复用。"))
         raise
 
 
 def execute(args: argparse.Namespace) -> None:
-    create_container(*prepare(args))
+    create_on_host(
+        name=args.name, image=args.image, no_bindfs=args.no_bindfs, share=args.share,
+        test_home=args.test_home, npu_platform=args.npu_platform, connection_host=args.connection_host,
+    )

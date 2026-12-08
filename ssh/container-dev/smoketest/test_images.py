@@ -7,13 +7,10 @@ import shutil
 
 import pytest
 
-sys.path[:0] = [
-    str(Path(__file__).resolve().parents[2]),
-    str(Path(__file__).resolve().parents[1] / "devtools"),
-]
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from devtools.__main__ import build_parser
 from workflow import images, nightly_images
 from ssh_common import remote
-from cli import build_parser
 
 
 @pytest.mark.parametrize("home_relative", [False, True])
@@ -186,9 +183,9 @@ def test_download_pulls_published_openeuler_image(monkeypatch, ci_images, platfo
 def test_nightly_lists_published_images(ci_images, capsys):
     args = build_parser().parse_args(["images", "nightly"])
     args.handler(args)
-    assert capsys.readouterr().out.splitlines() == [
-        f"docker pull {SWR}:{ci_tag(chip, os_name)}" for chip, os_name in VARIANTS
-    ]
+    swr = [f"docker pull {SWR}:{ci_tag(*variant)}" for variant in VARIANTS]
+    harbor = [f"docker pull {HARBOR}:{ci_tag(*variant)}" for variant in VARIANTS]
+    assert capsys.readouterr().out.splitlines() == [*swr, "", *harbor]
 
 
 def test_download_requires_published_image(monkeypatch):
@@ -283,15 +280,13 @@ def test_remote_probe_loads_alternate_archive_and_verifies_tag(tmp_path):
         os.environ,
         PATH=str(tmp_path) + ":" + os.environ["PATH"],
         DOCKER_STATE=str(state),
-        PYTHONPATH=str(Path(images.__file__).resolve().parents[1]),
     )
 
     def probe():
         result = subprocess.run(
             [
                 sys.executable,
-                "-c",
-                images.REMOTE_LOAD,
+                str(Path(images.__file__).with_name("image_store.py")),
                 str(tmp_path),
                 "vllm-ascend:tag",
             ],

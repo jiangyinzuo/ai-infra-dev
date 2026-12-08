@@ -11,7 +11,8 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager, nullcontext, suppress
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, contextmanager, nullcontext, redirect_stderr, redirect_stdout, suppress
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -120,18 +121,48 @@ def in_container(host: str, container: str, *command: str, attach_stdin: bool = 
     return on_host(host, *container_exec(container, command, attach_stdin=attach_stdin))
 
 
+def _tee_prepare_output(stream, output, terminal) -> None:
+    with stream:
+        while chunk := stream.read1(65536):
+            output.write(chunk)
+            output.flush()
+            terminal.write(chunk)
+            terminal.flush()
+
+
 def stream_prepare(transport: list[str], log: Path, *, env: dict[str, str] | None = None) -> int:
     """把准备过程的 stdout/stderr 同时写到终端和日志。"""
     with log.open("wb") as output, subprocess.Popen(
         transport, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env,
     ) as process:
         assert process.stdout is not None
-        while chunk := process.stdout.read1(65536):
-            output.write(chunk)
-            output.flush()
-            sys.stdout.buffer.write(chunk)
-            sys.stdout.flush()
+        _tee_prepare_output(process.stdout, output, sys.stdout.buffer)
         return process.wait()
+
+
+def stream_action(action: Callable[[], int], log: Path) -> int:
+    """在串行准备期间，将本地函数及其 Git/SSH 子进程的输出实时写入终端和日志。"""
+    sys.stdout.flush()
+    sys.stderr.flush()
+    with log.open("wb") as output, os.fdopen(os.dup(1), "wb") as terminal, open(os.devnull, "rb") as stdin:
+        read_fd, write_fd = os.pipe()
+        with ThreadPoolExecutor(max_workers=1) as executor, os.fdopen(write_fd, "wb") as pipe:
+            future = executor.submit(_tee_prepare_output, os.fdopen(read_fd, "rb"), output, terminal)
+            with ExitStack() as restore:
+                for fd, source in ((0, stdin.fileno()), (1, write_fd), (2, write_fd)):
+                    saved = os.dup(fd)
+                    restore.callback(os.close, saved)
+                    restore.callback(os.dup2, saved, fd)
+                    os.dup2(source, fd)
+                # Python 的流可能包装了其他描述符（例如 pytest）。与子进程一样，指向管道。
+                for fd, stream, redirect in ((1, sys.stdout, redirect_stdout), (2, sys.stderr, redirect_stderr)):
+                    text = restore.enter_context(os.fdopen(os.dup(fd), "w", buffering=1,
+                                                           encoding=stream.encoding, errors=stream.errors))
+                    restore.enter_context(redirect(text))
+                result = action()
+            pipe.close()
+            future.result()
+            return result
 
 
 def container_home(node, *, dry_run: bool = False) -> Path:

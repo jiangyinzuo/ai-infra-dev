@@ -1,1 +1,1 @@
-"""Container subcommand implementations; invoked through cli.py."""
+"""Container subcommand implementations for the devtools CLI."""

@@ -6,7 +6,8 @@ import shlex
 import socket
 from typing import Optional
 
-from .config import DEVTOOLS_DIR, REMOTE_USER
+from .config import REMOTE_DIR, REMOTE_USER
+from .remote import devtools_command
 
 
 def is_container() -> bool:
@@ -32,11 +33,11 @@ def container_delete_command(
 ) -> str:
     options = ["containers", "delete"]
     if host:
-        # 远端报错显示在控制端，命令不能引用远端 checkout 的绝对路径。
-        prefix = 'python3 "$HOME/ai-infra-dev/ssh/container-dev/devtools/cli.py"'
+        # 远端报错显示在控制端，使用控制端的 HOME 展开入口路径。
+        prefix = f'python3 "$HOME/{REMOTE_DIR.removeprefix("~/")}"'
         options += ["--host", host]
     else:
-        prefix = shlex.join(["python3", str(DEVTOOLS_DIR / "cli.py")])
+        prefix = shlex.join(devtools_command())
     options += ["--name", name, "--remove-bindfs" if remove_bindfs else "--keep-bindfs"]
     return prefix + " " + shlex.join(options)
 

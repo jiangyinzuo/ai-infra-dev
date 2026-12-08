@@ -71,7 +71,7 @@ def extract(workspace):
     return subprocess.run(
         [
             sys.executable,
-            str(Path(env["TEST_CODE_DIR"]) / "cli.py"),
+            env["TEST_CODE_DIR"],
             "--no-hints",
             "binaries",
             "extract",
@@ -295,7 +295,7 @@ def test_plugins_extract_from_data_not_code(workspace):
     result = subprocess.run(
         [
             sys.executable,
-            str(Path(env["TEST_CODE_DIR"]) / "cli.py"),
+            env["TEST_CODE_DIR"],
             "--no-hints",
             "binaries",
             "extract",
