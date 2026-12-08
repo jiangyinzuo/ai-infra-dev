@@ -126,7 +126,7 @@ def test_kvoffload_and_dcp_use_matched_serve_options(monkeypatch):
     shared = (
         "quantization", "kv-cache-dtype", "no-enable-prefix-caching", "enable-expert-parallel",
         "api-server-count", "max-model-len", "max-num-batched-tokens", "max-num-seqs",
-        "gpu-memory-utilization", "reasoning-parser", "model-loader-extra-config",
+        "gpu-memory-utilization", "reasoning-parser", "safetensors-load-strategy",
         "block-size", "cp-kv-cache-interleave-size",
     )
     for role in ("prefill", "decode"):
@@ -536,6 +536,7 @@ def test_resume_checks_each_group_before_running_its_measurements(tmp_path, monk
     import yaml
 
     monkeypatch.syspath_prepend(str(DEV))
+    monkeypatch.setenv("OBSERVABILITY_STATE_DIR", str(tmp_path / "observability"))
     from multi_machine_pd_experiment import remote_process
     from multi_machine_pd_experiment.deployment import load_deployment, load_snapshot
     from multi_machine_pd_experiment.orchestration import benchmark, run
@@ -574,6 +575,8 @@ def test_resume_checks_each_group_before_running_its_measurements(tmp_path, monk
         assert command[command.index("--expected-commit") + 1] == commit
         snapshot = load_snapshot(Path(command[4]))
         assert [snapshot[role]["address"] for role in ("prefill", "decode")] == list(discovered.values())
+        output = tmp_path / "logs"
+        assert (output / ".active-group").resolve() == output / group
         events.append(("check", group))
         try:
             yield group
@@ -643,6 +646,10 @@ def test_resume_checks_each_group_before_running_its_measurements(tmp_path, monk
         assert json.loads((tmp_path / "logs/return-time.json").read_bytes())["status"] == "stopped"
         return
     assert run.execute(args, parser) == 0
+    output = tmp_path / "logs"
+    run_id = (output / "run-id").read_text().strip()
+    assert (tmp_path / "observability" / "runs" / run_id).resolve() == output
+    assert not (output / ".active-group").is_symlink()
     stdout = capsys.readouterr().out
     headings = [line.split("】")[0] for line in stdout.splitlines() if line.startswith("【run")]
     assert headings == ["【run · 使用已固化的实验目录", "【run 1/4",
@@ -731,7 +738,7 @@ def test_deployment_reuses_matching_roles_and_refuses_unknown_listener(tmp_path,
         return object()
 
     monkeypatch.setattr(deploy, "_service_control", control)
-    monkeypatch.setattr(deploy, "_check_devices", lambda service: events.append(("npu", service.role)))
+    monkeypatch.setattr(deploy, "_check_devices", lambda service, **kwargs: events.append(("npu", service.role)))
     monkeypatch.setattr(deploy, "launch", launch)
     monkeypatch.setattr(deploy, "wait_ready", lambda service, *_args, **_kwargs: events.append(("health", service.role)))
     monkeypatch.setattr(deploy, "close_process", lambda _, role, _log: events.append(("stop", role)))
@@ -803,11 +810,10 @@ def test_parallel_deployment_launches_both_backends_before_probing(tmp_path, mon
 
     monkeypatch.setattr(deploy, "_service_control", lambda *_: "free")
 
-    def check_devices(service):
+    def check_devices(service, **kwargs):
         events.append(("npu", service.role))
         if fail_role == "busy-decode" and service.role == "decode":
             raise RuntimeError("decode 目标 NPU 不可用")
-
     monkeypatch.setattr(deploy, "_check_devices", check_devices)
     monkeypatch.setattr(deploy, "launch", launch)
     monkeypatch.setattr(deploy, "in_container", lambda _host, _container, *command: command)

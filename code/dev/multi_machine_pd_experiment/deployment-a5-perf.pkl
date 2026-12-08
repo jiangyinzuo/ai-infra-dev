@@ -15,10 +15,7 @@ memcache_meta_service {
   startup_timeout_seconds = 30
 }
 groups {
-  ["kvoffload"] {
-    prefill = kvoffloadPrefill.serve
-    decode = kvoffloadDecode.serve
-  }
+  // 执行顺序：dcp-2, dcp-4, dcp-8, kvoffload
   ["dcp-2"] {
     prefill = ((dcpPrefill) { tp_size = 2; dp_size = 4; dcp_size = 2 }).serve
     decode = ((dcpDecode) { tp_size = 2; dp_size = 4 }).serve
@@ -30,6 +27,10 @@ groups {
   ["dcp-8"] {
     prefill = ((dcpPrefill) { tp_size = 8; dp_size = 1; dcp_size = 8 }).serve
     decode = ((dcpDecode) { tp_size = 8; dp_size = 1 }).serve
+  }
+  ["kvoffload"] {
+    prefill = kvoffloadPrefill.serve
+    decode = kvoffloadDecode.serve
   }
 }
 benchmark { accuracy_config = null }

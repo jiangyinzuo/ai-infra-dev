@@ -474,7 +474,7 @@ def _service_control(service: Service, action: str, identity: str) -> str:
         raise error_type(f"{service.role} {service.url} 无法{('确认回收' if action == 'stop' else '确认运行状态')}") from error
 
 
-def _check_devices(service: Service) -> None:
+def _check_devices(service: Service, *, allow_low_activity_processes: bool = False) -> None:
     ids = service.environment["ASCEND_RT_VISIBLE_DEVICES"]
     devices = parse_npu_ids(ids, "ASCEND_RT_VISIBLE_DEVICES")
     print(f"{service.role} {service.host} 检查目标 NPU [{ids}] 的进程占用（宿主机 npu-smi）", flush=True)
@@ -486,14 +486,15 @@ def _check_devices(service: Service) -> None:
         )
 
     try:
-        for line in load_npu_summary().require_unoccupied_devices(query, devices):
+        for line in load_npu_summary().require_unoccupied_devices(
+            query, devices, allow_low_activity_processes=allow_low_activity_processes,
+        ):
             print(f"  {line}", flush=True)
     except (OSError, RuntimeError, subprocess.SubprocessError) as error:
         raise RuntimeError(f"{service.role} {service.host} 目标 NPU 不可用，未启动本组服务：\n{error}") from error
 
-
 @contextmanager
-def running_services(plan, logs, *, stop_at=None, parallel_start=False):
+def running_services(plan, logs, *, stop_at=None, parallel_start=False, allow_low_activity_processes=False):
     logs.mkdir(parents=True, exist_ok=True)
     print(f"本次部署日志在 {logs}", flush=True)
     processes = []
@@ -507,7 +508,7 @@ def running_services(plan, logs, *, stop_at=None, parallel_start=False):
     # 先确认身份，再检查所有需要新启动的后端。不能把复用服务自己的 worker 当成冲突。
     for service, _, reuse in states:
         if service.role != "proxy" and not reuse:
-            _check_devices(service)
+            _check_devices(service, allow_low_activity_processes=allow_low_activity_processes)
     # P 和 D 的本地初始化互不依赖。Proxy 必须等两端就绪后才接收流量。
     batches = (states[:2], states[2:]) if parallel_start else ((state,) for state in states)
     with ExitStack() as cleanup:
@@ -548,7 +549,7 @@ def collect_metrics(plan, logs):
             subprocess.run(command, stdout=output, timeout=12, check=False)
 
 
-def deploy(plan, logs, *, ready_file=None, stop_at=None, parallel_start=False):
+def deploy(plan, logs, *, ready_file=None, stop_at=None, parallel_start=False, allow_low_activity_processes=False):
     logs.mkdir(parents=True, exist_ok=True)
     (logs / "launch.json").write_text(json.dumps([
         {"host": s.host, "container": s.container, "command": s.command, "env": s.environment, "commit": s.commit,
@@ -558,7 +559,8 @@ def deploy(plan, logs, *, ready_file=None, stop_at=None, parallel_start=False):
         for s in plan
     ], indent=2) + "\n", encoding="utf-8")
     _preflight(plan, logs, stop_at=stop_at)
-    with running_services(plan, logs, stop_at=stop_at, parallel_start=parallel_start) as (processes, reused):
+    with running_services(plan, logs, stop_at=stop_at, parallel_start=parallel_start,
+                          allow_low_activity_processes=allow_low_activity_processes) as (processes, reused):
         print(f"请求入口 {plan[2].url}/v1", flush=True)
         if ready_file is not None:
             hold_until_closed(ready_file, lambda: check_running(processes, logs))
@@ -580,6 +582,10 @@ def main() -> int:
     parser.add_argument(
         "--devices", type=_parse_devices, metavar="P_IDS[:D_IDS]",
         help="逗号分隔的 NPU 全局 ID，可用冒号分别指定 P/D。保持 TP 等规模并按选卡数调整 DP",
+    )
+    parser.add_argument(
+        "--allow-low-activity-processes", action="store_true",
+        help="允许目标卡可见进程合计≤4096 MiB且NPU利用率≤3%%；缺省拒绝任何占卡进程",
     )
     mode = parser.add_mutually_exclusive_group()
     parser.add_argument("--dry-run", action="store_true", help="打印命令或准备计划")
@@ -651,7 +657,8 @@ def main() -> int:
         if args.ready_file is None:
             print("Ctrl-C 停止本次部署", flush=True)
         signal.signal(signal.SIGTERM, interrupt_on_signal)
-        deploy(plan, logs, ready_file=args.ready_file, stop_at=args.stop_at, parallel_start=parallel_start)
+        deploy(plan, logs, ready_file=args.ready_file, stop_at=args.stop_at, parallel_start=parallel_start,
+               allow_low_activity_processes=args.allow_low_activity_processes)
     except KeyboardInterrupt:
         return 130
     except CleanupError as error:

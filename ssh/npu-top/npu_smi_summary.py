@@ -122,12 +122,11 @@ class _Report(NamedTuple):
     rows: list[ChipUsage]
     critical_cards: set[int]
     pids: dict[tuple[int, int | None], set[int]]
+    process_memory_mb: dict[tuple[int, int | None], dict[int, int]]
     has_process_table: bool
     no_process_cards: set[int]
     card_health: dict[int, str]
     device_level: bool
-
-
 def _parse_report(text: str, *, include_usage: bool = True) -> _Report:
     parser: ChipTableParser | DeviceTableParser
     if "NPU Util(%)" in text:
@@ -138,6 +137,7 @@ def _parse_report(text: str, *, include_usage: bool = True) -> _Report:
         raise ValueError("未识别到 NPU 利用率表，请检查 npu-smi info 输出格式。")
     rows: list[ChipUsage] = []
     pids: dict[tuple[int, int | None], set[int]] = {}
+    process_memory_mb: dict[tuple[int, int | None], dict[int, int]] = {}
     in_processes = False
     no_process_cards: set[int] = set()
     for line in text.splitlines():
@@ -163,7 +163,10 @@ def _parse_report(text: str, *, include_usage: bool = True) -> _Report:
                 raise ValueError(f"无法识别进程所属设备：{fields[0]}")
             if len(fields) < 3 or not fields[1].isdigit():
                 raise ValueError(f"NPU 进程信息不完整：{fields[0]}")
-            pids.setdefault(key, set()).add(int(fields[1]))
+            pid = int(fields[1])
+            pids.setdefault(key, set()).add(pid)
+            if len(fields) >= 4 and fields[3].isdigit():
+                process_memory_mb.setdefault(key, {})[pid] = int(fields[3])
         elif len(fields) >= 2:
             row = parser.parse_usage(fields)
             if row is not None:
@@ -174,7 +177,7 @@ def _parse_report(text: str, *, include_usage: bool = True) -> _Report:
         key = (row["npu"], row["chip"])
         if in_processes or row["npu"] in no_process_cards:
             row["processes"] = len(pids.get(key, ()))
-    return _Report(rows, parser.critical_cards, pids, in_processes, no_process_cards,
+    return _Report(rows, parser.critical_cards, pids, process_memory_mb, in_processes, no_process_cards,
                    parser.card_health, isinstance(parser, DeviceTableParser))
 
 
@@ -243,7 +246,7 @@ def parse_mapping(text: str) -> dict[int, tuple[int, int]]:
             continue
         if len(fields) <= max(card, chip, logic):
             raise RuntimeError("Incomplete npu-smi mapping row")
-        if fields[logic] == "-":  # 管理芯片没有 runtime ID。
+        if fields[logic] == "-":
             continue
         if not all(fields[index].isdigit() for index in (card, chip, logic)):
             raise RuntimeError("Invalid npu-smi mapping row")
@@ -274,17 +277,29 @@ def runtime_inventory(query: Callable[..., str]):
     return reported, mapping
 
 
-def require_unoccupied_devices(query: Callable[..., str], devices: Iterable[int]) -> list[str]:
-    """以可见进程判断占用；健康状态、利用率和内存指标只用于观测。"""
+def require_unoccupied_devices(
+    query: Callable[..., str],
+    devices: Iterable[int],
+    *,
+    allow_low_activity_processes: bool = False,
+    max_process_memory_mb: int = 4096,
+    max_utilization_percent: float = 3.0,
+) -> list[str]:
+    """Strict by default; optionally allow small processes below a utilization cap."""
     try:
-        report = _parse_report(query(), include_usage=False)
+        report = _parse_report(query(), include_usage=allow_low_activity_processes)
     except ValueError as exc:
         raise RuntimeError(f"Cannot parse NPU occupancy: {exc}") from exc
     mapping = ({card: (card, None) for card in report.card_health}
                if report.device_level else parse_mapping(query("-m")))
     pids_by_card: dict[int, set[int]] = {}
+    memory_by_card: dict[int, dict[int, int]] = {}
     for (card, _), pids in report.pids.items():
         pids_by_card.setdefault(card, set()).update(pids)
+    for (card, _), process_memory in report.process_memory_mb.items():
+        card_memory = memory_by_card.setdefault(card, {})
+        for pid, memory in process_memory.items():
+            card_memory[pid] = card_memory.get(pid, 0) + memory
 
     checked, errors = [], []
     for device in devices:
@@ -292,12 +307,28 @@ def require_unoccupied_devices(query: Callable[..., str], devices: Iterable[int]
             errors.append(f"Runtime={device} 未报告该设备")
             continue
         card, chip = mapping[device]
-        label = f"Runtime={device} NPU={card}"
-        if chip is not None:
-            label += f" Chip={chip}"
-        # 任一 sibling chip 有进程，就视为同一张物理卡已占用。
+        label = f"Runtime={device} NPU={card}" + (f" Chip={chip}" if chip is not None else "")
         if pids := pids_by_card.get(card):
-            errors.append(f"{label} 已占用，PID={','.join(map(str, sorted(pids)))}")
+            if not allow_low_activity_processes:
+                errors.append(f"{label} 已占用，PID={','.join(map(str, sorted(pids)))}")
+                continue
+            process_memory = memory_by_card.get(card, {})
+            usage = [row["aicore"] for row in report.rows if row["npu"] == card]
+            memory_mb = sum(process_memory.values())
+            if set(process_memory) != pids:
+                errors.append(f"{label} 进程显存信息不完整，PID={','.join(map(str, sorted(pids)))}")
+            elif not usage or any(value in ("N/A", "NA") for value in usage):
+                errors.append(f"{label} NPU 利用率信息不完整")
+            elif memory_mb > max_process_memory_mb:
+                errors.append(f"{label} 进程显存 {memory_mb} MiB 超过允许值 {max_process_memory_mb} MiB")
+            elif max(map(float, usage)) > max_utilization_percent:
+                errors.append(f"{label} NPU 利用率超过允许值 {max_utilization_percent:g}%")
+            else:
+                health = report.card_health.get(card)
+                checked.append(
+                    f"{label} Processes={len(pids)} ProcessMemory={memory_mb}MiB "
+                    f"NPUUtil<={max_utilization_percent:g}%" + (f" Health={health}" if health else "")
+                )
         elif not report.has_process_table and card not in report.no_process_cards:
             errors.append(f"{label} 缺少进程信息")
         else:
@@ -306,6 +337,8 @@ def require_unoccupied_devices(query: Callable[..., str], devices: Iterable[int]
     if errors:
         raise RuntimeError("\n".join(errors))
     return checked
+
+
 
 
 def rank_hosts(results: dict) -> list[str]:

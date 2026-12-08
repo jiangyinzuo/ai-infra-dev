@@ -31,9 +31,31 @@ def parse_return_at(value: str) -> datetime:
 
 def _start_time(pid: int) -> str | None:
     try:
-        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
+        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        return fields[19] if fields[0] != "Z" else None
     except FileNotFoundError:
         return None
+
+
+def _boot_id() -> str:
+    return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+
+
+def controller_state(output: Path) -> str:
+    """Read the controller lifecycle without confusing a reused PID with the run."""
+    try:
+        state = json.loads((output / _STATE).read_bytes())
+    except FileNotFoundError:
+        return "ended"
+    status = state["status"]
+    if status in {"running", "stopping"}:
+        boot_id = state.get("boot_id")
+        if boot_id is not None and boot_id != _boot_id():
+            return "interrupted"
+        start = _start_time(state["pid"])
+        if start is None or start != state["start_time"]:
+            return "interrupted"
+    return status
 
 
 @contextmanager
@@ -106,7 +128,8 @@ class ReturnDeadline:
         with _locked(output):
             if self.path.exists():
                 raise ValueError(f"归还时间记录已存在：{self.path}")
-            _write(self.path, {"return_at": self.last, "status": "running", "pid": pid, "start_time": _start_time(pid)})
+            _write(self.path, {"return_at": self.last, "status": "running", "pid": pid,
+                               "start_time": _start_time(pid), "boot_id": _boot_id()})
         if self.last is not None:
             print(f"【归还时间】{_describe(self.last)}", flush=True)
 

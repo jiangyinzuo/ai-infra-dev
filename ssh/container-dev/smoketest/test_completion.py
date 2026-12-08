@@ -300,6 +300,7 @@ def test_multi_machine_pd_experiment_completion(tmp_path):
     }
     status = [*experiment, "status"]
     assert complete(tmp_path, [*status, "--target"]) == ["--target-correct"]
+    assert "--all" in complete(tmp_path, [*status, "--a"])
     assert complete(tmp_path, [*status, "--mode", "p"]) == ["perf"]
     assert complete(tmp_path, [*status, "prev"]) == ["previous results"]
 

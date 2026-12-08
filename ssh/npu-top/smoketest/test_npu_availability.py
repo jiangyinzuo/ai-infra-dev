@@ -35,6 +35,29 @@ def test_a5_checks_selected_processes_independently_of_health_and_utilization(he
     with pytest.raises(RuntimeError, match="Runtime=2.*未报告"):
         SUMMARY.require_unoccupied_devices(query, [2])
 
+def test_allows_only_small_low_utilization_processes_when_explicitly_enabled():
+    table = "\n".join((
+        "| NPU ID | Name | Health | NPU Util(%) |",
+        "| 0 | Ascend950PR | OK | - |",
+        "|   | NA | 0 | 0 | 0 / 0 8009 / 86016 |",
+        "| NPU ID | Process id | Process name | Process memory(MB) | Process id in container |",
+        "| 0 | 818428 | MindIE-MotorL | 337 | NA |",
+        "| 0 | 1336744 | VLLMWorker_TP | 2904 | NA |",
+    ))
+    query = lambda *args: table
+    with pytest.raises(RuntimeError, match="已占用"):
+        SUMMARY.require_unoccupied_devices(query, [0])
+    result = SUMMARY.require_unoccupied_devices(query, [0], allow_low_activity_processes=True)
+    assert "Processes=2 ProcessMemory=3241MiB NPUUtil<=3%" in result[0]
+
+    active = table.replace("|   | NA | 0 | 0 |", "|   | NA | 0 | 4 |")
+    with pytest.raises(RuntimeError, match="利用率超过允许值"):
+        SUMMARY.require_unoccupied_devices(lambda *args: active, [0], allow_low_activity_processes=True)
+    oversized = table.replace("| 0 | 1336744 | VLLMWorker_TP | 2904 | NA |",
+                             "| 0 | 1336744 | VLLMWorker_TP | 4097 | NA |")
+    with pytest.raises(RuntimeError, match="进程显存.*超过允许值"):
+        SUMMARY.require_unoccupied_devices(lambda *args: oversized, [0], allow_low_activity_processes=True)
+
 
 @pytest.mark.parametrize(("process_table", "message"), [
     ("| NPU Chip | Process id | Process name |", None),

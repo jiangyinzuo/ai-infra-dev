@@ -73,6 +73,10 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
                              help="从本地旧实验输出目录校验并复用 GPQA 预测（配合 --group 和 --stage accuracy）")
     run_options.add_argument("--return-at", type=parse_return_at, metavar="TIME",
                              help="归还时间（带时区的 ISO 8601），提前 6 分钟停测以归档和回收")
+    run_options.add_argument(
+        "--allow-low-activity-processes", action="store_true",
+        help="允许目标卡可见进程合计≤4096 MiB且NPU利用率≤3%%；缺省拒绝任何占卡进程",
+    )
     deadline = commands.add_parser("return-time", help="查询或在线调整正在运行的实验归还时间")
     deadline.add_argument("--output", required=True, type=Path, metavar="RUN_DIR", help="run --output 指定的结果目录")
     deadline.add_argument("--at", type=parse_return_at, metavar="TIME",
@@ -230,9 +234,12 @@ def _enter_snapshot(args: argparse.Namespace, prepared: Path, script_root: Path)
         return
     command = [sys.executable, "-EP", "-B", str(script_root.parent), "multi-machine-pd-experiment", "run",
                "--prepared", str(prepared)]
-    for key in ("group", "step", "stage", "reuse", "output"):
-        if (value := getattr(args, key)) is not None:
-            command.extend(("--" + key, str(value)))
+    for key in ("group", "step", "stage", "reuse", "output", "allow_low_activity_processes"):
+        if (value := getattr(args, key)) is not None and value is not False:
+            option = "--allow-low-activity-processes" if key == "allow_low_activity_processes" else "--" + key
+            command.append(option)
+            if value is not True:
+                command.append(str(value))
     if args.return_at is not None:
         command.extend(("--return-at", args.return_at.isoformat()))
     if args.dry_run:
@@ -274,6 +281,7 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         run_script,
     )
     from .benchmark import check_inputs, group_steps
+    from .run_registry import register
     from .snapshot import PD_DIR
 
     preparing = args.experiment_action == "prepare"
@@ -346,10 +354,10 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         parser.error(f"找不到测评 {args.stage or step}，请用 --dry-run 查看可选测评")
 
     def deployment_command(group, *options):
-        extra = []
+        extra = ["--allow-low-activity-processes"] if args.allow_low_activity_processes else []
         if roots is not None:
             versions = _revision_options(revisions[ascend_worktree(config, group)], core_revisions.get(core_worktree(config, group)))
-            extra = ["--script-dirs", roots["prefill"], roots["decode"], *versions]
+            extra += ["--script-dirs", roots["prefill"], roots["decode"], *versions]
         return _script("vllm-ascend/deploy.py", manifest, "--group", group, *options, *extra, root=script_root)
 
     def benchmark_command(group, *options):
@@ -407,6 +415,10 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     deadline = ReturnDeadline(logs, args.return_at)
     failed = False
     try:
+        try:
+            register(run_id, logs)
+        except OSError as error:
+            print(f"无法登记 Prometheus 采集目标：{error}", file=sys.stderr, flush=True)
         deadline.check()
         print(title("【run 1/4】检查所选 AISBench 任务与输入"), flush=True)
         keys = {key for _, group in selected for n, (label, key, _) in steps[group].items()
@@ -423,7 +435,9 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                 group_logs.mkdir()
                 options = ["--output", group_logs]
                 print(color(f"{index}. {group}", "1;94"), flush=True)
+                active_group = logs / ".active-group"
                 try:
+                    active_group.symlink_to(group, target_is_directory=True)
                     # 断点续跑进入首组、或切换实验组时检查部署依赖；同组测评共用这次检查。
                     print(title(f"【run 2/4】检查 NPU 进程占用并启动或复用服务 · {group}"), flush=True)
                     with hold_script(deployment_command(group, *options), check=deadline.check) as deployment:
@@ -438,6 +452,7 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                     (group_logs / "error.txt").write_text(str(error) + "\n", encoding="utf-8")
                     print(f"{group} {error}", file=sys.stderr, flush=True)
                 finally:
+                    active_group.unlink(missing_ok=True)
                     print(title(f"【run 4/4】归档本组已有测评结果 · {group}"), flush=True)
                     archive = _script(
                         "orchestration/benchmark.py", manifest, "archive", "--group", group,

@@ -178,4 +178,4 @@ def test_prepared_run_dry_run_reports_managed_pool_service(monkeypatch, tmp_path
     )
     assert result.returncode == 0, result.stderr
     assert "MemCache MetaService：lianqiuhu-a5-128/jiangyinzuo-glm53-a5-r223" in result.stdout
-    assert "Step 1 [perf-c01]" in result.stdout
+    assert "Step 19 [perf-c01]" in result.stdout

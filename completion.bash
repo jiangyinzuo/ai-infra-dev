@@ -227,7 +227,7 @@ _build_complete() {
                         mapfile -t COMPREPLY < <(compgen -f -- "$current")
                         compopt -o filenames 2>/dev/null || true
                     else
-                        _complete_values -h --help --mode --unit --system --total --target-correct --start --at --previous --previous-at
+                        _complete_values -h --help -a --all --mode --unit --system --total --target-correct --start --at --previous --previous-at
                     fi ;;
             esac
             return

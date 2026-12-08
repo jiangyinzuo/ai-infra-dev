@@ -8,8 +8,8 @@
   "refresh": "1m",
   "templating": {"list": [
     {"name": "site", "label": "站点", "type": "query", "datasource": {"type": "prometheus", "uid": "pd-prometheus"}, "query": "label_values(up{job=~\"aisbench_perf|vllm\",site!=\"\"}, site)", "refresh": 2, "multi": true, "includeAll": true, "allValue": ".+", "current": {"text": "All", "value": "$__all"}},
-    {"name": "prefill", "label": "Prefill", "type": "query", "datasource": {"type": "prometheus", "uid": "pd-prometheus"}, "query": "label_values(up{job=\"vllm\",site=~\"${site:regex}\",role=\"prefill\"}, instance)", "refresh": 2, "multi": true, "includeAll": true, "allValue": ".+", "current": {"text": "All", "value": "$__all"}},
-    {"name": "decode", "label": "Decode", "type": "query", "datasource": {"type": "prometheus", "uid": "pd-prometheus"}, "query": "label_values(up{job=\"vllm\",site=~\"${site:regex}\",role=\"decode\"}, instance)", "refresh": 2, "multi": true, "includeAll": true, "allValue": ".+", "current": {"text": "All", "value": "$__all"}},
+    {"name": "prefill", "label": "Prefill", "type": "query", "datasource": {"type": "prometheus", "uid": "pd-prometheus"}, "query": "label_values(up{job=~\"aisbench_perf|vllm\",site=~\"${site:regex}\",prefill_host!=\"\"}, prefill_host)", "refresh": 2, "multi": true, "includeAll": true, "allValue": ".+", "current": {"text": "All", "value": "$__all"}},
+    {"name": "decode", "label": "Decode", "type": "query", "datasource": {"type": "prometheus", "uid": "pd-prometheus"}, "query": "label_values(up{job=~\"aisbench_perf|vllm\",site=~\"${site:regex}\",decode_host!=\"\"}, decode_host)", "refresh": 2, "multi": true, "includeAll": true, "allValue": ".+", "current": {"text": "All", "value": "$__all"}},
     {"name": "group", "label": "实验组", "type": "query", "datasource": {"type": "prometheus", "uid": "pd-prometheus"}, "query": "label_values(up{job=~\"aisbench_perf|vllm\",site=~\"${site:regex}\",prefill_host=~\"${prefill:regex}\",decode_host=~\"${decode:regex}\"}, group)", "refresh": 2, "multi": true, "includeAll": true, "allValue": ".+", "current": {"text": "All", "value": "$__all"}}
   ]},
   "panels": [
@@ -17,7 +17,7 @@
       "id": 11,
       "type": "table",
       "title": "AISBench 当前阶段",
-      "gridPos": {"x": 0, "y": 4, "w": 12, "h": 6},
+      "gridPos": {"x": 0, "y": 14, "w": 12, "h": 6},
       "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
       "targets": [{"refId": "A", "expr": "aisbench_perf_stage_info{job=\"aisbench_perf\",site=~\"${site:regex}\",group=~\"${group:regex}\",prefill_host=~\"${prefill:regex}\",decode_host=~\"${decode:regex}\"}", "format": "table", "instant": true, "range": false}],
       "transformations": [{"id": "organize", "options": {"includeByName": {"prefill_host": true, "decode_host": true, "group": true, "stage": true, "concurrency": true, "status": true}, "indexByName": {"prefill_host": 0, "decode_host": 1, "group": 2, "stage": 3, "concurrency": 4, "status": 5}, "renameByName": {"prefill_host": "Prefill", "decode_host": "Decode", "group": "实验组", "stage": "阶段", "concurrency": "并发数", "status": "状态"}}}],
@@ -28,7 +28,7 @@
       "id": 12,
       "type": "timeseries",
       "title": "AISBench 实时请求进度",
-      "gridPos": {"x": 12, "y": 4, "w": 12, "h": 6},
+      "gridPos": {"x": 12, "y": 14, "w": 12, "h": 6},
       "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
       "targets": [{"refId": "A", "expr": "aisbench_perf_requests{job=\"aisbench_perf\",site=~\"${site:regex}\",group=~\"${group:regex}\",prefill_host=~\"${prefill:regex}\",decode_host=~\"${decode:regex}\"}", "legendFormat": "{{prefill_host}} → {{decode_host}} / {{group}} / {{stage}} · {{state}}"}],
       "fieldConfig": {"defaults": {"min": 0, "unit": "short"}, "overrides": []},
@@ -38,7 +38,7 @@
       "id": 10,
       "type": "table",
       "title": "vLLM 采集状态",
-      "gridPos": {"x": 0, "y": 61, "w": 24, "h": 5},
+      "gridPos": {"x": 0, "y": 44, "w": 24, "h": 5},
       "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
       "targets": [{"refId": "A", "expr": "up{job=\"vllm\",site=~\"${site:regex}\",prefill_host=~\"${prefill:regex}\",decode_host=~\"${decode:regex}\",group=~\"${group:regex}\"}", "format": "table", "instant": true, "range": false}],
       "transformations": [{"id": "organize", "options": {"includeByName": {"instance": true, "role": true, "group": true, "Value": true}, "indexByName": {"instance": 0, "role": 1, "group": 2, "Value": 3}, "renameByName": {"instance": "Host", "role": "Role", "group": "实验组", "Value": "采集"}}}],
@@ -46,22 +46,11 @@
       "options": {"showHeader": true, "cellHeight": "sm", "footer": {"show": false}}
     },
     {
-      "id": 1,
-      "type": "stat",
-      "title": "AISBench Summary CSV",
-      "description": "AISBench 并发档位统计在 run 收尾生成；性能 collector 注册后显示其状态。",
-      "gridPos": {"x": 0, "y": 0, "w": 24, "h": 4},
-      "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
-      "targets": [{"refId": "A", "expr": "aisbench_perf_summary_available{job=\"aisbench_perf\",site=~\"${site:regex}\",group=~\"${group:regex}\",prefill_host=~\"${prefill:regex}\",decode_host=~\"${decode:regex}\"}", "instant": true, "range": false, "legendFormat": "{{prefill_host}} → {{decode_host}} / {{group}}"}],
-      "fieldConfig": {"defaults": {"min": 0, "max": 1, "mappings": [{"type": "value", "options": {"0": {"text": "等待性能 Summary", "color": "orange"}, "1": {"text": "Summary 已载入", "color": "green"}}}]}, "overrides": []},
-      "options": {"reduceOptions": {"values": false, "calcs": ["lastNotNull"], "fields": ""}, "orientation": "horizontal", "textMode": "value_and_name", "colorMode": "value", "graphMode": "none", "justifyMode": "auto"}
-    },
-    {
       "id": 2,
       "type": "timeseries",
       "title": "实时 vLLM：运行中 / 等待中请求",
       "description": "从 Prefill 和 Decode 的 /metrics 周期采集；显示当前实验请求活动。",
-      "gridPos": {"x": 0, "y": 10, "w": 12, "h": 8},
+      "gridPos": {"x": 0, "y": 20, "w": 12, "h": 8},
       "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
       "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []},
       "targets": [
@@ -74,7 +63,7 @@
       "type": "timeseries",
       "title": "实时 vLLM：Prefill 输入 / Decode 输出吞吐量（tokens/s）",
       "description": "按 5 分钟窗口计算；请求到达和完成时持续更新。",
-      "gridPos": {"x": 12, "y": 10, "w": 12, "h": 8},
+      "gridPos": {"x": 12, "y": 20, "w": 12, "h": 8},
       "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
       "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []},
       "targets": [
@@ -86,8 +75,8 @@
       "id": 4,
       "type": "timeseries",
       "title": "实时 vLLM：Decode TPOT P95（ms）",
-      "description": "在线 histogram 窗口估计；AISBench 最终 TPOT 分布见下方 summary 表。",
-      "gridPos": {"x": 0, "y": 18, "w": 12, "h": 8},
+      "description": "在线 histogram 窗口估计。AISBench 最终 TPOT 分布见顶部 Summary 表。",
+      "gridPos": {"x": 0, "y": 28, "w": 12, "h": 8},
       "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
       "fieldConfig": {"defaults": {"unit": "ms"}, "overrides": []},
       "targets": [{"refId": "A", "expr": "1000 * histogram_quantile(0.95, sum by(le, site, group, experiment, prefill_host, decode_host) (rate(vllm:request_time_per_output_token_seconds_bucket{job=\"vllm\",role=\"decode\",site=~\"${site:regex}\",group=~\"${group:regex}\",prefill_host=~\"${prefill:regex}\",decode_host=~\"${decode:regex}\"}[5m])))", "legendFormat": "{{prefill_host}} → {{decode_host}} / {{group}}"}]
@@ -97,7 +86,7 @@
       "type": "timeseries",
       "title": "实时 vLLM：Decode ITL 均值（ms）",
       "description": "ITL = Inter-Token Latency。按 5 分钟窗口，由 Decode 累积和 / 次数计算。",
-      "gridPos": {"x": 12, "y": 18, "w": 12, "h": 8},
+      "gridPos": {"x": 12, "y": 28, "w": 12, "h": 8},
       "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
       "fieldConfig": {"defaults": {"unit": "ms"}, "overrides": []},
       "targets": [{"refId": "A", "expr": "1000 * sum by(site, group, experiment, prefill_host, decode_host) (rate(vllm:inter_token_latency_seconds_sum{job=\"vllm\",role=\"decode\",site=~\"${site:regex}\",group=~\"${group:regex}\",prefill_host=~\"${prefill:regex}\",decode_host=~\"${decode:regex}\"}[5m])) / sum by(site, group, experiment, prefill_host, decode_host) (rate(vllm:inter_token_latency_seconds_count{job=\"vllm\",role=\"decode\",site=~\"${site:regex}\",group=~\"${group:regex}\",prefill_host=~\"${prefill:regex}\",decode_host=~\"${decode:regex}\"}[5m]) > 0)", "legendFormat": "{{prefill_host}} → {{decode_host}} / {{group}}"}]
@@ -107,7 +96,7 @@
       "type": "timeseries",
       "title": "实时 vLLM：Prefill 前缀缓存命中（tokens）",
       "description": "每条曲线按实验运行汇总 Prefill 各 DP engine 的累计命中 token 数，包含预热请求。",
-      "gridPos": {"x": 0, "y": 26, "w": 24, "h": 8},
+      "gridPos": {"x": 0, "y": 36, "w": 24, "h": 8},
       "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
       "fieldConfig": {"defaults": {"unit": "locale", "min": 0, "decimals": 0}, "overrides": []},
       "targets": [
@@ -119,75 +108,73 @@
     {
       "id": 6,
       "type": "table",
-      "title": "AISBench Summary：Token Throughput（tokens/s）",
-      "description": "每行对应 summary CSV 中一个实验组和并发档位。",
-      "gridPos": {"x": 0, "y": 34, "w": 12, "h": 10},
+      "title": "AISBench Summary",
+      "description": "每次运行的每个实验组、每档并发各占一行。等待汇总时，并发数和指标留空。",
+      "gridPos": {"x": 0, "y": 0, "w": 24, "h": 14},
+      "pluginVersion": "13.3.2",
       "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
       "targets": [
-        {"refId": "A", "expr": "aisbench_perf_input_throughput_tok_s{job=\"aisbench_perf\",site=~\"${site:regex}\",group=~\"${group:regex}\",prefill_host=~\"${prefill:regex}\",decode_host=~\"${decode:regex}\"}", "format": "table", "instant": true, "range": false},
-        {"refId": "B", "expr": "aisbench_perf_output_throughput_tok_s{job=\"aisbench_perf\",site=~\"${site:regex}\",group=~\"${group:regex}\",prefill_host=~\"${prefill:regex}\",decode_host=~\"${decode:regex}\"}", "format": "table", "instant": true, "range": false},
-        {"refId": "C", "expr": "aisbench_perf_total_throughput_tok_s{job=\"aisbench_perf\",site=~\"${site:regex}\",group=~\"${group:regex}\",prefill_host=~\"${prefill:regex}\",decode_host=~\"${decode:regex}\"}", "format": "table", "instant": true, "range": false}
+        {
+          "refId": "A",
+          "expr": "label_replace({__name__=~\"aisbench_perf_((input|output|total)_throughput_tok_s|(ttft|tpot|itl|e2el)_(median|p90|p99)_ms|(total|successful|failed)_requests|benchmark_duration_ms|(input|output)_tokens_mean|request_(output|prefill)_throughput_p90_tok_s)\",job=\"aisbench_perf\",site=~\"${site:regex}\",group=~\"${group:regex}\",prefill_host=~\"${prefill:regex}\",decode_host=~\"${decode:regex}\",concurrency!=\"\"}, \"metric\", \"$1\", \"__name__\", \"aisbench_perf_(.*)\")",
+          "format": "time_series",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "B",
+          "expr": "label_replace(group by (experiment, prefill_host, decode_host, group, concurrency) ({__name__=~\"aisbench_perf_.+\",job=\"aisbench_perf\",site=~\"${site:regex}\",group=~\"${group:regex}\",prefill_host=~\"${prefill:regex}\",decode_host=~\"${decode:regex}\",concurrency!=\"\",stage=\"\"}) or label_replace(aisbench_perf_summary_available{job=\"aisbench_perf\",site=~\"${site:regex}\",group=~\"${group:regex}\",prefill_host=~\"${prefill:regex}\",decode_host=~\"${decode:regex}\"} == 0, \"concurrency\", \"0\", \"__name__\", \".*\"), \"metric\", \"summary_status\", \"concurrency\", \".+\")",
+          "format": "time_series",
+          "instant": true,
+          "range": false
+        }
       ],
-      "transformations": [{"id": "organize", "options": {"excludeByName": {"Time": true, "experiment": true, "platform": true}, "indexByName": {"site": 0, "group": 1, "concurrency": 2, "__name__": 3, "Value": 4}, "renameByName": {"site": "站点", "group": "实验组", "concurrency": "并发数", "__name__": "指标", "Value": "tokens/s"}}}],
-      "fieldConfig": {"defaults": {"custom": {"minWidth": 90, "wrapText": true}}, "overrides": []},
-      "options": {"showHeader": true, "cellHeight": "sm", "footer": {"show": false}}
-    },
-    {
-      "id": 7,
-      "type": "table",
-      "title": "AISBench Summary：延迟分布（ms）",
-      "description": "AISBench 原始 summary CSV 的中位数、P90 与 P99；不是实时 vLLM 指标。",
-      "gridPos": {"x": 12, "y": 34, "w": 12, "h": 18},
-      "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
-      "targets": [
-        {"refId": "A", "expr": "aisbench_perf_ttft_median_ms{job=\"aisbench_perf\",site=~\"${site:regex}\",group=~\"${group:regex}\",prefill_host=~\"${prefill:regex}\",decode_host=~\"${decode:regex}\"}", "format": "table", "instant": true, "range": false},
-        {"refId": "B", "expr": "aisbench_perf_ttft_p90_ms{job=\"aisbench_perf\",site=~\"${site:regex}\",group=~\"${group:regex}\",prefill_host=~\"${prefill:regex}\",decode_host=~\"${decode:regex}\"}", "format": "table", "instant": true, "range": false},
-        {"refId": "C", "expr": "aisbench_perf_ttft_p99_ms{job=\"aisbench_perf\",site=~\"${site:regex}\",group=~\"${group:regex}\",prefill_host=~\"${prefill:regex}\",decode_host=~\"${decode:regex}\"}", "format": "table", "instant": true, "range": false},
-        {"refId": "D", "expr": "aisbench_perf_tpot_median_ms{job=\"aisbench_perf\",site=~\"${site:regex}\",group=~\"${group:regex}\",prefill_host=~\"${prefill:regex}\",decode_host=~\"${decode:regex}\"}", "format": "table", "instant": true, "range": false},
-        {"refId": "E", "expr": "aisbench_perf_tpot_p90_ms{job=\"aisbench_perf\",site=~\"${site:regex}\",group=~\"${group:regex}\",prefill_host=~\"${prefill:regex}\",decode_host=~\"${decode:regex}\"}", "format": "table", "instant": true, "range": false},
-        {"refId": "F", "expr": "aisbench_perf_tpot_p99_ms{job=\"aisbench_perf\",site=~\"${site:regex}\",group=~\"${group:regex}\",prefill_host=~\"${prefill:regex}\",decode_host=~\"${decode:regex}\"}", "format": "table", "instant": true, "range": false},
-        {"refId": "G", "expr": "aisbench_perf_itl_median_ms{job=\"aisbench_perf\",site=~\"${site:regex}\",group=~\"${group:regex}\",prefill_host=~\"${prefill:regex}\",decode_host=~\"${decode:regex}\"}", "format": "table", "instant": true, "range": false},
-        {"refId": "H", "expr": "aisbench_perf_itl_p90_ms{job=\"aisbench_perf\",site=~\"${site:regex}\",group=~\"${group:regex}\",prefill_host=~\"${prefill:regex}\",decode_host=~\"${decode:regex}\"}", "format": "table", "instant": true, "range": false},
-        {"refId": "I", "expr": "aisbench_perf_itl_p99_ms{job=\"aisbench_perf\",site=~\"${site:regex}\",group=~\"${group:regex}\",prefill_host=~\"${prefill:regex}\",decode_host=~\"${decode:regex}\"}", "format": "table", "instant": true, "range": false},
-        {"refId": "J", "expr": "aisbench_perf_e2el_median_ms{job=\"aisbench_perf\",site=~\"${site:regex}\",group=~\"${group:regex}\",prefill_host=~\"${prefill:regex}\",decode_host=~\"${decode:regex}\"}", "format": "table", "instant": true, "range": false},
-        {"refId": "K", "expr": "aisbench_perf_e2el_p90_ms{job=\"aisbench_perf\",site=~\"${site:regex}\",group=~\"${group:regex}\",prefill_host=~\"${prefill:regex}\",decode_host=~\"${decode:regex}\"}", "format": "table", "instant": true, "range": false},
-        {"refId": "L", "expr": "aisbench_perf_e2el_p99_ms{job=\"aisbench_perf\",site=~\"${site:regex}\",group=~\"${group:regex}\",prefill_host=~\"${prefill:regex}\",decode_host=~\"${decode:regex}\"}", "format": "table", "instant": true, "range": false}
+      "transformations": [
+        {"id": "labelsToFields", "options": {"mode": "columns", "keepLabels": ["experiment", "prefill_host", "decode_host", "group", "concurrency", "metric"], "valueLabel": "metric"}},
+        {"id": "merge", "options": {}},
+        {"id": "convertFieldType", "options": {"conversions": [{"targetField": "concurrency", "destinationType": "number"}]}},
+        {"id": "sortBy", "options": {"sort": [{"field": "experiment", "desc": true}, {"field": "group"}, {"field": "concurrency"}]}},
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {"Time": true},
+            "indexByName": {
+              "group": 0, "concurrency": 1, "summary_status": 2, "prefill_host": 3, "decode_host": 4, "experiment": 5,
+              "output_throughput_tok_s": 6, "input_throughput_tok_s": 7, "total_throughput_tok_s": 8,
+              "ttft_median_ms": 9, "ttft_p90_ms": 10, "ttft_p99_ms": 11,
+              "tpot_median_ms": 12, "tpot_p90_ms": 13, "tpot_p99_ms": 14,
+              "itl_median_ms": 15, "itl_p90_ms": 16, "itl_p99_ms": 17,
+              "e2el_median_ms": 18, "e2el_p90_ms": 19, "e2el_p99_ms": 20,
+              "total_requests": 21, "successful_requests": 22, "failed_requests": 23, "benchmark_duration_ms": 24,
+              "input_tokens_mean": 25, "output_tokens_mean": 26,
+              "request_output_throughput_p90_tok_s": 27, "request_prefill_throughput_p90_tok_s": 28
+            },
+            "renameByName": {
+              "group": "实验组", "concurrency": "并发数", "summary_status": "Summary 状态", "prefill_host": "Prefill", "decode_host": "Decode", "experiment": "运行 ID",
+              "output_throughput_tok_s": "输出吞吐 (tokens/s)", "input_throughput_tok_s": "输入吞吐 (tokens/s)", "total_throughput_tok_s": "总吞吐 (tokens/s)",
+              "ttft_median_ms": "TTFT P50 (ms)", "ttft_p90_ms": "TTFT P90 (ms)", "ttft_p99_ms": "TTFT P99 (ms)",
+              "tpot_median_ms": "TPOT P50 (ms)", "tpot_p90_ms": "TPOT P90 (ms)", "tpot_p99_ms": "TPOT P99 (ms)",
+              "itl_median_ms": "ITL P50 (ms)", "itl_p90_ms": "ITL P90 (ms)", "itl_p99_ms": "ITL P99 (ms)",
+              "e2el_median_ms": "E2EL P50 (ms)", "e2el_p90_ms": "E2EL P90 (ms)", "e2el_p99_ms": "E2EL P99 (ms)",
+              "total_requests": "总请求数", "successful_requests": "成功请求数", "failed_requests": "失败请求数", "benchmark_duration_ms": "测评时长 (ms)",
+              "input_tokens_mean": "平均输入 (tokens/请求)", "output_tokens_mean": "平均输出 (tokens/请求)",
+              "request_output_throughput_p90_tok_s": "单请求输出吞吐 P90 (tokens/s)", "request_prefill_throughput_p90_tok_s": "单请求 Prefill 吞吐 P90 (tokens/s)"
+            }
+          }
+        }
       ],
-      "transformations": [{"id": "organize", "options": {"excludeByName": {"Time": true, "experiment": true, "platform": true}, "indexByName": {"site": 0, "group": 1, "concurrency": 2, "__name__": 3, "Value": 4}, "renameByName": {"site": "站点", "group": "实验组", "concurrency": "并发数", "__name__": "指标", "Value": "ms"}}}],
-      "fieldConfig": {"defaults": {"custom": {"minWidth": 90, "wrapText": true}}, "overrides": []},
-      "options": {"showHeader": true, "cellHeight": "sm", "footer": {"show": false}}
-    },
-    {
-      "id": 8,
-      "type": "table",
-      "title": "AISBench Summary：请求数与请求时长",
-      "gridPos": {"x": 0, "y": 44, "w": 12, "h": 9},
-      "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
-      "targets": [
-        {"refId": "A", "expr": "aisbench_perf_total_requests{job=\"aisbench_perf\",site=~\"${site:regex}\",group=~\"${group:regex}\",prefill_host=~\"${prefill:regex}\",decode_host=~\"${decode:regex}\"}", "format": "table", "instant": true, "range": false},
-        {"refId": "B", "expr": "aisbench_perf_successful_requests{job=\"aisbench_perf\",site=~\"${site:regex}\",group=~\"${group:regex}\",prefill_host=~\"${prefill:regex}\",decode_host=~\"${decode:regex}\"}", "format": "table", "instant": true, "range": false},
-        {"refId": "C", "expr": "aisbench_perf_failed_requests{job=\"aisbench_perf\",site=~\"${site:regex}\",group=~\"${group:regex}\",prefill_host=~\"${prefill:regex}\",decode_host=~\"${decode:regex}\"}", "format": "table", "instant": true, "range": false},
-        {"refId": "D", "expr": "aisbench_perf_benchmark_duration_ms{job=\"aisbench_perf\",site=~\"${site:regex}\",group=~\"${group:regex}\",prefill_host=~\"${prefill:regex}\",decode_host=~\"${decode:regex}\"}", "format": "table", "instant": true, "range": false}
-      ],
-      "transformations": [{"id": "organize", "options": {"excludeByName": {"Time": true, "experiment": true, "platform": true}, "indexByName": {"site": 0, "group": 1, "concurrency": 2, "__name__": 3, "Value": 4}, "renameByName": {"site": "站点", "group": "实验组", "concurrency": "并发数", "__name__": "指标", "Value": "数值"}}}],
-      "fieldConfig": {"defaults": {"custom": {"minWidth": 90, "wrapText": true}}, "overrides": []},
-      "options": {"showHeader": true, "cellHeight": "sm", "footer": {"show": false}}
-    },
-    {
-      "id": 9,
-      "type": "table",
-      "title": "AISBench Summary：每请求 Token 数与每请求吞吐（P90）",
-      "gridPos": {"x": 12, "y": 52, "w": 12, "h": 9},
-      "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
-      "targets": [
-        {"refId": "A", "expr": "aisbench_perf_input_tokens_mean{job=\"aisbench_perf\",site=~\"${site:regex}\",group=~\"${group:regex}\",prefill_host=~\"${prefill:regex}\",decode_host=~\"${decode:regex}\"}", "format": "table", "instant": true, "range": false},
-        {"refId": "B", "expr": "aisbench_perf_output_tokens_mean{job=\"aisbench_perf\",site=~\"${site:regex}\",group=~\"${group:regex}\",prefill_host=~\"${prefill:regex}\",decode_host=~\"${decode:regex}\"}", "format": "table", "instant": true, "range": false},
-        {"refId": "C", "expr": "aisbench_perf_request_output_throughput_p90_tok_s{job=\"aisbench_perf\",site=~\"${site:regex}\",group=~\"${group:regex}\",prefill_host=~\"${prefill:regex}\",decode_host=~\"${decode:regex}\"}", "format": "table", "instant": true, "range": false},
-        {"refId": "D", "expr": "aisbench_perf_request_prefill_throughput_p90_tok_s{job=\"aisbench_perf\",site=~\"${site:regex}\",group=~\"${group:regex}\",prefill_host=~\"${prefill:regex}\",decode_host=~\"${decode:regex}\"}", "format": "table", "instant": true, "range": false}
-      ],
-      "transformations": [{"id": "organize", "options": {"excludeByName": {"Time": true, "experiment": true, "platform": true}, "indexByName": {"site": 0, "group": 1, "concurrency": 2, "__name__": 3, "Value": 4}, "renameByName": {"site": "站点", "group": "实验组", "concurrency": "并发数", "__name__": "指标", "Value": "数值"}}}],
-      "fieldConfig": {"defaults": {"custom": {"minWidth": 90, "wrapText": true}}, "overrides": []},
-      "options": {"showHeader": true, "cellHeight": "sm", "footer": {"show": false}}
+      "fieldConfig": {
+        "defaults": {"unit": "locale", "decimals": 2, "noValue": "—", "custom": {"minWidth": 115, "wrapHeaderText": true}},
+        "overrides": [
+          {"matcher": {"id": "byName", "options": "实验组"}, "properties": [{"id": "custom.width", "value": 152}]},
+          {"matcher": {"id": "byName", "options": "并发数"}, "properties": [{"id": "custom.width", "value": 76}, {"id": "decimals", "value": 0}, {"id": "mappings", "value": [{"type": "value", "options": {"0": {"text": "—"}}}]}]},
+          {"matcher": {"id": "byName", "options": "Summary 状态"}, "properties": [{"id": "custom.cellOptions", "value": {"type": "color-text"}}, {"id": "mappings", "value": [{"type": "value", "options": {"0": {"text": "等待汇总", "color": "orange"}, "1": {"text": "已载入", "color": "green"}}}]}]},
+          {"matcher": {"id": "byRegexp", "options": "/^(Prefill|Decode)$/"}, "properties": [{"id": "custom.width", "value": 152}]},
+          {"matcher": {"id": "byName", "options": "运行 ID"}, "properties": [{"id": "custom.width", "value": 242}]},
+          {"matcher": {"id": "byRegexp", "options": "/^(总|成功|失败)请求数$/"}, "properties": [{"id": "decimals", "value": 0}]}
+        ]
+      },
+      "options": {"showHeader": true, "cellHeight": "sm", "enablePagination": true, "frozenColumns": {"left": 2}, "footer": {"show": false}}
     }
   ]
 }

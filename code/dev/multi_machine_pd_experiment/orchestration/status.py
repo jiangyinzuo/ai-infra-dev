@@ -18,6 +18,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--mode", choices=("auto", "accuracy", "perf"), default="auto", help="默认自动识别 GPQA 精度或性能测评")
     parser.add_argument("--unit", help="查询指定 systemd 服务最后一次运行，默认列出所有正在运行的组")
     parser.add_argument("--system", action="store_true", help="查询系统服务，默认查询 systemd 用户服务")
+    parser.add_argument("-a", "--all", action="store_true", help="列出本地执行过的 P/D 实验及结果目录")
     accuracy.add_arguments(parser)
 
 
@@ -115,7 +116,47 @@ def _log_paths(source: RunSource) -> dict[str, str | list[str]]:
     return paths
 
 
+def _history(mode: str) -> list[dict]:
+    import sys
+
+    import yaml
+
+    from ..deployment import load_snapshot
+    from .deadline import controller_state
+    from .run_registry import historical_runs, registered_runs, state_dir
+
+    reports = []
+    for output in historical_runs() | registered_runs(state_dir()):
+        try:
+            run_id = (output / "run-id").read_text().strip()
+            config = load_snapshot(output / "deployment.yaml")
+            status = controller_state(output)
+            prefill_host, decode_host = (config[role]["host"] for role in ("prefill", "decode"))
+        except (OSError, ValueError, TypeError, KeyError, yaml.YAMLError) as error:
+            print(f"{output}: {error}", file=sys.stderr)
+            continue
+        benchmark = config.get("benchmark", {})
+        if mode != "auto" and not benchmark.get(f"{mode}_config"):
+            continue
+        reports.append({
+            "run_id": run_id,
+            "output": str(output),
+            "status": status,
+            "prefill_host": prefill_host,
+            "decode_host": decode_host,
+            "groups": [name for name in config.get("groups", {}) if (output / name).is_dir()],
+        })
+    return sorted(reports, key=lambda report: (report["run_id"], report["output"]), reverse=True)
+
+
 def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    if args.all:
+        if args.source is not None or args.unit or args.system or args.total != 198 or any(
+            getattr(args, key) is not None for key in ("start", "at", "previous", "previous_at", "target_correct")
+        ):
+            parser.error("--all 仅支持与 --mode 一起使用")
+        print(json.dumps(_history(args.mode), ensure_ascii=False, indent=2))
+        return 0
     if args.source is not None and (args.unit or args.system):
         parser.error("有显式输入时无需指定 --unit 或 --system")
     accuracy.validate(args, parser)
