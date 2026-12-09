@@ -4,7 +4,7 @@ import sys
 
 
 def test_raise_limit_preserves_higher_limits_and_is_idempotent():
-    core = Path(__file__).resolve().parents[1] / "devtools/containers/core"
+    core = Path(__file__).resolve().parents[1] / "containers/core"
     code = """import resource,sys
 sys.path.insert(0,sys.argv[1])
 import bindfs_limits

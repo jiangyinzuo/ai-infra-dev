@@ -2,13 +2,12 @@ import json
 import shlex
 from pathlib import Path
 import subprocess
-import sys
 import shutil
+import sys
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from devtools.__main__ import build_parser
+from container_cli import build_parser
 from workflow import images, nightly_images
 from ssh_common import remote
 
@@ -33,7 +32,7 @@ def test_upload_real_rsync(monkeypatch, tmp_path, home_relative):
     monkeypatch.setattr(images, "SSH_DIR", tmp_path)
     monkeypatch.setattr(
         images,
-        "REMOTE_DIR",
+        "REMOTE_DEVTOOLS_DATA_DIR",
         "~/ai-infra-dev/ssh/container-dev/devtools"
         if home_relative
         else str(destination),

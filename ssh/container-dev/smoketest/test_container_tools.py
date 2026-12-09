@@ -7,9 +7,7 @@ import sys
 
 import pytest
 
-CONTAINERS = Path(__file__).resolve().parents[1] / "devtools/containers"
-sys.path.insert(0, str(CONTAINERS.parents[1]))
-from devtools.__main__ import build_parser, main
+from container_cli import build_parser, main
 from containers import interface
 from containers.core import remote as common
 from ssh_common import remote as shared_remote
@@ -257,11 +255,11 @@ def test_direct_create_without_bindfs_sudo_or_package_setup(
 
 @pytest.fixture
 def setup(tmp_path, monkeypatch):
-    root = tmp_path / "ssh/container-dev/devtools/containers"
-    root.mkdir(parents=True)
-    monkeypatch.setattr(common, "ROOT", root)
+    ssh_dir = tmp_path / "ssh"
+    ssh_dir.mkdir()
+    monkeypatch.setattr(common, "SSH_DIR", ssh_dir)
     monkeypatch.setattr(interface, "is_wsl", lambda: True)
-    return root
+    return ssh_dir
 
 
 def args(host=None, npu=None):
@@ -284,7 +282,7 @@ def test_server_local_platform_uses_real_machine_probe(monkeypatch, tmp_path):
     sudo = tmp_path / "sudo"
     sudo.write_text('#!/bin/sh\n[ "$1" = -n ] || exit 2\nshift\nexec "$@"\n')
     sudo.chmod(0o755)
-    fixture = CONTAINERS.parents[2] / "machine-info/smoketest/fixtures/npu-board-a3.txt"
+    fixture = Path(__file__).resolve().parents[2] / "machine-info/smoketest/fixtures/npu-board-a3.txt"
     import shlex
 
     binary.write_text(
@@ -310,7 +308,7 @@ def test_server_local_platform_uses_real_machine_probe(monkeypatch, tmp_path):
     ],
 )
 def test_remote_listing_and_create_find_cached_images(setup, monkeypatch, capsys, repository):
-    directory = setup.parents[2] / "machine-info"
+    directory = setup / "machine-info"
     directory.mkdir()
     with (directory / "machines-output.csv").open("w", newline="") as stream:
         writer = csv.writer(stream)
@@ -368,7 +366,7 @@ def test_remote_listing_and_create_find_cached_images(setup, monkeypatch, capsys
 def test_remote_create_places_subcommand_before_options(
     setup, monkeypatch, options, platform, image
 ):
-    directory = setup.parents[2] / "machine-info"
+    directory = setup / "machine-info"
     directory.mkdir()
     with (directory / "machines-output.csv").open("w", newline="") as stream:
         writer = csv.writer(stream)

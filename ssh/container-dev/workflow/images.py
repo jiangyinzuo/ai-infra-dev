@@ -8,7 +8,7 @@ import re
 import json
 import shlex
 import shutil
-from ssh_common.config import NPU_PLATFORMS, REMOTE_USER, REMOTE_DIR
+from ssh_common.config import NPU_PLATFORMS, REMOTE_DEVTOOLS_DATA_DIR, REMOTE_USER
 from ssh_common.remote import (
     SSH_DIR,
     add_host_argument,
@@ -120,7 +120,7 @@ def image_from_archive(filename):
 
 
 def remote_load(host, image):
-    args = [REMOTE_DIR + "/containers", image]
+    args = [REMOTE_DEVTOOLS_DATA_DIR + "/containers", image]
     with subprocess.Popen(
         devtools_ssh_arguments(host, "workflow/image_store.py", args, tty=False),
         stdout=subprocess.PIPE,
@@ -155,7 +155,7 @@ def upload(args):
         raise ValueError("镜像归档不存在：" + str(archive))
     if not shutil.which("rsync"):
         raise ValueError("请先安装 rsync")
-    destination = REMOTE_DIR + "/containers/"
+    destination = REMOTE_DEVTOOLS_DATA_DIR + "/containers/"
     # --protect-args sends ~ literally; anchor relative destinations at remote HOME.
     transfer_destination = (
         destination[2:] if destination.startswith("~/") else destination

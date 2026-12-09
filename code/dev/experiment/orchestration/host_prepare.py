@@ -10,7 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from ssh_common.command_errors import run_with_errors
-from ssh_common.config import DEVTOOLS_DIR, REMOTE_USER
+from ssh_common.config import CONTAINER_DEV_DIR, REMOTE_USER
 from ssh_common.container import container_rebuild_hint
 from ssh_common.remote import SSH_DIR, devtools_command
 
@@ -28,9 +28,9 @@ def _repair_command(action: str, host: str) -> list[str]:
 
 
 def _repair_host(action: str, host: str, log: Path) -> int:
-    # 仅准备时加载开发工具；冻结的 run 控制脚本无需依赖整个 devtools。
-    if str(DEVTOOLS_DIR) not in sys.path:
-        sys.path.insert(0, str(DEVTOOLS_DIR))
+    # 宿主机修复只在 prepare 时加载容器管理模块。
+    if str(CONTAINER_DEV_DIR) not in sys.path:
+        sys.path.insert(0, str(CONTAINER_DEV_DIR))
     if action == "sync-repo":
         from workflow.update_git_repo import update
 

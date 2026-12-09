@@ -3,7 +3,7 @@
 from pathlib import Path
 import shlex
 import sys
-from ssh_common.remote import devtools_command, is_wsl
+from ssh_common.remote import REPO_ROOT, devtools_command, is_wsl
 from ssh_common.terminal import color
 
 
@@ -111,7 +111,7 @@ def show(args) -> None:
 def show_dev(args, *, resource=None):
     stream = sys.stderr
     host = getattr(args, "host", None)
-    dev = Path(__file__).resolve().parents[4] / "code/dev"
+    dev = REPO_ROOT / "code/dev"
     selected_host = host[0] if isinstance(host, list) and host else host
     connection = []
     if is_wsl() or (selected_host and selected_host != "localhost"):

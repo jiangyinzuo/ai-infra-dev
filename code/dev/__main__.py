@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "ssh"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from pyscript_common.dependency import DependencyWhenExecuteOnRemote as RemoteDependency
+from ssh_common.config import CONTAINER_DEV_DIR
 from ssh_common.git_repositories import ASCEND, add_update_arguments, update_host
 from ssh_common.remote import add_host_argument, checked_command, host_alias, is_remote_host, is_wsl, ssh_command
 from ssh_common.container import is_container
@@ -404,7 +405,7 @@ def main(argv=None):
         raise ValueError("dev 要求 Python >= 3.11")
     result = execute(args, parser)
     if result == 0 and not getattr(args, "no_hints", True):
-        sys.path.insert(0, str(ROOT / "ssh/container-dev/devtools"))
+        sys.path.insert(0, str(CONTAINER_DEV_DIR))
         from workflow.hints import show_dev
 
         show_dev(args)

@@ -1,12 +1,7 @@
-#!/usr/bin/env python3
 """开发工具：仓库、Neovim 插件、工具同步与容器管理（Python 3.9+）。"""
 
 import argparse
 import sys
-from pathlib import Path
-
-DEVTOOLS_DIR = Path(__file__).resolve().parent
-sys.path[:0] = [str(DEVTOOLS_DIR.parents[1]), str(DEVTOOLS_DIR)]
 from ssh_common.command_errors import run_with_errors
 from containers import interface as containers
 from workflow import hints
@@ -36,7 +31,7 @@ class HelpOnEmptyParser(argparse.ArgumentParser):
 def build_parser() -> argparse.ArgumentParser:
     from workflow import binaries, update_git_repo, sync_all, checkhealth, images
 
-    parser = HelpOnEmptyParser(prog="devtools", description=__doc__)
+    parser = HelpOnEmptyParser(prog="container-dev", description=__doc__)
     parser.add_argument("--no-hints", action="store_true", help="不显示后续操作提示")
     commands = parser.add_subparsers(dest="command", required=True)
     binaries.register(commands)
@@ -59,7 +54,3 @@ def main() -> int:
         return result
 
     return run_with_errors(execute, host=getattr(args, "host", None))
-
-
-if __name__ == "__main__":
-    sys.exit(main())

@@ -1,11 +1,8 @@
-from pathlib import Path
 import shutil
-import sys
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from devtools.__main__ import build_parser
+from container_cli import build_parser
 import models
 import model_paths
 from ssh_common import remote, transfer
@@ -49,7 +46,7 @@ def test_upload_real_rsync_public_permissions(monkeypatch, tmp_path):
     monkeypatch.setattr(transfer, "checked_command", lambda host, command: command)
     # Use the actual remote path probe in an isolated HOME, including roots with shell metacharacters.
     monkeypatch.setenv("HOME", str(tmp_path))
-    tools = tmp_path / "ai-infra-dev/ssh/container-dev/devtools"
+    tools = tmp_path / "ai-infra-dev/ssh/container-dev"
     tools.mkdir(parents=True)
     shutil.copy2(model_paths.__file__, tools / "model_paths.py")
     monkeypatch.setattr(remote, "checked_command", lambda host, command: command)

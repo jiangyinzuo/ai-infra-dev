@@ -1,11 +1,8 @@
-import sys
-from pathlib import Path
 import subprocess
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import devtools.__main__ as cli
+import container_cli as cli
 
 
 @pytest.mark.parametrize("diagnostic", ["远程仓库 commit 不一致\n请先更新仓库\n", None])

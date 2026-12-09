@@ -34,7 +34,7 @@ def load_npu_summary():
 
 def _discover_models() -> list[str]:
     # models imports ssh_common; use the same repository paths as the SSH CLI.
-    for path in (ROOT / "ssh", ROOT / "ssh/container-dev/devtools"):
+    for path in (ROOT / "ssh", ROOT / "ssh/container-dev"):
         value = str(path)
         if value not in sys.path:
             sys.path.insert(0, value)

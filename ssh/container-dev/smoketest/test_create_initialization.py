@@ -1,12 +1,10 @@
 import json
 from pathlib import Path
 import subprocess
-import sys
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from devtools.__main__ import build_parser
+from container_cli import build_parser
 from containers.commands import create
 
 

@@ -93,7 +93,8 @@ fi
 
 # Source the repository template, never management code from the resource directory.
 bashrc="$HOME/.bashrc"
-printf -v source_line '[[ ! -f %q ]] || source %q' "$code_dir/openeuler24.03-lts-aarch64/bashrc" "$code_dir/openeuler24.03-lts-aarch64/bashrc"
+template="$code_dir/devtools/openeuler24.03-lts-aarch64/bashrc"
+printf -v source_line '[[ ! -f %q ]] || source %q' "$template" "$template"
 if [[ -f $bashrc ]] && grep -Fqx -- "$source_line" "$bashrc"; then
     printf 'skip %s (repository bashrc already configured)\n' "$bashrc"
 else

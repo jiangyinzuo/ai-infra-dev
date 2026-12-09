@@ -2,19 +2,17 @@
 
 import json
 from pathlib import Path
-import sys
 from unittest.mock import patch
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from devtools.__main__ import main
+from container_cli import main
 import models as discovery
 
 
 def run_cli(arguments):
-    with patch.object(
-        sys, "argv", ["devtools", "--no-hints", "models", "discovery", *arguments]
+    with patch(
+        "sys.argv", ["container-dev", "--no-hints", "models", "discovery", *arguments]
     ):
         return main()
 
@@ -36,7 +34,7 @@ def test_remote_discovery_preserves_quoted_roots_and_revision_check(tmp_path, mo
     from ssh_common import remote
 
     repo = tmp_path / "ai-infra-dev"
-    tools = repo / "ssh/container-dev/devtools"
+    tools = repo / "ssh/container-dev"
     tools.parent.mkdir(parents=True)
     tools.symlink_to(Path(discovery.__file__).parent, target_is_directory=True)
     git = ["git", "-C", str(repo)]

@@ -1,32 +1,32 @@
 # Docker 容器开发环境
 
-统一脚本: `python3 ./devtools/`。包含git仓库更新、二进制下载同步、容器创建删除、镜像上传、模型发现等功能。
+在仓库根目录运行 `python3 ssh/container-dev`，可更新 Git 仓库、同步工具、管理容器和镜像、发现及传输模型。
 
-服务器使用 `python3 ~/ai-infra-dev/ssh/container-dev/devtools/`。需要兼容 Python 3.9。
+在服务器上可从任意目录运行 `python3 ~/ai-infra-dev/ssh/container-dev`。入口兼容 Python 3.9。
 
 两端资源默认都保存在仓库的 `ssh/container-dev/devtools/`，不依赖运行目录；可用绝对路径 `DEVTOOLS_DATA_DIR` 覆盖本机数据目录。
 
 各操作均支持 `--host HOST`；服务器本地执行时省略。WSL 更新仓库或解压时必须指定远程主机。使用 `--help` 查看选项，入口处加 `--no-hints` 可关闭后续步骤提示。
 
-`python3 ssh/container-dev/devtools/ checkhealth --host HOST` 快速只读检查两个 Git 仓库、bindfs/nvim/fzf 版本和插件目录数量，不输出插件清单、不联网、不 sudo；WARN 时退出 1。插件仅检查目录存在且非空，不代表版本或内容一致。
+`python3 ssh/container-dev checkhealth --host HOST` 快速只读检查两个 Git 仓库、bindfs/nvim/fzf 版本和插件目录数量，不输出插件清单、不联网、不 sudo；WARN 时退出 1。插件仅检查目录存在且非空，不代表版本或内容一致。
 
 ## 发现模型
 
 ```bash
-python3 ./devtools/ models discovery --host suzhou-a3-130 --json
+python3 ssh/container-dev models discovery --host suzhou-a3-130 --json
 # 服务器本地可省略 --host；--root 可重复，覆盖默认搜索目录
-python3 ./devtools/ models discovery --root /data/weights
+python3 ssh/container-dev models discovery --root /data/weights
 ```
 
-默认搜索目录列在 [model_roots.json](devtools/model_roots.json)。每个搜索根目录只检查自身及直接子目录，不递归深入。候选目录需有 `config.json` 和 safetensors 或 pytorch_model bin 权重；不验证模型完整性。WSL 必须指定远端，远程执行要求仓库 commit 一致；`--timeout` 默认 60 秒。
+默认搜索目录列在 [model_roots.json](model_roots.json)。每个搜索根目录只检查自身及直接子目录，不递归深入。候选目录需有 `config.json` 和 safetensors 或 pytorch_model bin 权重；不验证模型完整性。WSL 必须指定远端，远程执行要求仓库 commit 一致；`--timeout` 默认 60 秒。
 
 ## 拉取服务器模型（仅 WSL）
 
 ```bash
-python3 ssh/container-dev/devtools/ models fetch \
+python3 ssh/container-dev models fetch \
   --host suzhou-a3-130 --output ~/models
 # 已知远端路径：跳过发现和交互
-python3 ssh/container-dev/devtools/ models fetch \
+python3 ssh/container-dev models fetch \
   --host suzhou-a3-130 --model /data/models/Qwen3-1.7B --output ~/models
 ```
 
@@ -35,27 +35,27 @@ python3 ssh/container-dev/devtools/ models fetch \
 ## 上传模型（仅 WSL）
 
 ```bash
-python3 ssh/container-dev/devtools/ models upload \
+python3 ssh/container-dev models upload \
   --host suzhou-a3-130 --model ~/models/Qwen3-1.7B
 ```
 
 按编号选择远端父目录，默认使用 discovery 的搜索根目录；`--root` 可重复指定候选位置。每项显示目录是否非空、是否软链接、jiangyinzuo 的读写及进入权限，以及目标模型目录状态。无权限项和软链接模型目标不可选择；已有目标需再次确认。上传使用 rsync，解引用本地链接，保留远端额外文件。上传文件设置为 0644、目录为 0755，不开放公共写权限；不更改父目录权限。所有人可达标记按父目录的传统 Unix 权限位判断，ACL/安全策略可能另有限制。
 
-## `python3 ./devtools/ sync-all`
+## `python3 ssh/container-dev sync-all`
 
-在 `ssh/` 先运行 `./machine-info/machine-info.py` 更新机器信息。先运行 `git-repo update`，再同步资源；同步只传资源，不传管理脚本，目标为远端仓库的 `ssh/container-dev/devtools/`。
+从仓库根目录先运行 `./ssh/machine-info/machine-info.py` 更新机器信息。先运行 `git-repo update`，再同步资源；同步只传资源，不传管理脚本，目标为远端仓库的 `ssh/container-dev/devtools/`。
 
-运行 `python3 ./devtools/ sync-all --host suzhou-a3-130`，依次更新 `ai-infra-dev`、`vimrc` 和 vLLM-Ascend 主线，再下载、同步和远程解压工具。任一步失败即停止。加 `--pull-from-github` 可让目标机从 GitHub 更新仓库。
+运行 `python3 ssh/container-dev sync-all --host suzhou-a3-130`，依次更新 `ai-infra-dev`、`vimrc` 和 vLLM-Ascend 主线，再下载、同步和远程解压工具。任一步失败即停止。加 `--pull-from-github` 可让目标机从 GitHub 更新仓库。
 
 `bindfs` 使用 release `0.0.1` 中固定 SHA-256 的 ARM64 二进制。下载阶段复用本机资源目录中校验通过的 `openeuler24.03-lts-aarch64/bindfs`，同步阶段上传该文件，远程解压阶段安装到 `~/.local/bin/bindfs`，跳过旧源码归档。目标机需提供 `libfuse.so.2` 和 glibc 2.34 或更高版本。
 
 默认只预览，`--apply` 才执行；多个目标重复指定 `--host`：
 
 ```bash
-python3 ./devtools/ git-repo update --host suzhou-a3-130
-python3 ./devtools/ binaries sync --host suzhou-a3-130
-python3 ./devtools/ git-repo update --host suzhou-a3-131
-python3 ./devtools/ binaries sync --host suzhou-a3-130 --host suzhou-a3-131 --apply
+python3 ssh/container-dev git-repo update --host suzhou-a3-130
+python3 ssh/container-dev binaries sync --host suzhou-a3-130
+python3 ssh/container-dev git-repo update --host suzhou-a3-131
+python3 ssh/container-dev binaries sync --host suzhou-a3-130 --host suzhou-a3-131 --apply
 ```
 
 ## 更新开发 Git 仓库
@@ -64,25 +64,25 @@ python3 ./devtools/ binaries sync --host suzhou-a3-130 --host suzhou-a3-131 --ap
 
 ```bash
 # 推送本机缓存的 origin 主线到目标机
-python3 ./devtools/ git-repo update --host suzhou-a3-130
-python3 ./devtools/ binaries sync --host suzhou-a3-130 --apply
+python3 ssh/container-dev git-repo update --host suzhou-a3-130
+python3 ssh/container-dev binaries sync --host suzhou-a3-130 --apply
 # 让目标机从 GitHub 更新，包括 vLLM-Ascend
-python3 ./devtools/ git-repo update --host suzhou-a3-130 --pull-from-github --with-vllm-ascend
+python3 ssh/container-dev git-repo update --host suzhou-a3-130 --pull-from-github --with-vllm-ascend
 # 从 GitHub 更新本机
-python3 ~/ai-infra-dev/ssh/container-dev/devtools/ git-repo update
+python3 ~/ai-infra-dev/ssh/container-dev git-repo update
 ```
 
-远程 CLI 在执行普通操作前会比较两端 `ai-infra-dev` 的 HEAD。若版本不一致，先把所需提交同步到本机的 `origin` 主线，再运行 `python3 ./devtools/ git-repo update --host HOST`，然后重试原命令。
+远程 CLI 在执行普通操作前会比较两端 `ai-infra-dev` 的 HEAD。若版本不一致，先把所需提交同步到本机的 `origin` 主线，再运行 `python3 ssh/container-dev git-repo update --host HOST`，然后重试原命令。
 
 ## 更新命令行工具和 Neovim 插件
 
 `binaries download` 一并下载工具和插件归档，插件默认读取 `~/.config/nvim/lazy-lock.json`；`binaries extract` 一并解压。WSL 执行：
 
 ```bash
-python3 ./devtools/ binaries download --jobs 8
-python3 ./devtools/ git-repo update --host suzhou-a3-130
-python3 ./devtools/ binaries sync --host suzhou-a3-130 --apply
-python3 ./devtools/ binaries extract --host suzhou-a3-130 --jobs 8
+python3 ssh/container-dev binaries download --jobs 8
+python3 ssh/container-dev git-repo update --host suzhou-a3-130
+python3 ssh/container-dev binaries sync --host suzhou-a3-130 --apply
+python3 ssh/container-dev binaries extract --host suzhou-a3-130 --jobs 8
 ```
 
 插件下载在来源 URL 和归档哈希均匹配时跳过；解压在归档和目标状态均未变化时跳过，目标缺失或被修改时重新解压。
@@ -100,15 +100,15 @@ Tree-sitter CLI 固定使用官方 Linux ARM64 v0.25.10，以兼容服务器的 
 `images upload` 从 WSL 上传并导入 Docker：远端已有精确镜像 tag 时跳过全部操作；已有归档则直接导入；否则上传到 `~/ai-infra-dev/ssh/container-dev/devtools/containers/` 后导入并核对 tag。文件名可用 `vllm-ascend:TAG.tar.gz`、`vllm-ascend_TAG.tar.gz` 或文档中的 Quay 归档名。传输中的部分文件单独保存在 `.rsync-partial/`，不会作为完整归档导入。
 
 ```bash
-python3 ./devtools/ images upload --host suzhou-a3-130 --archive ./devtools/containers/镜像.tar.gz
+python3 ssh/container-dev images upload --host suzhou-a3-130 --archive ssh/container-dev/devtools/containers/镜像.tar.gz
 # 以下命令在服务器本地执行，也可在 WSL 加 --host 远程执行
-python3 ~/ai-infra-dev/ssh/container-dev/devtools/ containers create
-python3 ~/ai-infra-dev/ssh/container-dev/devtools/ containers create --image vllm-ascend:TAG --name jiangyinzuo-dev1
-python3 ~/ai-infra-dev/ssh/container-dev/devtools/ containers create \
+python3 ~/ai-infra-dev/ssh/container-dev containers create
+python3 ~/ai-infra-dev/ssh/container-dev containers create --image vllm-ascend:TAG --name jiangyinzuo-dev1
+python3 ~/ai-infra-dev/ssh/container-dev containers create \
   --npu-platform a5 --image 'quay.io/ascend/vllm-ascend:nightly-main-a5-openeuler' \
   --name jiangyinzuo-a5-dev1 --no-bindfs
-python3 ~/ai-infra-dev/ssh/container-dev/devtools/ containers ls
-python3 ~/ai-infra-dev/ssh/container-dev/devtools/ containers ls --json
+python3 ~/ai-infra-dev/ssh/container-dev containers ls
+python3 ~/ai-infra-dev/ssh/container-dev containers ls --json
 ```
 
 `containers ls` 在每个容器下显示 Docker 的绑定挂载。直接挂载显示「宿主机路径 -> 容器路径」，bindfs 显示「宿主机原目录 -> bindfs 视图 -> 容器路径」。
@@ -131,22 +131,22 @@ python3 ~/ai-infra-dev/ssh/container-dev/devtools/ containers ls --json
 删除容器及匿名 volume，不删除共享源目录；仍被其他容器使用的映射不会卸载：
 
 ```bash
-python3 ~/ai-infra-dev/ssh/container-dev/devtools/ containers delete
-python3 ~/ai-infra-dev/ssh/container-dev/devtools/ containers delete --name jiangyinzuo-dev1 --keep-bindfs
-python3 ~/ai-infra-dev/ssh/container-dev/devtools/ containers delete --name jiangyinzuo-dev1 --cleanup-bindfs
-python3 ~/ai-infra-dev/ssh/container-dev/devtools/ containers delete --cleanup-bindfs
+python3 ~/ai-infra-dev/ssh/container-dev containers delete
+python3 ~/ai-infra-dev/ssh/container-dev containers delete --name jiangyinzuo-dev1 --keep-bindfs
+python3 ~/ai-infra-dev/ssh/container-dev containers delete --name jiangyinzuo-dev1 --cleanup-bindfs
+python3 ~/ai-infra-dev/ssh/container-dev containers delete --cleanup-bindfs
 ```
 
 `--cleanup-bindfs` 的作用范围由 `--name` 决定。指定名称会删除该容器及匿名卷，并清理它释放的托管映射。省略名称则只清理当前用户未被容器引用的映射，输入 `y` 确认，也可加 `--yes` 跳过确认。直接运行 `containers delete` 时，如果没有可管理的容器，也会进入交互式映射清理。
 
 宿主机重启后，恢复托管 bindfs 映射并启动已有容器：
 ```bash
-python3 ~/ai-infra-dev/ssh/container-dev/devtools/ containers recover-and-start \
+python3 ~/ai-infra-dev/ssh/container-dev containers recover-and-start \
   --name jiangyinzuo-bindfs-dev1
 ```
 
 ## 测试
 
 ```bash
-uv run --with pytest python -m pytest smoketest -q
+uv run --with pytest python -m pytest ssh/container-dev/smoketest -q
 ```

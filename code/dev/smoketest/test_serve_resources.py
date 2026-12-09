@@ -75,7 +75,7 @@ def test_discovery_uses_existing_one_level_scanner(resources, tmp_path, monkeypa
         (path / "config.json").write_text("{}")
         (path / "model.safetensors").touch()
     # Load the real discovery function, replacing only its default search roots.
-    for path in (resources.ROOT / "ssh", resources.ROOT / "ssh/container-dev/devtools"):
+    for path in (resources.ROOT / "ssh", resources.ROOT / "ssh/container-dev"):
         monkeypatch.syspath_prepend(str(path))
     import models
 

@@ -1,14 +1,12 @@
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
 from types import SimpleNamespace
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from devtools.__main__ import build_parser, main
+from container_cli import build_parser, main
 from containers import interface
 from containers.commands import ls
 from containers.core import mappings, process, residuals
@@ -139,7 +137,7 @@ def test_ls_displays_tags_for_the_actual_image(options, monkeypatch, capsys):
     monkeypatch.setattr(subprocess, "run", docker)
     monkeypatch.setattr(interface, "is_wsl", lambda: False)
     monkeypatch.setattr(ls, "scan", lambda *_: [])
-    monkeypatch.setattr(sys, "argv", ["devtools", "--no-hints", "containers", "ls", *options])
+    monkeypatch.setattr(sys, "argv", ["container-dev", "--no-hints", "containers", "ls", *options])
 
     assert main() == 0
     output = capsys.readouterr().out

@@ -1,10 +1,6 @@
-from pathlib import Path
-import sys
-
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from devtools.__main__ import build_parser
+from container_cli import build_parser
 from workflow import sync_all, binaries
 
 

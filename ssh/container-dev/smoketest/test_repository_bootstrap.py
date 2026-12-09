@@ -1,7 +1,5 @@
 import os
-from pathlib import Path
 import subprocess
-import sys
 import pytest
 import shutil
 
@@ -16,8 +14,7 @@ def ncat_available(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(binaries) + ":" + os.environ["PATH"])
 
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from devtools.__main__ import build_parser
+from container_cli import build_parser
 from ssh_common import remote
 from workflow import update_git_repo
 

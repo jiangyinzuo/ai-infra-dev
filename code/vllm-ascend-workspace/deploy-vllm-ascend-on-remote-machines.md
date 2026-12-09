@@ -4,7 +4,7 @@
 
 ## 上传同步ai-infra-dev
 
-用 `python3 ./ssh/container-dev/devtools/ git-repo update --host HOST` 推送 `ai-infra-dev` 和 `vimrc` 的本机缓存主线。加 `--with-vllm-ascend` 可一并更新下文的源码仓库。
+用 `python3 ssh/container-dev git-repo update --host HOST` 推送 `ai-infra-dev` 和 `vimrc` 的本机缓存主线。加 `--with-vllm-ascend` 可一并更新下文的源码仓库。
 
 ## 通过 Git SSH 更新远程 vLLM-Ascend
 
@@ -35,19 +35,19 @@ python3 code/dev repo-update vllm-ascend-worktree \
 使用服务器上已缓存的镜像创建容器，沿用镜像自带的软件包和软件源配置。通过 `--host` 调用时，两端 `ai-infra-dev` 须在同一提交。
 
 ```bash
-python3 ssh/container-dev/devtools/ containers create \
+python3 ssh/container-dev containers create \
   --host lianqiuhu-a5-129 --npu-platform a5 --image fbf4704a0852 \
   --no-bindfs
 ```
 
 ## 查找模型
 
-已知模型名时，可以直接探测目标机上的候选目录及其直接子目录。路径清单见 [model_roots.json](../../ssh/container-dev/devtools/model_roots.json)。加载前确认量化格式与硬件匹配，并按权重索引核对分片是否齐全。
+已知模型名时，可以直接探测目标机上的候选目录及其直接子目录。路径清单见 [model_roots.json](../../ssh/container-dev/model_roots.json)。加载前确认量化格式与硬件匹配，并按权重索引核对分片是否齐全。
 
 两端仓库提交一致时，也可以用脚本一次扫描清单中的目录。
 
 ```bash
-python3 ssh/container-dev/devtools/ models discovery --host hidevlab-2
+python3 ssh/container-dev models discovery --host hidevlab-2
 ```
 
 缺少本地权重时，通常优先从 ModelScope 下载。

@@ -1,13 +1,10 @@
 """容器平台选择与远程调度。"""
 
-from pathlib import Path
-
-ROOT = Path(__file__).resolve().parents[1]
-
 from ssh_common.config import NPU_PLATFORMS
 from ssh_common.images import select_image
 from ssh_common.inventory import read_machines, machine_record
 from ssh_common.remote import (
+    SSH_DIR,
     add_host_argument,
     host_alias,
     run_remote_cli,
@@ -37,9 +34,7 @@ def detect_local_platform():
 
 def dispatch_create(args, options):
     host_alias(args.host)
-    ssh_dir = ROOT.parents[2]
-
-    path = ssh_dir / "machine-info/machines-output.csv"
+    path = SSH_DIR / "machine-info/machines-output.csv"
     row = machine_record(read_machines(path, ("NPUPlatform",)), args.host, path)
     npu = row.get("NPUPlatform", "").lower()
     if npu not in NPU_PLATFORMS:

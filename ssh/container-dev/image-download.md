@@ -6,7 +6,7 @@
 脚本读取成功运行的 `Create multi-arch manifest` 日志，为 a2、a3、a5、310p 各输出 Ubuntu 和 openEuler 的 `docker pull` 命令。
 
 ```bash
-python3 ./devtools/ images nightly
+python3 ssh/container-dev images nightly
 ```
 
 开启 VPN 时，若 HTTPS 代理连接被重置或超时，命令会对 GitHub API 和 Actions 日志请求尝试直连。

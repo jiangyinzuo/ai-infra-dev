@@ -5,8 +5,7 @@ import sys
 
 import pytest
 
-DEVTOOLS = Path(__file__).resolve().parents[1] / "devtools"
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+CONTAINER_DEV = Path(__file__).resolve().parents[1]
 from ssh_common import remote as remote_exec
 
 
@@ -51,7 +50,7 @@ def test_remote_cli_quotes_arguments_and_preserves_exit_status(monkeypatch):
     assert 'actual=$(git -C "$repo" rev-parse HEAD' in command[2]
     assert shlex.split(command[2].rsplit("; fi; ", 1)[1]) == [
         "python3",
-        "$HOME/ai-infra-dev/ssh/container-dev/devtools",
+        "$HOME/ai-infra-dev/ssh/container-dev",
         "--no-hints",
         *arguments,
     ]
@@ -78,15 +77,13 @@ def test_wsl_detection(monkeypatch, release, expected):
 
 @pytest.mark.parametrize("args", [[], ["--jobs", "2"]])
 def test_extract_dispatches_once_as_fixed_user(tmp_path, args):
-    tools = tmp_path / "ssh/container-dev/devtools"
+    tools = tmp_path / "ssh/container-dev"
     shutil.copytree(
-        DEVTOOLS,
+        CONTAINER_DEV,
         tools,
-        ignore=shutil.ignore_patterns(
-            "__pycache__", "nvim-plugins", "*.tar.gz", "*.tar.xz"
-        ),
+        ignore=shutil.ignore_patterns("__pycache__", "devtools", "smoketest"),
     )
-    shutil.copytree(DEVTOOLS.parents[1] / "ssh_common", tools.parents[1] / "ssh_common")
+    shutil.copytree(CONTAINER_DEV.parent / "ssh_common", tools.parent / "ssh_common")
     for arguments in (
         ["init"],
         [
@@ -103,7 +100,7 @@ def test_extract_dispatches_once_as_fixed_user(tmp_path, args):
         subprocess.run(
             ["git", "-C", str(tmp_path), *arguments], check=True, capture_output=True
         )
-    ssh = tools.parents[1] / "ssh2"
+    ssh = tools.parent / "ssh2"
     ssh.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
     ssh.chmod(0o755)
     result = subprocess.run(
@@ -124,7 +121,7 @@ def test_extract_dispatches_once_as_fixed_user(tmp_path, args):
     assert result.returncode == 0, result.stderr
     assert "jiangyinzuo@suzhou-one" in result.stdout
     remote_command = (
-        'python3 "$HOME"/ai-infra-dev/ssh/container-dev/devtools --no-hints '
+        'python3 "$HOME"/ai-infra-dev/ssh/container-dev --no-hints '
         + "binaries extract"
     )
     assert remote_command in result.stdout

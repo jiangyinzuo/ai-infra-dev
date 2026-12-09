@@ -139,7 +139,7 @@ def _main() -> None:
     args = parser.parse_args()
     if args.platform != Path(args.platform).name or args.platform in {"", ".", ".."}:
         parser.error("expected a platform directory name")
-    directory = Path(__file__).resolve().parents[1] / args.platform
+    directory = Path(__file__).resolve().parents[1] / "devtools" / args.platform
     try:
         prune_archives(directory, args.archives, apply=args.apply)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:

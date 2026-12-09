@@ -1,16 +1,11 @@
 from argparse import Namespace
 import json
 import os
-from pathlib import Path
 import subprocess
-import sys
 from types import SimpleNamespace
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[1] / "devtools"
-sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from containers.commands import delete as module
 from containers.core import residuals
 

@@ -7,7 +7,7 @@ import pytest
 
 
 SSH = Path(__file__).resolve().parents[2]
-DEVTOOLS = SSH / "container-dev/devtools"
+CONTAINER_DEV = SSH / "container-dev"
 COMPLETION = SSH.parent / "completion.bash"
 
 
@@ -41,7 +41,7 @@ printf '%s\\n' "${{COMPREPLY[@]}}"
 
 @pytest.mark.parametrize(
     "prefix",
-    [[str(DEVTOOLS / "__main__.py")], ["python3", str(DEVTOOLS)]],
+    [[str(CONTAINER_DEV / "__main__.py")], ["python3", str(CONTAINER_DEV)]],
 )
 @pytest.mark.parametrize(
     "args,expected",
@@ -120,19 +120,19 @@ def test_commands_and_options(tmp_path, prefix, args, expected):
     ],
 )
 def test_hosts_and_repeatable_sync_host(tmp_path, args):
-    assert complete(tmp_path, ["python3", str(DEVTOOLS), *args, "--host", "server-"]) == [
+    assert complete(tmp_path, ["python3", str(CONTAINER_DEV), *args, "--host", "server-"]) == [
         "server-one",
         "server-two",
     ]
-    assert "--host" in complete(tmp_path, ["python3", str(DEVTOOLS), *args, "--"])
+    assert "--host" in complete(tmp_path, ["python3", str(CONTAINER_DEV), *args, "--"])
 
 
 def test_platform_and_localhost(tmp_path):
     assert complete(
-        tmp_path, ["python3", str(DEVTOOLS), "images", "ls", "--host", "local"]
+        tmp_path, ["python3", str(CONTAINER_DEV), "images", "ls", "--host", "local"]
     ) == ["localhost"]
     assert complete(
-        tmp_path, ["python3", str(DEVTOOLS), "containers", "create", "--npu-platform", ""]
+        tmp_path, ["python3", str(CONTAINER_DEV), "containers", "create", "--npu-platform", ""]
     ) == ["a2", "a3", "a5"]
 
 
@@ -155,30 +155,30 @@ def test_npu_top_completes_new_subcommands(tmp_path, entry):
 @pytest.mark.parametrize(
     "cwd,entry",
     [
-        (SSH.parent, "ssh/container-dev/devtools/"),
-        (SSH, "./container-dev/devtools"),
-        (DEVTOOLS.parent, "devtools"),
-        (DEVTOOLS.parent, "./devtools/__main__.py"),
-        (DEVTOOLS, "."),
-        (DEVTOOLS, "./"),
-        (DEVTOOLS, "__main__.py"),
-        (DEVTOOLS, "./__main__.py"),
-        (DEVTOOLS / "containers", "../"),
-        (DEVTOOLS / "containers", "../__main__.py"),
+        (SSH.parent, "ssh/container-dev/"),
+        (SSH, "./container-dev"),
+        (SSH, "container-dev"),
+        (SSH, "./container-dev/__main__.py"),
+        (CONTAINER_DEV, "."),
+        (CONTAINER_DEV, "./"),
+        (CONTAINER_DEV, "__main__.py"),
+        (CONTAINER_DEV, "./__main__.py"),
+        (CONTAINER_DEV / "containers", "../"),
+        (CONTAINER_DEV / "containers", "../__main__.py"),
     ],
 )
-def test_relative_devtools_entrypoints(tmp_path, cwd, entry):
+def test_relative_container_dev_entrypoints(tmp_path, cwd, entry):
     assert complete(tmp_path, ["python3", entry, "bin"], cwd=cwd) == ["binaries"]
 
 
-def test_direct_main_in_devtools(tmp_path):
-    assert complete(tmp_path, ["./__main__.py", "bin"], cwd=DEVTOOLS) == ["binaries"]
+def test_direct_main_in_container_dev(tmp_path):
+    assert complete(tmp_path, ["./__main__.py", "bin"], cwd=CONTAINER_DEV) == ["binaries"]
 
 
-def test_absolute_devtools_entrypoint_with_spaces(tmp_path):
+def test_absolute_container_dev_entrypoint_with_spaces(tmp_path):
     checkout = tmp_path / "some directory"
     checkout.symlink_to(SSH.parent, target_is_directory=True)
-    entry = checkout / DEVTOOLS.relative_to(SSH.parent) / "__main__.py"
+    entry = checkout / CONTAINER_DEV.relative_to(SSH.parent) / "__main__.py"
     assert complete(tmp_path, ["python3", str(entry), "bin"]) == ["binaries"]
 
 
@@ -192,7 +192,7 @@ def test_other_python_completion_preserved(tmp_path):
     for entry in ("other.py", "other/__main__.py"):
         assert complete(tmp_path, ["python3", entry, ""], setup=setup) == ["original-result"]
     assert "binaries" in complete(
-        tmp_path, ["python3", str(DEVTOOLS), ""], setup=setup
+        tmp_path, ["python3", str(CONTAINER_DEV), ""], setup=setup
     )
 
 
@@ -221,7 +221,7 @@ def test_python_file_completion_preserved(tmp_path):
 def test_path_values_preserve_spaces(tmp_path, action, option):
     (tmp_path / "plugin lock.json").touch()
     assert complete(
-        tmp_path, ["python3", str(DEVTOOLS), "binaries", action, option, "plugin"]
+        tmp_path, ["python3", str(CONTAINER_DEV), "binaries", action, option, "plugin"]
     ) == ["plugin lock.json"]
 
 

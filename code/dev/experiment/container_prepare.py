@@ -69,12 +69,12 @@ class HostBindfsRequired(RuntimeError):
 
 def _use_host_devtools() -> None:
     # 宿主机操作使用登录用户的工具仓库，不依赖容器 HOME。
-    cli = Path.home() / "ai-infra-dev/ssh/container-dev/devtools"
+    cli = Path.home() / "ai-infra-dev/ssh/container-dev"
     entrypoint = cli / "__main__.py"
     print(f"检查宿主机容器管理入口 {entrypoint}", flush=True)
     if not entrypoint.is_file():
         raise HostRepoSyncRequired(f"宿主机缺少容器管理入口 {entrypoint}")
-    sys.path[:0] = [str(cli), str(cli.parents[1])]
+    sys.path[:0] = [str(cli), str(cli.parent)]
 
 
 def _load_host_create():

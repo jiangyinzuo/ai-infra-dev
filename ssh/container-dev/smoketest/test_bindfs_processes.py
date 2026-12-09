@@ -1,12 +1,5 @@
-from pathlib import Path
-import sys
-
 import pytest
 
-sys.path[:0] = [
-    str(Path(__file__).resolve().parents[2]),
-    str(Path(__file__).resolve().parents[1] / "devtools"),
-]
 from containers.core.bindfs_processes import scan_bindfs
 from containers.core import bindfs_limits
 

@@ -16,14 +16,13 @@ ROOT = Path(__file__).resolve().parents[1]
 def workspace(tmp_path):
     ssh = tmp_path / "ssh"
     container = ssh / "container-dev"
-    tools = container / "devtools"
-    tools.mkdir(parents=True)
-    for source in (ROOT / "devtools").glob("*.py"):
-        shutil.copy2(source, tools / source.name)
+    container.mkdir(parents=True)
+    for source in ROOT.glob("*.py"):
+        shutil.copy2(source, container / source.name)
     for package in ("workflow", "containers"):
         shutil.copytree(
-            ROOT / "devtools" / package,
-            tools / package,
+            ROOT / package,
+            container / package,
             ignore=shutil.ignore_patterns(
                 "__pycache__", "*.tar", "*.tar.gz", "*.tar.zst"
             ),
@@ -37,8 +36,7 @@ def workspace(tmp_path):
         f"import sys; sys.path.insert(0, {str(ssh)!r})\n"
         + "import ssh_common.remote\nssh_common.remote.local_commit = lambda: 'a' * 40\n"
     )
-    (tools / "openeuler24.03-lts-aarch64").mkdir()
-    (tools / "proxy.env").touch()
+    (container / "devtools/openeuler24.03-lts-aarch64").mkdir(parents=True)
     binaries = tmp_path / "bin"
     binaries.mkdir()
     rsync = binaries / "rsync"
@@ -72,7 +70,7 @@ def run(workspace, *args):
     return subprocess.run(
         [
             "python3",
-            str(container / "devtools"),
+            str(container),
             "--no-hints",
             "binaries",
             "sync",
@@ -109,9 +107,9 @@ def test_host_selects_platform_from_csv(workspace, mode):
             args[-1] == f"jiangyinzuo@{host}:~/ai-infra-dev/ssh/container-dev/devtools/"
         )
         assert ("--dry-run" in args) == (mode == "--dry-run")
-        assert str(container / "devtools/workflow") not in args
-        assert str(container / "devtools/containers") not in args
-        assert str(container / "devtools/__main__.py") not in args
+        assert str(container / "workflow") not in args
+        assert str(container / "containers") not in args
+        assert str(container / "__main__.py") not in args
         assert str(data / "nvim-plugins") in args
         assert "--include=/nvim-plugins/lazy-lock.json" in args
         assert "--include=/openeuler24.03-lts-aarch64/*.gz" in args
@@ -160,16 +158,15 @@ def test_prune_syncs_one_version_and_limits_remote_deletions(
     rsync = shutil.which("rsync")
     if not rsync:
         pytest.skip("requires rsync")
-    monkeypatch.syspath_prepend(str(ROOT.parent))
-    monkeypatch.syspath_prepend(str(ROOT / "devtools"))
     from workflow import sync
 
     platform = "openeuler24.03-lts-aarch64"
     source = tmp_path / "client data" / platform
-    target = tmp_path / "server checkout" / platform
-    helper = target.parent / "workflow/tool_archives.py"
+    checkout = tmp_path / "server checkout"
+    target = checkout / "devtools" / platform
+    helper = checkout / "workflow/tool_archives.py"
     helper.parent.mkdir(parents=True)
-    shutil.copy2(ROOT / "devtools/workflow/tool_archives.py", helper)
+    shutil.copy2(ROOT / "workflow/tool_archives.py", helper)
     new = "fzf-0.10.0-linux_arm64.tar.gz"
     stale_source = "fzf-0.8.0-linux_arm64.tar.gz"
     stale_target = "fzf-0.9.0-linux_arm64.tar.gz"
@@ -208,7 +205,7 @@ def test_prune_syncs_one_version_and_limits_remote_deletions(
 
     def prune_remote(host, script, options):
         return subprocess.run(
-            [sys.executable, str(target.parent / script), *options]
+            [sys.executable, str(checkout / script), *options]
         ).returncode
 
     monkeypatch.setattr(sync, "DATA_ROOT", source.parent)
@@ -262,7 +259,7 @@ def test_default_resources_do_not_depend_on_cwd(workspace, tmp_path, cwd_kind, k
     result = subprocess.run(
         [
             sys.executable,
-            str(container / "devtools"),
+            str(container),
             "--no-hints",
             "binaries",
             "sync",

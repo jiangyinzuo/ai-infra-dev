@@ -412,7 +412,7 @@ esac
     docker.chmod(0o755)
     monkeypatch.setenv("PATH", str(tmp_path), prepend=":")
     if old_checkout:
-        cli = tmp_path / "ai-infra-dev/ssh/container-dev/devtools"
+        cli = tmp_path / "ai-infra-dev/ssh/container-dev"
         commands = cli / "containers/commands"
         commands.mkdir(parents=True)
         (cli / "__main__.py").touch()
@@ -715,7 +715,7 @@ esac
     if mode in {"missing-bindfs", "repair-bindfs"}:
         (tmp_path / "bindfs-missing-on-decode").touch()
     monkeypatch.setenv("ANSIBLE_LOCAL_TEMP", str(tmp_path / "ansible-tmp"))
-    cli = tmp_path / "ai-infra-dev/ssh/container-dev/devtools/__main__.py"
+    cli = tmp_path / "ai-infra-dev/ssh/container-dev/__main__.py"
     cli.parent.mkdir(parents=True)
     cli.touch()
     recovery = cli.parent / "containers/commands/recovery_and_start.py"
@@ -764,7 +764,7 @@ def recover_and_start(name, *, expected_stopped_id, check_only):
 
     monkeypatch.setattr(host_prepare, "_inventory", inventory)
     monkeypatch.setattr(host_prepare, "on_host", lambda _host, _python, *args: [sys.executable, *args])
-    monkeypatch.syspath_prepend(str(host_prepare.DEVTOOLS_DIR))
+    monkeypatch.syspath_prepend(str(host_prepare.CONTAINER_DEV_DIR))
     from workflow import bindfs, update_git_repo
     repairs = []
     if mode in {"repair-repo", "repo-read-only", "repo-sync-failure"}:
@@ -823,7 +823,7 @@ def recover_and_start(name, *, expected_stopped_id, check_only):
     expected = ("无法加载 recover-and-start" if mode in {"repair-repo", "repo-read-only", "repo-sync-failure"}
                 else "宿主机缺少 bindfs" if mode == "repair-bindfs" else blocked.get(mode, "plan recover pd-d"))
     assert expected.encode() in host_log
-    command = (b'python3 "$HOME/ai-infra-dev/ssh/container-dev/devtools" '
+    command = (b'python3 "$HOME/ai-infra-dev/ssh/container-dev" '
                b'containers delete --host pd-decode --name jiangyinzuo-pd-d --keep-bindfs')
     assert (command in {line.strip() for line in host_log.splitlines()}) == (mode in replacements or mode == "repair-bindfs")
     assert b"containers delete --host pd-prefill" not in host_log

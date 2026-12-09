@@ -11,11 +11,11 @@ import sys
 from pathlib import Path, PurePosixPath
 from typing import Optional
 
-from .config import DEVTOOLS_DIR, REMOTE_DIR, REMOTE_USER
+from .config import CONTAINER_DEV_DIR, REMOTE_CONTAINER_DEV_DIR, REMOTE_USER
 
 SSH_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = SSH_DIR.parent
-_REMOTE_DEVTOOLS = PurePosixPath(REMOTE_DIR.removeprefix("~/"))
+_REMOTE_CONTAINER_DEV = PurePosixPath(REMOTE_CONTAINER_DEV_DIR.removeprefix("~/"))
 GIT_PROXY_HINT = "若上方有 Ncat 或 HTTP CONNECT 代理报错，请尝试更换DEVTOOLS_HTTP_PROXY，端口有时候是8080，有时候是8888。域名有时候是proxysg.huawei.com，有时候是proxyjp.huawei.com"
 
 
@@ -26,7 +26,7 @@ def local_commit() -> str:
 
 
 def devtools_command(*args: str, host: Optional[str] = None) -> list[str]:
-    command = ["python3", str(DEVTOOLS_DIR), *args]
+    command = ["python3", str(CONTAINER_DEV_DIR), *args]
     return [*command, "--host", host] if host else command
 
 
@@ -118,14 +118,14 @@ def devtools_ssh_arguments(host, script, args=(), *, tty=None):
     host_alias(host)
     path = PurePosixPath(script)
     if path.is_absolute() or ".." in path.parts:
-        raise ValueError("远程脚本必须位于仓库的 container-dev/devtools/ 下")
+        raise ValueError("远程脚本必须位于仓库的 ssh/container-dev/ 下")
     interpreter = "bash" if path.suffix == ".sh" else "python3"
-    repo_path = _REMOTE_DEVTOOLS / path
+    repo_path = _REMOTE_CONTAINER_DEV / path
     command = f'{interpreter} "$HOME"/{shlex.join([str(repo_path), *args])}'
     return ssh_arguments(host, checked_command(host, command), tty=tty)
 
 
 def run_remote(host, script, args=()):
     transport = devtools_ssh_arguments(host, script, args)
-    print(f"run repository script on {REMOTE_USER}@{host}: {_REMOTE_DEVTOOLS / script}", flush=True)
+    print(f"run repository script on {REMOTE_USER}@{host}: {_REMOTE_CONTAINER_DEV / script}", flush=True)
     return subprocess.run(transport, check=False).returncode

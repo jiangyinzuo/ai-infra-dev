@@ -9,7 +9,7 @@ from .tool_archives import fzf_support, select_archives
 
 from ssh_common.config import (
     REMOTE_USER,
-    REMOTE_DIR,
+    REMOTE_DEVTOOLS_DATA_DIR,
     TOOL_PLATFORMS,
     NVIM_PLUGIN_EXCLUDES,
 )
@@ -67,7 +67,7 @@ def remote_path(path):
 def synchronize(plans, args):
     plugins = DATA_ROOT / "nvim-plugins"
     plugins.mkdir(parents=True, exist_ok=True)
-    destination = REMOTE_DIR
+    destination = REMOTE_DEVTOOLS_DATA_DIR
     for host, source, ssh in plans:
         active, older = select_archives(source) if args.prune else ([], [])
         support = next(

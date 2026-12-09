@@ -57,8 +57,9 @@ SSH_SOURCES = {
 # 宿主机 SSH 登录用户与容器内执行用户分别配置。
 REMOTE_USER = "jiangyinzuo"
 USER_IN_CONTAINER = "root"
-REMOTE_DIR = "~/ai-infra-dev/ssh/container-dev/devtools"
-DEVTOOLS_DIR = Path(__file__).resolve().parents[1] / "container-dev/devtools"
+CONTAINER_DEV_DIR = Path(__file__).resolve().parents[1] / "container-dev"
+REMOTE_CONTAINER_DEV_DIR = "~/ai-infra-dev/ssh/container-dev"
+REMOTE_DEVTOOLS_DATA_DIR = f"{REMOTE_CONTAINER_DEV_DIR}/devtools"
 NVIM_PLUGIN_EXCLUDES = frozenset(
     {
         "blackjack.nvim",
@@ -116,7 +117,7 @@ NPU_PLATFORMS = ("a2", "a3", "a5")
 def devtools_data_root() -> Path:
     override = os.environ.get("DEVTOOLS_DATA_DIR")
     if not override:
-        return DEVTOOLS_DIR
+        return CONTAINER_DEV_DIR / "devtools"
     data_root = Path(override).expanduser()
     if not data_root.is_absolute():
         raise ValueError("DEVTOOLS_DATA_DIR 必须是绝对路径")

@@ -8,8 +8,8 @@
 
 同步ai-infra-dev仓和vllm-ascend仓
 ```bash
-python3 ssh/container-dev/devtools/ sync-all --host lianqiuhu-a5-128
-python3 ssh/container-dev/devtools/ sync-all --host lianqiuhu-a5-129
+python3 ssh/container-dev sync-all --host lianqiuhu-a5-128
+python3 ssh/container-dev sync-all --host lianqiuhu-a5-129
 ```
 
 ## 准备模型和镜像
@@ -20,12 +20,12 @@ python3 ssh/container-dev/devtools/ sync-all --host lianqiuhu-a5-129
 
 备注：可以提前通过以下命令查看镜像，创建容器
 ```bash
-python3 ssh/container-dev/devtools/ images ls --host <机器>
+python3 ssh/container-dev images ls --host <机器>
 ```
 
 ```bash
-python3 ./ssh/container-dev/devtools/ containers ls --host lianqiuhu-a5-128
-python3 ./ssh/container-dev/devtools/ containers ls --host lianqiuhu-a5-129
+python3 ssh/container-dev containers ls --host lianqiuhu-a5-128
+python3 ssh/container-dev containers ls --host lianqiuhu-a5-129
 ```
 
 ## 上传commit的worktree

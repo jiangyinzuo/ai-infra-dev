@@ -89,7 +89,7 @@ _profile_cli_complete() {
         *) _complete_values "${options[@]}" ;;
     esac
 }
-_devtools_cli_complete() {
+_container_dev_complete() {
     local current=${COMP_WORDS[COMP_CWORD]} previous=${COMP_WORDS[COMP_CWORD-1]}
     local start=${_cli_completion_start:-1} group= action= word i
     local -a options=(-h --help)
@@ -369,7 +369,7 @@ _cli_complete() {
     esac
     [[ $directory != . ]] || directory=$PWD
     case ${command##*/}:${directory##*/} in
-        __main__.py:devtools) _devtools_cli_complete ;;
+        __main__.py:container-dev) _container_dev_complete ;;
         cli.py:createuser) _profile_cli_complete createuser ;;
         cli.py:npu-top|__main__.py:npu-top) _npu_top_complete ;;
         *) COMPREPLY=() ;;
@@ -381,11 +381,11 @@ _cli_python_complete() {
     _cli_completion_command=${_cli_completion_command%/}
     local directory=${_cli_completion_command%/*}
     [[ $_cli_completion_command == */* && $directory != . ]] || directory=$PWD
-    local devtools_directory=$_cli_completion_command
-    [[ ${_cli_completion_command##*/} != __main__.py ]] || devtools_directory=$directory
-    [[ $devtools_directory != . ]] || devtools_directory=$PWD
-    if ((COMP_CWORD > 1)) && [[ ${devtools_directory##*/} == devtools || $devtools_directory -ef "$_ssh_completion_dir/container-dev/devtools" ]]; then
-        _devtools_cli_complete; return
+    local container_dev_directory=$_cli_completion_command
+    [[ ${_cli_completion_command##*/} != __main__.py ]] || container_dev_directory=$directory
+    [[ $container_dev_directory != . ]] || container_dev_directory=$PWD
+    if ((COMP_CWORD > 1)) && [[ ${container_dev_directory##*/} == container-dev || $container_dev_directory -ef "$_ssh_completion_dir/container-dev" ]]; then
+        _container_dev_complete; return
     fi
     if ((COMP_CWORD > 1)) && { [[ ${_cli_completion_command##*/} == dev ]] || [[ $_cli_completion_command == */dev/__main__.py ]]; }; then
         _build_complete; return
@@ -411,7 +411,7 @@ _cli_python_complete() {
 }
 
 complete -F _cli_complete cli.py
-complete -F _devtools_cli_complete "$_ssh_completion_dir/container-dev/devtools/__main__.py"
+complete -F _container_dev_complete ./ssh/container-dev/__main__.py ssh/container-dev/__main__.py "$_ssh_completion_dir/container-dev/__main__.py"
 complete -p __main__.py >/dev/null 2>&1 || complete -o default -F _cli_complete __main__.py
 complete -F _build_complete "${_ssh_completion_dir%/ssh}/code/dev/__main__.py"
 complete -F _npu_top_complete ./ssh/npu-top/__main__.py ssh/npu-top/__main__.py "$_ssh_completion_dir/npu-top/__main__.py"

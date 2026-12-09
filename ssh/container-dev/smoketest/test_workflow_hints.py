@@ -1,10 +1,8 @@
 from pathlib import Path
 import shlex
-import sys
 from types import SimpleNamespace
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from devtools.__main__ import build_parser
+from container_cli import build_parser
 from workflow import hints
 
 

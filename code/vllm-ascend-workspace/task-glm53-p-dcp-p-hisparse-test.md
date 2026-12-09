@@ -74,7 +74,7 @@ python3 code/dev/ vllm-ascend install --host lianqiuhu-a5-129 --worktree 对应w
 
 备注：可以通过以下命令启发式查找一台远程服务器下的模型目录
 ```bash
-python3 ssh/container-dev/devtools/ models discovery --host <机器>
+python3 ssh/container-dev models discovery --host <机器>
 ```
 
 ## 其它事项
@@ -87,6 +87,6 @@ python3 ssh/container-dev/devtools/ models discovery --host <机器>
 - ai-infra-dev仓的代码发生了修改，导致两边commit不一致，无法执行一些命令：创建commit，然后执行
 
 ```bash
-python3 ssh/container-dev/devtools/ git-repo update
+python3 ssh/container-dev git-repo update
 ```
 如果执行期间发生DEVTOOLS_HTTP_PROXY相关报错，可以尝试将替换DEVTOOLS_HTTP_PROXY环境变量，尝试proxysg/proxyjp，端口号8888/8080的组合

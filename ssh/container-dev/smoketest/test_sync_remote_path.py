@@ -1,12 +1,8 @@
 import os
-from pathlib import Path
 import subprocess
-import sys
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "devtools"))
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from workflow import sync as MODULE
 
 

@@ -9,7 +9,7 @@ import tarfile
 
 import pytest
 
-DEVTOOLS = Path(__file__).resolve().parents[2] / "devtools"
+CONTAINER_DEV = Path(__file__).resolve().parents[2]
 
 
 @pytest.fixture
@@ -17,15 +17,15 @@ def workspace(tmp_path):
     home = tmp_path / "home with spaces"
     tools = home / "devtools/openeuler24.03-lts-aarch64"
     tools.mkdir(parents=True)
-    code = home / "ai-infra-dev/ssh/container-dev/devtools"
+    code = home / "ai-infra-dev/ssh/container-dev"
     code.mkdir(parents=True)
-    shutil.copytree(DEVTOOLS.parents[1] / "ssh_common", code.parents[1] / "ssh_common")
-    (code / "openeuler24.03-lts-aarch64").mkdir()
-    for source in DEVTOOLS.glob("*.py"):
+    shutil.copytree(CONTAINER_DEV.parent / "ssh_common", code.parent / "ssh_common")
+    (code / "devtools/openeuler24.03-lts-aarch64").mkdir(parents=True)
+    for source in CONTAINER_DEV.glob("*.py"):
         shutil.copy2(source, code / source.name)
     for package in ("workflow", "containers"):
         shutil.copytree(
-            DEVTOOLS / package,
+            CONTAINER_DEV / package,
             code / package,
             ignore=shutil.ignore_patterns(
                 "__pycache__", "*.tar", "*.tar.gz", "*.tar.zst"
@@ -160,7 +160,7 @@ def test_no_archives_configures_bashrc_once(workspace):
     (tools / "bashrc").write_text("export EXTRACT_SMOKE=wrong\n")
     command = ["bash", "-c", 'source "$HOME/.bashrc"']
     subprocess.run(command, env=env, check=True, timeout=30)
-    template = Path(env["TEST_CODE_DIR"]) / "openeuler24.03-lts-aarch64/bashrc"
+    template = Path(env["TEST_CODE_DIR"]) / "devtools/openeuler24.03-lts-aarch64/bashrc"
     template.write_text("export EXTRACT_SMOKE=loaded\n")
     result = subprocess.run(
         ["bash", "-c", 'source "$HOME/.bashrc"; printf "%s" "$EXTRACT_SMOKE"'],
@@ -199,8 +199,8 @@ def test_tar_overwrites_files_preserving_extras_and_archive(workspace):
 
 def test_tree_sitter_upgrades_on_path_and_survives_failed_extraction(workspace):
     _, tools, env = workspace
-    template = Path("openeuler24.03-lts-aarch64/bashrc")
-    shutil.copy2(DEVTOOLS / template, Path(env["TEST_CODE_DIR"]) / template)
+    template = Path("devtools/openeuler24.03-lts-aarch64/bashrc")
+    shutil.copy2(CONTAINER_DEV / template, Path(env["TEST_CODE_DIR"]) / template)
     archive = tools / "tree-sitter-linux-arm64.gz"
     (tools / "notes.gz").write_bytes(gzip.compress(b"notes\n"))
 
@@ -230,8 +230,8 @@ def test_tree_sitter_upgrades_on_path_and_survives_failed_extraction(workspace):
 
 def test_github_cli_upgrades_on_path_and_survives_failed_extraction(workspace):
     _, tools, env = workspace
-    template = Path("openeuler24.03-lts-aarch64/bashrc")
-    shutil.copy2(DEVTOOLS / template, Path(env["TEST_CODE_DIR"]) / template)
+    template = Path("devtools/openeuler24.03-lts-aarch64/bashrc")
+    shutil.copy2(CONTAINER_DEV / template, Path(env["TEST_CODE_DIR"]) / template)
     archive = tools / "gh-linux-arm64.tar.gz"
 
     def gh_version():
@@ -269,7 +269,7 @@ def test_corrupt_archive_fails_before_bashrc_changes(workspace):
 def test_repository_path_template_uses_resource_directory(workspace):
     _, tools, env = workspace
     (tools / "nvim-linux-arm64/bin").mkdir(parents=True)
-    template = DEVTOOLS / "openeuler24.03-lts-aarch64/bashrc"
+    template = CONTAINER_DEV / "devtools/openeuler24.03-lts-aarch64/bashrc"
     result = subprocess.run(
         ["bash", "-c", 'source "$1"; printf "%s" "$PATH"', "bash", str(template)],
         env=env,
@@ -278,7 +278,7 @@ def test_repository_path_template_uses_resource_directory(workspace):
         check=True,
     )
     assert str(tools / "nvim-linux-arm64/bin") in result.stdout.split(":")
-    assert str(DEVTOOLS / "openeuler24.03-lts-aarch64") not in result.stdout.split(":")
+    assert str(template.parent) not in result.stdout.split(":")
 
 
 def test_plugins_extract_from_data_not_code(workspace):
@@ -289,7 +289,7 @@ def test_plugins_extract_from_data_not_code(workspace):
         entry = tarfile.TarInfo("sample-commit/plugin.lua")
         entry.size = len(b"return true")
         archive.addfile(entry, io.BytesIO(b"return true"))
-    code_plugins = Path(env["TEST_CODE_DIR"]) / "nvim-plugins"
+    code_plugins = Path(env["TEST_CODE_DIR"]) / "devtools/nvim-plugins"
     code_plugins.mkdir()
     (code_plugins / "bad.tar.gz").write_bytes(b"not a plugin archive")
     result = subprocess.run(
