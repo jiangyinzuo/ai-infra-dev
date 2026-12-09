@@ -327,7 +327,7 @@ def test_sync_worktree_completion(tmp_path):
 
     prefix = ["python3", str(dev), "repo-update", "vllm-ascend-worktree"]
     assert set(complete(tmp_path, [*prefix, "--"])) == {
-        "--help", "--host", "--worktree", "--replace-head", "--container", "--remote-home",
+        "--help", "--host", "--worktree", "--force", "--replace-head", "--container", "--remote-home",
     }
     assert complete(tmp_path, [*prefix, "--worktree", "feature"]) == ["feature checkout"]
     assert complete(tmp_path, [*prefix, "--host", "server-one", "--host", "server-t"]) == ["server-two"]

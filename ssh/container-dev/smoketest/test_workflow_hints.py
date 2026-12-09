@@ -44,6 +44,8 @@ def test_dev_hints_only_for_containers_and_use_created_name(monkeypatch, capsys)
         )
     )
     output = capsys.readouterr().err
+    sync = f"python3 {dev} repo-update vllm-ascend-worktree --host suzhou-one"
+    assert f"{sync} --worktree '<NAME>'\n" in output
     assert f"python3 {dev} vllm-ascend install --host suzhou-one" in output
     assert f"python3 {dev} vllm-ascend install --compile-ops" in output
     config = dev / "serve_config_v2/vllm-ascend/single/qwen3.5-0.8b.pkl"

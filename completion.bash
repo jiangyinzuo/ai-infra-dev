@@ -198,7 +198,7 @@ _build_complete() {
             elif [[ $previous == --remote-home || $previous == --container || $previous == --replace-head ]]; then
                 return
             else
-                _complete_values -h --help --host --worktree --replace-head --container --remote-home
+                _complete_values -h --help --host --worktree --force --replace-head --container --remote-home
             fi
         else
             _complete_values -h --help --host --pull-from-github

@@ -6,9 +6,12 @@ import os
 import shlex
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 from collections.abc import Callable
+from contextlib import ExitStack
+from functools import partial
 from pathlib import Path
 from uuid import uuid4
 
@@ -44,10 +47,13 @@ _REQUIRE_MAIN = r'''
     fail "远端 vLLM-Ascend 主仓不存在或无效：$repo"
 '''
 _CHECK_UPDATE = r'''
-update_target() {
+require_linked_target() {
     [[ ! -L $dest && -f $dest/.git ]] || fail "远端目标不是 linked worktree：$dest"
     common=$(at_dest rev-parse --path-format=absolute --git-common-dir)
     [[ $common -ef $repo/.git ]] || fail "远端工作树不属于指定主仓：$dest"
+}
+update_target() {
+    require_linked_target
     current=$(at_dest rev-parse --verify HEAD)
     [[ $current = "$expected" ]] || fail "远端 HEAD 已变化（$expected -> $current），请重新运行 prepare：$dest"
     actual_branch=$(at_dest symbolic-ref --quiet HEAD || :)
@@ -63,6 +69,15 @@ update_target() {
     [[ -z $changes ]] || fail "远端工作树有未提交或未跟踪的文件，未更新：$dest"
 }
 at_dest() { git -c "safe.directory=$dest" -C "$dest" "$@"; }
+'''
+_INSPECT = _REMOTE + _REQUIRE_MAIN + _CHECK_UPDATE + r'''
+[[ -e $dest || -L $dest ]] || exit 0
+require_linked_target
+current=$(at_dest rev-parse --verify HEAD)
+printf '%s\n' "$current"
+if [[ $current != "$3" ]]; then
+    at_dest log -5 --oneline --no-decorate --no-color "$current" --
+fi
 '''
 _RECEIVE = _REMOTE + _REQUIRE_MAIN + _CHECK_UPDATE + r'''
 expected=$3 branch=$4 replace=$5
@@ -215,22 +230,38 @@ def _send_worktree(ssh: list[str], source: Path, snapshot: Path) -> int:
         return receiver.wait()
 
 
+def _connect_script(
+    host: str, name: str, dependencies: DependencyWhenExecuteOnRemote, remote_main: Path,
+    wrap_command: Callable[[list[str]], list[str]] | None, script: str, *args: str,
+) -> list[str]:
+    arguments = ["bash", "-c", script, "repo-update", str(remote_main), name, *args]
+    command = shlex.join(wrap_command(arguments) if wrap_command else arguments)
+    transport = remote.ssh_arguments(host, dependencies.prepare_command(host, command, remote.checked_command), tty=False)
+    if wrap_command is not None:
+        transport[1:1] = ["-oBatchMode=yes", "-oConnectTimeout=8", "-oServerAliveInterval=15", "-oServerAliveCountMax=3"]
+    return transport
+
+
+def _confirm_replacement(source: Path, commit: str, destination: str, remote_log: str) -> bool:
+    local_log = git(source, "log", "-5", "--oneline", "--no-decorate", "--no-color", commit, "--", capture=True)
+    print(f"本机 {source} 最近 5 条提交\n{local_log}", flush=True)
+    print(f"远端 {destination} 最近 5 条提交\n{remote_log.rstrip()}", flush=True)
+    if sys.stdin.isatty():
+        try:
+            answer = input("用本机已提交的源码覆盖远端工作树？[y/N] ")
+        except EOFError:
+            answer = ""
+        if answer.strip().lower() in ("y", "yes"):
+            return True
+    print(f"已取消覆盖 {destination}", flush=True)
+    return False
+
+
 def _sync_host(
-    host: str, source: Path, snapshot: Path | None, commit: str, branch: str,
-    dependencies: DependencyWhenExecuteOnRemote, *, remote_main: Path,
-    wrap_command: Callable[[list[str]], list[str]] | None,
-    expected_remote: str | None = None,
-    replace: bool = False,
+    connect: Callable[..., list[str]], source: Path, snapshot: Path | None, commit: str, branch: str,
+    *, remote_main: Path, expected_remote: str | None = None, replace: bool = False,
 ) -> int:
     ref = f"refs/ai-infra-dev/worktree-sync/{uuid4().hex}"
-
-    def connect(script: str, *args: str) -> list[str]:
-        arguments = ["bash", "-c", script, "repo-update", str(remote_main), source.name, *args]
-        command = shlex.join(wrap_command(arguments) if wrap_command else arguments)
-        transport = remote.ssh_arguments(host, dependencies.prepare_command(host, command, remote.checked_command), tty=False)
-        if wrap_command is not None:
-            transport[1:1] = ["-oBatchMode=yes", "-oConnectTimeout=8", "-oServerAliveInterval=15", "-oServerAliveCountMax=3"]
-        return transport
 
     replace_arg = "1" if replace else "0"
     *transport, target, receiver = connect(_RECEIVE, expected_remote or "", branch, replace_arg)
@@ -266,7 +297,7 @@ def sync_worktree(
     code_dir: Path, name: str, hosts: list[str], dependencies: DependencyWhenExecuteOnRemote,
     *, remote_main: Path = ASCEND.path, wrap_command: Callable[[list[str]], list[str]] | None = None,
     tracked_only: bool = False, expected_remote: str | None = None,
-    replacement_commit: str | None = None,
+    replacement_commit: str | None = None, force: bool = False,
 ) -> int:
     main = code_dir / ASCEND.path.relative_to(AI_INFRA_DEV.path / "code")
     source = main.with_name(name)
@@ -279,19 +310,39 @@ def sync_worktree(
     if replacement_commit is not None and commit != replacement_commit:
         raise ValueError(f"本机工作树 HEAD 已变化（预期 {replacement_commit}，实际 {commit}）；请重新检查差异")
     branch = git(source, "rev-parse", "--symbolic-full-name", "HEAD", capture=True)
-    if tracked_only:
-        # Git 仅检出已提交源码，不打包本地模型、缓存或构建目录。
+    destination = remote_main.with_name(name)
+    shown = str(destination) if destination.is_absolute() else f"~/{destination}"
+    with ExitStack() as stack:
+        snapshot = None
         for host in dict.fromkeys(hosts):
-            if status := _sync_host(host, source, None, commit, branch, dependencies,
-                                    remote_main=remote_main, wrap_command=wrap_command, expected_remote=expected_remote,
-                                    replace=replacement_commit is not None):
-                return status
-        return 0
-    with tempfile.TemporaryDirectory(prefix="worktree-sync-") as directory:
-        snapshot = Path(directory)
-        _snapshot_index(source, commit, snapshot)
-        for host in dict.fromkeys(hosts):
-            if status := _sync_host(host, source, snapshot, commit, branch, dependencies,
-                                    remote_main=remote_main, wrap_command=wrap_command):
+            connect = partial(_connect_script, host, name, dependencies, remote_main, wrap_command)
+            remote_head = expected_remote
+            replace = replacement_commit is not None
+            if force:
+                result = subprocess.run(
+                    connect(_INSPECT, commit), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True, check=False,
+                )
+                if result.returncode:
+                    return result.returncode
+                inspected_head, _, remote_log = result.stdout.partition("\n")
+                if inspected_head == commit:
+                    print(f"远端 {host}:{shown} 的 HEAD 已与本机一致（{commit}）", flush=True)
+                    continue
+                if inspected_head:
+                    if not _confirm_replacement(source, commit, f"{host}:{shown}", remote_log):
+                        return 1
+                    current = git(source, "rev-parse", "--verify", "HEAD", capture=True)
+                    if current != commit:
+                        raise ValueError(f"本机工作树 HEAD 已变化（预期 {commit}，实际 {current}）；请重新检查差异")
+                    remote_head, replace = inspected_head, True
+
+            if not tracked_only and not replace and snapshot is None:
+                directory = stack.enter_context(tempfile.TemporaryDirectory(prefix="worktree-sync-"))
+                snapshot = Path(directory)
+                _snapshot_index(source, commit, snapshot)
+            if status := _sync_host(
+                connect, source, None if replace else snapshot, commit, branch,
+                remote_main=remote_main, expected_remote=remote_head, replace=replace,
+            ):
                 return status
     return 0

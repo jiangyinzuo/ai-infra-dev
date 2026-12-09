@@ -135,6 +135,13 @@ def show_dev(args, *, resource=None):
     ]
     title = "vLLM GPU Dev" if resource == "vllm" else "vLLM Ascend Dev"
     print("  " + color(title, "1;35", stream), file=stream)
+    if getattr(args, "command", None) == "containers":
+        target = selected_host if selected_host and selected_host != "localhost" else "<HOST>"
+        sync = shlex.join([
+            "python3", str(dev), "repo-update", "vllm-ascend-worktree",
+            "--host", target, "--worktree", "<NAME>",
+        ])
+        print(f"    {color('同步 vLLM-Ascend 工作树', '36', stream)}  {sync}", file=stream)
     install_commands = {
         "vllm": [("安装 vllm", ["vllm", "install"])],
         "vllm-ascend": [

@@ -71,12 +71,17 @@ def parse_args(argv=None):
         "--worktree", required=True, type=_worktree_name, metavar="NAME",
         help="code/vllm-ascend-workspace/ 下的本地工作树目录名",
     )
-    worktree.add_argument(
+    overwrite = worktree.add_mutually_exclusive_group()
+    overwrite.add_argument(
         "--replace-head", nargs=2, metavar=("REMOTE_SHA", "LOCAL_SHA"),
         help="显式覆盖单台远端的已有工作树；要求两端 HEAD 匹配给定 SHA，先备份远端旧 HEAD，仅同步已提交源码",
     )
-    worktree.add_argument("--container", help="配合 --replace-head，在指定容器内覆盖工作树")
-    worktree.add_argument("--remote-home", type=Path, help="配合 --replace-head，指定远端 HOME 绝对路径")
+    overwrite.add_argument(
+        "--force", action="store_true",
+        help="两端 HEAD 不同时显示各自最近 5 条提交，确认后备份远端旧 HEAD 并同步本机已提交源码",
+    )
+    worktree.add_argument("--container", help="配合 --force 或 --replace-head，指定远端容器")
+    worktree.add_argument("--remote-home", type=Path, help="配合 --force 或 --replace-head，指定远端 HOME 绝对路径")
     worktree.set_defaults(command_parser=worktree)
     experiment = resources.add_parser(
         "experiment",
@@ -191,20 +196,20 @@ def execute(args, parser):
                     args.command_parser.error("--replace-head 只允许指定一台 --host")
                 if not all(re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", sha) for sha in args.replace_head):
                     args.command_parser.error("--replace-head 需要远端和本机的完整 Git SHA")
-                if args.container is not None and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", args.container):
-                    args.command_parser.error("--container 必须为容器名称或 ID")
-                if args.remote_home is not None and not args.remote_home.is_absolute():
-                    args.command_parser.error("--remote-home 必须为绝对路径")
-                old, new = args.replace_head
-                return sync_worktree(
-                    code_dir, args.worktree, args.host, args.remote_dependencies,
-                    remote_main=args.remote_home / ASCEND.path if args.remote_home is not None else ASCEND.path,
-                    wrap_command=partial(container_exec, args.container, attach_stdin=True) if args.container else None,
-                    tracked_only=True, expected_remote=old, replacement_commit=new,
-                )
-            if args.container is not None or args.remote_home is not None:
-                args.command_parser.error("--container 和 --remote-home 仅用于 --replace-head")
-            return sync_worktree(code_dir, args.worktree, args.host, args.remote_dependencies)
+            if not (args.force or args.replace_head) and (args.container is not None or args.remote_home is not None):
+                args.command_parser.error("--container 和 --remote-home 仅用于 --force 或 --replace-head")
+            if args.container is not None and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", args.container):
+                args.command_parser.error("--container 必须为容器名称或 ID")
+            if args.remote_home is not None and not args.remote_home.is_absolute():
+                args.command_parser.error("--remote-home 必须为绝对路径")
+            old, new = args.replace_head or (None, None)
+            return sync_worktree(
+                code_dir, args.worktree, args.host, args.remote_dependencies,
+                remote_main=args.remote_home / ASCEND.path if args.remote_home is not None else ASCEND.path,
+                wrap_command=partial(container_exec, args.container, attach_stdin=True) if args.container else None,
+                tracked_only=args.replace_head is not None, expected_remote=old, replacement_commit=new,
+                force=args.force,
+            )
         host = update_host(args, args.command_parser)
         from repositories import update
 

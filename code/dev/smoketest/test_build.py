@@ -639,6 +639,118 @@ def test_worktree_sync_preserves_existing_destination(builder, worktree_sync):
     assert list(destination.iterdir()) == [marker]
 
 
+@pytest.fixture
+def existing_worktree(builder, worktree_sync):
+    command, source, homes, relative = worktree_sync
+    command = [*command, "--host", "suzhou-one"]
+    assert builder.main(command) == 0
+    return command, source, homes / "suzhou-one" / relative / source.name
+
+
+@pytest.mark.parametrize("answer", ["yes", "n", "", "eof", None], ids=["yes", "no", "default", "eof", "no-tty"])
+def test_worktree_force_previews_both_histories_before_replacing(
+    builder, existing_worktree, workspace_git, monkeypatch, capsys, answer,
+):
+    command, source, destination = existing_worktree
+    git = workspace_git
+    for side, checkout in (("local", source), ("remote", destination)):
+        for index in range(6):
+            (checkout / "tracked").write_text(f"{side} {index}\n")
+            git(checkout, "commit", "-qam", f"{side} history {index}")
+    remote_head = git(destination, "rev-parse", "HEAD")
+    (source / "tracked").write_text("uncommitted local edit\n")
+    local_log = git(source, "log", "-5", "--oneline", "--no-decorate", "--no-color")
+    remote_log = git(destination, "log", "-5", "--oneline", "--no-decorate", "--no-color")
+    capsys.readouterr()
+
+    def check_preview(output):
+        assert f"本机 {source} 最近 5 条提交\n{local_log}\n" in output
+        assert f"最近 5 条提交\n{remote_log}\n" in output
+        assert "local history 0" not in output
+        assert "remote history 0" not in output
+
+    def respond(prompt):
+        assert "[y/N]" in prompt
+        check_preview(capsys.readouterr().out)
+        assert git(destination, "rev-parse", "HEAD") == remote_head
+        if answer == "eof":
+            raise EOFError
+        assert answer is not None
+        return answer
+
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: answer is not None)
+    monkeypatch.setattr("builtins.input", respond)
+    status = builder.main([*command, "--force"])
+    output = capsys.readouterr().out
+    if answer is None:
+        check_preview(output)
+    backups = git(destination, "for-each-ref", "--format=%(objectname)", "refs/ai-infra-dev/worktree-backup/")
+    if answer == "yes":
+        assert status == 0
+        assert backups == remote_head
+        assert git(destination, "rev-parse", "HEAD") == git(source, "rev-parse", "HEAD")
+        assert (destination / "tracked").read_text() == "local 5\n"
+    else:
+        assert status == 1
+        assert "已取消覆盖" in output
+        assert not backups
+        assert git(destination, "rev-parse", "HEAD") == remote_head
+        assert (destination / "tracked").read_text() == "remote 5\n"
+
+
+def test_worktree_force_creates_missing_target_then_skips_matching_head(
+    builder, worktree_sync, workspace_git, capsys,
+):
+    command, source, homes, relative = worktree_sync
+    (source / "untracked").write_text("copy on first sync\n")
+    args = [*command, "--host", "suzhou-one", "--force"]
+    assert builder.main(args) == 0
+    destination = homes / "suzhou-one" / relative / source.name
+    assert (destination / "untracked").read_text() == "copy on first sync\n"
+    capsys.readouterr()
+    (destination / "untracked").write_text("keep remote edit\n")
+    assert builder.main(args) == 0
+    assert "HEAD 已与本机一致" in capsys.readouterr().out
+    assert workspace_git(destination, "rev-parse", "HEAD") == workspace_git(source, "rev-parse", "HEAD")
+    assert (destination / "untracked").read_text() == "keep remote edit\n"
+
+
+@pytest.mark.parametrize("change", ["local-head", "remote-head", "remote-dirty"])
+def test_worktree_force_preserves_changes_made_during_confirmation(
+    builder, existing_worktree, workspace_git, monkeypatch,
+    change,
+):
+    command, source, destination = existing_worktree
+    git = workspace_git
+    git(source, "commit", "--allow-empty", "-qm", "previewed local commit")
+    original_head = git(destination, "rev-parse", "HEAD")
+
+    def respond(_prompt):
+        if change == "local-head":
+            git(source, "commit", "--allow-empty", "-qm", "new local commit")
+        elif change == "remote-head":
+            git(destination, "commit", "--allow-empty", "-qm", "new remote commit")
+        else:
+            (destination / "tracked").write_text("keep remote edit\n")
+        return "y"
+
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", respond)
+    args = [*command, "--force"]
+    if change == "local-head":
+        with pytest.raises(ValueError, match="本机工作树 HEAD 已变化"):
+            builder.main(args)
+    else:
+        assert builder.main(args) != 0
+    if change == "remote-head":
+        assert git(destination, "log", "-1", "--format=%s") == "new remote commit"
+    else:
+        assert git(destination, "rev-parse", "HEAD") == original_head
+    if change == "remote-dirty":
+        assert (destination / "tracked").read_text() == "keep remote edit\n"
+    assert not git(destination, "for-each-ref", "refs/ai-infra-dev/worktree-backup/")
+
+
 @pytest.mark.parametrize(
     "options, error_text",
     [
@@ -649,7 +761,9 @@ def test_worktree_sync_preserves_existing_destination(builder, worktree_sync):
         (["--host", "suzhou-one", "--worktree", "feature", "--replace-head", "deadbeef", "cafebabe"], "完整 Git SHA"),
         (["--host", "suzhou-one", "--host", "suzhou-two", "--worktree", "feature",
           "--replace-head", "a" * 40, "b" * 40], "只允许指定一台"),
-        (["--host", "suzhou-one", "--worktree", "feature", "--container", "container"], "仅用于 --replace-head"),
+        (["--host", "suzhou-one", "--worktree", "feature", "--container", "container"], "仅用于 --force 或 --replace-head"),
+        (["--host", "suzhou-one", "--worktree", "feature", "--force",
+          "--replace-head", "a" * 40, "b" * 40], "not allowed with argument"),
     ],
 )
 def test_worktree_sync_requires_remote_host_and_directory_name(builder, options, error_text, capsys):
