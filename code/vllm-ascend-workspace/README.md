@@ -18,9 +18,9 @@ uv venv --python 3.12 --seed --managed-python --system-certs
 python3 ~/ai-infra-dev/code/dev vllm-ascend install
 python3 ~/ai-infra-dev/code/dev vllm-ascend install --compile-ops
 
-# 从已有 worktree 安装
-python3 ~/ai-infra-dev/code/dev vllm install --worktree ~/worktrees/vllm-feature
-python3 ~/ai-infra-dev/code/dev vllm-ascend install --worktree /workspace/vllm-ascend-feature
+# 从已有 worktree 安装（假设当前目录就是worktree）
+python3 ~/ai-infra-dev/code/dev vllm install --worktree .
+python3 ~/ai-infra-dev/code/dev vllm-ascend install --worktree .
 
 # WSL 控制远程容器
 python3 ~/ai-infra-dev/code/dev vllm-ascend install \
@@ -30,6 +30,23 @@ python3 ~/ai-infra-dev/code/dev vllm-ascend install \
 普通宿主机禁止执行。远程模式复用 `ssh/` 的连接和仓库 commit 检查，要求容器共享宿主机 HOME 下的仓库；先提交、推送并更新远程仓库。安装不拉取依赖、不使用 build isolation，失败会返回原退出码，不能保证保留原安装状态。
 
 远程安装与 serve 均通过共享 SSH 接口固定登录 `jiangyinzuo`（不沿用 SSH config 的默认 User），再进入指定容器；commit 检查与 `git-repo update` 使用同一宿主机 HOME。
+
+## 运行Unittest
+
+```bash
+PYTHONPATH=.:$PYTHONPATH python3 -c "import vllm_ascend; print(vllm_ascend.__file__)"
+```
+
+```
+[xiaoqiaoling-a3-25] root@A3-syn-15-container:~/ai-infra-dev/code/vllm-ascend-workspace/vllm-ascend-p-dcp-d-hisparse-v2# PYTHONPATH=.:$PYTHONPATH python3 -c "import vllm_ascend; print(vllm_ascend.__file__)"
+/usr/local/python3.12.13/lib/python3.12/site-packages/triton/language/extra/cann/extension/math_ops.py:13: FutureWarning: triton.language.extra.cann.extension.atan2 is deprecated and will be removed in the next release; use triton.language.extra.cann.libdevice.atan2 instead.
+  @_deprecated(replacement="triton.language.extra.cann.libdevice.atan2")
+/usr/local/python3.12.13/lib/python3.12/site-packages/triton/language/extra/cann/extension/math_ops.py:35: FutureWarning: triton.language.extra.cann.extension.isfinited is deprecated and will be removed in the next release; use triton.language.extra.cann.libdevice.isfinited instead.
+  @_deprecated(replacement="triton.language.extra.cann.libdevice.isfinited")
+/usr/local/python3.12.13/lib/python3.12/site-packages/triton/language/extra/cann/extension/math_ops.py:49: FutureWarning: triton.language.extra.cann.extension.finitef is deprecated and will be removed in the next release; use triton.language.extra.cann.libdevice.finitef instead.
+  @_deprecated(replacement="triton.language.extra.cann.libdevice.finitef")
+/home/jiangyinzuo/ai-infra-dev/code/vllm-ascend-workspace/vllm-ascend-p-dcp-d-hisparse-v2/vllm_ascend/__init__.py
+```
 
 ## 启动服务（容器、宿主机或虚拟环境）
 
