@@ -118,12 +118,13 @@ def test_direct_cli_preserves_outputs_and_target_context(tmp_path: Path, entrypo
     assert all(f"business:{value}" in result.stderr for value in ("inactive", "first", "second", "third"))
     capture = smoke.read_capture(Path(str(prefix) + ".jsonl"))
     for suffix, marker in ((".txt", "<!-- vllmclass -->"),
-                           (".tree.md", "<!-- vim:nowrap -->")):
+                           (".tree.md", "vim:nowrap")):
         text = Path(str(prefix) + suffix).read_text(encoding="utf-8")
         assert text.splitlines()[0] == marker
     tree_lines = Path(str(prefix) + ".tree.md").read_text(encoding="utf-8").splitlines()
-    assert tree_lines[0] == "<!-- vim:nowrap -->"
-    assert tree_lines[1] == "```vllmclass"
+    assert tree_lines[0] == "vim:nowrap"
+    assert tree_lines[1] == "<!-- vllmclass -->"
+    assert tree_lines[2] == "```vllmclass"
     assert tree_lines[-1] == "```"
     assert capture["run"]["argv"] == command
     assert capture["run"]["cwd"] == str(invocation)
@@ -140,6 +141,25 @@ def test_direct_cli_preserves_outputs_and_target_context(tmp_path: Path, entrypo
     assert json.loads(restored.read_text(encoding="utf-8")) == {
         "cwd": str(invocation), "env": "original",
     }
+
+
+def test_missing_output_parent_directories_are_created(tmp_path: Path) -> None:
+    config, _ = _cli_config(tmp_path / "business", "ok")
+    invocation = tmp_path / "unrelated-cwd"
+    invocation.mkdir()
+    cli_prefix = tmp_path / "missing-cli" / "nested" / "capture"
+    command = _cli_command("module") + ["--config", str(config), "--output-prefix", str(cli_prefix)]
+    result = _run(command, invocation, module=True)
+    assert result.returncode == 0, result.stderr
+    assert Path(str(cli_prefix) + ".command.json").is_file()
+    assert Path(str(cli_prefix) + ".tree.md").is_file()
+
+    session_prefix = tmp_path / "missing-session" / "nested" / "capture"
+    session = TraceSession(root=tmp_path, targets=(), output_prefix=session_prefix)
+    with session.capture(output_prefix=session_prefix):
+        pass
+    assert Path(str(session_prefix) + ".jsonl").is_file()
+    assert Path(str(session_prefix) + ".tree.md").is_file()
 
 
 @pytest.mark.parametrize("outcome,exit_code,error", [

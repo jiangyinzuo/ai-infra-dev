@@ -79,4 +79,127 @@ vllm_ascend/distributed/kv_transfer/kv_p2p/mooncake/pull_worker.py:375-388
 
 - GLM IndexShare: 1/3/6 份主 KV + 1 份 Indexer K
 
+# 设计文档
 
+## 变量名说明
+
+Host Source page 指 D 端 Host 整页，Host Source 有固定的 Token-major 行格式要求。
+
+> 因为Host Source是在host 和device memory之间换入换出，所以采用了操作系统“Page”的命名。
+
+kernel block 指 P 端/Mooncake 传输块。
+
+### remote_layer_block_size的“layer”的含义
+
+这里的 layer 就是指 模型里的某一个具体网络层（按层粒度，per-layer），用来和全局的 block_size 区分开。
+
+对照 vllm_ascend/distributed/kv_transfer/kv_p2p/mooncake/metadata.py:114-119 和 vllm_ascend/distributed/kv_transfer/kv_p2p/mooncake/base_worker.py:677-684 就能看清：
+
+- pp_metadata.block_size：整个引擎统一的全局 --block-size（只有一个 int）；
+- pp_metadata.layer_names：所有参与传输的层列表（如 layer.0.main、layer.0.indexer、layer.1.swa...）；
+- `pp_metadata.layer_block_sizes[remote_index]`：第 remote_index 这一层自己的调度器块大小。
+
+## PD分离 + HiSparse设计背景
+
+MooncakePullRecvingThread, 拉模式。
+
+Decode节点会从Prefill节点拉取以下KVCache:
+- 主MLA -> Host Source
+- SFA Indexer
+
+Decode节点内部Host -> Device (H2D):
+- Host Source -> Resident
+- Hot?
+
+### P -> D格式转换
+
+
+| 场景 | P 端排布 | D 端排布 | 需要重排吗？ |
+| --- | --- | --- | --- |
+| **普通 PD（无 HiSparse）的主 MLA** | NoPE / RoPE 分离（或同为打包） | 与 P 端一致 | **不需要**（NoPE→NoPE，RoPE→RoPE 直拷） |
+| **SFA Indexer（含 HiSparse PD）** | K 平面 +（可选）Scale 平面 | 与 P 端一致（即便是 C8 打包页，也按 K/Scale 两个分量暴露地址，见 `base_worker.py`） | **不需要**（D2D 按分量直拷，NPU 上没有重排） |
+| **HiSparse PD 的主 MLA（C8 量化 / FlashMLA 打包）** | 单组件 Token-major（每行 `[NoPE \| RoPE \| Scale]`） | Host Source 也是 Token-major | **不需要**（D2H 整页直拷，`_reorder_host_pages` 不触发） |
+| **HiSparse PD 的主 MLA（BF16 等 NoPE/RoPE 分离布局）** | Component-major（`[All NoPE]`, `[All RoPE]`） | Host Source 要求 Token-major（每行 `[NoPE_i \| RoPE_i]`） | **需要**（因为目标在 Host CPU 内存里，所以拉完后在 CPU 侧原地 `_reorder_host_pages`） |
+
+
+## block校验
+
+Paged Attention逻辑块 --通过查找block table-> Paged Attention物理块（即调度器Scheduler Block） --1:scale映射--> kernel block（核函数实际处理的数据块粒度）
+
+具体的注意力后端决定了核函数实际处理的kernel block大小。
+
+Scheduler block可以被进一步切分为多个kernel block，所以scale >= 1。
+
+### scale >= 1 的例子一：Kimi K3.1 SFA/MLA + KDA混合模型
+
+Kimi K3.1 同时有 KDA（类似 Mamba 的固定大小 recurrent state）层 和 MLA/SFA Attention 层，它们共享同一个 KV 显存块池。
+池中每一块字节数都是一样的。
+
+一个 KDA state 页占的字节数比较大，而 MLA 开启 FP8/INT8 量化后单个 token 的字节数很小。
+
+因此，调度器块的size是两者的最小公倍数，此时
+- 调度器块大小!=SFA NPU算子支持的`kernel_block_size`
+- KDA那边仍然是一个slot占一个recurrent state。
+
+### scale >= 1的例子二：DCP + SFA, SFA indexer的scale = dcp_size > 1
+
+(主KV仍然是scale=1)
+
+假设--block-size=128, P节点开启DCP=2，输入256个token。
+
+Scheduler对DCP的规则（虚拟块）：1块包含`block_size * dcp_size`个token。
+`virtual_block_size = block_size * dcp_size = 256`
+
+每来256个token，DCP只分配1个块号。这一个块号（例如`block_id=5`）下发给多个DCP rank。
+
+Rank 0 存前128个token，占一个block。
+Rank 1 存后128个token，占一个block。单卡张量形状=`[num_blocks,128,...]`
+
+但是，**常规**SFA的Indexer要存全量token，保证单卡做topk选块时看见所有历史token。`enable_sfa_dcp_sharded_indexer=false`
+Indexer 在 Rank 0 和 Rank 1 上都是全量复制（replicated）的。
+
+出于对齐考虑，Scheduler 侧对于这 256 个 token的index cache，仍然只分配 1 个块号，但block-size却等于128，
+因此需要把单卡 Indexer Tensor 分配成 `[num_blocks * 2, 128, ...]`，用两个相邻的128-token kernel block来存储Indexer Tensor。
+
+此时，scale = 2
+
+vllm_ascend/attention/indexer.py:335
+
+---
+
+查block table的时机：
+- Triton 算子 `_compute_slot_mappings_kernel`写KV（计算 slot_mapping）
+- 读 KV（Attention 计算），算子的输入包含block_table
+    - 如果scale > 1: 传给算子前，通过AttentionGroup.map_to_kernel_block_table()把表里的物理块号展开成 kernel block 号
+- PD分离 + P节点开DCP场景，Mooncake KV 传输：MooncakePullRecvingThread._compute_group_block_ids()， 在 CPU 侧直接查表并展开成 kernel block ID
+
+### HiSparse的Host Source池，local_scale恒为1
+
+#### 1. 架构上的根本原因：HiSparse Host Source 本身就不该有 `local_scale > 1`
+
+回顾产生 `scale > 1` 的两种场景：
+
+1. **NPU 混合模型共享显存池**（如 Kimi K3.1 / Qwen4，为了对齐 NPU 上较大的 Mamba/KDA state 页，把 Attention 调度器块放大，再在 NPU 上拆成多个小 kernel block）；
+2. **DCP 下的全量复制 SFA Indexer**（`sfa_dcp_replicated_indexer_size = dcp_size > 1`）。
+
+再看 **D 端的 HiSparse Host Source**：
+
+- 它在 **CPU 上有自己独立的 Host 内存池**（`hisparse_host_num_blocks`，由 `host_pool_gib` 单独管理，不和 NPU 侧的 Mamba/Indexer 共用显存块池，见 `vllm_ascend/hisparse/binding.py`）；
+- 它不是 Replicated Indexer，且 D 端本身是 `DCP = 1`；
+- 它**不直接喂给 NPU Attention 算子**（NPU 算子读的是 Hot/Resident，Host Source 只是 CPU 侧按页存放、按行 gather 的冷存储，见 `vllm_ascend/hisparse/cache_ops.py`）。
+
+因此，**Host Source 在架构上根本不存在“1 个逻辑 Host Page 拆成多个 NPU kernel block”的需求**，它的 `local_scale` 天生恒等于 `1`。
+
+#### 2. 工程上的原因：为什么`_append_host_layer_reads` 和 `_host_pull_components`不顺手写成 `spec.block_size // local_scale`？
+
+1. **只改这里会制造“假支持”，掩盖下游未验证的风险**：
+   就算把 `_append_host_layer_reads` 和 `_host_pull_components` 里的 `spec.block_size` 改成 `local_block_size // local_scale`，整个 HiSparse 下游（Host 池页管理、`_restore_pages` 按逻辑 Host Page 做 H→D 恢复、尾页边界恢复等）全都是围绕“1 个调度器块 = 1 个 Host Source Page”设计的，并没有为 `local_scale > 1` 做过适配和验证。
+   对于当前架构根本不支持的模式，**在入口显式 `local_scale != 1` 直接 fail-fast 报错，比在传输函数里静默兼容更安全**。
+2. **历史实现简洁性**：
+   `_HiSparsePullThread` 最初在 `#22109` 合入时就是基于“Host Source 恒为 1 块 = 1 页”编写的，直接用 `spec.block_size` 最简洁（不需要在每次热路径上反复做除法，也不会改变已有单测 `test_hisparse_pd.py` 对 mock 字段的最小依赖）。
+
+
+## 需要校验
+
+- 标准 SFA（本 PR 常规场景）：D 端 page_tokens = 128，P 端 remote_scale = 1 → page_tokens * remote_scale = 128，要求 P 端 layer_block_size == 128；
+- 混合模型（P 端因对齐 Mamba/KDA 放大调度器块）：D 端 page_tokens = 128，P 端 remote_scale = 4 → page_tokens * remote_scale = 512，与 P 端 layer_block_size = 512 匹配。

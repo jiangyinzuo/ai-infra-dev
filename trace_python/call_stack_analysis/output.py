@@ -111,12 +111,13 @@ def open_writer(
     base_prefix = prefix if identity is not None else None
     if identity is not None:
         prefix = _process_prefix(prefix, identity)
+    prefix.parent.mkdir(parents=True, exist_ok=True)
     with contextlib.ExitStack() as stack:
         def open_output(suffix: str) -> TextIO:
             path = Path(str(prefix) + suffix)
             output = stack.enter_context(path.open("w", encoding="utf-8"))
             if suffix == ".tree.md":
-                print("<!-- vim:nowrap -->", file=output, flush=True)
+                print("vim:nowrap\n<!-- vllmclass -->", file=output, flush=True)
             elif suffix == ".txt":
                 print("<!-- vllmclass -->", file=output, flush=True)
             return output

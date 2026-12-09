@@ -47,6 +47,8 @@ def write_command(prefix: Path, *, argv: list[str] | None = None) -> None:
         "env": environment,
         "replay_command": f"cd {shlex.quote(cwd)} && {shlex.join(shell)}",
     }
-    Path(str(prefix.resolve()) + ".command.json").write_text(
+    command_path = Path(str(prefix.resolve()) + ".command.json")
+    command_path.parent.mkdir(parents=True, exist_ok=True)
+    command_path.write_text(
         json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
     )
