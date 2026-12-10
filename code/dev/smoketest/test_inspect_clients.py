@@ -23,7 +23,7 @@ def _context(tmp_path, config, groups, *, actual=False, source=None):
     from experiment.inspection.context import Context
 
     return Context(config=config, manifest=tmp_path / 'deployment.yaml', groups=tuple(groups),
-                   source=source or {}, prepared_directory=None, evidence_directory=tmp_path if actual else None,
+                   source=source or {}, runtime_directory=None, evidence_directory=tmp_path if actual else None,
                    frozen_root=None, actual_run=actual, probe=False)
 
 
@@ -97,7 +97,7 @@ def test_planned_perf_loop_replays_each_native_invocation(tmp_path, counts):
                 args.extend(['--num-prompts', str(counts[i])])
         tasks.append({'name': 'perf', 'config': str(native), 'aisbench_args': args})
     config = {'served_model': 'model $v', 'runtime_dir': "~/run's $dir", 'benchmark': {'tasks': tasks},
-              'groups': dict.fromkeys(['dcp-2', 'dcp-4', 'dcp-8', 'kvoffload'], {}),
+              'groups': {name: {} for name in ['dcp-2', 'dcp-4', 'dcp-8', 'kvoffload']},
               'server': {'host': 'host', 'container': 'bench', 'model': '~/models/$test', 'port': 8000,
                          'address': '192.0.2.8'}}
     ctx = _context(tmp_path, config, ['kvoffload'])
@@ -109,9 +109,9 @@ def test_planned_perf_loop_replays_each_native_invocation(tmp_path, counts):
     assert 'step 19–24' in loop.component and '# step 19–24' in loop.bash
     assert loop.config == native and loop.argv[-1] == f'~/ai-infra-dev/{native.name}'
     prep = [cmd.reference for cmd in compact.commands if cmd.phase == 'preparation']
-    assert [(ref.path.name, ref.symbol) for ref in prep] == [('snapshot.py', 'publish'), ('benchmark.py', '_inspect_inputs')]
-    assert str(native) in prep[0].arguments and loop.argv[-1] in prep[1].arguments
-    assert '~/data sets/$v' in prep[1].arguments
+    assert [(ref.path.name, ref.symbol) for ref in prep] == [('benchmark.py', 'check_inputs')]
+    assert loop.argv[-1] in prep[0].arguments
+    assert '~/data sets/$v' in prep[0].arguments
 
     stub = tmp_path / 'ais_bench'
     stub.write_text(f'#!{sys.executable}\n' + '''import json, os, sys
@@ -134,7 +134,7 @@ with open(os.environ['CAPTURE'], 'a') as out:
 
     expected = []
     for task, batch in zip(tasks, batches, strict=True):
-        work_dir = home / "run's $dir" / 'results/manual/kvoffload' / f'perf-c{batch:02}'
+        work_dir = home / "run's $dir" / 'manual/results/kvoffload' / f'perf-c{batch:02}'
         argv = [*(resolve(word) for word in task['aisbench_args']), '--host-ip', '192.0.2.8', '--host-port', '8000',
                 '--model-name', 'model $v', '--path', str(home / 'models/$test'), '--work-dir', str(work_dir),
                 str(home / 'ai-infra-dev' / native.name)]
@@ -240,7 +240,8 @@ def test_shared_pool_writes_config_on_each_selected_client(tmp_path):
     from experiment.inspection.report import Report
 
     connector = {'kv_connector': 'AscendStoreConnector', 'kv_connector_extra_config': {'backend': 'memcache'}}
-    config = {'prefill': {'host': 'p', 'container': 'p-box', 'address': '192.0.2.1', 'home': str(tmp_path / 'p')},
+    config = {'runtime_dir': '~/runtime',
+              'prefill': {'host': 'p', 'container': 'p-box', 'address': '192.0.2.1', 'home': str(tmp_path / 'p')},
               'decode': {'host': 'd', 'container': 'd-box', 'address': '192.0.2.2', 'home': str(tmp_path / 'd')},
               'groups': {'pool': {role: {'config': connector} for role in ('prefill', 'decode')},
                          'other': {role: {'config': {}} for role in ('prefill', 'decode')}},
@@ -257,7 +258,7 @@ def test_shared_pool_writes_config_on_each_selected_client(tmp_path):
             subprocess.run(command.argv, check=True, timeout=3)
     for role in ('prefill', 'decode'):
         path = Path(config[role]['env']['MMC_LOCAL_CONFIG_PATH'])
-        assert path.is_relative_to(config[role]['home'])
+        assert path == Path(config[role]['home']) / 'runtime' / 'manual' / role / 'generated-memcache/mmc-local.conf'
         assert 'tcp://192.0.2.1:1500' in path.read_text()
         assert any(c.host == config[role]['host'] and str(path) in c.argv for c in report.commands)
     assert 'http://192.0.2.1:1502' in Path(pool.environment['MMC_META_CONFIG_PATH']).read_text()

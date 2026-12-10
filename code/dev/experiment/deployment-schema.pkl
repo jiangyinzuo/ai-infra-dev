@@ -62,6 +62,7 @@ class Group {
   proxy: ProxyCommand?
 }
 
+// AISBench config/preparer files must live in ai-infra-dev and follow its pinned commit; runs do not copy script snapshots.
 class Benchmark {
   tasks: plan.Tasks
   tokenizer_path: Text?

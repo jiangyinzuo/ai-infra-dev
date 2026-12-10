@@ -1,69 +1,106 @@
-"""从 AISBench 配置动态加载 prepare() 并准备该任务的数据集。"""
+"""Run an explicit DatasetPreparer implementation without modifying AISBench configs."""
+
+from __future__ import annotations
 
 import argparse
 import hashlib
 import importlib.util
+import json
 import os
 import sys
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
-from types import ModuleType
+
+from .preparation import DatasetPreparer
 
 
-def _load_config(path: Path) -> ModuleType:
-    spec = importlib.util.spec_from_file_location("_aisbench_prepare", path)
+def load_preparer(path: Path) -> DatasetPreparer:
+    path = path.expanduser().resolve()
+    package_root = next((parent for parent in path.parents
+                         if parent.name == "aisbench" and (parent / "preparation.py").is_file()), None)
+    if package_root is not None:
+        sys.path.insert(0, str(package_root.parent))
+    sys.path.insert(0, str(path.parent))
+    spec = importlib.util.spec_from_file_location("_aisbench_dataset_preparer", path)
     if spec is None or spec.loader is None:
-        raise ValueError(f"需要 Python 配置文件，收到 {path}")
+        raise ValueError(f"需要 Python DatasetPreparer 实现文件，收到 {path}")
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
-    return module
+    preparer = getattr(module, "preparer", None)
+    if not isinstance(preparer, DatasetPreparer):
+        raise TypeError(f"{path} 必须导出实现 DatasetPreparer 的实例 preparer")
+    return preparer
 
 
-def _preparer(path: Path):
-    prepare = getattr(_load_config(path), "prepare", None)
-    if not callable(prepare):
-        raise ValueError(f"{path} 未定义 prepare()")
-    return prepare
+def show_preparation(path: Path, preparer: DatasetPreparer, source: Path, output: Path, action: str) -> None:
+    print(f"【AISBench 数据准备 · {action}】{path}", flush=True)
+    print(json.dumps({
+        "preparer": type(preparer).__name__,
+        "input_kind": preparer.input_kind,
+        "source": str(source),
+        "output": str(output),
+    }, ensure_ascii=False, indent=2), flush=True)
 
 
-def prepare_missing(config: Path, source: Path, output: Path) -> bool:
-    """Generate a missing or empty input once, publishing only a complete file."""
+def _generate(preparer: DatasetPreparer, source: Path, output: Path) -> None:
+    """Publish output atomically, preserving any prior complete dataset on failure."""
+    with tempfile.TemporaryDirectory(prefix=".aisbench-prepare-", dir=output.parent) as directory:
+        temporary = Path(directory) / output.name
+        preparer.prepare(source, temporary)
+        if not temporary.is_file() or not temporary.stat().st_size:
+            raise ValueError(f"{type(preparer).__name__} 未生成有效的数据文件：{output}")
+        with temporary.open("rb") as file:
+            digest = hashlib.file_digest(file, "sha256").hexdigest()
+        temporary.replace(output)
+    print(f"SHA-256 {digest}  {output}", flush=True)
+
+
+@contextmanager
+def _lock_output(output: Path):
     import fcntl
 
-    output = output.resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
-    lock_file = output.with_name(f".{output.name}.lock")
-    with lock_file.open("a") as lock:
+    with output.with_name(f".{output.name}.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def prepare_missing(preparer: DatasetPreparer, source: Path, output: Path) -> bool:
+    """Generate a missing or empty input under a per-output interprocess lock."""
+    output = output.resolve()
+    with _lock_output(output):
         if output.exists():
             if not output.is_file() or not os.access(output, os.R_OK):
                 raise ValueError(f"AISBench 数据路径不可读或不是文件：{output}")
             if output.stat().st_size:
                 return False
-        with tempfile.TemporaryDirectory(prefix=".aisbench-prepare-", dir=output.parent) as directory:
-            temporary = Path(directory) / output.name
-            _preparer(config)(source, temporary)
-            if not temporary.is_file() or not temporary.stat().st_size:
-                raise ValueError(f"{config} 未生成有效的 AISBench 数据：{output}")
-            temporary.replace(output)
+        _generate(preparer, source, output)
     return True
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("config", type=Path, help="定义 prepare() 的 AISBench Python 配置")
-    parser.add_argument("--source", "--model", type=Path, required=True, help="原始数据文件或生成数据所用的本地 tokenizer 目录")
-    parser.add_argument("--output", type=Path, required=True, help="准备好的数据文件路径")
+    parser.add_argument("--preparer", required=True, type=Path, help="导出 DatasetPreparer 实例 preparer 的 Python 文件")
+    parser.add_argument("--source", "--model", required=True, type=Path, help="准备器的输入文件或本地 tokenizer 目录")
+    parser.add_argument("--output", required=True, type=Path, help="准备后的数据文件路径")
+    parser.add_argument("--dry-run", action="store_true", help="只显示准备器、输入和输出，不执行或写文件")
 
 
 def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     try:
-        prepare = _preparer(args.config)
-    except (OSError, ImportError, ValueError) as error:
+        preparer = load_preparer(args.preparer)
+    except (OSError, ImportError, TypeError, ValueError) as error:
         parser.error(str(error))
-    output = args.output.expanduser()
-    output.parent.mkdir(parents=True, exist_ok=True)
-    prepare(args.source.expanduser(), output)
-    with output.open("rb") as file:
-        print(hashlib.file_digest(file, "sha256").hexdigest(), output)
+    source = args.source.expanduser().resolve()
+    output = args.output.expanduser().resolve()
+    show_preparation(args.preparer, preparer, source, output, "仅预览" if args.dry_run else "生成")
+    if args.dry_run:
+        return 0
+    if preparer.input_kind == "tokenizer" and not source.is_dir():
+        parser.error(f"tokenizer 输入目录不存在：{source}")
+    if preparer.input_kind == "file" and not source.is_file():
+        parser.error(f"数据输入文件不存在：{source}")
+    with _lock_output(output):
+        _generate(preparer, source, output)
     return 0

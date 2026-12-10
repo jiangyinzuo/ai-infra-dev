@@ -20,14 +20,13 @@ from threading import Event
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from aisbench.plan import Stage, stages
 from experiment.deployment import (
     ascend_worktree,
     core_worktree,
     load_deployment,
     load_snapshot,
 )
-from experiment.directories import new_id, prepared_directory, run_directory, runtime_root
+from experiment.directories import experiment_directory, new_id, runtime_root
 from experiment.network import deployment_networks
 from experiment.remote_process import (
     CLEANUP_FAILED,
@@ -177,12 +176,12 @@ def _node_revision(node: dict, home: Path, worktree: str, *, report: bool = Fals
 
 
 def services(config, group, directory, *, tiny_random=None, devices=None, dry_run=False, prepare=False,
-             script_dirs=None, expected_commit=None, expected_core_commit=None, source_root: Path | None = None):
+             source_dirs=None, expected_commit=None, expected_core_commit=None, source_root: Path | None = None):
     """Return the server, or the prefill, decode and proxy in startup order."""
     roles = backend_roles(config)
     split = len(roles) > 1
-    if script_dirs is not None and len(script_dirs) != len(roles):
-        raise ValueError(f"--script-dirs 需要为 {'、'.join(roles)} 各指定一个路径")
+    if source_dirs is not None and len(source_dirs) != len(roles):
+        raise ValueError(f"--source-dirs 需要为 {'、'.join(roles)} 各指定一个路径")
     selected = config["groups"][group]
     scenarios, scenario_files = {}, {}
     for role in roles:
@@ -222,8 +221,8 @@ def services(config, group, directory, *, tiny_random=None, devices=None, dry_ru
     if prepare and not dry_run:
         print("读取容器 HOME 并解析部署源码路径", flush=True)
     homes = {role: container_home(config[role], dry_run=dry_run) for role in roles}
-    scripts = (dict(zip(roles, script_dirs, strict=True)) if script_dirs is not None
-               else {role: checkout_path(home) for role, home in homes.items()})
+    checkouts = {role: checkout_path(home) for role, home in homes.items()}
+    sources = dict(zip(roles, source_dirs, strict=True)) if source_dirs is not None else checkouts
 
     def worktree_revision(name, expected, *, core=False):
         if not name:
@@ -231,7 +230,7 @@ def services(config, group, directory, *, tiny_random=None, devices=None, dry_ru
         if dry_run:
             return expected
         revisions = [
-            _node_revision(config[role], homes[role], name, report=prepare, script_dir=scripts[role])
+            _node_revision(config[role], homes[role], name, report=prepare, script_dir=sources[role])
             for role in roles
         ]
         revision = revisions[0]
@@ -240,10 +239,10 @@ def services(config, group, directory, *, tiny_random=None, devices=None, dry_ru
             raise ValueError(f"{label}{name} 的 P/D 提交不一致：P={revision}，D={revisions[1]}")
         if expected is not None and revision != expected:
             label = "固化 Core 工作树" if core else "固化工作树"
-            raise ValueError(f"{label} {name} 的 HEAD={revision}，预期={expected}；请重新 prepare")
+            raise ValueError(f"{label} {name} 的 HEAD={revision}，预期={expected}；请启动新实验")
         return revision
 
-    # 只有同一次 prepare 完成的快照须固定 HEAD，修复后可重新 prepare。
+    # 部署工作树的 HEAD 必须与本次实验记录的提交一致。
     commit = worktree_revision(worktree, expected_commit)
     if split and prepare and not dry_run and worktree:
         print(f"P/D 工作树提交一致（{commit}）", flush=True)
@@ -254,7 +253,7 @@ def services(config, group, directory, *, tiny_random=None, devices=None, dry_ru
 
     def vllm(role, network):
         address = network.address
-        node, home, script_dir = config[role], homes[role], scripts[role]
+        node, home, source_dir = config[role], homes[role], sources[role]
         port = node["port"]
         environment = {
             **no_proxy,
@@ -270,10 +269,10 @@ def services(config, group, directory, *, tiny_random=None, devices=None, dry_ru
         model = expand_home(node["model"], home)
         probe = ["command", "-v", "vllm"]
         checkout = python = None
-        core = script_dir / _WORKSPACE / core_name if core_name else None
+        core = source_dir / _WORKSPACE / core_name if core_name else None
         if worktree:
-            checkout = script_dir / _WORKSPACE / worktree
-            runtimes = script_dir.parent / "runtimes" / worktree if script_dirs else runtime_root(config, home)
+            checkout = source_dir / _WORKSPACE / worktree
+            runtimes = source_dir.parent / "runtimes" / worktree if source_dirs is not None else runtime_root(config, home)
             if core_name:
                 runtimes = runtimes / "core" / core_name
             python = runtimes / f"runtime-{runtime_suffix}/bin/python"
@@ -282,7 +281,7 @@ def services(config, group, directory, *, tiny_random=None, devices=None, dry_ru
                 check_args = [str(checkout), commit, str(core) if core else "", core_commit or "", *symbols]
                 probe = [str(python), "-c", check, *check_args]
                 if prepare:
-                    frozen = ["--frozen"] if script_dirs is not None else []
+                    frozen = ["--frozen"] if source_dirs is not None else []
                     probe = ["python3", "-c", installer, *frozen, *model_mode, model, probe[0], *probe[2:]]
         model_check = ""
         if model_only:
@@ -319,13 +318,13 @@ exec {shlex.join(entrypoint)} serve "$VLLM_TINY_MODEL_DIR" --tokenizer "$1" "${{
             command.extend(["--kv-transfer-config", json.dumps(transfer)])
         command.extend([
             "--config",
-            str(synced_path(config_file, script_dir, source_root=source_root)) if isinstance(config_file, Path)
+            str(synced_path(config_file, checkouts[role], source_root=source_root)) if isinstance(config_file, Path)
             else f"<generated>/{group}-{role}.yaml",
         ])
         if setup or preset is not None:
             command = ["bash", "-c", setup + "\n" + shell_exec, "vllm", *command]
         return Service(
-            role, node["host"], node["container"], address, port, command, environment, script_dir,
+            role, node["host"], node["container"], address, port, command, environment, checkouts[role],
             config_file=config_file, temp_dirs=temp_dirs, preflight=preflight, commit=commit,
             worktree=checkout, python=python, core=core, core_commit=core_commit,
         )
@@ -354,7 +353,7 @@ exec {shlex.join(entrypoint)} serve "$VLLM_TINY_MODEL_DIR" --tokenizer "$1" "${{
         {**no_proxy, _VISIBLE_DEVICES: ""},
         decode.checkout,
         commit=commit,
-        worktree=decode.worktree if script_dirs and proxy_spec is None else None,
+        worktree=decode.worktree if source_dirs is not None and proxy_spec is None else None,
     )
 
 
@@ -391,71 +390,6 @@ def wait_ready(service, probe_source, processes, logs, *, stop_at=None, cancel=N
             time.sleep(1)
         elif cancel.wait(1):
             break
-
-
-def _check_resume(config: dict, group: str, directory: Path, previous: Path, candidates: list[Stage]) -> None:
-    from experiment.orchestration.benchmark import discover_gpqa_inputs, read_gpqa
-    from experiment.orchestration.results import (
-        check_resume_config,
-        gpqa_questions,
-        resume_predictions,
-    )
-
-    print(f"检查 GPQA 续跑归档 {previous / 'aisbench-results.tar.gz'}", flush=True)
-    if not (previous / "aisbench-results.tar.gz").is_file():
-        raise ValueError(f"未找到 GPQA 续跑归档：{previous / 'aisbench-results.tar.gz'}")
-    resolved = {}
-    client = client_role(config)
-    if len(candidates) == 1:
-        stage = candidates[0]
-    else:
-        home = container_home(config[client])
-        resolved = discover_gpqa_inputs(config, directory, candidates, home)
-        if len(resolved) != 1:
-            raise ValueError("prepare --reuse 需要唯一的完整 GPQA Diamond 阶段，可通过 --stage 指定")
-        stage = next(stage for stage in candidates if stage.id in resolved)
-    settings = config["benchmark"]
-    roles = backend_roles(config)
-    scenarios, scenario_configs = {}, {}
-    for role in roles:
-        scenario_configs[role], scenarios[role] = scenario_file(config["groups"][group][role]["config"], directory)
-    validate_vllm_serve_group(
-        scenario_configs, directory, group,
-        {role: len(config[role]["devices"]) for role in roles},
-    )
-    task_config = directory / stage.config
-    tokenizer = settings.get("tokenizer_path") or config[client]["model"]
-    model = {"served": config["served_model"], "tokenizer": tokenizer, **{role: config[role]["model"] for role in roles}}
-    # 绝对路径和普通参数可先与归档比较，容器 HOME 只在确实需要时读取。
-    print("核对 AISBench 精度配置、服务配置与模型路径", flush=True)
-    check_resume_config(previous, stage, task_config, scenarios, {
-        key: value for key, value in model.items() if key == "served" or not (value == "~" or value.startswith("~/"))
-    })
-    print("读取服务容器 HOME 并解析模型和源码路径", flush=True)
-    if not resolved:
-        home = container_home(config[client])
-        resolved = discover_gpqa_inputs(config, directory, [stage], home)
-        if stage.id not in resolved:
-            raise ValueError(f"--reuse 需要完整 GPQA Diamond 精度任务：{stage.id}")
-    dataset = Path(resolved[stage.id])
-    stage = replace(stage, gpqa_dataset=str(dataset))
-    homes = {role: home if role == client else container_home(config[role]) for role in roles}
-    for role in roles:
-        model[role] = expand_home(model[role], homes[role])
-    model["tokenizer"] = expand_home(model["tokenizer"], home)
-    worktree = ascend_worktree(config, group)
-    if not worktree:
-        raise ValueError("GPQA 续跑需要 vllm_ascend_worktree 以核对归档的源码提交")
-    commits = [_node_revision(config[role], homes[role], worktree, report=True) for role in roles]
-    core = core_worktree(config, group)
-    core_commits = [_node_revision(config[role], homes[role], core, report=True) if core else None for role in roles]
-    print(f"读取并核对 {client} 容器 GPQA 数据集 {dataset}", flush=True)
-    content = read_gpqa(config, dataset)
-    questions = gpqa_questions(content)
-    digest = hashlib.sha256(content).hexdigest()
-    print(f"GPQA 数据集 {len(questions)} 题，SHA256={digest}，核对归档预测和标准答案", flush=True)
-    run = resume_predictions(previous, stage, task_config, scenarios, model, commits, digest, questions, core_commits=core_commits)
-    print(f"GPQA 归档兼容性校验通过，可复用 {len(run.predictions)}/{len(questions)} 条成功预测", flush=True)
 
 
 def _backends(plan):
@@ -675,19 +609,18 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true", help="打印命令或准备计划")
     mode.add_argument("--preflight", action="store_true", help="只检查后端 runtime，不启动模型服务")
     mode.add_argument("--prepare", action="store_true", help="在已准备的容器中校验模型并安装缺失的 runtime")
-    parser.add_argument("--reuse", type=Path, help="配合 --prepare，只读核对 GPQA 续跑归档与目标配置")
-    parser.add_argument("--stage", help="配合 --prepare --reuse，选择完整 GPQA Diamond 阶段")
     parser.add_argument("--run-id", help="实验运行 ID，独立部署时自动生成")
     parser.add_argument("--ready-file", type=Path, help="部署就绪时创建此文件，收到 stdin EOF 时回收服务")
     parser.add_argument("--require-fresh-start", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--config-dir", type=Path, help="部署清单中相对配置路径的基准目录")
-    parser.add_argument("--script-dirs", nargs="+", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--source-dirs", nargs="+", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--expected-commit", help=argparse.SUPPRESS)
     parser.add_argument("--expected-core-commit", help=argparse.SUPPRESS)
     parser.add_argument("--stop-at", type=float, help="停止服务的 Unix 时间戳")
     args = parser.parse_args()
     try:
-        config = load_snapshot(args.config) if args.script_dirs else load_deployment(args.config)
+        resolved = args.config.suffix == ".yaml"
+        config = load_snapshot(args.config) if resolved else load_deployment(args.config)
         roles = backend_roles(config)
         split = len(roles) > 1
         try:
@@ -696,30 +629,11 @@ def main() -> int:
             parser.error(str(error))
         directory = args.config_dir or args.config.resolve().parent
         worktree = ascend_worktree(config, args.group)
-        if args.prepare and split and not worktree:
-            raise ValueError(f"prepare 需要在 {args.group} 配置 vllm_ascend_worktree")
-        if args.stage is not None and args.reuse is None:
-            raise ValueError("--stage 需要 --prepare --reuse")
-        if args.reuse is not None:
-            if not split:
-                raise ValueError("GPQA --reuse 需要 P/D 部署")
-            from experiment.orchestration.benchmark import full_gpqa_stage
-
-            candidates = [stage for stage in stages(config["benchmark"])
-                          if (args.stage is None or stage.id == args.stage) and full_gpqa_stage(stage)]
-            if not args.prepare or not candidates:
-                raise ValueError("--reuse 需要 --prepare 和完整 GPQA Diamond 精度任务，且不能使用原生 --reuse")
-            if args.dry_run:
-                label = " / ".join(stage.id for stage in candidates)
-                print(f"{args.group}/{label}：只读核对 GPQA 续跑归档 {args.reuse} 与目标配置、源码提交及数据集")
-            else:
-                _check_resume(config, args.group, directory, args.reuse, candidates)
-            return 0
         parallel_start = split and config.get("parallel_start", False)
         plan = services(
             config, args.group, directory, tiny_random=args.tiny_random, devices=devices,
             dry_run=args.dry_run, prepare=args.prepare,
-            script_dirs=args.script_dirs, expected_commit=args.expected_commit, expected_core_commit=args.expected_core_commit,
+            source_dirs=args.source_dirs, expected_commit=args.expected_commit, expected_core_commit=args.expected_core_commit,
         )
         if args.dry_run:
             if args.prepare:
@@ -728,7 +642,7 @@ def main() -> int:
                 for service in _backends(plan):
                     image = config[service.role]["image"]
                     print(f"{service.role}  {service.host}/{service.container}  镜像 {image}，runtime {service.python or 'vllm'}")
-                print("prepare 检查后端宿主机，按需同步工具、拉取镜像、用 bindfs 创建或恢复并启动容器，核对 /mnt 直挂和 NFS")
+                print("检查宿主机，按需同步工具、拉取镜像、用 bindfs 创建或恢复并启动容器，核对 /mnt 直挂和 NFS")
                 tiny = config.get("tiny_random") is not None or args.tiny_random is not None
                 model_check = "模型配置（随机权重）" if tiny else "模型配置与分片"
                 if not worktree:
@@ -746,23 +660,21 @@ def main() -> int:
                 print("P/D 并行启动，两端就绪后启动 Proxy")
             for service in plan:
                 print(f"{service.role}  {service.host}/{service.container}  {service.url}")
-                if args.script_dirs and service.python:
+                if args.source_dirs and service.python:
                     print(f"  vLLM-Ascend：{service.worktree}\n  Python：{service.python}")
                 show_command(f"dry-run · {service.role}", service.command, host=service.host, container=service.container,
                              environment=service.environment, cwd=service.worktree, config_file=service.config_file,
                              temp_dirs=service.temp_dirs)
             return 0
-        if args.prepare:
-            root = args.config.resolve().parent if args.script_dirs else prepared_directory(config, Path.home(), new_id())
-            logs = root / "prepare-logs" / args.group
-        else:
-            logs = run_directory(config, args.run_id or new_id()) / args.group
+        runtime_root_dir = (args.config.resolve().parent if resolved else
+                            experiment_directory(config, Path.home(), args.run_id or new_id()))
+        logs = runtime_root_dir / ("setup-logs" if args.prepare else "") / args.group
         if args.preflight or args.prepare:
             _preflight(plan, logs, stop_at=args.stop_at, prepare=args.prepare)
             if args.prepare:
                 environment = importlib.import_module("experiment.vllm-ascend.environment")
                 environment.save_prepared_environment(config, plan, logs)
-                print(f"{args.group} 准备通过，日志 {logs}", flush=True)
+                print(f"{args.group} runtime 检查通过，日志 {logs}", flush=True)
             return 0
         if args.ready_file is None:
             print("Ctrl-C 停止本次部署", flush=True)

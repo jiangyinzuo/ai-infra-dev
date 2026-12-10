@@ -1,5 +1,6 @@
 """Stage the selected Git sources from the controller, never the model directory."""
 
+import json
 import re
 import shlex
 import subprocess
@@ -17,7 +18,8 @@ from worktree_sync import NON_FAST_FORWARD, sync_worktree
 
 from pyscript_common.dependency import DependencyWhenExecuteOnRemote
 
-from ..remote_process import checkout_path, container_home, in_container
+from ..directories import experiment_directory
+from ..remote_process import checkout_path, container_home, expand_home, in_container
 from ..topology import backend_roles
 
 _WORKSPACE = ASCEND.path.parent.relative_to(AI_INFRA_DEV.path)
@@ -35,21 +37,22 @@ if [[ -L $path || ! -e $path/.git || $(git -c "safe.directory=$path" -C "$path" 
     exit 1
 fi
 if ! revision=$(git -c "safe.directory=$path" -C "$path" rev-parse --verify --quiet HEAD); then
-    # Git 接收端可能已初始化，但上次传输中断、尚未收到提交。
+    # Git 接收端可能在上次传输中断后尚未收到提交。
     git -c "safe.directory=$path" -C "$path" symbolic-ref --quiet HEAD >/dev/null
     revision=missing
 fi
 if [[ $revision != missing ]]; then
-    changes=$(git -c "safe.directory=$path" -C "$path" status --porcelain --untracked-files=no --ignore-submodules=dirty)
+    changes=$(git -c "safe.directory=$path" -C "$path" status --porcelain --untracked-files="$2" --ignore-submodules="$3")
     [[ -z $changes ]] || { printf '存在未提交的源码修改，未覆盖：%s\n' "$path" >&2; exit 1; }
 fi
 printf '__PD_SOURCE__%s\n' "$revision"
 '''
 
 
-def _revision(node: dict, path: Path) -> str | None:
+def _revision(node: dict, path: Path, *, controller: bool = False) -> str | None:
     print(f"{node['host']}/{node['container']} 检查源码 {path}", flush=True)
-    command = in_container(node["host"], node["container"], "bash", "-c", _PROBE, "pd-source", str(path))
+    status_args = ("all", "none") if controller else ("no", "dirty")
+    command = in_container(node["host"], node["container"], "bash", "-c", _PROBE, "pd-source", str(path), *status_args)
     result = subprocess.run(command, check=False, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
     if result.stderr:
         print(result.stderr, end="", flush=True)
@@ -64,9 +67,19 @@ def _revision(node: dict, path: Path) -> str | None:
     return None if revision == "missing" else revision
 
 
-def prepare_sources(config: dict, worktrees: list[str], core_worktrees: list[str]) -> tuple[dict[str, str], dict[str, str]]:
-    if not worktrees and not core_worktrees:
-        return {}, {}
+def check_remote_controller(config: dict, driver: str) -> None:
+    for role in backend_roles(config):
+        node = config[role]
+        _require_remote_controller(node, checkout_path(container_home(node)), driver)
+
+
+def _require_remote_controller(node: dict, root: Path, driver: str) -> None:
+    if (actual := _revision(node, root, controller=True)) != driver:
+        raise ValueError(f"{node['host']}/{node['container']} 的 {root} HEAD={actual}，实验要求 {driver}")
+
+
+def prepare_sources(config: dict, worktrees: list[str], core_worktrees: list[str], *, driver: str,
+                    run_id: str) -> tuple[dict[str, str], dict[str, str], dict[str, Path]]:
     workspace = REPO_ROOT / _WORKSPACE
     local_ascend = workspace / ASCEND.path.name
     cores = {}
@@ -78,7 +91,7 @@ def prepare_sources(config: dict, worktrees: list[str], core_worktrees: list[str
         if f"vllm-{commit}" in worktrees:
             raise ValueError("Core 同步目录与选中的 vLLM-Ascend 工作树重名")
         cores[name] = commit
-    driver = git(REPO_ROOT, "rev-parse", "--verify", "HEAD", capture=True)
+    # 新运行可以快进远端开发仓。暂停后继续时只核验记录的提交。
     branch = AI_INFRA_DEV.branch or "main"
     selected = {}
     for name in worktrees:
@@ -87,22 +100,45 @@ def prepare_sources(config: dict, worktrees: list[str], core_worktrees: list[str
             raise ValueError(f"未找到本机 vLLM-Ascend 工作树：{source}")
         selected[name] = _local_revision(source)
 
-    for role in backend_roles(config):
+    roles = backend_roles(config)
+    homes = {}
+    for role in roles:
         node = config[role]
-        host = node["host"]
         root = checkout_path(container_home(node))
         if not root.is_absolute():
-            raise ValueError(f"{host} 的容器 HOME 必须是绝对路径")
+            raise ValueError(f"{node['host']} 的容器 HOME 必须是绝对路径")
         node["home"] = str(root.parent)
+        homes[role] = root.parent
         wrap = partial(container_exec, node["container"], attach_stdin=True)
         _prepare_node(node, root, wrap, driver, branch, local_ascend, selected, cores)
-    return selected, cores
+    freeze_runtime_sources(config, run_id, selected, cores)
+    source_dirs = {role: experiment_directory(config, homes[role], run_id) / role / "sources" for role in roles}
+    return selected, cores, source_dirs
+
+
+def freeze_runtime_sources(config: dict, run_id: str, revisions: dict[str, str], core_revisions: dict[str, str]) -> None:
+    if not (revisions or core_revisions):
+        return
+    for role in backend_roles(config):
+        node = config[role]
+        home = Path(node["home"])
+        root = checkout_path(home)
+        target = experiment_directory(config, home, run_id) / role / "sources"
+        native = node.get("native_artifacts_dir")
+        command = in_container(
+            node["host"], node["container"], "python3", "-I", "-B",
+            str(root / "code/dev/experiment/orchestration/freeze_sources.py"), str(root), str(target),
+            json.dumps(revisions), json.dumps(core_revisions), expand_home(native, home) if native else "",
+        )
+        result = subprocess.run(command, stdin=subprocess.DEVNULL, timeout=600, check=False)
+        if result.returncode:
+            raise RuntimeError(f"{node['host']}/{node['container']} 无法固定 vLLM 源码（{result.returncode}）：{target}")
 
 
 def _local_revision(source: Path) -> str:
     revision = git(source, "rev-parse", "--verify", "HEAD", capture=True)
     if git(source, "status", "--porcelain", "--untracked-files=no", "--ignore-submodules=dirty", capture=True):
-        raise ValueError(f"{source} 有未提交的源码，请提交后再自动准备")
+        raise ValueError(f"{source} 有未提交的源码修改，请提交后再运行")
     return revision
 
 
@@ -121,8 +157,9 @@ def _prepare_node(node, root, wrap, driver, branch, local_ascend, selected, core
         if status := push_checkout(replace(repo, path=path, parent_checkout=None), source, host, tip=tip, wrap_command=wrap):
             raise RuntimeError(f"{host}:{path} 同步失败（{status}），未强制覆盖远端内容")
 
-    if _revision(node, root) != driver:
+    if _revision(node, root, controller=True) != driver:
         push(AI_INFRA_DEV, root, REPO_ROOT, (branch, driver))
+        _require_remote_controller(node, root, driver)
     if pending and _revision(node, ascend) is None:
         push(ASCEND, ascend, local_ascend)
     for name, actual in pending:

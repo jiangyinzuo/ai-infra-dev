@@ -1,7 +1,6 @@
 """构造并执行使用原生任务配置的 AISBench 命令。"""
 
 import argparse
-import base64
 import hashlib
 import json
 import shlex
@@ -16,20 +15,23 @@ import yaml
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from aisbench.config_files import config_files
 from aisbench.plan import Stage, numbered_stages, option_value, stages
 from aisbench.run import build_command
 from experiment.deployment import load_deployment, load_snapshot
-from experiment.directories import run_directory, runtime_root
-from experiment.records import launch_services
+from experiment.directories import experiment_directory, runtime_root
 from experiment.network import service_network
 from experiment.orchestration.results import (
     Accuracy,
     gpqa_questions,
+    native_config_digest,
     read_artifacts,
     resume_predictions,
 )
+from experiment.records import launch_services
 from experiment.remote_process import (
     CLEANUP_FAILED,
+    REPO_ROOT,
     CleanupError,
     checkout_path,
     close_process,
@@ -65,21 +67,36 @@ def _run(
         close_process(process, "AISBench", log)
 
 
-def _commands(config, directory: Path, checkout: Path, home: Path, results_dir: Path, steps, address: str, *,
-              source_root: Path | None = None):
+def task_config_path(directory: Path, value: str) -> Path:
+    """Resolve a native AISBench config reference on the controller."""
+    if value.startswith("repo:"):
+        relative = Path(value.removeprefix("repo:"))
+        if relative.is_absolute() or ".." in relative.parts:
+            raise ValueError(f"无效的 repo AISBench 路径：{value}")
+        return (REPO_ROOT / relative).resolve()
+    return (directory / Path(value).expanduser()).resolve()
+
+
+def _remote_task(directory: Path, value: str, home: Path) -> Path:
+    local = task_config_path(directory, value)
+    return synced_path(local, checkout_path(home), source_root=REPO_ROOT.resolve())
+
+def _commands(config, directory: Path, home: Path, run_id: str, results_dir: Path, steps, address: str):
     settings = config["benchmark"]
     client = config[client_role(config)]
     tokenizer = settings.get("tokenizer_path") or client["model"]
     for step, stage in steps.items():
-        config_file = (directory / stage.config).resolve()
+        config_file = task_config_path(directory, stage.config)
+        remote_config = _remote_task(directory, stage.config, home)
         yield step, stage, config_file, build_command(
-            stage, synced_path(config_file, checkout, source_root=source_root), address=address, port=endpoint_port(config),
+            stage, remote_config, address=address, port=endpoint_port(config),
             model_name=config["served_model"], tokenizer_path=expand_home(tokenizer, home), work_dir=results_dir / stage.id,
         )
 
 
 def _archive(decode, results: Path, group_dir: Path, logs: Path) -> int:
-    command = in_container(decode["host"], decode["container"], "tar", "-C", str(results), "-czf", "-", "--", str(group_dir))
+    archive_path = Path(results.name) / group_dir
+    command = in_container(decode["host"], decode["container"], "tar", "-C", str(results.parent), "-czf", "-", "--", str(archive_path))
     with tempfile.NamedTemporaryFile(prefix="aisbench-results-", dir=logs, delete=False) as archive:
         partial = Path(archive.name)
         try:
@@ -93,14 +110,14 @@ def _archive(decode, results: Path, group_dir: Path, logs: Path) -> int:
     return 0
 
 
-def _archive_and_check(config, group_dir: Path, logs: Path) -> int:
+def _archive_and_check(config, group_dir: Path, logs: Path, run_id: str) -> int:
     attempted = {stage.id: stage for stage in stages(config["benchmark"])
-                 if not _has_options(stage, "--search", "-s") and (logs / f"{stage.id}.log").is_file()}
+                 if not _has_options(stage, "--search", "-s", "--dry-run") and (logs / f"{stage.id}.log").is_file()}
     if not attempted:
         return 0
     client = config[client_role(config)]
     home = container_home(client)
-    results = runtime_root(config, home) / "results"
+    results = experiment_directory(config, home, run_id) / "results"
     if _archive(client, results, group_dir, logs):
         return 1
     attempted = {label: stage for label, stage in attempted.items() if _expects_results(stage)}
@@ -134,13 +151,11 @@ def _archive_and_check(config, group_dir: Path, logs: Path) -> int:
                 print(f"可从已保存的 GPQA 预测续跑：{options}", file=sys.stderr)
     return int(any(not result["complete"] for result in report.values()))
 
-
 def dataset_cache(config: dict, home: Path) -> Path:
     settings = config["benchmark"]
     if path := settings.get("dataset_cache"):
         return Path(expand_home(path, home))
     return runtime_root(config, home) / "aisbench-inputs"
-
 
 def benchmark_environment(config: dict, home: Path, address: str) -> dict[str, str]:
     no_proxy = f"127.0.0.1,localhost,{address}"
@@ -183,155 +198,152 @@ def full_gpqa_stage(stage: Stage) -> bool:
                                  "--custom-dataset-infer-method"))
 
 
-_NATIVE_DATASETS = r'''
-def gpqa_type(dataset):
-    kind = dataset.get("type")
-    if isinstance(kind, type):
-        kind = f"{kind.__module__}.{kind.__name__}"
-    if isinstance(kind, str):
-        module, _, name = kind.rpartition(".")
-        if module in {"ais_bench.benchmark.datasets", "ais_bench.benchmark.datasets.gpqa"}:
-            return name
+def configure_inputs(config: dict, manifest_dir: Path, stage_ids: set[str]) -> None:
+    """Require task configs to come from the commit-matched controller repository."""
+    settings = config["benchmark"]
+    selected = [stage for stage in stages(settings) if stage.id in stage_ids]
+    root = REPO_ROOT.resolve()
+    references = {}
 
-def dataset_paths(config, cache):
-    datasets = config.get("datasets")
-    if not datasets:
-        raise ValueError("AISBench 配置缺少 datasets")
-    for dataset in datasets:
-        if not dataset.get("path"):
-            continue  # 生成型数据集不一定有本地文件。
-        path = cache / Path(dataset["path"]).expanduser()
-        kind = gpqa_type(dataset)
-        is_gpqa = kind in {"GPQADataset", "GPQASimpleEvalDataset"}
-        filename = dataset.get("name") if is_gpqa else dataset.get("file_name")
-        if filename:
-            path /= filename
-        readable = (path.is_file() and os.access(path, os.R_OK) and path.stat().st_size > 0
-                    or not is_gpqa and path.is_dir() and os.access(path, os.R_OK | os.X_OK))
-        yield dataset, kind, path, readable
-'''
+    def normalize(value: str, *, native: bool) -> str:
+        key = ("config" if native else "preparer", value)
+        if key in references:
+            return references[key]
+        path = task_config_path(manifest_dir, value)
+        if not path.is_relative_to(root):
+            raise ValueError(f"AISBench 配置和准备器必须位于当前 ai-infra-dev 仓库：{path}")
+        if not path.is_file():
+            raise FileNotFoundError(f"AISBench 配置或准备器不存在：{path}")
+        files = config_files(path) if native else (path,)
+        for source in files:
+            if not source.resolve().is_relative_to(root):
+                raise ValueError(f"AISBench 配置引用了仓库外的文件：{source}")
+        references[key] = f"repo:{path.relative_to(root).as_posix()}"
+        return references[key]
+
+    for stage in selected:
+        normalize(stage.config, native=True)
+        if stage.preparer:
+            normalize(stage.preparer, native=False)
+    for task in settings.get("tasks", []):
+        for key in ("config", "preparer"):
+            value = task.get(key)
+            ref = (key, value)
+            if value and ref in references:
+                task[key] = references[ref]
 
 _CHECK_INPUTS = r'''
-import base64
 import json
 import os
 import shutil
 import sys
-import tempfile
-from contextlib import nullcontext
 from pathlib import Path
 
-executable = shutil.which("ais_bench")
-if executable is None:
-    sys.exit("D 容器的 PATH 中未找到 ais_bench")
-print(f"  AISBench：{executable}", flush=True)
-
 from mmengine.config import Config
-''' + _NATIVE_DATASETS + r'''
 
-def full_diamond(dataset, cfg):
-    reader = dataset.get("reader_cfg") or {}
-    return (dataset.get("abbr") == "GPQA_diamond" and dataset.get("n", 1) == 1
-            and reader.get("test_range") is None and reader.get("test_split", "test") == "test"
-            and len(cfg.get("models", ())) == 1 and not cfg.get("model_dataset_combinations"))
+if shutil.which("ais_bench") is None:
+    sys.exit("测评容器的 PATH 中未找到 ais_bench")
 
-tokenizer = None
-if len(sys.argv) > 2:
+files, tokenizer = json.loads(sys.argv[1]), sys.argv[3] if len(sys.argv) > 3 else None
+if tokenizer is not None:
     sys.path.insert(0, sys.argv[2])
-    from aisbench.prepare import prepare_missing
-
-    tokenizer = Path(sys.argv[3])
-
-
-def inspect(config_file, eligible, cache):
-    cfg = Config.fromfile(str(config_file), format_python_code=False)
-    diamond_path = None
-    for dataset, kind, path, readable in dataset_paths(cfg, cache):
-        if not readable:
-            if tokenizer is None or not cfg.get("prepare_from_tokenizer"):
-                sys.exit(f"AISBench 数据路径不存在、不可读或为空：{path}")
-            if prepare_missing(config_file, tokenizer, path):
-                print(f"    已生成 AISBench 数据：{path}", flush=True)
-        print(f"    数据路径可读：{path}", flush=True)
-        if eligible and len(cfg["datasets"]) == 1 and kind == "GPQADataset" and full_diamond(dataset, cfg):
-            diamond_path = str(path.absolute())
-    return diamond_path
+    from aisbench.prepare import load_preparer, prepare_missing, show_preparation
 
 cache = Path(os.environ["AIS_BENCH_DATASETS_CACHE"])
-upload = len(sys.argv) == 1
-files = json.load(sys.stdin) if upload else json.loads(sys.argv[1])
 found = {}
-with (tempfile.TemporaryDirectory(prefix="aisbench-inspect-") if upload else nullcontext()) as directory:
-    for index, (source, (eligible, content)) in enumerate(files.items()):
-        print(f"  检查任务配置：{source}", flush=True)
-        config_file = Path(source)
-        if upload:
-            config_file = Path(directory) / str(index) / config_file.name
-            config_file.parent.mkdir()
-            config_file.write_bytes(base64.b64decode(content))
-        if path := inspect(config_file, eligible, cache):
-            found[source] = path
+for source, metadata in files.items():
+    print(f"  检查任务配置：{source}", flush=True)
+    cfg = Config.fromfile(source, format_python_code=False)
+    datasets = cfg.get("datasets")
+    if not datasets:
+        sys.exit(f"AISBench 配置缺少 datasets：{source}")
+    preparer = None
+    for dataset in datasets:
+        if not dataset.get("path"):
+            continue  # Generated datasets may have no local path.
+        kind = dataset.get("type")
+        if isinstance(kind, type):
+            kind = f"{kind.__module__}.{kind.__name__}"
+        module, _, name = kind.rpartition(".") if isinstance(kind, str) else ("", "", "")
+        is_gpqa = (module in {"ais_bench.benchmark.datasets", "ais_bench.benchmark.datasets.gpqa"}
+                   and name in {"GPQADataset", "GPQASimpleEvalDataset"})
+        path = cache / Path(dataset["path"]).expanduser()
+        filename = dataset.get("name" if is_gpqa else "file_name")
+        if filename:
+            path /= filename
+        readable = (path.is_file() and os.access(path, os.R_OK) and path.stat().st_size > 0
+                    or not is_gpqa and path.is_dir() and os.access(path, os.R_OK | os.X_OK))
+        if not readable and tokenizer is not None and metadata["preparer"]:
+            preparer_path = Path(metadata["preparer"])
+            preparer = preparer or load_preparer(preparer_path)
+            if preparer.input_kind != "tokenizer":
+                sys.exit(f"数据路径不存在：{path}。请先用 aisbench prepare --preparer {preparer_path} --source SOURCE --output {path} 准备原始数据")
+            show_preparation(preparer_path, preparer, Path(tokenizer), path, "按需准备")
+            if prepare_missing(preparer, Path(tokenizer), path):
+                print(f"    已生成 AISBench 数据：{path}", flush=True)
+            readable = True
+        if not readable:
+            sys.exit(f"AISBench 数据路径不存在、不可读或为空：{path}")
+        print(f"    数据路径可读：{path}", flush=True)
+        reader = dataset.get("reader_cfg") or {}
+        if (metadata["eligible"] and len(datasets) == 1 and is_gpqa and name == "GPQADataset"
+                and dataset.get("abbr") == "GPQA_diamond" and dataset.get("n", 1) == 1
+                and reader.get("test_range") is None and reader.get("test_split", "test") == "test"
+                and len(cfg.get("models", ())) == 1 and not cfg.get("model_dataset_combinations")):
+            found[source] = str(path.absolute())
 print("\0" + json.dumps(found))
 '''
 
 
-def _inspect_inputs(config: dict, selected: dict[Stage, Path], home: Path, *, upload: bool,
-                    prepare_root: Path | None = None) -> dict[str, str]:
+def check_inputs(config: dict, directory: Path, stage_ids: set[str], *, prepare: bool = False) -> dict[str, str]:
+    """Validate selected AISBench configs and prepare missing tokenizer-backed datasets."""
+    settings = config["benchmark"]
+    selected = [stage for stage in stages(settings) if stage.id in stage_ids]
     if not selected:
         return {}
     role = client_role(config)
     node = config[role]
+    home = container_home(node)
     cache = dataset_cache(config, home)
-    candidates = {stage.id: path for stage, path in selected.items() if full_gpqa_stage(stage)}
-    eligible = set(candidates.values())
-    command = ["env", "ASCEND_RT_VISIBLE_DEVICES=", "HF_HUB_OFFLINE=1", "TRANSFORMERS_OFFLINE=1",
-               f"AIS_BENCH_DATASETS_CACHE={cache}", "python3", "-B", "-c", _CHECK_INPUTS]
+    files = {}
+    candidates = {}
+    directory = directory.resolve()
+    for stage in selected:
+        path = str(_remote_task(directory, stage.config, home))
+        eligible = full_gpqa_stage(stage)
+        preparer = str(_remote_task(directory, stage.preparer, home)) if stage.preparer and prepare else None
+        item = files.setdefault(path, {"eligible": False, "preparer": preparer})
+        if item["preparer"] != preparer and preparer:
+            if item["preparer"] is not None:
+                raise ValueError(f"一个 AISBench 配置不能使用不同准备器：{path}")
+            item["preparer"] = preparer
+        item["eligible"] |= eligible
+        if eligible:
+            candidates[stage.id] = path
+    environment = benchmark_environment(config, home, "localhost")
+    command = ["env", *(f"{key}={value}" for key, value in environment.items()),
+               "python3", "-B", "-c", _CHECK_INPUTS, json.dumps(files)]
+    if prepare:
+        tokenizer = settings.get("tokenizer_path") or node["model"]
+        command.extend((str(checkout_path(home) / "code/dev"), expand_home(tokenizer, home)))
     print(f"{role} {node['host']}/{node['container']} · 数据缓存：{cache}", flush=True)
     try:
-        files = {str(path): (path in eligible, base64.b64encode(path.read_bytes()).decode() if upload else None)
-                 for path in dict.fromkeys(selected.values())}
-        payload = json.dumps(files)
-        if not upload:
-            command.append(payload)
-        if prepare_root is not None:
-            tokenizer = config["benchmark"].get("tokenizer_path") or node["model"]
-            command.extend((str(prepare_root / "code/dev"), expand_home(tokenizer, home)))
-        transport = in_container(node["host"], node["container"], "bash", "-lc", shlex.join(command),
-                                 attach_stdin=upload)
-        stdin = {"input": payload} if upload else {"stdin": subprocess.DEVNULL}
-        process = subprocess.run(transport, stdout=subprocess.PIPE, text=True,
-                                 timeout=600 if prepare_root is not None else 60, **stdin)
+        transport = in_container(node["host"], node["container"], "bash", "-lc", shlex.join(command))
+        process = subprocess.run(
+            transport, check=False, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True,
+            timeout=600 if prepare else 60,
+        )
         checks, separator, metadata = process.stdout.rpartition("\0")
         print(checks if separator else process.stdout, end="", flush=True)
         process.check_returncode()
         found = json.loads(metadata)
-        resolved = {stage_id: found[str(path)] for stage_id, path in candidates.items() if str(path) in found}
-        if not upload:
-            for dataset in dict.fromkeys(resolved.values()):
-                count = len(gpqa_questions(read_gpqa(config, Path(dataset))))
-                print(f"  GPQA：{dataset}（{count} 题）", flush=True)
+        resolved = {stage: found[path] for stage, path in candidates.items() if path in found}
+        for dataset in dict.fromkeys(resolved.values()):
+            count = len(gpqa_questions(read_gpqa(config, Path(dataset))))
+            print(f"  GPQA：{dataset}（{count} 题）", flush=True)
+        return resolved
     except (OSError, ValueError, subprocess.SubprocessError) as error:
-        detail = str(error) if not isinstance(error, subprocess.SubprocessError) else type(error).__name__
-        raise RuntimeError(f"{node['host']}/{node['container']} 的 AISBench 输入预检失败：{detail}") from error
-    return resolved
-
-
-def check_inputs(config: dict, local_snapshot: Path, client_snapshot: Path, stage_ids: set[str], *,
-                 prepare: bool = False) -> dict[str, str]:
-    """在测评容器检查冻结任务的数据路径，按需生成允许自动准备的输入。"""
-    if not stage_ids:
-        return {}
-    selected = {
-        stage: client_snapshot / (local_snapshot.parent / stage.config).resolve().relative_to(local_snapshot)
-        for stage in stages(config["benchmark"]) if stage.id in stage_ids
-    }
-    return _inspect_inputs(config, selected, container_home(config[client_role(config)]), upload=False,
-                           prepare_root=client_snapshot if prepare else None)
-
-
-def discover_gpqa_inputs(config: dict, directory: Path, selected: list[Stage], home: Path) -> dict[str, str]:
-    """在测评容器临时加载本机任务文件，用于 prepare --reuse。"""
-    return _inspect_inputs(config, {stage: (directory / stage.config).resolve() for stage in selected}, home, upload=True)
+        raise RuntimeError(f"{node['host']}/{node['container']} 的 AISBench 输入预检失败：{error}") from error
 
 
 def _prepare_accuracy(config, stage, home, config_file, logs, command, reuse):
@@ -346,6 +358,7 @@ def _prepare_accuracy(config, stage, home, config_file, logs, command, reuse):
         launch_command = launch_entries[role]["command"]
         model[role] = launch_command[launch_command.index("serve") + 1]
     metadata = {"expected": len(questions), "dataset_sha256": hashlib.sha256(content).hexdigest(), "model": model,
+                "native_config_sha256": native_config_digest(config_file),
                 "aisbench_args": stage.args}
     if reuse is not None:
         previous = resume_predictions(
@@ -409,7 +422,8 @@ def _write_stage_metadata(output: Path, work_dir: Path, group: str, stage: Stage
     """Persist the selected invocation and native config identity beside its work directory."""
     payload = {"version": 1, "group": group, "stage": stage.id, "work_dir": str(work_dir),
                "args": command[1:-1], "command": command, "environment": environment or {},
-               "config_file": str(config_file) if config_file is not None else None,
+               "config_file": (stage.config if stage.config.startswith("repo:") else str(config_file))
+               if config_file is not None else None,
                "config_sha256": hashlib.sha256(config_file.read_bytes()).hexdigest()
                if config_file is not None else None}
     if host is not None and container is not None:
@@ -425,7 +439,7 @@ def _write_stage_metadata(output: Path, work_dir: Path, group: str, stage: Stage
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("config", type=Path, help="Pkl 部署清单或 prepare 生成的 deployment.yaml")
+    parser.add_argument("config", type=Path, help="Pkl 部署清单或 runtime 中的 deployment.yaml")
     modes = parser.add_subparsers(dest="mode", required=True)
     run = modes.add_parser("run", help="执行一组性能和精度测评")
     run.add_argument("--group", required=True)
@@ -434,13 +448,13 @@ def main() -> int:
     run.add_argument("--stage", help="只运行指定测评")
     run.add_argument("--reuse", type=Path, help="包含先前 GPQA 归档的部署组目录")
     run.add_argument("--config-dir", type=Path, help="部署清单中相对配置路径的基准目录")
-    run.add_argument("--script-dir", type=Path, help=argparse.SUPPRESS)
     run.add_argument("--dry-run", action="store_true")
     archive = modes.add_parser("archive", help="归档一组测评的原始结果")
     archive.add_argument("--group", required=True)
     archive.add_argument("--run-id", required=True)
     args = parser.parse_args()
-    config = load_snapshot(args.config) if args.config.suffix == ".yaml" else load_deployment(args.config)
+    snapshot = args.config.suffix == ".yaml"
+    config = load_snapshot(args.config) if snapshot else load_deployment(args.config)
     role = client_role(config)
     node = config[role]
     dry_run = args.mode == "run" and args.dry_run
@@ -449,14 +463,14 @@ def main() -> int:
     if args.group not in config["groups"]:
         parser.error(f"未知部署组：{args.group}")
     run_id = args.run_id or "dry-run"
-    logs = run_directory(config, run_id) / args.group
-    group_dir = Path(run_id) / args.group
+    directory = args.config.resolve().parent
+    logs = directory / args.group
+    group_dir = Path(args.group)
     if args.mode == "archive":
-        return _archive_and_check(config, group_dir, logs)
+        return _archive_and_check(config, group_dir, logs, run_id)
     home = container_home(node, dry_run=dry_run)
-    results = runtime_root(config, home) / "results"
-    directory = args.config_dir or args.config.resolve().parent
-    checkout = args.script_dir or checkout_path(home)
+    results = experiment_directory(config, home, run_id) / "results"
+    checkout = checkout_path(home)
     group_index = list(config["groups"]).index(args.group) + 1
     steps = numbered_stages(stages(config["benchmark"]), group_index, args.step, args.stage)
     if not steps:
@@ -469,7 +483,7 @@ def main() -> int:
             parser.error("--reuse 需要用 --stage 选择完整 GPQA Diamond 精度任务")
     results_dir = results / group_dir
     address = service_network(config, role, preview=dry_run).address
-    commands = _commands(config, directory, checkout, home, results_dir, steps, address)
+    commands = _commands(config, args.config_dir or directory, home, run_id, results_dir, steps, address)
     if args.dry_run:
         for step, stage, _, command in commands:
             if args.reuse is not None:

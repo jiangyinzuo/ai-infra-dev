@@ -17,7 +17,11 @@ def _git(repo: Path, *args: str) -> str:
 
 
 def _add_deploy_worktree(source: Path, target: Path, commit: str) -> None:
-    # 隔离 HEAD、索引和文件；复用主仓 Git 对象，避免在同机重新打包。
+    if target.exists():
+        if _git(target, "rev-parse", "HEAD") != commit:
+            raise ValueError(f"已存在的部署工作树 {target} 不在预期提交 {commit}，拒绝覆盖")
+        return
+    target.parent.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, GIT_LFS_SKIP_SMUDGE="1", GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="")
     subprocess.run(
         ["git", "-c", f"safe.directory={source}", "-C", str(source), "-c", "core.hooksPath=/dev/null",
@@ -54,7 +58,7 @@ def freeze_sources(home_checkout: Path, frozen: Path, revisions: dict[str, str],
                    core_revisions: dict[str, str], native_dir: str = "") -> None:
     src = home_checkout / WORKSPACE
     dst = frozen / WORKSPACE
-    dst.mkdir(parents=True)
+    dst.mkdir(parents=True, exist_ok=True)
     for name, commit in revisions.items():
         ascend = src / name
         if _git(ascend, "rev-parse", "HEAD") != commit:

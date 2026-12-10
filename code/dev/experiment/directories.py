@@ -14,11 +14,7 @@ def runtime_root(config: dict, home: Path) -> Path:
     return home / (path.relative_to("~") if path.parts[:1] == ("~",) else path)
 
 
-def prepared_directory(config: dict, home: Path, preparation_id: str) -> Path:
-    return runtime_root(config, home) / "prepared" / preparation_id
-
-
-def run_directory(config: dict, run_id: str) -> Path:
-    if not run_id or Path(run_id).name != run_id or run_id in {".", ".."}:
-        raise ValueError(f"无效的 run ID：{run_id!r}")
-    return runtime_root(config, Path.home()) / "runs" / run_id
+def experiment_directory(config: dict, home: Path, runtime_id: str) -> Path:
+    if not runtime_id or Path(runtime_id).name != runtime_id or runtime_id in {".", ".."}:
+        raise ValueError(f"无效的 runtime ID：{runtime_id!r}")
+    return runtime_root(config, home) / runtime_id

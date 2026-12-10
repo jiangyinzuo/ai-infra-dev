@@ -17,6 +17,7 @@ from .run_source import (
     RunSource,
     experiment_sources,
     native_source,
+    service_only,
     standalone_sources,
 )
 
@@ -151,7 +152,9 @@ def _serve(source):
     directory = source.group_dir
     record = read_object(directory / "startup.json")
     state = controller_state(directory.parent)
-    pending = "starting" if state == "running" else "unknown"
+    if source.paused:
+        state = "paused"
+    pending = {"running": "starting", "paused": "not_started"}.get(state, "unknown")
     startup = "failed" if source.startup_failed or (directory / "error.txt").is_file() else pending
     return {"mode": "serve", "unit": source.unit, "group": source.group, "source": str(directory),
             "status": state, "startup_status": record.get("status", startup), "elapsed_seconds": record.get("elapsed_seconds")}
@@ -206,6 +209,18 @@ def _log_paths(source: RunSource) -> dict[str, str | list[str]]:
                        if path.suffix in {".out", ".log"} and path.is_file())
         if files:
             paths["aisbench"] = files
+    if source.group_dir is not None:
+        output = source.group_dir.parent
+        if (log := output / "host-prepare.log").is_file():
+            paths["host_prepare"] = str(log.absolute())
+        setup = output / "setup-logs" / source.group_dir.name
+        for role in ("server", "prefill", "decode", "proxy"):
+            container_log = output / f"{role}-container-prepare.log"
+            if container_log.is_file():
+                paths[f"{role}_container_prepare"] = str(container_log.absolute())
+            log = setup / f"{role}-prepare.log"
+            if log.is_file():
+                paths[f"{role}_prepare"] = str(log.absolute())
     return paths
 
 
@@ -230,9 +245,7 @@ def _history(mode: str) -> list[dict]:
             print(f"{output}: {error}", file=sys.stderr)
             continue
         benchmark = config.get("benchmark", {})
-        modes = {task["kind"] for task in tasks(benchmark)}
-        if benchmark.get("tasks") == []:
-            modes.add("serve")
+        modes = {"serve"} if service_only(output, benchmark) else {task["kind"] for task in tasks(benchmark)}
         if mode != "auto" and mode not in modes:
             continue
         groups = [name for name in config.get("groups", {}) if (output / name).is_dir()]

@@ -1,12 +1,3 @@
-## PD分离的实现细节：prompt中的最后一个token
-
-方案一：同时被Prefill和Decode算两遍
-- 此时，最后一页是下一次forward确定会写入KVCache的页。HiSparse中需要把这一页加载到Resident。(vllm-ascend)
-
-方案二：传logits
-
-方案三：传token ID
-
 ## nixl
 ```bash
 uv pip install --python .venv/bin/python \

@@ -16,7 +16,12 @@ def state_dir() -> Path:
 def register(run_id: str, output: Path) -> None:
     registry = state_dir() / "runs"
     registry.mkdir(parents=True, exist_ok=True)
-    (registry / run_id).symlink_to(output, target_is_directory=True)
+    entry = registry / run_id
+    if entry.is_symlink():
+        if entry.resolve() == output.resolve():
+            return
+        raise FileExistsError(f"实验登记 {entry} 已指向其他 runtime")
+    entry.symlink_to(output, target_is_directory=True)
 
 
 def _entries(directory: Path):

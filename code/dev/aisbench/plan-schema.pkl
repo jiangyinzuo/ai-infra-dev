@@ -3,6 +3,8 @@ module BenchmarkPlan
 class Task {
   name: String(matches(Regex("[A-Za-z0-9][A-Za-z0-9_.-]*")))
   config: String(!isBlank)
+  // Optional input converter; AISBench itself only consumes config and aisbench_args.
+  preparer: String(!isBlank)? = null
   // One native ais_bench invocation. Each entry is a single argument, including values with spaces.
   aisbench_args: Listing<String>
 }

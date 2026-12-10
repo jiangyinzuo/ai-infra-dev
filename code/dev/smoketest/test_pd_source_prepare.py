@@ -32,17 +32,17 @@ def test_prepare_stages_selected_commits_without_copying_weights(tmp_path, monke
     monkeypatch.setenv("GIT_COMMITTER_EMAIL", "smoke@example.test")
     monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "ssh")
 
-    def init(path):
+    def init(path, *, ignore="generated"):
         path.mkdir(parents=True, exist_ok=True)
         git(path, "init", "-q", "-b", "main")
         (path / "tracked").write_text("original\n")
-        (path / ".gitignore").write_text("generated\n")
+        (path / ".gitignore").write_text(ignore + "\n")
         git(path, "add", "tracked", ".gitignore")
         git(path, "commit", "-qm", "initial")
         return git(path, "rev-parse", "HEAD")
 
     local = tmp_path / "controller"
-    driver = init(local)
+    driver = init(local, ignore="/code/vllm-ascend-workspace/")
     core_name = "core-dev" if mode == "explicit-core" else None
     workspace = Path("code/vllm-ascend-workspace")
     core_commit = init(local / workspace / core_name) if core_name else None
@@ -77,13 +77,21 @@ def test_prepare_stages_selected_commits_without_copying_weights(tmp_path, monke
     homes = {f"pd-{role}": tmp_path / f"{role} home" for role in roles}
     monkeypatch.setattr(source_prepare, "container_home", lambda node: homes[node["host"]])
     monkeypatch.setattr(source_prepare, "in_container", lambda host, container, *args: on_host(host, "docker", "exec", "--user", "root", container, *args))
-    config = {role: {"host": f"pd-{role}", "container": role} for role in roles}
+    config = {"runtime_dir": "~/runtime", **{role: {"host": f"pd-{role}", "container": role} for role in roles}}
+    monkeypatch.setattr(source_prepare, "freeze_runtime_sources", lambda *_args, **_kwargs: None)
     core_names = [core_name] if core_name else []
     destinations = [home / "ai-infra-dev" for home in homes.values()]
 
-    assert source_prepare.prepare_sources(config, list(selected), core_names) == (
-        selected, {core_name: core_commit} if core_name else {},
-    )
+    def prepare():
+        return source_prepare.prepare_sources(
+            config, list(selected), core_names, driver=driver, run_id="source-test",
+        )
+
+    expected_source_dirs = {
+        role: homes[config[role]["host"]] / "runtime" / "source-test" / role / "sources"
+        for role in roles
+    }
+    assert prepare() == (selected, {core_name: core_commit} if core_name else {}, expected_source_dirs)
     for checkout in destinations:
         assert git(checkout, "rev-parse", "HEAD") == driver
         remote_workspace = checkout / workspace
@@ -100,7 +108,7 @@ def test_prepare_stages_selected_commits_without_copying_weights(tmp_path, monke
     target = staging / "feature-a"
     source = main.with_name("feature-a")
     if mode in {"repeat", "standalone", "explicit-core"}:
-        source_prepare.prepare_sources(config, list(selected), core_names)
+        prepare()
         return
     if mode == "detached":
         git(target, "switch", "--detach")
@@ -126,7 +134,7 @@ def test_prepare_stages_selected_commits_without_copying_weights(tmp_path, monke
             git(source, "add", "-f", "generated")
         git(source, "commit", "-qam", "advance local worktree")
     if mode in {"behind", "detached"}:
-        source_prepare.prepare_sources(config, list(selected), core_names)
+        prepare()
         for checkout in destinations:
             updated = checkout / workspace / "feature-a"
             assert git(updated, "rev-parse", "HEAD") == git(source, "rev-parse", "HEAD")
@@ -135,7 +143,7 @@ def test_prepare_stages_selected_commits_without_copying_weights(tmp_path, monke
     else:
         before = {file.name: file.read_bytes() for file in target.iterdir() if file.is_file()}
         with pytest.raises(RuntimeError, match="检查源码失败|工作树同步失败") as error:
-            source_prepare.prepare_sources(config, list(selected), core_names)
+            prepare()
         assert git(target, "rev-parse", "HEAD") == original_head
         assert {file.name: file.read_bytes() for file in target.iterdir() if file.is_file()} == before
     assert git(target, "branch", "--show-current") == original_branch

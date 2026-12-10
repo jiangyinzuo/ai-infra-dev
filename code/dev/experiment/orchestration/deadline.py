@@ -1,4 +1,4 @@
-"""Controller-local return time; does not change a reservation or a frozen manifest."""
+"""Controller-local return time; does not change a reservation or deployment manifest."""
 
 import argparse
 import fcntl

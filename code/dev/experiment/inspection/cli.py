@@ -17,31 +17,20 @@ from .report import Command, Report
 
 
 def _add_control_steps(ctx: Context, report: Report) -> None:
-    """Record the optional orchestration entrypoints alongside native commands."""
-    entry = [sys.executable, "-EP", "-B", str(REPO_ROOT / "code/dev"), "experiment"]
-    prepared = ctx.prepared_directory
-    all_groups = tuple(ctx.config["groups"])
-    selections = [()] if ctx.groups == all_groups else [("--group", group) for group in ctx.groups]
-    prepare_invocation = ctx.source.get("prepare_invocation")
+    """Report the single run entrypoint and native reproducibility commands."""
+    entry = [sys.executable, "-EP", "-B", str(REPO_ROOT / "code/dev"), "experiment", "run"]
+    runtime = ctx.runtime_directory
     source_manifest = ctx.source_manifest
-    has_manifest = source_manifest is not None and source_manifest.is_file()
-    if ctx.prepared_directory is not None and isinstance(prepare_invocation, list):
-        report.add_command(Command("orchestration", "experiment prepare", prepare_invocation,
-                                   status="运行记录中的 prepare 命令"))
-    elif has_manifest and ctx.evidence_directory is None:
-        for flags in selections:
-            report.add_command(Command("orchestration", "experiment prepare",
-                                       [*entry, "prepare", "--config", str(source_manifest), *flags]))
-    invocation = ctx.source.get("run_invocation")
-    if ctx.actual_run and invocation:
+    if ctx.actual_run and (invocation := ctx.source.get("run_invocation")):
         report.add_command(Command("orchestration", "experiment run", invocation, status="运行记录中的命令"))
-    elif prepared is not None or has_manifest:
-        saved_groups = tuple(ctx.source.get("prepared_groups", all_groups))
-        run_selections = [()] if prepared is not None and ctx.groups == saved_groups else selections
-        for flags in run_selections:
+    elif runtime is not None and ctx.source.get("runtime_id") and not ctx.frozen_root and not ctx.actual_run:
+        report.add_command(Command("orchestration", "experiment run", [*entry, "--runtime-dir", str(runtime)],
+                                   status="准备完成，可继续启动服务"))
+    elif source_manifest is not None and source_manifest.is_file():
+        selections = [()] if ctx.groups == tuple(ctx.config["groups"]) else [("--group", group) for group in ctx.groups]
+        for flags in selections:
             report.add_command(Command("orchestration", "experiment run",
-                [*entry, "run", "--prepared", str(prepared or "<PREPARED_DIR>"), *flags],
-                status="使用 prepare 打印的就绪目录" if prepared is None else None))
+                                       [*entry, "--config", str(source_manifest), *flags]))
 
 
 def _add_hosts(ctx: Context, report: Report, roles: tuple[str, ...]) -> None:
@@ -55,17 +44,17 @@ def _add_hosts(ctx: Context, report: Report, roles: tuple[str, ...]) -> None:
             "devices": node.get("devices"),
             "address": node.get("address"),
         }
-        if ctx.prepared_directory is not None:
-            container_log = ctx.prepared_directory / f"{role}-container-prepare.log"
+        if ctx.runtime_directory is not None:
+            container_log = ctx.runtime_directory / f"{role}-container-prepare.log"
             if container_log.is_file():
-                hosts[role]["container_prepare_log"] = report.local_path(container_log)
+                hosts[role]["container_setup_log"] = report.local_path(container_log)
             for group in ctx.groups:
-                runtime_log = ctx.prepared_directory / "prepare-logs" / group / f"{role}-prepare.log"
+                runtime_log = ctx.runtime_directory / "setup-logs" / group / f"{role}-prepare.log"
                 if runtime_log.is_file():
-                    hosts[role].setdefault("runtime_prepare_logs", {})[group] = report.local_path(runtime_log)
+                    hosts[role].setdefault("runtime_setup_logs", {})[group] = report.local_path(runtime_log)
     report.facts["部署目标"] = hosts
-    if ctx.prepared_directory is not None:
-        host_log = ctx.prepared_directory / "host-prepare.log"
+    if ctx.runtime_directory is not None:
+        host_log = ctx.runtime_directory / "host-prepare.log"
         if host_log.is_file():
             report.facts["宿主机准备日志"] = report.local_path(host_log)
 
@@ -114,7 +103,14 @@ def _summarize_environment(ctx: Context, report: Report, roles: tuple[str, ...])
 
 def _show_manifest(ctx: Context) -> None:
     manifest, source_manifest = ctx.manifest, ctx.source_manifest
-    kind = "运行记录" if ctx.actual_run else "冻结清单" if ctx.evidence_directory else "部署计划"
+    if ctx.actual_run:
+        kind = "运行记录"
+    elif ctx.frozen_root is not None:
+        kind = "历史部署清单"
+    elif ctx.runtime_directory is not None:
+        kind = "运行目录部署清单"
+    else:
+        kind = "部署计划"
     print(title("【experiment inspect · 实验复现】"))
     with manifest.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
@@ -128,10 +124,10 @@ def _show_manifest(ctx: Context) -> None:
         expected = ctx.source.get("source_manifest_sha256")
         print(f"原始 Pkl 清单：{source_manifest}（SHA-256 {expected or current_source_digest}）")
         if expected and current_source_digest != expected:
-            print(f"警告：当前原始 Pkl SHA-256={current_source_digest}，与实验记录={expected} 不同；以下方冻结 deployment.yaml 和原生配置为准。")
+            print(f"警告：当前原始 Pkl SHA-256={current_source_digest}，与运行记录={expected} 不同；按运行目录中的 deployment.yaml 和原生配置复现。")
     elif source_manifest is not None and source_manifest != manifest:
         print(f"原始 Pkl 清单路径已不可用：{source_manifest}")
-        print("可从冻结 deployment.yaml 和原生配置复现实验。")
+        print("按运行目录中的 deployment.yaml、原生配置和命令复现实验。")
     print(f"服务模型名：{ctx.config.get('served_model', '未记录')}\n实验组：{', '.join(ctx.groups)}")
 
 
@@ -144,11 +140,12 @@ def inspect_experiment(args: argparse.Namespace) -> int:
     _add_hosts(ctx, report, roles)
     _add_control_steps(ctx, report)
     if ctx.source_manifest is None and ctx.evidence_directory is not None:
-        report.facts["原始 Pkl 清单"] = "运行证据未记录原始 Pkl 路径或哈希；以冻结 deployment.yaml、原生配置和命令为准。"
-    report.facts["脚本版本"] = {
-        "ai-infra-dev commit": ctx.source.get("ai_infra_dev_commit", "未记录"),
-        "本地脚本有未提交改动": ctx.source.get("experiment_files_dirty"),
-        "远端快照 SHA-256": (ctx.source.get("script_snapshot") or {}).get("remote_bundle_sha256"),
-    }
+        report.facts["原始 Pkl 清单"] = "运行记录未保存原始 Pkl 路径或哈希；可从运行目录中的 deployment.yaml、原生配置和命令复现实验。"
+    version = {"ai-infra-dev commit": ctx.source.get("ai_infra_dev_commit", "未记录")}
+    if "experiment_files_dirty" in ctx.source:
+        version["本地脚本有未提交改动"] = ctx.source["experiment_files_dirty"]
+    if digest := (ctx.source.get("script_snapshot") or {}).get("remote_bundle_sha256"):
+        version["远端快照 SHA-256"] = digest
+    report.facts["脚本版本"] = version
     render(report, preview=ctx.evidence_directory is None)
     return 0

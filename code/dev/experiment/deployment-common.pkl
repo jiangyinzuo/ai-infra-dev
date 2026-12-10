@@ -42,7 +42,10 @@ benchmark {
   // AISBench 原生任务文件的相对路径以 --config 指定的清单为基准。
   tasks {
     for (task in defaultPlan.tasks) {
-      (task) { config = "../aisbench/\(task.config)" }
+      (task) {
+        config = "../aisbench/\(task.config)"
+        preparer = if (task.preparer != null) "../aisbench/\(task.preparer)" else null
+      }
     }
   }
 }

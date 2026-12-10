@@ -28,7 +28,7 @@ def _repair_command(action: str, host: str) -> list[str]:
 
 
 def _repair_host(action: str, host: str, log: Path) -> int:
-    # 宿主机修复只在 prepare 时加载容器管理模块。
+    # 宿主机修复只在 experiment run 的准备阶段加载容器管理模块。
     if str(CONTAINER_DEV_DIR) not in sys.path:
         sys.path.insert(0, str(CONTAINER_DEV_DIR))
     if action == "sync-repo":

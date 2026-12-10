@@ -85,7 +85,13 @@ def _configuration(ctx: Context, report: Report, group: str, role: str, node: di
     elif generated is not None and ctx.evidence_directory is None:
         content = generated
         facts['配置来源'] = '按所选部署组生成'
-    elif ctx.frozen_root and Path(target) == ctx.checkout(role) / relative:
+    if (content is None and ctx.runtime_directory is not None and ctx.frozen_root is None
+            and Path(target) == ctx.role_runtime(role) / relative):
+        stored = ctx.runtime_directory / relative
+        if stored.is_file():
+            content = stored.read_text(encoding='utf-8')
+            facts['配置来源'] = report.local_path(stored)
+    if content is None and ctx.frozen_root and Path(target) == ctx.checkout(role) / relative:
         local = (ctx.frozen_root / relative).resolve()
         if local.is_relative_to(ctx.frozen_root) and local.is_file():
             content = local.read_text(encoding='utf-8')
@@ -202,8 +208,7 @@ def build(ctx: Context, report: Report) -> None:
     if ctx.evidence_directory is None and service.get('local_service') is not None:
         for client in clients:
             config[client.role].setdefault('env', {})
-        # Publish the same native config paths consumed by the subsequent engine adapter.
-        roots = {role: ctx.checkout(role) for role in ('prefill', 'decode')}
+        roots = {role: ctx.role_runtime(role) for role in ('prefill', 'decode')}
         generated = resolve_memcache_configs(config, ctx.groups, ctx.manifest.parent, roots)
     _client_configs(ctx, report, clients, generated)
     owner = record.get('role') or service.get('role')

@@ -12,9 +12,9 @@ from typing import Any
 from aisbench.plan import Stage, numbered_stages, option_value, stages
 from aisbench.run import build_command
 
-from ...directories import runtime_root
+from ...directories import experiment_directory
 from ...network import service_network
-from ...orchestration.benchmark import _inject_resume, benchmark_environment
+from ...orchestration.benchmark import _inject_resume, _remote_task, benchmark_environment, task_config_path
 from ...records import read_object
 from ...remote_process import expand_home, synced_path
 from ...topology import client_role, endpoint_port
@@ -66,11 +66,12 @@ def _logged_command(log: Path) -> list[str] | None:
 
 
 def _source_root(ctx: Context, config_file: Path) -> Path | None:
-    old_root = ctx.source.get('prepared_dir')
-    local = (ctx.source.get('script_snapshot') or {}).get('local')
-    if old_root and local and config_file.is_relative_to(Path(old_root) / local):
-        return Path(old_root) / local
-    return ctx.frozen_root
+    if ctx.frozen_root is not None and config_file.resolve().is_relative_to(ctx.frozen_root.resolve()):
+        return ctx.frozen_root
+    # Read older run records that kept the runtime snapshot under a separate prepared directory.
+    old_root = ctx.source.get("prepared_dir")
+    local = (ctx.source.get("script_snapshot") or {}).get("local")
+    return Path(old_root) / local if old_root and local else ctx.frozen_root
 
 
 def _local_file(root: Path, candidate: Path) -> Path | None:
@@ -89,6 +90,10 @@ def _config_candidates(ctx: Context, group: _Group, stage: Stage, config_file: P
     if record.get('config_file') and record.get('config_sha256'):
         if path := _local_file(ctx.evidence_directory, ctx.manifest.parent / record['config_file']):
             yield path, '证据目录中的记录文件'
+    if ctx.config['benchmark'].get('config_root') == 'repo':
+        if path := _local_file(ctx.evidence_directory, config_file):
+            yield path, '实验输入'
+        return
     root = ctx.frozen_root
     if root is not None:
         candidates = [config_file]
@@ -99,7 +104,6 @@ def _config_candidates(ctx: Context, group: _Group, stage: Stage, config_file: P
         for candidate in candidates:
             if path := _local_file(root, candidate):
                 yield path, '准备快照'
-
 
 class _Client:
     """Resolve one client's native paths, commands and shared input files for this report."""
@@ -124,8 +128,11 @@ class _Client:
             return saved, '阶段元数据'
         if log is not None and (logged := _logged_command(log)):
             return logged, '阶段日志首行'
-        root = _source_root(self.ctx, config_file)
-        remote_file = synced_path(config_file, self.checkout, source_root=root)
+        if stage.config.startswith('repo:'):
+            remote_file = _remote_task(self.ctx.manifest.parent, stage.config, self.home)
+        else:
+            root = _source_root(self.ctx, config_file)
+            remote_file = synced_path(config_file, self.checkout, source_root=root)
         if 'args' in record:
             # The legacy writer stored command[1:-1], even when the last option value looked like a config.
             return ['ais_bench', *record['args'], str(remote_file)], '旧版阶段元数据，配置位置参数按冻结清单还原'
@@ -161,7 +168,7 @@ class _Client:
         record = group.record(f'.stage-metadata/{stage.id}.json')
         inputs = group.record(stage.input_file)
         log = group.file(f'{stage.id}.log')
-        config_file = (self.ctx.manifest.parent / stage.config).resolve()
+        config_file = task_config_path(self.ctx.manifest.parent, stage.config)
         argv, origin = self.invocation(stage, config_file, group.work_dir, record, inputs, log)
         facts = {**inputs, '步骤': step, '命令来源': origin}
         if stage.gpqa_dataset:
@@ -175,9 +182,16 @@ class _Client:
                            else benchmark_environment(self.ctx.config, self.home, address))
             if directory:
                 facts['环境来源'] = '按冻结清单还原，阶段未单独记录'
-        sources = _config_candidates(self.ctx, group, stage, config_file, self.checkout, Path(argv[-1]), record)
         expected = record.get('config_sha256') or ''
-        native = self.verified_config(sources, argv[-1], expected, facts)
+        if stage.config.startswith('repo:') and self.ctx.evidence_directory is not None:
+            commit = self.ctx.source.get('ai_infra_dev_commit', '未记录')
+            facts['配置来源'] = f"ai-infra-dev commit {commit}:{stage.config.removeprefix('repo:')}"
+            if expected:
+                facts['记录配置 SHA-256'] = expected
+            native = None
+        else:
+            sources = _config_candidates(self.ctx, group, stage, config_file, self.checkout, Path(argv[-1]), record)
+            native = self.verified_config(sources, argv[-1], expected, facts)
         host = record.get('host') or self.node['host']
         container = record.get('container') or self.node['container']
         status = group.status(stage, step, invocation, logged=log is not None, recorded=bool(record))
@@ -196,15 +210,20 @@ class _Client:
 
 def build(ctx: Context, report: Report) -> None:
     tasks = stages(ctx.config.get('benchmark', {}))
+    selected = ctx.source.get('stage_ids')
+    selected_stages = set(selected) if selected is not None else None
     invocation = ctx.source.get('run_invocation') or ()
-    if not tasks or ctx.actual_run and any(flag in invocation for flag in ('--serve-only', '--startup-only')):
+    options = ctx.source.get('run_options') or {}
+    if not tasks or any(options.get(key) for key in ('serve_only', 'startup_only')) or (
+        ctx.actual_run and any(flag in invocation for flag in ('--serve-only', '--startup-only'))
+    ):
         return
     client = _Client(ctx, report)
     run = ctx.evidence_directory if ctx.actual_run else None
-    run_id = run.name if run else 'manual'
-    if run and (identity := _local_file(run, run / 'run-id')):
+    run_id = ctx.source.get('runtime_id') or (run.name if run else 'manual')
+    if not ctx.source.get('runtime_id') and run and (identity := _local_file(run, run / 'run-id')):
         run_id = identity.read_text().strip()
-    results_root = runtime_root(ctx.config, client.home) / 'results' / run_id
+    results_root = experiment_directory(ctx.config, client.home, run_id) / 'results'
     group_indices = {name: index for index, name in enumerate(ctx.config['groups'], start=1)}
     for name in ctx.groups:
         directory = run / name if run else None
@@ -215,6 +234,8 @@ def build(ctx: Context, report: Report) -> None:
         group = _Group(name, results_root / name, directory, read_object(exits) if exits else {},
                        read_object(results) if results else {})
         steps = numbered_stages(tasks, group_indices[name], 1, None)
+        if selected_stages is not None:
+            steps = {step: stage for step, stage in steps.items() if stage.id in selected_stages}
         measurements: Iterator[Measurement] = ((step, stage, client.measurement(group, step, stage, invocation))
                                                for step, stage in steps.items())
         if ctx.actual_run:

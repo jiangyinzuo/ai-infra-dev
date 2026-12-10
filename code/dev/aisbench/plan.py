@@ -18,6 +18,7 @@ class Stage:
     num_prompts: int | None = None
     gpqa_dataset: str | None = None
     args: tuple[str, ...] = ()
+    preparer: str | None = None
 
     @property
     def input_file(self) -> str:
@@ -108,11 +109,13 @@ def stages(settings: dict) -> list[Stage]:
             count = _integer_option(argv, "--num-prompts")
             prefix = "perf" if name == "perf" else f"perf-{name}"
             suffix = f"{batch:02}" if batch is not None else "auto"
-            stage = Stage(f"{prefix}-c{suffix}", kind, config, batch, count, args=argv)
+            stage = Stage(f"{prefix}-c{suffix}", kind, config, batch, count, args=argv,
+                          preparer=task.get("preparer"))
         else:
             label = "accuracy" if name == "accuracy" else f"accuracy-{name}"
             dataset = settings.get("gpqa_inputs", {}).get(label, task.get("gpqa_dataset"))
-            stage = Stage(label, kind, config, gpqa_dataset=dataset, args=argv)
+            stage = Stage(label, kind, config, gpqa_dataset=dataset, args=argv,
+                          preparer=task.get("preparer"))
         if stage.id in ids:
             raise ValueError(f"重复的测评阶段 {stage.id}，请为不同调用指定不同的 name")
         ids.add(stage.id)

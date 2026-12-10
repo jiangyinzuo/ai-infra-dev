@@ -1,4 +1,4 @@
-"""Evaluate an authored Pkl deployment or read a prepared YAML snapshot."""
+"""Evaluate an authored Pkl deployment or read its resolved runtime manifest."""
 
 from pathlib import Path
 
@@ -52,7 +52,7 @@ def load_deployment(path: Path) -> dict:
 
 
 def load_snapshot(path: Path) -> dict:
-    """Read the resolved manifest produced by prepare, without evaluating Pkl."""
+    """Read the resolved deployment manifest stored in a runtime directory."""
     config = yaml.safe_load(path.read_bytes())
     if not isinstance(config, dict):
         raise TypeError(f"{path} 必须是展开后的部署清单")

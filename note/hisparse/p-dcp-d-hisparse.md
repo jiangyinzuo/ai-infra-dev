@@ -36,7 +36,7 @@ P和D不仅要交换KVCache，还要交换关于KVCache布局的元数据。
  ├───────────────────────────────┼────────────────────┼─────────────┤
  │ 128–255                       │ rank 1，block_id=1 │ block_id=2  │
  ├───────────────────────────────┼────────────────────┼─────────────┤
- │ 256（尾页只含一个有效 token） │ rank 0，block_id=2 │ block_id=3  │
+ │ 256（tail block只含一个有效 token） │ rank 0，block_id=2 │ block_id=3  │
  └───────────────────────────────┴────────────────────┴─────────────┘
 ```
 
@@ -195,7 +195,7 @@ vllm_ascend/attention/indexer.py:335
 #### 2. 工程上的原因：为什么`_append_host_layer_reads` 和 `_host_pull_components`不顺手写成 `spec.block_size // local_scale`？
 
 1. **只改这里会制造“假支持”，掩盖下游未验证的风险**：
-   就算把 `_append_host_layer_reads` 和 `_host_pull_components` 里的 `spec.block_size` 改成 `local_block_size // local_scale`，整个 HiSparse 下游（Host 池页管理、`_restore_pages` 按逻辑 Host Page 做 H→D 恢复、尾页边界恢复等）全都是围绕“1 个调度器块 = 1 个 Host Source Page”设计的，并没有为 `local_scale > 1` 做过适配和验证。
+   就算把 `_append_host_layer_reads` 和 `_host_pull_components` 里的 `spec.block_size` 改成 `local_block_size // local_scale`，整个 HiSparse 下游（Host 池页管理、`_restore_pages` 按逻辑 Host Page 做 H→D 恢复、tail block边界恢复等）全都是围绕“1 个调度器块 = 1 个 Host Source Page”设计的，并没有为 `local_scale > 1` 做过适配和验证。
    对于当前架构根本不支持的模式，**在入口显式 `local_scale != 1` 直接 fail-fast 报错，比在传输函数里静默兼容更安全**。
 2. **历史实现简洁性**：
    `_HiSparsePullThread` 最初在 `#22109` 合入时就是基于“Host Source 恒为 1 块 = 1 页”编写的，直接用 `spec.block_size` 最简洁（不需要在每次热路径上反复做除法，也不会改变已有单测 `test_hisparse_pd.py` 对 mock 字段的最小依赖）。
@@ -206,25 +206,84 @@ vllm_ascend/attention/indexer.py:335
 - 标准 SFA（本 PR 常规场景）：D 端 page_tokens = 128，P 端 remote_scale = 1 → page_tokens * remote_scale = 128，要求 P 端 layer_block_size == 128；
 - 混合模型（P 端因对齐 Mamba/KDA 放大调度器块）：D 端 page_tokens = 128，P 端 remote_scale = 4 → page_tokens * remote_scale = 512，与 P 端 layer_block_size = 512 匹配。
 
-## 修改点2：tail block拉取
+## 修改点2： DCP + Hisparse场景下，tail block拉取
 
 假设 block_size = 128，P 端 DCP = 2，来了 prompt_tokens = 257（= 2 * 128 + 1）：
 
 - Page 0（token 0..127）在 P rank 0
 - Page 1（token 128..255）在 P rank 1
-- Page 2（token 256，只有 1 个 token 的尾页） 在 P rank 0
+- Page 2（token 256，只有 1 个 token 的tail block） 在 P rank 0
 
-## DCP路径对尾页拉取的优化
+## DCP路径对tail block拉取的优化
+
+PD分离实现细节：vLLM v1中，prompt中的最后一个token需要在D节点重算 ../pd-disaggreation/last_prompt_token.md
 
 在普通的 PD 分离（无 HiSparse）中，D 节点拉完 KV 后，第一步 Decode 会重算最后一个 prompt token（用来产 logits / 续推），
 所以普通 NPU KV Pull 刻意不把最后这 1 个 token 算进需要拉取的范围——反正 D 节点自己会立刻算出来覆盖写入 NPU KV Cache。
 
-## 非DCP路径，以及常规Replicated Indexer路径，没有忽略拉取"只有一个token的尾页"
+## 非DCP路径，以及常规Replicated Indexer路径，没有忽略拉取"只有一个token的tail block"
 
 非 DCP 和 Replicated Indexer 的 P/D 块列表是 1:1 顺序对齐的，根本不需要按 token 坐标重算映射，直接对两端 Scheduler 实际分配出来的块列表取 min(len)即可。
-就算特意在非 DCP / Replicated Indexer 里人为裁掉尾页，也只有 prompt_tokens % block_size == 1（1/128 的概率）才能省下 1 个块，收益几乎为零，反而会破坏 HiSparse 这类需要尾页的场景，因此完全没必要加。
+就算特意在非 DCP / Replicated Indexer 里人为裁掉tail block，也只有 prompt_tokens % block_size == 1（1/128 的概率）才能省下 1 个块，收益几乎为零，反而会破坏 HiSparse 这类需要tail block的场景，因此完全没必要加。
 
 ## HiSparse的约束
 
-- Decode 启动前，HiSparse 的 Host 导入/恢复流程会按完整的请求页（含尾页）恢复到 Host Source / Resident，之后 Decode 才会重放最后一个 token 并把新算的 KV 镜像写回 Host；
-- 如果跳过尾页，不但 Host Source 尾页里留下未初始化的脏数据，而且和同请求里走了非 DCP 分支的 NPU Indexer（拉了 3 页）在页范围上也不一致（如 prompt_tokens=1 或前缀命中只剩尾页时主 KV 甚至为空）。
+- Decode 启动前，HiSparse 的 Host 导入/恢复流程会按完整的请求页（含tail block）恢复到 Host Source / Resident，之后 Decode 才会重放最后一个 token 并把新算的 KV 镜像写回 Host；
+- 如果跳过tail block，不但 Host Source tail block里留下未初始化的脏数据，而且和同请求里走了非 DCP 分支的 NPU Indexer（拉了 3 页）在页范围上也不一致（如 prompt_tokens=1 或前缀命中只剩tail block时主 KV 甚至为空）。
+
+
+---
+
+Decode Node想拉的token区间：[start_token, end_token)
+remote_num_prompt_tokens（P 端实际算完 KV 的 prompt 长度）
+  - 常规模型（MooncakeBaseConnectorScheduler.need_truncate=False）：P 端不截断，remote_num_prompt_tokens == local_num_prompt_tokens == N
+  - 线性注意力 / SWA / 压缩缓存（need_truncate=True）：P 端在 Prefill 前截掉了最后 1 个 token，remote_num_prompt_tokens == N - 1（比 local_num_prompt_tokens 少 1）；
+local_num_prompt_tokens（D 端本地的 prompt 长度）
+
+
+前提：
+def _compute_group_block_ids(...):
+
+DCP (if is_dcp_transfer) + HiSparse Host Resident (include_prompt_tail_block)
+
+block_size = 128，本地无 Prefix Cache 命中（num_computed_tokens = 0）
+原始请求长度：local_num_prompt_tokens = 257
+
+P端场景：
+- need_truncate=False，**约束：最后一个token可拉可不拉，出于性能优先不拉**
+  - 常规SFA的主MLA和Indexer
+  - remote_num_prompt_tokens = 256
+- need_truncate=True，只为N-1=256个token分配2块block **约束：永远不拉最后一个token**
+  - 线性注意力/PoolPDScheduler/NixlConnector
+  - remote_num_prompt_tokens = 257
+
+need_truncate=True：块表本身已经不包含第N个token了。所以必须拉取所有块，不能再少拉任何一块
+host_source=True: HiSparse要求拉取所有块。不能少拉任何一块
+
+D端场景：
+- HiSparse Host Source（host_source = True）：不是“强行拉 P 没算的块”，而是“D 端不再额外 - 1，允许拉到 P 端实际算出的最远位置”——最终 min(N, N - 1) = N - 1，以 P 端为准
+
+后续如果支持P端混合注意力，D端HiSparse，
+need_truncate=True 且host_source = True
+- remote_num_prompt_tokens = N - 1，P实际只算了N-1个token
+  - N=257,实际只分/算了2块256token，D拉取2块
+  - N=258,实际分/算了3块237token, D拉取3块
+
+不走DCP：不论是否为host_source，全拉（含tail block）
+
+特例：DCP场景，need_truncate=False,host_source=False,少拉1token tail block。
+
+end_token = min(local_num_prompt_tokens, remote_num_prompt_tokens)
+
+  • need_truncate = True → remote_num_prompt_tokens = N - 1 → end_token = N - 1（不拉最后 1 个 token）；
+  • need_truncate = False → remote_num_prompt_tokens = N → end_token = N（普通 NPU 和 HiSparse Host 都全拉，和非 DCP 路径一模一样）。
+
+
+一个hack的优化，当最后一个block只包含1个token时，由于vLLM PD分离重算最后一个prompt token的机制，可以省掉对tail
+  block的传输。然而，以下两种情况下不能采用这种优化：1）P端已经主动截断了最后一个token（线性注意力场景），剩下token都是有用的，必须全部拉取；2）HiSparse等必须要求拉取所有P节点的场景。
+
+                           │ host_resident = False（普通 NPU）                                │ host_resident = True（HiSparse Host）
+  ───────────────────────┼──────────────────────────────────────────────────────────────────┼──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+   need_truncate = True  │ 全拉已分配块（P/D 已截到前 N - 1 个 token，每块都含必用 token）  │ 全拉已分配块（P/D 已截到前 N - 1 个 token，每块都含必用 token；且 HiSparse 通过 include_prompt_tail_block=True
+                         │                                                                  │ 要求将已分配块全部拉齐进 Host Source）
+   need_truncate = False │ 唯一能少拉 1 块的特例（- 1 跳过仅含第 N 个 token 的 tail block） │ 全拉已分配块（HiSparse 通过 include_prompt_tail_block=True 要求将已分配块全部拉齐进 Host Source）

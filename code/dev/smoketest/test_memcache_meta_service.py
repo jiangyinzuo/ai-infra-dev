@@ -63,7 +63,7 @@ def test_perf_manifest_manages_meta_service_for_kvoffload(monkeypatch):
 ])
 def test_publish_memcache_config_for_selected_clients(monkeypatch, tmp_path, selection, clients, address):
     monkeypatch.syspath_prepend(str(DEV))
-    from experiment.orchestration import snapshot
+    from experiment import memcache_meta_service as meta_service, remote_process
 
     config = _config()
     config.update(benchmark={"tasks": []}, runtime_dir="~/runtime", env={})
@@ -78,14 +78,21 @@ def test_publish_memcache_config_for_selected_clients(monkeypatch, tmp_path, sel
     if "prefill" not in clients and clients:
         pool["prefill"] = config["groups"]["no-pool"]["prefill"]
 
-    local = tmp_path / "prepared/ai-infra-dev"
-    local.parent.mkdir()
-    files = snapshot.freeze(local, config, tmp_path)
-    monkeypatch.setattr(snapshot, "in_container", lambda _host, _container, _python, *args, **kwargs: (sys.executable, *args))
-    roots, _ = snapshot.publish(local, config, "test", files, {}, {}, groups=[selection])
+    roots = {role: tmp_path / role / "runtime" for role in ("prefill", "decode")}
+    runtime = tmp_path / "controller-runtime"
+    monkeypatch.setattr(remote_process, "in_container", lambda _host, _container, *args, **_kwargs:
+                        ["fake-container-write", args[-1]])
+
+    def write_remote(command, *, input, **_kwargs):
+        target = Path(command[-1])
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(input)
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(meta_service.subprocess, "run", write_remote)
+    meta_service.publish_memcache_configs(config, [selection], tmp_path, runtime, roots)
 
     if address is None:
-        assert not (local / "generated-memcache").exists()
         assert service["config"] is None
         return
     meta = Path(service["config"])
@@ -217,28 +224,10 @@ def test_managed_meta_service_requires_pool_config_and_local_client_config(monke
         validate_memcache_meta_service(config, tmp_path)
 
 
-def test_prepared_run_dry_run_reports_managed_pool_service(monkeypatch, tmp_path):
-    import yaml
-
-    monkeypatch.syspath_prepend(str(DEV))
-    from experiment.deployment import load_deployment
-    from experiment.orchestration.snapshot import freeze
-
-    prepared = tmp_path / "prepared"
-    prepared.mkdir()
-    config = load_deployment(PERF_MANIFEST)
-    for role, address in (("prefill", "192.0.2.20"), ("decode", "192.0.2.21")):
-        config[role].update(home=f"/home/{role}", address=address)
-    freeze(prepared / "ai-infra-dev", config, PERF_MANIFEST.parent)
-    (prepared / "deployment.yaml").write_text(yaml.safe_dump(config, sort_keys=False))
-    (prepared / "prepared.json").write_text(json.dumps({
-        "prepared_groups": ["kvoffload"],
-        "revisions": {config["vllm_ascend_worktree"]: "a" * 40},
-        "script_snapshot": {"remote": {role: f"/frozen/{role}/ai-infra-dev" for role in ("prefill", "decode")}},
-    }))
+def test_run_dry_run_reports_managed_pool_service():
 
     result = subprocess.run(
-        [sys.executable, "-B", str(DEV), "experiment", "run", "--prepared", str(prepared),
+        [sys.executable, "-B", str(DEV), "experiment", "run", "--config", str(PERF_MANIFEST),
          "--group", "kvoffload", "--stage", "perf-c01", "--dry-run"],
         capture_output=True, text=True, timeout=8, check=False,
     )

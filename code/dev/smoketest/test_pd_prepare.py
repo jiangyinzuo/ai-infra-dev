@@ -1,8 +1,6 @@
 import hashlib
 import json
-import os
 import runpy
-import shlex
 import shutil
 import subprocess
 import sys
@@ -25,37 +23,29 @@ MANIFEST = EXPERIMENT / "deployment-suzhou-a3-team1-133-135.pkl"
     ("deployment-126-127.pkl", ("lianqiuhu-a5-126", "lianqiuhu-a5-127"), False),
     ("deployment-a5-perf-hidevlab-3-51-4-52.pkl", ("hidevlab-3-51", "hidevlab-4-52"), True),
 ])
-def test_prepare_preview_plans_one_shared_runtime_with_configured_image_tag(
-    tmp_path, monkeypatch, manifest, hosts, use_swr,
-):
+def test_run_preview_shows_each_host_and_image(tmp_path, monkeypatch, manifest, hosts, use_swr):
     monkeypatch.syspath_prepend(str(DEV))
     from pkl_config import evaluate
 
     path = EXPERIMENT / manifest
     config = evaluate(path, EXPERIMENT / "deployment-schema.pkl")
     result = subprocess.run(
-        [sys.executable, "-B", str(DEV), "experiment", "prepare",
-         "--config", str(path), "--dry-run"],
-        env={**os.environ, "HOME": str(tmp_path)}, check=False, capture_output=True, text=True, timeout=8,
+        [sys.executable, "-B", str(DEV), "experiment", "run", "--config", str(path), "--dry-run"],
+        check=False, capture_output=True, text=True, timeout=10,
     )
     assert result.returncode == 0, result.stderr
-    worktree = config["vllm_ascend_worktree"]
-    assert result.stdout.count(f"工作树 {worktree} 的 runtime") == 1
     repository = ("swr.cn-north-12.myhuaweicloud.com/atlas_inference/vllm-ascend" if use_swr
                   else "harbor.computing.lab.rnd.huawei.com/hisecr/vllm-ascend")
     for role, host in zip(("prefill", "decode"), hosts, strict=True):
         node = config[role]
         tag = node["image_tag"] or config["image_tag"]
-        assert f"{role}  {host}/{node['container']}  镜像 {repository}:{tag}，" in result.stdout
-    assert "固化脚本和源码 → 准备并检查 AISBench 输入 → 安装隔离 runtime" in result.stdout
-    assert "用 bindfs 创建" in result.stdout
-    assert "模型配置与分片" in result.stdout
-    assert "Python 导入路径" in result.stdout
-    assert "复用容器内已有的 vLLM Core，不同步、固化或安装 Core" in result.stdout
-    assert not (tmp_path / "ai-infra-dev-runtime-data").exists()
+        assert f"{role}  {host}/{node['container']}  镜像 {repository}:{tag}" in result.stdout
+    assert "检查容器与镜像" in result.stdout
+    assert "按需同步部署脚本和选定工作树" in result.stdout
+    assert "复用容器内已有的 vLLM Core" in result.stdout
 
 
-def test_prepare_check_preview_routes_mixed_hosts_and_respects_tag_overrides(tmp_path):
+def test_run_check_preview_routes_mixed_hosts_and_respects_tag_overrides(tmp_path):
     manifest = tmp_path / "mixed.pkl"
     manifest.write_text(f'''amends "{MANIFEST.as_uri()}"
 image_tag = "test-shared"
@@ -63,8 +53,7 @@ prefill {{ host = "hidevlab-3-51" }}
 decode {{ image_tag = "test-decode" }}
 ''')
     result = subprocess.run(
-        [sys.executable, "-B", str(DEV), "experiment", "prepare",
-         "--config", str(manifest), "--check", "--dry-run"],
+        [sys.executable, "-B", str(DEV), "experiment", "run", "--config", str(manifest), "--check", "--dry-run"],
         check=True, capture_output=True, text=True, timeout=8,
     )
     prefill, decode = (line for line in result.stdout.splitlines() if " 镜像 " in line)
@@ -74,236 +63,99 @@ decode {{ image_tag = "test-decode" }}
     assert decode.endswith(" 镜像 harbor.computing.lab.rnd.huawei.com/hisecr/vllm-ascend:test-decode")
 
 
-def test_freeze_materializes_each_pkl_variant_as_native_yaml(tmp_path, monkeypatch):
+def test_controller_revision_requires_a_clean_matching_checkout(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(DEV))
+    from experiment import provenance
+
+    repo = tmp_path / "controller"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "test"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.email", "test@example.invalid"], check=True)
+    tracked = repo / "tracked.py"
+    tracked.write_text("value = 1\n")
+    subprocess.run(["git", "-C", str(repo), "add", "tracked.py"], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-qm", "initial"], check=True)
+    expected = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+    monkeypatch.setattr(provenance, "REPO_ROOT", repo)
+    assert provenance.require_controller_revision(expected) == expected
+
+    (repo / "untracked.py").write_text("value = 2\n")
+    with pytest.raises(ValueError, match="未提交改动"):
+        provenance.require_controller_revision(expected)
+    (repo / "untracked.py").unlink()
+    tracked.write_text("value = 2\n")
+    with pytest.raises(ValueError, match="未提交改动"):
+        provenance.require_controller_revision(expected)
+    subprocess.run(["git", "-C", str(repo), "add", "tracked.py"], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-qm", "second"], check=True)
+    with pytest.raises(ValueError, match="runtime 记录要求"):
+        provenance.require_controller_revision(expected)
+
+
+def test_run_creates_one_runtime_and_resumes_without_a_repo_snapshot(tmp_path, monkeypatch, capsys):
+    import argparse
     import yaml
 
-    monkeypatch.syspath_prepend(str(DEV))
+    monkeypatch.syspath_prepend(str(DEV.parents[1]))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    from experiment.cli import add_arguments
     from experiment.deployment import load_deployment
-    from experiment.orchestration.snapshot import freeze
-    from pkl_config import evaluate
+    from experiment.orchestration import host_prepare, run, source_prepare
 
     manifest = EXPERIMENT / "deployment-a5-perf-128-129.pkl"
     config = load_deployment(manifest)
-    variants = {"dcp-2": (2, 4, 2), "dcp-4": (4, 2, 4), "dcp-8": (8, 1, 8)}
-    root = tmp_path / "prepared" / "ai-infra-dev"
-    root.parent.mkdir()
-    files = freeze(root, config, EXPERIMENT)
-    frozen_manifest = root / "code/dev/experiment" / manifest.name
-    frozen = evaluate(frozen_manifest, frozen_manifest.with_name("deployment-schema.pkl"))
-    for group, (tp, dp, dcp) in variants.items():
-        for role in ("prefill", "decode"):
-            settings = config["groups"][group][role]
-            reference = Path(settings["config"])
-            relative = reference.relative_to(root.name)
-            assert relative in files
-            generated = yaml.safe_load((root.parent / reference).read_text())
-            assert generated == frozen["groups"][group][role]
-            assert generated["tensor-parallel-size"] == tp
-            assert generated["data-parallel-size"] == dp
-            if role == "prefill":
-                assert generated["decode-context-parallel-size"] == dcp
-            else:
-                assert "hisparse_config" in generated["attention-config"]
-
-
-def test_image_only_server_publishes_amended_serve_config_without_a_home_checkout(tmp_path, monkeypatch):
-    import yaml
-
-    monkeypatch.syspath_prepend(str(DEV))
-    from experiment import service_state
-    from experiment.deployment import load_deployment
-    from experiment.orchestration import snapshot, source_prepare
-
-    home = tmp_path / "container-home"
-    base = tmp_path / "base.pkl"
-    base.write_text(f'''amends "{(EXPERIMENT / "deployment-schema.pkl").as_uri()}"
-server {{
-  host = "one-host"
-  container = "glm"
-  image_url = "registry.test:5000/project/vllm-ascend"
-  image_tag = "glm"
-  model = "/mnt/models/GLM-5.3"
-  devices {{ 0; 1 }}
-  port = 8100
-  home = {json.dumps(str(home))}
-}}
-groups {{ ["glm53"] {{ server = new Dynamic {{ `tensor-parallel-size` = 2; `max-model-len` = 4096 }} }} }}
-benchmark {{ tasks {{}} }}
-served_model = "glm53"
-runtime_dir = "~/runtime"
-''')
-    manifest = tmp_path / "deployment.pkl"
-    manifest.write_text('''amends "base.pkl"
-server { port = 8200 }
-groups { ["glm53"] { server { `max-model-len` = 8192 } } }
-''')
-    config = load_deployment(manifest)
-    assert config["server"]["image"] == "registry.test:5000/project/vllm-ascend:glm"
-    assert config["server"]["port"] == 8200
-    assert config["server"]["model"] == "/mnt/models/GLM-5.3"
-
-    # Reused images need neither a controller Git HEAD nor an ai-infra-dev checkout in the container.
-    def unexpected_git(*args, **kwargs):
-        pytest.fail("image-only prepare accessed Git source staging")
-
-    monkeypatch.setattr(source_prepare, "git", unexpected_git)
-    revisions, cores = source_prepare.prepare_sources(config, [], [])
-
-    root = tmp_path / "ai-infra-dev"
-    files = snapshot.freeze(root, config, tmp_path)
-    monkeypatch.setattr(snapshot, "in_container", lambda _host, _container, _python, *args, **kwargs: (sys.executable, *args))
-    roots, _ = snapshot.publish(root, config, "prep-test", files, revisions, cores, groups=["glm53"])
-
-    target = home / "runtime/prepared/prep-test/server/ai-infra-dev"
-    assert roots == {"server": target}
-    assert not (target / "code/vllm-ascend-workspace").exists()
-    relative = Path(config["groups"]["glm53"]["server"]["config"]).relative_to(root.name)
-    assert yaml.safe_load((target / relative).read_text()) == {"tensor-parallel-size": 2, "max-model-len": 8192}
-
-    # The controller invokes this file by path in a container with a separate sys.path.
-    monkeypatch.delenv("PYTHONPATH", raising=False)
-    monkeypatch.setenv("TMPDIR", str(tmp_path))
-    monkeypatch.setattr(service_state, "_STATE_DIR", tmp_path)
-    with service_state.record(0, "frozen-service"):
-        owner = subprocess.check_output([
-            sys.executable, str(target / "code/dev/experiment/service_state.py"),
-            "inspect", "127.0.0.1", "0", "frozen-service",
-        ], cwd=tmp_path, text=True, timeout=5)
-    assert owner.strip() == "frozen-service"
-
-
-@pytest.mark.parametrize("mixed_core", [False, True])
-@pytest.mark.parametrize("failure", [None, "inputs", "runtime", "serve-only"])
-def test_prepare_publishes_ready_only_after_inputs_and_runtime_pass(tmp_path, monkeypatch, failure, mixed_core, capsys):
-    import argparse
-
-    monkeypatch.syspath_prepend(str(DEV.parents[1]))
-    from experiment import network
-    from experiment.orchestration import (
-        benchmark,
-        host_prepare,
-        run,
-        snapshot,
-        source_prepare,
-    )
-
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setattr(run, "new_id", lambda: "prepare-test")
-    output = tmp_path / "ai-infra-dev-runtime-data/glm53-a3-hisparse-pd/prepared/prepare-test"
-    ready = output / "prepared.json"
-    group = "p-dcp16-d-hisparse"
-    tree = "vllm-ascend-p-dcp-d-hisparse-v2"
-    revisions = {tree: "a" * 40}
-    cores = {"core-dev": "b" * 40} if mixed_core else {}
-    manifest = MANIFEST
-    if mixed_core:
-        manifest = tmp_path / "deployment.pkl"
-        perf_configs = "\n".join(f'[{idx}] {{ config = "{EXPERIMENT.parent}/aisbench/perf/config.py" }}' for idx in range(6))
-        manifest.write_text(f'''amends "{MANIFEST.as_uri()}"
-env = Map("HCCL_BUFFSIZE", "200").toMapping()
-vllm_worktree = "core-dev"
-groups {{ ["{group}"] {{ vllm_worktree = null }} }}
-benchmark {{
-  tasks {{
-    {perf_configs}
-    [6] {{ config = "{EXPERIMENT.parent}/aisbench/gpqa/config.py" }}
-  }}
-}}
-''')
-    baseline = "p-dcp1-d-hisparse"
-    expected_groups = [baseline, group] if mixed_core else [group]
-    prepared_groups = []
-    roots = {role: tmp_path / role / "ai-infra-dev" for role in ("prefill", "decode")}
+    config["runtime_dir"] = str(tmp_path / "experiments")
+    config["benchmark"]["tasks"] = []
+    group = "dcp-2"
+    config["groups"] = {group: config["groups"][group]}
+    tree = config["vllm_ascend_worktree"]
+    commit = "a" * 40
+    runtime = tmp_path / "experiments" / "test-run"
+    source_dirs = {role: runtime / role / "sources" for role in ("prefill", "decode")}
+    monkeypatch.setattr(run, "new_id", lambda: "test-run")
+    monkeypatch.setattr(run, "load_deployment", lambda _path: config)
+    monkeypatch.setattr(run, "require_controller_revision", lambda _expected=None: commit)
+    monkeypatch.setattr(run, "_deploy_command", lambda _config, _manifest, name, _source, *opts:
+                        ["fake-deploy", "--group", name, *map(str, opts)])
     monkeypatch.setattr(host_prepare, "prepare_hosts", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(source_prepare, "prepare_sources", lambda *_: (revisions, cores))
-    addresses = {"suzhou-a3-team1-133": "192.0.2.10", "suzhou-a3-team1-135": "192.0.2.11"}
-    monkeypatch.setattr(network, "_interface_address", lambda host, _box, _nic: addresses[host])
-    interfaces = {"suzhou-a3-team1-133": "data0.172", "suzhou-a3-team1-135": "data0.3001"}
-    monkeypatch.setattr(network, "_discover_data_interface", lambda host, _box: (interfaces[host], addresses[host]))
+    monkeypatch.setattr(source_prepare, "prepare_sources", lambda *_args, **_kwargs:
+                        ({tree: commit}, {}, source_dirs))
+    monkeypatch.setattr(run, "publish_memcache_configs", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(run, "deployment_networks", lambda *_args, **_kwargs: [
+        SimpleNamespace(address="192.0.2.10", env={}), SimpleNamespace(address="192.0.2.11", env={}),
+    ])
 
-    def publish(root, config, _preparation_id, files, selected, selected_cores, *, groups):
-        assert groups == expected_groups
-        assert selected == revisions
-        assert selected_cores == cores
-        scenario = config["groups"][group]["decode"]["config"]
-        assert (output / scenario).is_file() and Path(scenario).relative_to(root.name) in files
-        return roots, "digest"
-
-    def check_inputs(config, local_snapshot, checkout, keys, *, prepare):
-        assert prepare
-        assert failure != "serve-only", "纯部署无需 AISBench 输入"
-        assert local_snapshot == output / "ai-infra-dev" and checkout == roots["decode"]
-        assert keys == {"perf-c01", "perf-c08", "perf-c16", "perf-c32", "perf-c48", "perf-c64", "accuracy"}
-        if failure == "inputs":
-            raise RuntimeError(f"{config['decode']['host']} 缺少 synthetic.jsonl")
-        return {"accuracy": str(tmp_path / "gpqa_diamond.csv")}
-
-    monkeypatch.setattr(benchmark, "check_inputs", check_inputs)
-
-    def run_runtime(command, **kwargs):
-        if command[0] in {"git", "pkl"}:
-            return real_run(command, **kwargs)
-        assert Path(command[3]).is_relative_to(output / "ai-infra-dev")
-        name = command[command.index("--group") + 1]
-        prepared_groups.append(name)
-        if mixed_core and name == baseline:
-            assert command[command.index("--expected-core-commit") + 1] == cores["core-dev"]
+    def execute_deploy(command, **_kwargs):
+        assert command[0] == "fake-deploy"
+        if "--prepare" in command:
+            evidence = runtime / "setup-logs" / group / "environment.json"
+            evidence.parent.mkdir(parents=True, exist_ok=True)
+            evidence.write_text(json.dumps({role: {"host": {"hostname": role}} for role in ("prefill", "decode")}))
         else:
-            assert "--expected-core-commit" not in command
-        assert not ready.exists()
-        if failure == "runtime":
-            raise subprocess.CalledProcessError(1, command)
-        evidence = output / "prepare-logs" / name / "environment.json"
-        evidence.parent.mkdir(parents=True)
-        evidence.write_text(json.dumps({"decode": {"host": {"hostname": "actual-d"}}}))
+            assert "--dry-run" in command
         return subprocess.CompletedProcess(command, 0)
 
-    monkeypatch.setattr(snapshot, "publish", publish)
-    real_run = subprocess.run
-    monkeypatch.setattr(run.subprocess, "run", run_runtime)
+    monkeypatch.setattr(run.subprocess, "run", execute_deploy)
     parser = argparse.ArgumentParser()
-    run.add_arguments(parser)
-    args = parser.parse_args(["prepare", "--config", str(manifest),
-                              *([] if mixed_core else ["--group", group]), *(["--serve-only"] if failure == "serve-only" else [])])
-    if failure in {"inputs", "runtime"}:
-        diagnostic = "缺少 synthetic.jsonl" if failure == "inputs" else "修复后重新 prepare"
-        with pytest.raises(RuntimeError, match=diagnostic):
-            run.execute(args, parser)
-        assert not ready.exists()
-        assert "prepare 就绪" not in capsys.readouterr().out
-        if failure == "inputs":
-            assert not prepared_groups
-    else:
-        assert run.execute(args, parser) == 0
-        record = json.loads(ready.read_bytes())
-        assert record["prepared_groups"] == prepared_groups == expected_groups
-        assert record["source_manifest_sha256"] == hashlib.sha256(manifest.read_bytes()).hexdigest()
-        prepare_invocation = record["prepare_invocation"]
-        assert prepare_invocation[prepare_invocation.index("experiment") + 1] == "prepare"
-        assert prepare_invocation[prepare_invocation.index("--config") + 1] == str(manifest)
-        assert ("--group" in prepare_invocation) is not mixed_core
-        assert ("--serve-only" in prepare_invocation) == (failure == "serve-only")
-        assert record["revisions"] == revisions and record["core_revisions"] == cores
-        assert all(record["environments"][g]["decode"]["host"]["hostname"] == "actual-d" for g in expected_groups)
-        from experiment.deployment import load_snapshot
+    add_arguments(parser)
+    args = parser.parse_args(["run", "--config", str(manifest), "--group", group, "--npu-not-ready"])
+    assert run.execute(args, parser) == 0
 
-        config = load_snapshot(output / "deployment.yaml")
-        for role in ("prefill", "decode"):
-            node = config[role]
-            assert node["address"] == addresses[node["host"]]
-            effective_env = {**config["env"], **node["env"]}
-            for name in ("HCCL_SOCKET_IFNAME", "GLOO_SOCKET_IFNAME", "TP_SOCKET_IFNAME"):
-                assert effective_env[name] == interfaces[node["host"]]
-        benchmark = config["benchmark"]
-        if failure == "serve-only":
-            assert benchmark["tasks"] == []
-        else:
-            assert benchmark["gpqa_inputs"] == {"accuracy": str(tmp_path / "gpqa_diamond.csv")}
-        printed = capsys.readouterr().out
-        commands = [line for line in printed.splitlines() if " experiment run --prepared " in line]
-        assert "prepare 就绪" in printed and commands
-        assert all("--output" not in shlex.split(cmd) and str(output) in shlex.split(cmd) for cmd in commands)
+    record = json.loads((runtime / "runtime.json").read_text())
+    resolved = yaml.safe_load((runtime / "deployment.yaml").read_bytes())
+    assert record["ai_infra_dev_commit"] == commit
+    assert record["groups"] == [group]
+    assert set(resolved["groups"]) == {group}
+    assert not (runtime / "ai-infra-dev").exists()
+    assert not (runtime / "prefill" / "ai-infra-dev").exists()
+    output = capsys.readouterr().out
+    assert "环境就绪，等待 NPU" in output
+    assert f"experiment run --runtime-dir {runtime}" in output
 
+    args = parser.parse_args(["run", "--runtime-dir", str(runtime), "--dry-run"])
+    assert run.execute(args, parser) == 0
+    assert "检查容器与镜像" not in capsys.readouterr().out
 
 @pytest.mark.parametrize("check_only", [False, True])
 @pytest.mark.parametrize(("status", "cached", "enough", "explicit_budget"), [
@@ -573,7 +425,7 @@ def test_prepare_native_artifacts_are_required_before_editable_install(tmp_path,
     monkeypatch.setitem(state, "_build_extension", build_extension)
     options = (model, python, "verify import", str(worktree), "a" * 40, "", "", "aclnnExample")
     if mode == "unfrozen":
-        with pytest.raises(FileNotFoundError, match="工作树缺少原生产物.*在冻结目录准备产物"):
+        with pytest.raises(FileNotFoundError, match="工作树缺少原生产物.*在独立部署工作树准备产物"):
             prepare(*options)
         assert not runtime.exists() and not installed
     else:
@@ -858,109 +710,117 @@ def recover_and_start(name, *, expected_stopped_id, check_only):
     else:
         assert not (tmp_path / "decode-container-prepare.log").exists()
 
-
 @pytest.mark.parametrize(("problem", "diagnostic"), [
-    (None, "可复用 1/1 条成功预测"),
-    ("explicit-stage", "可复用 1/1 条成功预测"),
-    ("local-not-diamond", "--reuse 需要完整 GPQA Diamond 精度任务"),
+    (None, "GPQA 续跑兼容性检查通过：可复用 1/1 条成功预测"),
+    ("non-gpqa", "--reuse 需要完整 GPQA Diamond 精度任务"),
     ("scenario", "续跑要求部署配置一致：prefill.yaml"),
     ("model", "续跑要求模型和 tokenizer 一致"),
     ("revision", "续跑要求 P/D 工作树提交一致"),
     ("core", "续跑要求 P/D 的 Core 工作树提交一致"),
     ("dataset", "续跑要求 GPQA 数据集一致"),
 ])
-def test_prepare_reuse_checks_the_selected_archive_without_provisioning(tmp_path, monkeypatch, capsys, problem, diagnostic):
+def test_run_reuse_checks_the_selected_archive_before_installing_runtime(
+    tmp_path, monkeypatch, capsys, problem, diagnostic,
+):
+    import argparse
     import yaml
 
-    monkeypatch.syspath_prepend(str(EXPERIMENT / "vllm-ascend"))
     monkeypatch.syspath_prepend(str(DEV))
-    import deploy
-    from experiment.orchestration import benchmark
+    from experiment.cli import add_arguments
+    from experiment.deployment import load_deployment
+    from experiment.orchestration import benchmark, host_prepare, run, source_prepare
 
+    manifest = MANIFEST
+    config = load_deployment(manifest)
     group = "p-dcp16-d-hisparse"
-    config = deploy.load_deployment(MANIFEST)
-    task = next(t for t in config["benchmark"]["tasks"] if t["name"] == "accuracy")
-    native = {"abbr": "GPQA_diamond", "path": "ais_bench/datasets/gpqa/", "name": "gpqa_diamond.csv",
-              "type": "ais_bench.benchmark.datasets.gpqa.GPQADataset"}
-    task_file = tmp_path / "local task.py"
-    other = {**native, "type": "ais_bench.benchmark.datasets.gpqa.GPQASimpleEvalDataset"}
-    datasets = [other if problem == "local-not-diamond" else native]
-    task_file.write_text(f"datasets = {datasets!r}\nmodels = [{{'abbr': 'model'}}]\n")
-    task["config"] = str(task_file)
-    label, input_file = "accuracy", "gpqa-input.json"
-    if problem in (None, "explicit-stage"):
-        config["benchmark"]["tasks"].append({**task, "name": "diamond"})
-        label, input_file = "accuracy-diamond", "accuracy-diamond-input.json"
-        other_config = tmp_path / "different task.py"
-        other_config.write_text(f"datasets = {[other]!r}\nmodels = [{{'abbr': 'model'}}]\n")
-        task["config"] = str(other_config)
-    monkeypatch.setattr(deploy, "load_deployment", lambda _: config)
+    config["runtime_dir"] = str(tmp_path / "experiment-runtime")
+    task = next(item for item in config["benchmark"]["tasks"] if item["name"] == "accuracy")
+    task["name"] = "diamond"
+    label = "accuracy-diamond"
+    accuracy_config = EXPERIMENT / task["config"]
     dataset = b",,,,,,,Question?,Right,Wrong1,Wrong2,Wrong3\n"
-    source = benchmark.dataset_cache(config, tmp_path) / native["path"] / native["name"]
-    source.parent.mkdir(parents=True)
-    source.write_bytes(dataset)
-    stale_task = tmp_path / "ai-infra-dev" / task_file.name
-    stale_task.parent.mkdir()
-    stale_task.write_text(f"datasets = {[native]!r}\nmodels = [{{'abbr': 'model'}}]\n")
-    fake_mmengine = tmp_path / "mmengine"
-    fake_mmengine.mkdir()
-    (fake_mmengine / "config.py").write_text(
-        "from runpy import run_path\n"
-        "class Config:\n"
-        "    @staticmethod\n"
-        "    def fromfile(path, **kwargs):\n"
-        "        return run_path(path)\n"
-    )
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    executable = bin_dir / "ais_bench"
-    executable.touch(mode=0o755)
-    prompt, gold = benchmark.gpqa_questions(dataset)[0]
-    predictions = tmp_path / "GPQA_diamond.jsonl"
-    predictions.write_text(json.dumps({"data_abbr": "GPQA_diamond", "id": 0, "uuid": "saved", "success": True,
-                                       "prediction": "Answer: " + gold, "origin_prompt": [{"prompt": prompt}], "gold": gold}) + "\n")
-    with tarfile.open(tmp_path / "aisbench-results.tar.gz", "w:gz") as archive:
-        archive.add(predictions, arcname=f"old/{group}/{label}/time/predictions/model/{predictions.name}")
-    (tmp_path / f"{label}.py").write_bytes(task_file.read_bytes())
+    cache = tmp_path / "cache"
+    source_dataset = cache / "ais_bench/datasets/gpqa/gpqa_diamond.csv"
+    source_dataset.parent.mkdir(parents=True)
+    source_dataset.write_bytes(dataset)
+    old_model = config["decode"]["model"]
+    core_revisions = {}
+    revisions = {config["vllm_ascend_worktree"]: "a" * 40}
     for role in ("prefill", "decode"):
-        scenario = config["groups"][group][role]["config"].copy()
-        if problem == "scenario" and role == "prefill":
-            scenario["max-num-seqs"] += 1
-        (tmp_path / f"{role}.yaml").write_text("# original YAML\n" + yaml.safe_dump(scenario))
-    launch = {"commit": "a" * 40}
+        config[role]["home"] = str(tmp_path)
+    if problem == "model":
+        config["decode"]["model"] = "/different/weights"
     if problem == "core":
-        launch["core_commit"] = "b" * 40
-    (tmp_path / "launch.json").write_text(json.dumps([launch] * 2))
-    model_path = config["decode"]["model"] if problem != "model" else "/different/weights"
-    (tmp_path / input_file).write_text(json.dumps({
-        "model": {"served": config["served_model"], **dict.fromkeys(("prefill", "decode", "tokenizer"), model_path)},
+        config["groups"][group]["vllm_worktree"] = "core-dev"
+        core_revisions["core-dev"] = "b" * 40
+
+    answers = benchmark.gpqa_questions(dataset)
+    prompt, gold = answers[0]
+    predictions = tmp_path / "GPQA_diamond.jsonl"
+    predictions.write_text(json.dumps({
+        "data_abbr": "GPQA_diamond", "id": 0, "uuid": "saved", "success": True,
+        "prediction": "Answer: " + gold, "origin_prompt": [{"prompt": prompt}], "gold": gold,
+    }) + "\n")
+    previous = tmp_path / "previous"
+    previous_group = previous / group
+    previous_group.mkdir(parents=True)
+    with tarfile.open(previous_group / "aisbench-results.tar.gz", "w:gz") as archive:
+        archive.add(predictions, arcname=f"old/{group}/{label}/time/predictions/model/GPQA_diamond.jsonl")
+    for role in ("prefill", "decode"):
+        scenario = config["groups"][group][role]["config"]
+        if problem == "scenario" and role == "prefill":
+            scenario = {**scenario, "max-num-seqs": scenario["max-num-seqs"] + 1}
+        (previous_group / f"{role}.yaml").write_text("# old deployment\n" + yaml.safe_dump(scenario))
+    old_launch = []
+    for role in ("prefill", "decode"):
+        command = ["vllm", "serve", old_model]
+        commit = "b" * 40 if problem == "revision" and role == "decode" else "a" * 40
+        launch = {"role": role, "command": command, "commit": commit}
+        if core_revisions:
+            launch.update(core="core-dev", core_commit="c" * 40 if role == "decode" else "b" * 40)
+        old_launch.append(launch)
+    (previous_group / "launch.json").write_text(json.dumps(old_launch))
+    (previous_group / f"{label}-input.json").write_text(json.dumps({
+        "model": {"served": config["served_model"], "tokenizer": old_model,
+                  "prefill": old_model, "decode": old_model},
         "dataset_sha256": hashlib.sha256(dataset).hexdigest(),
+        "native_config_sha256": benchmark.native_config_digest(accuracy_config),
         "aisbench_args": task["aisbench_args"],
     }))
 
-    def container_home(_node):
-        assert problem not in ("model", "scenario"), "配置不兼容时应在 SSH 前失败"
-        return tmp_path
+    runtime = tmp_path / "runtime"
+    source_dirs = {role: runtime / role / "sources" for role in ("prefill", "decode")}
+    monkeypatch.setattr(run, "new_id", lambda: "run-1")
+    monkeypatch.setattr(run, "load_deployment", lambda _manifest: config)
+    monkeypatch.setattr(run, "require_controller_revision", lambda _expected=None: "c" * 40)
+    monkeypatch.setattr(run, "_deploy_command", lambda _config, _manifest, _group, _source, *opts:
+                        ["fake-deploy", *map(str, opts)])
+    monkeypatch.setattr(host_prepare, "prepare_hosts", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(source_prepare, "prepare_sources", lambda *_args, **_kwargs:
+                        (revisions, core_revisions, source_dirs))
+    inputs = {} if problem == "non-gpqa" else {label: str(source_dataset)}
+    monkeypatch.setattr(benchmark, "check_inputs", lambda *_args, **_kwargs: inputs)
+    if problem == "dataset":
+        source_dataset.write_bytes(dataset.replace(b"Right", b"Different"))
+    monkeypatch.setattr(benchmark, "in_container", lambda _host, _box, *command: command)
+    monkeypatch.setattr(run, "deployment_networks", lambda *_args, **_kwargs: [
+        SimpleNamespace(address="192.0.2.10", env={}), SimpleNamespace(address="192.0.2.11", env={}),
+    ])
+    runtime_commands = []
 
-    def in_container(_host, _container, *command, attach_stdin=False):
-        if command[0] == "bash":
-            assert attach_stdin
-            args = shlex.split(command[-1])
-            offset = args.index("python3")
-            return [*args[:offset], f"PATH={bin_dir}", f"PYTHONPATH={tmp_path}", sys.executable, *args[offset + 1:]]
-        assert command == ("cat", "--", str(source))
-        assert problem != "local-not-diamond"
-        content = dataset.replace(b"Right", b"Different") if problem == "dataset" else dataset
-        return [sys.executable, "-c", f"import sys; sys.stdout.buffer.write({content!r})"]
-
-    monkeypatch.setattr(deploy, "container_home", container_home)
-    monkeypatch.setattr(deploy, "_remote_revision", lambda *_: ("b" if problem == "revision" else "a") * 40)
-    monkeypatch.setattr(benchmark, "in_container", in_container)
-    monkeypatch.chdir(tmp_path)
-    options = ["--stage", label] if problem == "explicit-stage" else []
-    monkeypatch.setattr(sys, "argv", ["deploy.py", str(MANIFEST), "--group", group, "--prepare", "--reuse", str(tmp_path), *options])
-    compatible = problem in (None, "explicit-stage")
-    assert deploy.main() == int(not compatible)
-    captured = capsys.readouterr()
-    assert diagnostic in (captured.out if compatible else captured.err)
-    assert not list(tmp_path.glob("*-prepare.log"))
+    def install(command, **_kwargs):
+        runtime_commands.append(command)
+        return subprocess.CompletedProcess(command, 0)
+    monkeypatch.setattr(run, "subprocess", SimpleNamespace(run=install))
+    parser = argparse.ArgumentParser()
+    add_arguments(parser)
+    args = parser.parse_args(["run", "--config", str(manifest), "--group", group,
+                              "--stage", label, "--reuse", str(previous), "--npu-not-ready"])
+    if problem is None:
+        assert run.execute(args, parser) == 0
+        assert len(runtime_commands) == 1
+        assert diagnostic in capsys.readouterr().out
+    else:
+        with pytest.raises(ValueError, match=diagnostic):
+            run.execute(args, parser)
+        assert not runtime_commands

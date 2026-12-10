@@ -1,6 +1,7 @@
 """Read native AISBench artifacts and prepare a GPQA resume snapshot."""
 
 import csv
+import hashlib
 import io
 import json
 import math
@@ -10,6 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
 import yaml
+from aisbench.config_files import config_files
 from aisbench.plan import Stage
 from experiment.records import launch_services
 
@@ -231,9 +233,23 @@ def _prediction_args(argv):
     return result
 
 
+def native_config_digest(config_file: Path) -> str:
+    """Identify a native config and its recursive local bases across runtime directories."""
+    digest = hashlib.sha256()
+    for source in config_files(config_file):
+        with source.open("rb") as file:
+            digest.update(hashlib.file_digest(file, "sha256").digest())
+    return digest.hexdigest()
+
+
 def check_resume_config(previous: Path, stage: Stage, config_file: Path, scenarios: dict[str, Path | bytes],
                         model: dict[str, str]) -> str | None:
-    if (previous / f"{stage.id}{config_file.suffix}").read_bytes() != config_file.read_bytes():
+    checkpoint = previous / stage.input_file
+    recorded = json.loads(checkpoint.read_bytes()) if checkpoint.is_file() else None
+    if recorded is not None and (old_config := recorded.get("native_config_sha256")) is not None:
+        if old_config != native_config_digest(config_file):
+            raise ValueError("续跑要求 AISBench 精度配置及其 _base_ 一致")
+    elif (previous / f"{stage.id}{config_file.suffix}").read_bytes() != config_file.read_bytes():
         raise ValueError("续跑要求 AISBench 精度配置一致")
     for role, scenario in scenarios.items():
         saved = (previous / f"{role}.yaml").read_bytes()
@@ -242,9 +258,7 @@ def check_resume_config(previous: Path, stage: Stage, config_file: Path, scenari
         if saved != current and json.dumps(yaml.safe_load(saved), sort_keys=True) != json.dumps(yaml.safe_load(current), sort_keys=True):
             raise ValueError(f"续跑要求部署配置一致：{role}.yaml")
     previous_args = ()  # Legacy runs used the fixed --mode all --dump-eval-details command.
-    checkpoint = previous / stage.input_file
-    if checkpoint.is_file():
-        recorded = json.loads(checkpoint.read_bytes())
+    if recorded is not None:
         previous_args = recorded.get("aisbench_args", ())
         old_model, digest = recorded["model"], recorded["dataset_sha256"]
     else:

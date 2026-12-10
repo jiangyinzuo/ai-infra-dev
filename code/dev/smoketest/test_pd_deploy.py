@@ -59,48 +59,34 @@ def test_tiny_deployment_uses_selected_cards_for_both_roles(tmp_path):
     assert values("--model-loader-extra-config") == ["{}", "{}"]
 
 
-def test_tiny_hidevlab_recipe_survives_snapshot(tmp_path, monkeypatch):
+def test_tiny_hidevlab_recipe_runs_without_controller_snapshot(tmp_path, monkeypatch):
     import yaml
 
     monkeypatch.syspath_prepend(str(DEV))
     monkeypatch.syspath_prepend(str(ASCEND))
     from deploy import services
-    from experiment.deployment import load_deployment, load_snapshot
-    from experiment.orchestration.snapshot import freeze
+    from experiment.deployment import load_deployment
 
-    path = EXPERIMENT / "deployment-a5-tiny-glm53-hidevlab-3-51-4-52.pkl"
-    config = load_deployment(path)
+    manifest = EXPERIMENT / "deployment-a5-tiny-glm53-hidevlab-3-51-4-52.pkl"
+    config = load_deployment(manifest)
     group = "tiny-glm53-pd"
     for role, address in (("prefill", "192.0.2.20"), ("decode", "192.0.2.21")):
         config[role].update(home=f"/home/{role}", address=address)
-    snapshot = tmp_path / "ai-infra-dev"
-    freeze(snapshot, config, EXPERIMENT)
-    (tmp_path / "deployment.yaml").write_text(yaml.safe_dump(config))
-    (tmp_path / "prepared.json").write_text(json.dumps({
-        "runtime_layout": 1,
-        "prepared_groups": [group],
-        "revisions": {config["vllm_ascend_worktree"]: "a" * 40},
-        "script_snapshot": {"remote": {role: f"/frozen/{role}/ai-infra-dev" for role in ("prefill", "decode")}},
-    }))
-    result = subprocess.run(
-        [sys.executable, "-B", str(snapshot / "code/dev"), "experiment", "run", "--prepared", str(tmp_path), "--dry-run"],
-        check=True, capture_output=True, text=True, timeout=10,
-    )
-    argv = shlex.split(result.stdout)
+    plan = services(config, group, manifest.parent, dry_run=True)
+    argv = [argument for service in plan for argument in service.command]
 
     def values(flag):
         return [value for key, value in zip(argv, argv[1:]) if key == flag]
 
-    assert "hidevlab-3-51/" in result.stdout and "hidevlab-4-52/" in result.stdout
-    plan = services(load_snapshot(tmp_path / "deployment.yaml"), group, tmp_path, dry_run=True)
+    assert [(service.role, service.host) for service in plan] == [
+        ("prefill", "hidevlab-3-51"), ("decode", "hidevlab-4-52"), ("proxy", "hidevlab-4-52"),
+    ]
     assert [service.environment["ASCEND_RT_VISIBLE_DEVICES"] for service in plan] == ["0", "0", ""]
-    assert all(yaml.safe_load(Path(service.config_file).read_bytes())["tensor-parallel-size"] == 1 for service in plan[:2])
+    assert [yaml.safe_load(service.config_file)["tensor-parallel-size"] for service in plan[:2]] == [1, 1]
     assert values("--load-format") == ["dummy", "dummy"]
     assert values("--served-model-name") == ["tiny-glm-5.3", "tiny-glm-5.3"]
     assert [json.loads(value)["kv_role"] for value in values("--kv-transfer-config")] == ["kv_producer", "kv_consumer"]
-    assert "http://192.0.2.21:18300" in result.stdout
-    assert "Step " not in result.stdout and "MemCache MetaService" not in result.stdout
-
+    assert plan[-1].url == "http://192.0.2.21:18300"
 
 def test_devices_override_without_switching_to_dummy():
     result = _preview("--devices", "0,2,3,5")
@@ -368,20 +354,20 @@ def test_deployment_rejects_an_inheritance_cycle_through_an_alias(tmp_path, monk
 
 
 @pytest.mark.parametrize("extension", ["yaml", "py"])
-def test_prepare_rejects_legacy_authored_formats(tmp_path, extension):
+def test_run_rejects_legacy_authored_formats(tmp_path, extension):
     manifest = tmp_path / f"deployment.{extension}"
     manifest.write_text("{}")
     result = subprocess.run(
-        [sys.executable, "-B", str(DEV), "experiment", "prepare",
-         "--config", str(manifest), "--dry-run"], capture_output=True, text=True, timeout=5, check=False,
+        [sys.executable, "-B", str(DEV), "experiment", "run", "--config", str(manifest), "--dry-run"],
+        capture_output=True, text=True, timeout=5, check=False,
     )
     assert result.returncode == 2 and "部署清单须为 .pkl" in result.stderr
 
 
-def test_prepare_explains_missing_pkl_before_provisioning(tmp_path):
+def test_run_explains_missing_pkl_before_provisioning(tmp_path):
     output = tmp_path / "ai-infra-dev-runtime-data"
     result = subprocess.run(
-        [sys.executable, "-B", str(DEV), "experiment", "prepare"],
+        [sys.executable, "-B", str(DEV), "experiment", "run"],
         env={**os.environ, "HOME": str(tmp_path), "PATH": str(tmp_path)}, capture_output=True, text=True, timeout=5, check=False,
     )
     assert result.returncode == 2 and "控制端 PATH 中未找到 pkl" in result.stderr
@@ -428,6 +414,7 @@ def test_invalid_manifest_is_rejected_before_remote_setup(tmp_path, monkeypatch,
     import argparse
 
     monkeypatch.syspath_prepend(str(DEV))
+    from experiment.cli import add_arguments
     from experiment.orchestration import host_prepare, run
 
     def forbid_remote(*args, **kwargs):
@@ -439,8 +426,8 @@ def test_invalid_manifest_is_rejected_before_remote_setup(tmp_path, monkeypatch,
     monkeypatch.setenv("HOME", str(tmp_path))
     output = tmp_path / "ai-infra-dev-runtime-data"
     parser = argparse.ArgumentParser()
-    run.add_arguments(parser)
-    args = parser.parse_args(["prepare", "--config", str(manifest)])
+    add_arguments(parser)
+    args = parser.parse_args(["run", "--config", str(manifest)])
     with pytest.raises(SystemExit) as error:
         run.execute(args, parser)
     assert error.value.code == 2
@@ -525,27 +512,6 @@ def test_runtime_preflight_failure_preserves_diagnostic_and_blocks_launch(tmp_pa
     assert [launch["commit"] for launch in launches[:2]] == [commit, commit]
 
 
-def test_historical_prepared_controller_receives_its_native_output_option(tmp_path):
-    prepared = tmp_path / "old snapshot"
-    dev = prepared / "ai-infra-dev/code/dev"
-    (dev / "experiment").mkdir(parents=True)
-    (prepared / "prepared.json").write_text(json.dumps({
-        "script_snapshot": {"remote": {"server": "/frozen/server"}}, "prepared_groups": ["single"], "revisions": {},
-    }))
-    (prepared / "deployment.yaml").write_text('runtime_dir: "~/runtime data"\n')
-    # The frozen CLI runs in another interpreter and still requires its historical arguments.
-    (dev / "__main__.py").write_text(
-        'import argparse\nfrom pathlib import Path\n'
-        'p = argparse.ArgumentParser()\np.add_argument("resource")\np.add_argument("action")\n'
-        'p.add_argument("--prepared", required=True)\np.add_argument("--output", type=Path, required=True)\n'
-        'p.add_argument("--step", required=True)\na = p.parse_args()\n'
-        'a.output.mkdir(parents=True)\n(a.output / "resumed-stage").write_text(a.step)\n'
-    )
-    cmd = [sys.executable, str(DEV), "experiment", "run", "--prepared", str(prepared), "--step", "2"]
-    subprocess.run(cmd, env={**os.environ, "HOME": str(tmp_path)}, check=True, timeout=10)
-    result, = (tmp_path / "runtime data/runs").glob("*/resumed-stage")
-    assert result.read_text() == "2"
-
 
 def test_experiment_help_distinguishes_orchestration_and_native_reuse():
     result = subprocess.run(
@@ -563,7 +529,7 @@ def test_experiment_help_distinguishes_orchestration_and_native_reuse():
     assert "coordinator" not in result.stdout
 
 
-@pytest.mark.parametrize("options", [[], ["experiment"], ["experiment", "prepare"]])
+@pytest.mark.parametrize("options", [[], ["experiment"], ["experiment", "run"]])
 def test_cli_help_links_to_pkl_without_requiring_it(tmp_path, options):
     result = subprocess.run(
         [sys.executable, "-B", str(DEV), *options, "-h"],
@@ -574,13 +540,13 @@ def test_cli_help_links_to_pkl_without_requiring_it(tmp_path, options):
 
 
 @pytest.mark.parametrize(("options", "diagnostic"), [
-    ([], "{run,prepare,return-time,status,inspect}"), (["--dry-run"], "{run,prepare,return-time,status,inspect}"),
-    (["prepare", "--stage", "accuracy"], "--stage accuracy"),
-    (["prepare", "--output", "/tmp/old"], "--output"),
+    ([], "{run,return-time,status,inspect}"),
+    (["--dry-run"], "{run,return-time,status,inspect}"),
+    (["prepare"], "invalid choice"),
     (["run", "--output", "/tmp/old"], "--output"),
     (["return-time", "--output", "/tmp/old"], "--output"),
 ])
-def test_experiment_requires_an_explicit_action_and_rejects_mixed_options(options, diagnostic):
+def test_experiment_requires_an_explicit_action_and_rejects_old_options(options, diagnostic):
     result = subprocess.run(
         [sys.executable, "-B", str(DEV), "experiment", *options],
         capture_output=True, text=True, timeout=5,
@@ -613,232 +579,49 @@ def test_experiment_rejects_step_outside_measurement_plan(step):
     assert "--step 必须在 1 到 14 之间" in result.stderr
 
 
-@pytest.mark.parametrize("outcome", ["complete", "missing-inputs", "deadline", "empty-plan", "serve-only", "startup-only"])
-def test_resume_checks_each_group_before_running_its_measurements(tmp_path, monkeypatch, capsys, outcome):
-    from contextlib import contextmanager
-    from datetime import datetime, timedelta, timezone
-
-    import yaml
+def test_run_rechecks_controller_revision_before_each_group(tmp_path, monkeypatch):
+    from contextlib import contextmanager, nullcontext
+    from types import SimpleNamespace
 
     monkeypatch.syspath_prepend(str(DEV))
-    monkeypatch.setenv("OBSERVABILITY_STATE_DIR", str(tmp_path / "observability"))
-    from experiment import remote_process
-    from experiment.deployment import load_deployment, load_snapshot
-    from experiment.orchestration import benchmark, run, systemd_source
-    from experiment.orchestration import snapshot as freezing
-    from experiment.orchestration.deadline import return_time
+    from experiment.orchestration import run
 
-    unit = {"unit": "example.service", "scope": "user", "invocation_id": "a" * 32}
-    monkeypatch.setattr(systemd_source, "launching_service", lambda: unit if outcome == "complete" else None)
-
-    events = []
-    discovered = {"lianqiuhu-a5-128": "192.0.2.10", "lianqiuhu-a5-129": "192.0.2.11"}
-    prepared = tmp_path / "prepared"
-    prepared.mkdir()
-    root = prepared / "ai-infra-dev"
-    config = load_deployment(A5_MANIFEST)
-    config["runtime_dir"] = str(tmp_path / "experiment data")
-    monkeypatch.setattr(run, "new_id", lambda: "test-run")
-    output = Path(config["runtime_dir"]) / "runs/test-run"
-    original_task = tmp_path / "external perf.py"
-    original_task.write_text("# frozen performance task\n")
-    for task in config["benchmark"]["tasks"]:
-        if task["name"] == "perf":
-            task["config"] = str(original_task)
-    if outcome == "empty-plan":
-        config["benchmark"]["tasks"] = []
-    for role in ("prefill", "decode"):
-        config[role].update(address=discovered[config[role]["host"]], home=str(tmp_path))
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
+    manifest = runtime / "deployment.yaml"
+    manifest.write_text("groups: {}\n")
+    config = {"server": {"host": "host", "container": "container", "home": str(tmp_path)},
+              "groups": {"first": {}, "second": {}}}
     commit = "a" * 40
-    remote_p, remote_d = (tmp_path / role / "ai-infra-dev" for role in ("prefill", "decode"))
-    frozen_files = freezing.freeze(root, config, EXPERIMENT)
-    if outcome != "empty-plan":
-        config["benchmark"]["gpqa_inputs"] = {"accuracy": str(tmp_path / "cache" / GPQA_SOURCE)}
-    (prepared / "deployment.yaml").write_text(yaml.safe_dump(config, sort_keys=False))
-    (prepared / "prepared.json").write_text(json.dumps({
-        "ai_infra_dev_commit": "frozen-driver", "prepared_groups": list(config["groups"]),
-        "revisions": {config["vllm_ascend_worktree"]: commit},
-        "core_revisions": {},
-        "script_snapshot": {"remote": {"prefill": str(remote_p), "decode": str(remote_d)}},
-    }))
-    monkeypatch.setattr(run, "_enter_snapshot", lambda *_: None)
-    frozen_pd = root / freezing.EXPERIMENT_DIR
+    plan = run._Plan([(1, "first"), (2, "second")], set(), 1, None, None, True)
+    args = SimpleNamespace(group=None, step=None, stage=None, reuse=None, serve_only=True,
+                           startup_only=True, allow_low_activity_processes=False, return_at=None)
+    source = {"runtime_id": "run-id", "ai_infra_dev_commit": commit, "groups": ["first", "second"]}
+    events = []
+    monkeypatch.setattr(run, "require_controller_revision",
+                        lambda expected: events.append(("local", expected)) or expected)
+    monkeypatch.setattr(run.source_prepare, "check_remote_controller",
+                        lambda _config, expected: events.append(("remote", expected)))
+    monkeypatch.setattr(run, "_deploy_command",
+                        lambda _config, _manifest, group, _source, *_opts: ["deploy", "--group", group])
+    monkeypatch.setattr(run, "hold_memcache_meta_service", lambda *_args, **_kwargs: nullcontext(None))
+    monkeypatch.setattr(run, "register", lambda *_args: None)
+    monkeypatch.setattr(run, "launching_service", lambda: None)
+    monkeypatch.setattr(run.signal, "signal", lambda *_args: None)
 
     @contextmanager
     def hold(command, *, check):
         check()
         group = command[command.index("--group") + 1]
-        assert Path(command[3]).is_relative_to(frozen_pd)
-        assert command[command.index("--expected-commit") + 1] == commit
-        snapshot = load_snapshot(Path(command[4]))
-        assert [snapshot[role]["address"] for role in ("prefill", "decode")] == list(discovered.values())
-        assert (output / ".active-group").resolve() == output / group
-        events.append(("check", group))
-        if outcome == "startup-only":
-            assert "--require-fresh-start" in command
-        if outcome in {"serve-only", "empty-plan"}:
-            return_time(output, datetime.now(timezone.utc) + timedelta(minutes=1))
-        try:
-            yield group
-        finally:
-            original_task.unlink(missing_ok=True)
-            events.append(("release", group))
+        events.append(("launch", group))
+        yield SimpleNamespace()
 
-    def run_group(command, *, active, check):
-        check()
-        step = int(command[command.index("--step") + 1])
-        assert Path(command[3]).is_relative_to(frozen_pd)
-        monkeypatch.setattr(sys, "argv", command[3:])
-        assert step == 6
-        if outcome == "deadline":
-            return_time(output, datetime.now(timezone.utc) + timedelta(minutes=1))
-            check()
-        return benchmark.main()
-
-    def run_measurement(_host, _container, command, log, *, checkout, config_file, **_kwargs):
-        assert checkout == remote_d
-        rel = config_file.relative_to(root)
-        assert rel in frozen_files
-        if log.stem.startswith("perf"):
-            assert config_file.read_text() == "# frozen performance task\n"
-        assert command[command.index("--host-ip") + 1] == discovered["lianqiuhu-a5-129"]
-        events.append((log.parent.name, log.stem))
-        return 0
-
-    monkeypatch.setattr(remote_process, "hold_script", hold)
-    monkeypatch.setattr(remote_process, "run_script", run_group)
-
-    def check_inputs(_config, local_snapshot, checkout, keys):
-        assert local_snapshot == root and checkout == remote_d
-        events.append(("inputs", keys))
-        if outcome == "missing-inputs":
-            raise RuntimeError("GPQA input is missing")
-        return {"accuracy": str(tmp_path / "cache" / GPQA_SOURCE)}
-
-    monkeypatch.setattr(benchmark, "check_inputs", check_inputs)
-    monkeypatch.setattr(benchmark, "_run", run_measurement)
-    monkeypatch.setattr(benchmark, "_prepare_accuracy", lambda *args: None)
-    archive_groups = []
-
-    def run_archive(command, **kwargs):
-        assert Path(command[3]).is_relative_to(frozen_pd) and command[5] == "archive"
-        archive_groups.append(command[command.index("--group") + 1])
-        return subprocess.CompletedProcess(command, 0)
-
-    monkeypatch.setattr(run.subprocess, "run", run_archive)
-    monkeypatch.setattr(run.signal, "signal", lambda *_: None)
-    import argparse
-
-    parser = argparse.ArgumentParser()
-    run.add_arguments(parser)
-    if outcome == "startup-only":
-        args = parser.parse_args(["run", "--prepared", str(prepared), "--startup-only"])
-        assert run.execute(args, parser) == 0
-        assert events == [(action, group) for group in config["groups"] for action in ("check", "release")]
-        assert not archive_groups and not (output / "aisbench-performance-summary.csv").exists()
-        first_record = (output / "run-source.json").read_bytes()
-        monkeypatch.setattr(run, "new_id", lambda: "second-run")
-        output = output.with_name("second-run")
-        assert run.execute(args, parser) == 0
-        assert (output / "run-id").read_text().strip() == "second-run"
-        assert (output.with_name("test-run") / "run-source.json").read_bytes() == first_record
-        return
-    if outcome in {"serve-only", "empty-plan"}:
-        args = parser.parse_args(["run", "--prepared", str(prepared), "--group", "p-dcp-d",
-                                  *(["--serve-only"] if outcome == "serve-only" else [])])
-        assert run.execute(args, parser) == 124
-        assert events == [("check", "p-dcp-d"), ("release", "p-dcp-d")]
-        assert not archive_groups and not (output / "aisbench-performance-summary.csv").exists()
-        assert load_snapshot(output / "deployment.yaml")["benchmark"]["tasks"] == []
-        return
-    args = parser.parse_args(["run", "--prepared", str(prepared), "--step", "6"])
-    input_check = ("inputs", {"perf-c01", "perf-c08", "perf-c16", "perf-c32", "perf-c48", "perf-c64", "accuracy"})
-    if outcome == "missing-inputs":
-        with pytest.raises(RuntimeError, match="GPQA input is missing"):
-            run.execute(args, parser)
-        assert events == [input_check]
-        assert not archive_groups
-        return
-    if outcome == "deadline":
-        assert run.execute(args, parser) == 124
-        assert events == [input_check, ("check", "p-dcp-d"), ("release", "p-dcp-d")]
-        assert archive_groups == ["p-dcp-d"]
-        assert json.loads((output / "return-time.json").read_bytes())["status"] == "stopped"
-        return
-    assert run.execute(args, parser) == 0
-    run_id = (output / "run-id").read_text().strip()
-    assert (tmp_path / "observability" / "runs" / run_id).resolve() == output
-    assert not (output / ".active-group").is_symlink()
-    stdout = capsys.readouterr().out
-    headings = [line.split("】")[0] for line in stdout.splitlines() if line.startswith("【run")]
-    assert headings == ["【run · 使用已固化的实验目录", "【run 1/4",
-                        *["【run 2/4", "【run 3/4", "【run 4/4"] * 2, "【run 完成"]
-
-    snapshot = yaml.safe_load((output / "deployment.yaml").read_bytes())
-    assert snapshot["prefill"]["port"] == 18100
-    assert snapshot["env"]["VLLM_USE_V2_MODEL_RUNNER"] == "1"
-    source = json.loads((output / "run-source.json").read_bytes())
-    assert source["ai_infra_dev_commit"] == "frozen-driver"
-    assert source["prepared_dir"] == str(prepared)
-    assert source["systemd"] == unit
-    base, experiment = "p-dcp-d", "p-dcp-d-hisparse"
-    assert archive_groups == [base, experiment]
+    monkeypatch.setattr(run, "hold_script", hold)
+    assert run._execute_groups(args, config, manifest, plan, source) == 0
     assert events == [
-        input_check,
-        ("check", base), (base, "perf-c64"), (base, "accuracy"), ("release", base),
-        ("check", experiment), *[(experiment, f"perf-c{n:02}") for n in (1, 8, 16, 32, 48, 64)],
-        (experiment, "accuracy"), ("release", experiment),
+        ("local", commit), ("remote", commit), ("launch", "first"),
+        ("local", commit), ("remote", commit), ("launch", "second"),
     ]
-
-
-@pytest.mark.parametrize("explicit_core", [False, True])
-def test_prepared_preview_uses_frozen_cli_when_original_task_is_gone(tmp_path, monkeypatch, explicit_core):
-    import yaml
-
-    monkeypatch.syspath_prepend(str(DEV))
-    from experiment.deployment import load_deployment
-    from experiment.orchestration.snapshot import freeze
-
-    prepared = tmp_path / "prepared"
-    prepared.mkdir()
-    config = load_deployment(A5_MANIFEST)
-    group = "p-dcp-d-hisparse"
-    if explicit_core:
-        config["groups"][group]["vllm_worktree"] = "core-dev"
-    task = tmp_path / "external-task.py"
-    task.write_text("# frozen task\n")
-    next(t for t in config["benchmark"]["tasks"] if t["name"] == "accuracy")["config"] = str(task)
-    for role, address in (("prefill", "192.0.2.20"), ("decode", "192.0.2.21")):
-        config[role].update(home=f"/original-home/{role}", address=address)
-    freeze(prepared / "ai-infra-dev", config, EXPERIMENT)
-    (prepared / "deployment.yaml").write_text(yaml.safe_dump(config, sort_keys=False))
-    task.unlink()
-    command = [sys.executable, "-B", str(DEV), "experiment", "run", "--dry-run",
-               "--prepared", str(prepared), "--stage", "accuracy"]
-    missing = subprocess.run(command, check=False, text=True, capture_output=True, timeout=8)
-    assert missing.returncode == 2 and "未找到有效的 prepare 就绪记录" in missing.stderr
-    commit = "a" * 40
-    name = config["vllm_ascend_worktree"]
-    roots = {role: f"/frozen/{role}/ai-infra-dev" for role in ("prefill", "decode")}
-    (prepared / "prepared.json").write_text(json.dumps({
-        "prepared_groups": [group], "revisions": {name: commit},
-        "core_revisions": {"core-dev": "b" * 40} if explicit_core else {},
-        "script_snapshot": {"remote": roots},
-    }))
-    result = subprocess.run(command, check=False, text=True, capture_output=True, timeout=8,
-                            env={**os.environ, "PATH": str(tmp_path)})
-    assert result.returncode == 0, result.stderr
-    assert "使用已固化的实验目录" in result.stdout
-    for role, root in roots.items():
-        assert f"vLLM-Ascend：{root}/code/vllm-ascend-workspace/{name}" in result.stdout
-        runtime = f"core/core-dev/runtime-{commit[:12]}-core-{'b' * 12}" if explicit_core else f"runtime-{commit[:12]}"
-        assert f"Python：/frozen/{role}/runtimes/{name}/{runtime}/bin/python" in result.stdout
-    assert "/frozen/decode/ai-infra-dev/run-configs/" in result.stdout
-    assert "/original-home/decode/ai-infra-dev-runtime-data/glm53-hisparse-pd/results/" in result.stdout
-    for role in roots:
-        assert f"/original-home/{role}/ai-infra-dev/" not in result.stdout
-    assert [row.split()[1] for row in result.stdout.splitlines() if row.startswith("  Step ")] == ["14"]
-
 
 def test_deployment_reuses_matching_roles_and_refuses_unknown_listener(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(ASCEND))
@@ -1098,11 +881,17 @@ def test_gpqa_resume_rejects_native_reuse_collision(monkeypatch, capsys):
 ])
 def test_benchmark_preflight_checks_only_selected_inputs(tmp_path, monkeypatch, capfd, mode, selection, missing):
     monkeypatch.syspath_prepend(str(DEV))
-    from experiment.deployment import load_deployment
     from experiment.orchestration import benchmark
 
-    config = load_deployment(A5_MANIFEST)
-    config["decode"]["home"] = str(tmp_path)
+    # Input preflight opens the config and preparer from the synced client checkout.
+    config = {
+        "decode": {"host": "test-d", "container": "box", "home": str(tmp_path), "model": "/model"},
+        "runtime_dir": "~/runtime",
+        "benchmark": {"tasks": [
+            {"name": "perf", "config": "unused-perf.py", "aisbench_args": ["--mode", "perf", "--batch-size", "1"]},
+            {"name": "accuracy", "config": "unused-accuracy.py", "aisbench_args": ["--mode", "all"]},
+        ]},
+    }
     prepare_inputs = selection in {"auto", "broken-generator", "prepare-no-source"}
     generated = selection == "auto" and missing in {"dataset", "empty"}
     synthetic_text = '{"question":"Generated from the tokenizer directory"}\n'
@@ -1119,7 +908,7 @@ def test_benchmark_preflight_checks_only_selected_inputs(tmp_path, monkeypatch, 
     cache = benchmark.dataset_cache(config, tmp_path)
     task = next(t for t in config["benchmark"]["tasks"] if t["name"] == mode)
     filename = "relocated perf.py" if mode == "perf" else f"{mode}.py"
-    task.update(name="selected", config=f"ai-infra-dev/{filename}")
+    task.update(name="selected", config=f"repo:{filename}")
     if selection == "subset":
         task["aisbench_args"].append("--num-prompts=1")
     if selection == "native-reuse":
@@ -1133,8 +922,8 @@ def test_benchmark_preflight_checks_only_selected_inputs(tmp_path, monkeypatch, 
     elif missing != "dataset":
         content = '{"question":"Synthetic prompt"}\n' if mode == "perf" else ",,,,,,,Question?,Right,Wrong1,Wrong2,Wrong3\n"
         dataset.write_text("bad csv\n" if mode == "accuracy" and (missing == "gpqa" or not full) else content)
-    local_snapshot = tmp_path / "prepared/ai-infra-dev"
-    checkout = tmp_path / "decode/ai-infra-dev"
+    runtime_dir = tmp_path / "run"
+    checkout = tmp_path / "ai-infra-dev"
     checkout.mkdir(parents=True)
     if mode == "perf":
         datasets = [{"path": str(dataset.parent.relative_to(cache)), "file_name": dataset.name}]
@@ -1150,20 +939,25 @@ def test_benchmark_preflight_checks_only_selected_inputs(tmp_path, monkeypatch, 
             other = cache / "other.jsonl"
             other.write_text('{}\n')
             datasets.append({"abbr": "other", "path": str(other)})
-    source = f"datasets = {datasets!r}\nmodels = [{{'abbr': 'model'}}]\n"
-    if mode == "perf":
-        source += (
-            "prepare_from_tokenizer = True\n"
-            "def prepare(source, output):\n"
-            "    output.write_text((source / 'question.jsonl').read_text())\n"
-        )
-        if selection == "broken-generator":
-            source += "    raise ValueError('generator failed after writing')\n"
-    (checkout / filename).write_text(source)
+    (checkout / filename).write_text(f"datasets = {datasets!r}\nmodels = [{{'abbr': 'model'}}]\n")
     if prepare_inputs:
-        package = checkout / "code/dev/aisbench"
-        package.mkdir(parents=True)
-        (package / "prepare.py").symlink_to(DEV / "aisbench/prepare.py")
+        dev = checkout / "code/dev"
+        dev.mkdir(parents=True)
+        (dev / "aisbench").symlink_to(DEV / "aisbench", target_is_directory=True)
+        if mode == "accuracy":
+            task["preparer"] = "repo:code/dev/aisbench/gpqa/preparer.py"
+        else:
+            task["preparer"] = "repo:preparer.py"
+            source = (
+                "from aisbench.preparation import DatasetPreparer\n"
+                "class FixturePreparer(DatasetPreparer):\n"
+                "    input_kind = 'tokenizer'\n"
+                "    def prepare(self, source, output):\n"
+                "        output.write_text((source / 'question.jsonl').read_text())\n"
+            )
+            if selection == "broken-generator":
+                source += "        raise ValueError('generator failed after writing')\n"
+            (checkout / "preparer.py").write_text(source + "preparer = FixturePreparer()\n")
     fake_mmengine = tmp_path / "mmengine"
     fake_mmengine.mkdir()
     (fake_mmengine / "config.py").write_text(
@@ -1191,13 +985,13 @@ def test_benchmark_preflight_checks_only_selected_inputs(tmp_path, monkeypatch, 
     keys = {"perf-selected-c01" if mode == "perf" else "accuracy-selected"}
     if missing and not generated:
         with pytest.raises(RuntimeError, match="AISBench 输入预检失败"):
-            benchmark.check_inputs(config, local_snapshot, checkout, keys, prepare=prepare_inputs)
+            benchmark.check_inputs(config, runtime_dir, keys, prepare=prepare_inputs)
     else:
         expected = {"accuracy-selected": str(dataset)} if mode == "accuracy" and full else {}
-        assert benchmark.check_inputs(config, local_snapshot, checkout, keys, prepare=prepare_inputs) == expected
+        assert benchmark.check_inputs(config, runtime_dir, keys, prepare=prepare_inputs) == expected
         if generated:
             assert dataset.read_text() == synthetic_text
-            assert benchmark.check_inputs(config, local_snapshot, checkout, keys, prepare=True) == expected
+            assert benchmark.check_inputs(config, runtime_dir, keys, prepare=True) == expected
         elif mode == "perf":
             assert dataset.read_text() == content
     captured = capfd.readouterr()
@@ -1209,6 +1003,8 @@ def test_benchmark_preflight_checks_only_selected_inputs(tmp_path, monkeypatch, 
         assert not dataset.exists()
     elif missing == "dataset" and not generated:
         assert "数据路径不存在" in captured.err and str(dataset) in captured.err
+        if selection == "prepare-no-source":
+            assert "aisbench prepare --preparer" in captured.err
         assert not dataset.exists()
     elif missing is None or generated:
         assert captured.out.count("已生成 AISBench 数据") == int(generated)
@@ -1244,11 +1040,14 @@ def test_gpqa_reuses_successes_and_checks_native_artifacts(tmp_path, monkeypatch
         task = {**task, "name": "second"}
         config["benchmark"]["tasks"].append(task)
         label = "accuracy-second"
-    manifest = tmp_path / "deployment.yaml"
+    controller = tmp_path / "controller/next"
+    controller.mkdir(parents=True)
+    manifest = controller / "deployment.yaml"
     group = "p-dcp-d-hisparse"
-    artifacts = benchmark.dataset_cache(config, tmp_path).parent
-    dataset = artifacts / "aisbench-inputs" / GPQA_SOURCE
+    dataset = benchmark.dataset_cache(config, tmp_path) / GPQA_SOURCE
     config["benchmark"]["gpqa_inputs"] = {label: str(dataset)}
+    config_file = (EXPERIMENT / task["config"]).resolve()
+    benchmark.configure_inputs(config, EXPERIMENT, {label})
     manifest.write_text(yaml.safe_dump(config, sort_keys=False))
     dataset.parent.mkdir(parents=True)
     with dataset.open("w", newline="") as file:
@@ -1257,7 +1056,7 @@ def test_gpqa_reuses_successes_and_checks_native_artifacts(tmp_path, monkeypatch
     rows = [{"id": index, "data_abbr": "GPQA_diamond", "uuid": str(index), "success": True,
              "origin_prompt": [{"prompt": question}], "prediction": f"Answer: {gold}", "gold": gold}
             for index, (question, gold) in enumerate(questions)]
-    previous, logs = tmp_path / "old group", artifacts / "runs/next" / group
+    previous, logs = tmp_path / "old group", controller / group
     for output in (previous, logs):
         output.mkdir(parents=True)
         launch = [{"command": ["vllm", "serve", config[role]["model"]], "commit": "a" * 40}
@@ -1265,13 +1064,13 @@ def test_gpqa_reuses_successes_and_checks_native_artifacts(tmp_path, monkeypatch
         (output / "launch.json").write_text(json.dumps(launch))
         for name in ("prefill.yaml", "decode.yaml"):
             (output / name).write_text("same config")
-    (previous / f"{label}.py").write_bytes((EXPERIMENT / task["config"]).read_bytes())
 
     stage = next(stage for stage in stages(config["benchmark"]) if stage.id == label)
     model = {"served": config["served_model"], "tokenizer": config["decode"]["model"],
              **{role: config[role]["model"] for role in ("prefill", "decode")}}
     (previous / stage.input_file).write_text(json.dumps({
         "model": model, "dataset_sha256": hashlib.sha256(dataset.read_bytes()).hexdigest(),
+        "native_config_sha256": benchmark.native_config_digest(config_file),
         "aisbench_args": task["aisbench_args"],
     }))
     old_data = tmp_path / "old.jsonl"
@@ -1284,7 +1083,7 @@ def test_gpqa_reuses_successes_and_checks_native_artifacts(tmp_path, monkeypatch
                 archive.add(old_data, arcname=f"earlier/{group}/accuracy/time/predictions/other-model/GPQA_diamond.jsonl")
     monkeypatch.setattr(benchmark, "in_container", lambda _host, _container, *command, **kw: command)
     monkeypatch.setattr(benchmark, "container_home", lambda *_args, **_kwargs: tmp_path)
-    work = artifacts / "results" / "next" / group / label
+    work = tmp_path / "runtime/next/results" / group / label
 
     def run(_host, _container, command, log, **kwargs):
         assert (logs / ".active-stage").read_text().strip() == label
@@ -1325,14 +1124,13 @@ def test_gpqa_reuses_successes_and_checks_native_artifacts(tmp_path, monkeypatch
     monkeypatch.setattr(benchmark, "_run", run)
     invocation = ["benchmark.py", str(manifest), "run", "--group", group, "--stage", label,
                   "--run-id", "next"]
-    invocation += ["--config-dir", str(EXPERIMENT)]
     if successes:
         invocation += ["--reuse", str(previous)]
     monkeypatch.setattr(sys, "argv", invocation)
     assert benchmark.main() == 0
     assert json.loads((logs / stage.input_file).read_bytes())["aisbench_args"] == task["aisbench_args"]
     assert not (logs / ".active-stage").exists()
-    assert benchmark._archive_and_check(config, Path("next") / group, logs) == int(not complete)
+    assert benchmark._archive_and_check(config, Path(group), logs, "next") == int(not complete)
     report = json.loads((logs / "benchmark-results.json").read_bytes())[label]
     assert (report["expected"], report["successful"], report["failed"], report["complete"]) == (
         2, successes, 2 - successes, complete,
@@ -1358,8 +1156,8 @@ def test_archive_keeps_named_accuracy_separate_and_checks_request_target(tmp_pat
              *[{"name": name, "config": "a.py", "aisbench_args": ["--mode", "all"]} for name in ("first", "second")],
              {"name": "infer", "config": "a.py", "aisbench_args": ["--mode=infer"]}]
     config = {"benchmark": {"tasks": tasks}, "runtime_dir": str(tmp_path), "decode": {"host": "d", "container": "d"}}
-    group = Path("run/group")
-    root = tmp_path / "results" / group
+    group = Path("group")
+    root = tmp_path / "run/results" / group
     perf = root / "perf-short-c02/time/performances/model"
     perf.mkdir(parents=True)
     (perf / "dataset.csv").touch()
@@ -1374,7 +1172,7 @@ def test_archive_keeps_named_accuracy_separate_and_checks_request_target(tmp_pat
     (tmp_path / "accuracy-infer.log").touch()
     monkeypatch.setattr(benchmark, "container_home", lambda _: tmp_path)
     monkeypatch.setattr(benchmark, "in_container", lambda _host, _container, *command: command)
-    assert benchmark._archive_and_check(config, group, tmp_path) == 1
+    assert benchmark._archive_and_check(config, group, tmp_path, "run") == 1
     report = json.loads((tmp_path / "benchmark-results.json").read_bytes())
     assert report["perf-short-c02"] == {"expected": target, "successful": 2, "failed": 0, "complete": target is None}
     assert "accuracy-infer" not in report

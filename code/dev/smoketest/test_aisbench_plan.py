@@ -69,7 +69,36 @@ tasks { [0] { aisbench_args { [4] = "17" } } }
     args = shlex.split(command.split("]  ", 1)[1])
     assert args[args.index("--batch-size") + 1] == "4"
     assert args[args.index("--num-prompts") + 1] == "23"
+    assert args[-1] == str(tmp_path / "long.py")
+    assert Path(args[args.index("--work-dir") + 1]).parts[-4:] == (
+        "dry-run", "results", "p-dcp-d-hisparse", "perf-long-c04",
+    )
 
+
+def test_task_configs_use_the_repository_without_runtime_copies(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(DEV))
+    from experiment.orchestration import benchmark
+
+    repo_config = DEV / "aisbench/perf/config.py"
+    repo_preparer = repo_config.with_name("preparer.py")
+    external = tmp_path / "external.py"
+    external.write_text("datasets = []\n")
+    tasks = [
+        {"name": "external", "config": str(external)},
+        {"name": "native", "config": str(repo_config), "preparer": str(repo_preparer)},
+    ]
+    config = {"benchmark": {"tasks": tasks}}
+    benchmark.configure_inputs(config, tmp_path, {"accuracy-native"})
+
+    assert tasks[0]["config"] == str(external)
+    assert tasks[1]["config"] == "repo:code/dev/aisbench/perf/config.py"
+    assert tasks[1]["preparer"] == "repo:code/dev/aisbench/perf/preparer.py"
+    remote_home = tmp_path / "container"
+    assert benchmark._remote_task(tmp_path, tasks[1]["config"], remote_home) == (
+        remote_home / "ai-infra-dev/code/dev/aisbench/perf/config.py"
+    )
+    with pytest.raises(ValueError, match="必须位于当前 ai-infra-dev 仓库"):
+        benchmark.configure_inputs(config, tmp_path, {"accuracy-external"})
 
 def test_empty_plan_allows_deployment_only(tmp_path, monkeypatch):
     plan = tmp_path / "empty.pkl"

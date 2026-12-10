@@ -12,7 +12,6 @@ from serve_config_v2.native import render_scenario
 from ssh_common.remote import REPO_ROOT
 
 from ...deployment import ascend_worktree, core_worktree
-from ...directories import prepared_directory
 from ...orchestration.freeze_sources import WORKSPACE
 from ...records import launch_services, read_object
 from ...remote_process import expand_home
@@ -90,17 +89,18 @@ def _service_plan(ctx: Context, group: str, roles: tuple[str, ...], directory: P
     deploy = importlib.import_module('experiment.vllm-ascend.deploy')
     snapshot = ctx.source.get('script_snapshot') or {}
     remote = snapshot.get('remote', {})
+    config_directory = ctx.source_manifest.parent if ctx.source_manifest is not None else directory
     settings = dict(ctx.config['groups'][group])
     for role in roles:
         ref = settings[role]['config']
         archived = root / f'{role}.yaml' if root else None
-        settings[role] = {'config': _scenario(ctx, directory, archived, ref, snapshot, role, samples.get(role, {}))}
+        settings[role] = {'config': _scenario(ctx, config_directory, archived, ref, snapshot, role, samples.get(role, {}))}
     config = {**ctx.config, 'groups': {**ctx.config['groups'], group: settings},
               **{role: {**ctx.config[role], 'home': str(ctx.home(role))} for role in roles}}
-    roots = [Path(remote[role]) if role in remote else
-             prepared_directory(config, ctx.home(role), 'manual') / role / 'ai-infra-dev' for role in roles]
-    services = deploy.services(config, group, directory, dry_run=True, script_dirs=roots, expected_commit=revision,
-                               expected_core_commit=core_revision, source_root=ctx.frozen_root)
+    source_dirs = [Path(remote[role]) if role in remote else ctx.role_runtime(role) / 'sources' for role in roles]
+    services = deploy.services(config, group, config_directory, dry_run=True, source_dirs=source_dirs,
+                               expected_commit=revision, expected_core_commit=core_revision,
+                               source_root=ctx.frozen_root)
     plans = {}
     for service in services:
         plans[service.role] = {**vars(service), 'env': service.environment, 'cwd': service.worktree}

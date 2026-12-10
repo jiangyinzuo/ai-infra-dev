@@ -34,6 +34,7 @@ class RunSource:
     result: dict | None = None
     native_args: tuple[str, ...] = ()
     managed_stage: bool = False
+    paused: bool = False
 
     @property
     def reused_run(self) -> str | None:
@@ -99,15 +100,26 @@ def _stage_records(directory):
             records[record["stage"]] = record
     return records
 
+def service_only(output: Path, benchmark: dict) -> bool:
+    if benchmark.get("tasks") == []:
+        return True
+    record = read_object(output / "run-source.json")
+    options = record.get("run_options") or read_object(output / "runtime.json").get("run_options") or {}
+    invocation = record.get("run_invocation") or ()
+    return any(options.get(key) for key in ("serve_only", "startup_only")) or any(
+        flag in invocation for flag in ("--serve-only", "--startup-only")
+    )
+
+
 def _group_source(directory, config, unit, mode, stage):
+    benchmark = config.get("benchmark", {})
+    if service_only(directory.parent, benchmark):
+        return RunSource(unit, None, group=directory.name, mode="serve", group_dir=directory)
     exits_path = directory / "benchmark-exits.json"
     try:
         exits = json.loads(exits_path.read_bytes())
     except (FileNotFoundError, json.JSONDecodeError):
         exits = {}
-    benchmark = config.get("benchmark", {})
-    if benchmark.get("tasks") == []:
-        return RunSource(unit, None, group=directory.name, mode="serve", group_dir=directory)
     plan = {s.id: s for s in stages(benchmark)} if "tasks" in benchmark else {}
     saved = read_object(directory / "benchmark-results.json")
     records = _stage_records(directory)
@@ -208,6 +220,11 @@ def experiment_sources(directory: Path, *, unit=None, mode="auto", group=None, s
         return []
     if (directory / "deployment.yaml").is_file():
         config = _deployment(directory)
+        runtime = read_object(directory / "runtime.json")
+        if runtime.get("runtime_id") and not (directory / "run-source.json").is_file() and stage is None:
+            selected = runtime.get("groups", config.get("groups", ()))
+            return [RunSource(unit, None, group=name, mode="serve", group_dir=directory / name, paused=True)
+                    for name in selected if group in (None, name)]
         names = [group] if group else config.get("groups", {})
         if names:
             groups = [directory / name for name in names if (directory / name).is_dir()]

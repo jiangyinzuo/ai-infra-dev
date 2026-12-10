@@ -6,6 +6,8 @@ import sys
 import tarfile
 from pathlib import Path
 
+import pytest
+
 DEV = Path(__file__).resolve().parents[1]
 AISBENCH = DEV / "aisbench"
 SUMMARY = "aisbench-performance-summary.csv"
@@ -26,6 +28,21 @@ def _read_summary(path):
         return list(csv.DictReader(file))
 
 
+def test_dataset_preparer_contract_rejects_missing_implementation(monkeypatch, tmp_path):
+    monkeypatch.syspath_prepend(str(DEV))
+    from aisbench.prepare import load_preparer
+
+    incomplete = tmp_path / "incomplete.py"
+    incomplete.write_text(
+        "from aisbench.preparation import DatasetPreparer\n"
+        "class Incomplete(DatasetPreparer):\n"
+        "    pass\n"
+        "preparer = Incomplete()\n"
+    )
+    with pytest.raises(TypeError):
+        load_preparer(incomplete)
+
+
 def test_prepare_gpqa_without_aisbench_or_pd(tmp_path):
     source = tmp_path / "questions.jsonl"
     output = tmp_path / "dataset/gpqa.csv"
@@ -33,12 +50,44 @@ def test_prepare_gpqa_without_aisbench_or_pd(tmp_path):
         "Question": "Which option is correct?", "Correct Answer": "Paris",
         "Incorrect Answer 1": "London", "Incorrect Answer 2": "Berlin", "Incorrect Answer 3": "Rome",
     }) + "\n")
-    result = _cli("prepare", AISBENCH / "gpqa/config.py", "--source", source, "--output", output, cwd=tmp_path)
+    result = _cli("prepare", "--preparer", AISBENCH / "gpqa/preparer.py", "--source", source,
+                  "--output", output, cwd=tmp_path)
     assert result.returncode == 0, result.stderr
+    assert f'"source": "{source}"' in result.stdout and f'"output": "{output}"' in result.stdout
     with output.open(newline="") as file:
         header, row = csv.reader(file)
     assert header[7:9] == ["Question", "Correct Answer"]
     assert row[7:] == ["Which option is correct?", "Paris", "London", "Berlin", "Rome"]
+
+
+def test_perf_preparation_preview_does_not_load_tokenizer_or_write_data(tmp_path):
+    model = tmp_path / "absent tokenizer"
+    output = tmp_path / "alternative" / "samples.jsonl"
+    result = _cli("prepare", "--preparer", AISBENCH / "perf/preparer.py", "--model", model,
+                  "--output", output, "--dry-run", cwd=tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert str(model) in result.stdout and f'"output": "{output}"' in result.stdout
+    assert not output.parent.exists()
+
+
+def test_failed_preparation_preserves_previous_data(tmp_path):
+    source = tmp_path / "source"
+    source.write_text("old data\n")
+    output = tmp_path / "requests.jsonl"
+    output.write_text("previous complete dataset\n")
+    config = tmp_path / "broken.py"
+    config.write_text(
+        "from aisbench.preparation import DatasetPreparer\n"
+        "class Broken(DatasetPreparer):\n"
+        "    def prepare(self, source, output):\n"
+        "        output.write_text('partial dataset\\n')\n"
+        "        raise ValueError('dataset preparation interrupted')\n"
+        "preparer = Broken()\n"
+    )
+    result = _cli("prepare", "--preparer", config, "--source", source, "--output", output, cwd=tmp_path)
+    assert result.returncode != 0 and "dataset preparation interrupted" in result.stderr
+    assert output.read_text() == "previous complete dataset\n"
+    assert not list(tmp_path.glob(".aisbench-prepare-*"))
 
 
 def test_run_archives_completed_metrics_even_when_another_stage_fails(tmp_path):

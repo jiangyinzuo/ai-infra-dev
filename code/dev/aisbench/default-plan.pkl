@@ -1,18 +1,20 @@
 amends "plan-schema.pkl"
 
 // python3 code/dev aisbench run --plan code/dev/aisbench/default-plan.pkl --host-port 8000 --model-name MODEL --path TOKENIZER --output RESULTS
-// config 按清单所在目录解析。experiment prepare 冻结这份 Python 配置，run 将快照路径作为位置参数传给 ais_bench。
+// config 和 preparer 相对于清单所在目录解析，experiment run 按声明准备缺失的合成样本。
 tasks {
   for (n in List(1, 8, 16, 32, 48, 64)) {
     new {
       name = "perf"
       config = "perf/config.py"
+      preparer = "perf/preparer.py"
       aisbench_args { "--mode"; "perf"; "--batch-size"; "\(n)"; "--num-prompts"; "\(n)" }
     }
   }
   new {
     name = "accuracy"
     config = "gpqa/config.py"
+    preparer = "gpqa/preparer.py"
     aisbench_args { "--mode"; "all"; "--dump-eval-details" }
   }
 }

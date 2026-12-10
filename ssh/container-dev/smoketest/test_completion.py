@@ -338,10 +338,10 @@ def test_experiment_completion(tmp_path):
     prefix = ["python3", str(SSH.parent / "code/dev")]
     assert complete(tmp_path, [*prefix, "exp"]) == ["experiment"]
     experiment = [*prefix, "experiment"]
-    assert set(complete(tmp_path, [*experiment, ""])) == {"-h", "--help", "run", "prepare", "return-time", "status", "inspect"}
+    assert set(complete(tmp_path, [*experiment, ""])) == {"-h", "--help", "run", "return-time", "status", "inspect"}
     run = [*experiment, "run"]
     assert set(complete(tmp_path, [*run, "--"])) == {
-        "--help", "--prepared", "--config", "--step", "--group", "--stage", "--reuse",
+        "--help", "--runtime-dir", "--npu-not-ready", "--check", "--config", "--step", "--group", "--stage", "--reuse",
         "--dry-run", "--return-at", "--serve-only", "--startup-only", "--allow-low-activity-processes",
     }
     (tmp_path / "site deployment.pkl").touch()
@@ -352,7 +352,7 @@ def test_experiment_completion(tmp_path):
     (tmp_path / "previous results").mkdir()
     (tmp_path / "previous file").touch()
     assert complete(tmp_path, [*run, "--reuse", "prev"]) == ["previous results"]
-    assert complete(tmp_path, [*run, "--prepared", "prev"]) == ["previous results"]
+    assert complete(tmp_path, [*run, "--runtime-dir", "prev"]) == ["previous results"]
     inspect = [*experiment, "inspect"]
     assert complete(tmp_path, [*inspect, "--evidence", "prev"]) == ["previous results"]
     assert set(complete(tmp_path, [*inspect, "--"])) == {"--help", "--config", "--evidence", "--group", "--probe"}
@@ -361,10 +361,7 @@ def test_experiment_completion(tmp_path):
     return_time = [*experiment, "return-time"]
     assert complete(tmp_path, [*return_time, "prev"]) == ["previous results"]
     assert set(complete(tmp_path, [*return_time, "previous results", "--"])) == {"--at", "--help"}
-    assert complete(tmp_path, [*experiment, "pre"]) == ["prepare"]
-    assert set(complete(tmp_path, [*experiment, "prepare", "--"])) == {
-        "--help", "--config", "--group", "--check", "--reuse", "--stage", "--serve-only", "--dry-run",
-    }
+    assert "prepare" not in complete(tmp_path, [*experiment, "pre"])
     status = [*experiment, "status"]
     assert complete(tmp_path, [*status, "--target"]) == ["--target-correct"]
     assert "--all" in complete(tmp_path, [*status, "--a"])
@@ -380,5 +377,6 @@ def test_aisbench_cli_completion(tmp_path):
     assert complete(tmp_path, [*prefix, "run", "--perf"]) == ["--perf-config"]
     assert complete(tmp_path, [*prefix, "run", "--pl"]) == ["--plan"]
     assert complete(tmp_path, [*prefix, "pr"]) == ["prepare"]
+    assert complete(tmp_path, [*prefix, "prepare", "--dr"]) == ["--dry-run"]
     assert "--" in complete(tmp_path, [*prefix, "--"])
     assert complete(tmp_path, [*prefix, "--", "res"]) == ["results directory"]

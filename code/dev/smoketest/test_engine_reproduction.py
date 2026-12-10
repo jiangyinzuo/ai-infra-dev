@@ -49,7 +49,7 @@ def test_archived_launch_drives_native_prep(tmp_path, capsys, with_snapshot):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text('raise RuntimeError("historical scripts must never be imported")\n')
     ctx = Context(config=config, groups=('group',), manifest=tmp_path / 'deployment.yaml',
-                  evidence_directory=tmp_path, prepared_directory=prepared, actual_run=True,
+                  evidence_directory=tmp_path, runtime_directory=prepared, actual_run=True,
                   frozen_root=frozen if with_snapshot else None, source={'revisions': {'ascend': 'b' * 40}})
     report = Report()
     adapter.build(ctx, report)
@@ -95,7 +95,7 @@ def test_compact_prep_preserves_recorded_cmake_and_core_inputs(tmp_path):
     node = {'host': 'host', 'container': 'box', 'home': '/home/test'}
     symbols = ['QuerySize', 'RunKernel']
     ctx = Context(config={'server': node, 'setup': setup, 'required_op_symbols': symbols}, groups=('group',),
-                  manifest=tmp_path / 'deployment.yaml', evidence_directory=tmp_path, prepared_directory=None,
+                  manifest=tmp_path / 'deployment.yaml', evidence_directory=tmp_path, runtime_directory=None,
                   actual_run=True, frozen_root=None, source={})
     ascend, core = '/target/ascend', '/target/core'
     rev, core_rev = 'a' * 40, 'b' * 40
@@ -146,7 +146,7 @@ def test_image_only_preview_uses_image_executable_and_selected_devices(tmp_path)
                          'home': '/container/home', 'model': '~/model directory', 'devices': [2, 4]},
               'groups': {'image': {'server': {'config': {'tensor-parallel-size': 2}}}}}
     ctx = Context(config=config, groups=('image',), manifest=tmp_path / 'deployment.pkl', evidence_directory=None,
-                  prepared_directory=None, actual_run=False, frozen_root=None, source={})
+                  runtime_directory=None, actual_run=False, frozen_root=None, source={})
     report = Report()
     adapter.build(ctx, report)
     model, image, serve = report.commands
@@ -166,7 +166,7 @@ def test_archived_build_keeps_exact_argv_and_environment(tmp_path, recorded_envi
 
     ctx = Context(config={'server': {'host': 'host', 'container': 'box'}, 'setup': 'source /image/setup.sh'},
                   manifest=tmp_path / 'deployment.yaml', groups=('group',), evidence_directory=tmp_path,
-                  prepared_directory=None, source={}, frozen_root=None, actual_run=True)
+                  runtime_directory=None, source={}, frozen_root=None, actual_run=True)
     entry = {'model': '/model', 'python': '/venv/bin/python', 'worktree': '/checkout',
              'env': {'MAX_JOBS': '8'}}
     argv = ['nice', '-n', '10', 'cmake', '--build', '/build with spaces', '--parallel', '3']
@@ -191,7 +191,7 @@ def test_source_reference_rejects_snapshot_symlink_outside_root(tmp_path):
     outside.write_text('raise RuntimeError("outside snapshot")\n')
     link.symlink_to(outside)
     ctx = Context(config={'server': {'host': 'host', 'container': 'box'}}, groups=('group',),
-                  manifest=tmp_path / 'deployment.yaml', evidence_directory=tmp_path, prepared_directory=None,
+                  manifest=tmp_path / 'deployment.yaml', evidence_directory=tmp_path, runtime_directory=None,
                   source={}, frozen_root=frozen, actual_run=True)
     report = Report()
     add_preparation(ctx, report, 'group', 'server', {'model': '/model'}, {}, None, None, None, None)

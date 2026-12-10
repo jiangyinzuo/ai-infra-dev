@@ -32,11 +32,11 @@ def config(tmp_path):
     }
 
 
-def test_single_snapshot_deploy_command_keeps_tp_and_pp(deploy, config, tmp_path, monkeypatch, capsys):
-    manifest = tmp_path / "snapshot.yaml"
+def test_single_runtime_deploy_command_keeps_tp_and_pp(deploy, config, tmp_path, monkeypatch, capsys):
+    manifest = tmp_path / "runtime.yaml"
     manifest.write_text(yaml.safe_dump(config))
-    remote = tmp_path / "remote"
-    command = ["deploy.py", str(manifest), "--group", "default", "--script-dirs", str(remote), "--dry-run"]
+    sources = tmp_path / "sources"
+    command = ["deploy.py", str(manifest), "--group", "default", "--source-dirs", str(sources), "--dry-run"]
     monkeypatch.setattr(sys, "argv", [*command, "--prepare"])
     assert deploy.main() == 0
     assert "容器镜像中的 vLLM runtime" in capsys.readouterr().out
@@ -54,15 +54,15 @@ def test_single_snapshot_deploy_command_keeps_tp_and_pp(deploy, config, tmp_path
     monkeypatch.setattr(sys, "argv", [*command, "--devices", "0,1"])
     assert deploy.main() == 1
     assert "TP×PP×PCP（4）的整数倍" in capsys.readouterr().err
-    monkeypatch.setattr(sys, "argv", [*command[:6], str(remote / "extra"), *command[6:]])
+    monkeypatch.setattr(sys, "argv", [*command[:6], str(sources / "extra"), *command[6:]])
     assert deploy.main() == 1
-    assert "--script-dirs 需要为 server 各指定一个路径" in capsys.readouterr().err
+    assert "--source-dirs 需要为 server 各指定一个路径" in capsys.readouterr().err
 
 
 def test_single_worktree_runtime_selects_pinned_revision(deploy, config, tmp_path, monkeypatch):
-    frozen = tmp_path / "server" / "ai-infra-dev"
+    sources = tmp_path / "runtime" / "server" / "sources"
     config["vllm_ascend_worktree"] = "feature"
-    checkout = frozen / "code/vllm-ascend-workspace/feature"
+    checkout = sources / "code/vllm-ascend-workspace/feature"
     revision = "a" * 40
 
     def get_revision(node, path):
@@ -70,11 +70,11 @@ def test_single_worktree_runtime_selects_pinned_revision(deploy, config, tmp_pat
         return revision
 
     monkeypatch.setattr(deploy, "_remote_revision", get_revision)
-    (server,) = deploy.services(config, "default", tmp_path, script_dirs=[frozen], expected_commit=revision)
-    python = frozen.parent / "runtimes/feature" / f"runtime-{revision[:12]}/bin/python"
+    (server,) = deploy.services(config, "default", tmp_path, source_dirs=[sources], expected_commit=revision)
+    python = sources.parent / "runtimes/feature" / f"runtime-{revision[:12]}/bin/python"
     assert server.command[:4] == [str(python), "-m", "vllm.entrypoints.cli.main", "serve"]
     with pytest.raises(ValueError, match="固化工作树 feature"):
-        deploy.services(config, "default", tmp_path, script_dirs=[frozen], expected_commit="b" * 40)
+        deploy.services(config, "default", tmp_path, source_dirs=[sources], expected_commit="b" * 40)
 
 
 def test_image_preflight_checks_model_index_before_launch(deploy, config, tmp_path, monkeypatch):

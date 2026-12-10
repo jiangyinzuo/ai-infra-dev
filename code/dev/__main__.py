@@ -22,7 +22,7 @@ from ssh_common.remote import add_host_argument, checked_command, host_alias, is
 from ssh_common.container import is_container
 from aisbench import prepare as aisbench_prepare, run as aisbench_run, summary as aisbench_summary
 from container_command import container_exec
-from experiment.orchestration import run as experiment_cli
+from experiment import cli as experiment_cli
 
 
 INSTALL_REMOTE_DEPENDENCIES = {
@@ -85,9 +85,9 @@ def parse_args(argv=None):
     worktree.set_defaults(command_parser=worktree)
     experiment = resources.add_parser(
         "experiment",
-        help="按部署组启动服务、记录启动耗时并执行可选测评",
-        description="读取 .pkl 部署清单需要控制端安装 Pkl CLI（https://pkl-lang.org/）；"
-                    "run --prepared 和远端容器不需要 Pkl。",
+        help="幂等准备并运行实验；NPU 不可用时可在启动前暂停",
+        description="单一 run 流程同时准备和执行实验。初次加载 .pkl 清单需要控制端 Pkl CLI（https://pkl-lang.org/）；"
+                    "运行或继续前检查 ai-infra-dev 工作区干净且 HEAD 匹配运行记录，不创建整仓快照。"
     )
     experiment_cli.add_arguments(experiment)
     aisbench_parser = resources.add_parser(
@@ -97,7 +97,7 @@ def parse_args(argv=None):
     )
     actions = aisbench_parser.add_subparsers(dest="action", required=True)
     for name, helper, help_text in (
-        ("prepare", aisbench_prepare, "在当前环境按 AISBench 任务配置准备数据"),
+        ("prepare", aisbench_prepare, "在当前环境使用指定准备器生成 AISBench 数据"),
         ("run", aisbench_run, "在当前环境启动 AISBench，测评现有推理端点并生成性能汇总"),
         ("summary", aisbench_summary, "在当前环境从本地原始结果生成性能汇总"),
     ):

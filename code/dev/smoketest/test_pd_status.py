@@ -251,6 +251,38 @@ def test_serve_only_status_reports_startup_record(tmp_path):
     assert 'total' not in row and 'tasks' not in row
 
 
+def test_runtime_status_surfaces_setup_and_startup_logs(tmp_path):
+    output = tmp_path / 'runtime'
+    group = output / 'single'
+    setup = output / 'setup-logs' / 'single'
+    group.mkdir(parents=True)
+    setup.mkdir(parents=True)
+    (output / 'deployment.yaml').write_text('groups: {single: {}, other: {}}\nbenchmark: {tasks: [{}]}\n')
+    (output / 'runtime.json').write_text(json.dumps({
+        'runtime_id': 'runtime', 'ai_infra_dev_commit': 'abc', 'groups': ['single'],
+        'run_options': {'startup_only': True},
+    }))
+    (setup / 'server-prepare.log').write_text('prepare log')
+    (output / 'host-prepare.log').write_text('host log')
+    paused = _report(output)
+    assert (paused['group'], paused['status'], paused['startup_status']) == ('single', 'paused', 'not_started')
+    assert paused['log_paths']['server_prepare'] == str(setup / 'server-prepare.log')
+
+    (output / 'run-source.json').write_text('{}')
+    (group / 'startup.json').write_text('{"status":"ready"}')
+    (group / 'server.log').write_text('service log')
+
+    row = _report(output)
+
+    assert (row['mode'], row['startup_status']) == ('serve', 'ready')
+    assert row['log_paths'] == {
+        'startup': str(group / 'startup.json'),
+        'server': str(group / 'server.log'),
+        'host_prepare': str(output / 'host-prepare.log'),
+        'server_prepare': str(setup / 'server-prepare.log'),
+    }
+
+
 def test_standalone_named_accuracy_reads_native_scores(tmp_path):
     stage = tmp_path / 'group' / 'accuracy-math'
     scores = stage / 'attempt' / 'results' / 'model'

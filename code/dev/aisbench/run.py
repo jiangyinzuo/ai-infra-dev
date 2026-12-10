@@ -33,8 +33,7 @@ def build_command(
             command.extend((flag, str(value)))
         elif native != str(value):
             raise ValueError(f"{stage.id}: {flag} {native!r} 与指定的端点参数 {value!r} 冲突")
-    # Keep the managed output location and the positional config together. This also terminates
-    # native nargs='+' options before the config, whose frozen bytes are verified on Decode.
+    # A managed option terminates native nargs='+' arguments before the positional config.
     return [*command, "--work-dir", str(work_dir), str(config_file)]
 
 

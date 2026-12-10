@@ -215,7 +215,7 @@ _build_complete() {
             compopt -o filenames 2>/dev/null || true
         elif [[ $previous != --host-ip && $previous != --host-port && $previous != --model-name && $previous != --group ]]; then
             case $action in
-                prepare) _complete_values -h --help --output --source --model ;;
+                prepare) _complete_values -h --help --output --source --model --dry-run ;;
                 run) _complete_values -h --help --plan --perf-config --accuracy-config --concurrency --host-ip --host-port --model-name --path --dataset-cache --output --group --dry-run ;;
                 summary) _complete_values -h --help --output --recover ;;
             esac
@@ -223,7 +223,7 @@ _build_complete() {
     elif [[ $resource == experiment ]]; then
         local action=${COMP_WORDS[start+1]:-}
         if ((COMP_CWORD == start + 1)); then
-            _complete_values -h --help run prepare return-time status inspect
+            _complete_values -h --help run return-time status inspect
             return
         fi
         if [[ $action == status ]]; then
@@ -245,12 +245,11 @@ _build_complete() {
                 mapfile -t COMPREPLY < <(compgen -f -X '!*.pkl' -- "$current"; compgen -d -- "$current")
                 compopt -o filenames 2>/dev/null || true
                 ;;
-            --evidence|--prepared|--reuse) _complete_directories ;;
+            --evidence|--runtime-dir|--reuse) _complete_directories ;;
             --step|--group|--stage|--at|--return-at) return ;;
             *)
                 case $action in
-                    prepare) _complete_values -h --help --config --group --check --reuse --stage --serve-only --dry-run ;;
-                    run) _complete_values -h --help --prepared --config --step --group --stage --reuse --serve-only --startup-only --allow-low-activity-processes --return-at --dry-run ;;
+                    run) _complete_values -h --help --config --npu-not-ready --runtime-dir --check --step --group --stage --reuse --serve-only --startup-only --allow-low-activity-processes --return-at --dry-run ;;
                     inspect) _complete_values -h --help --config --evidence --group --probe ;;
                     return-time)
                         if [[ $previous == return-time && $current != -* ]]; then

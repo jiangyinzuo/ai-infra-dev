@@ -72,7 +72,7 @@ def validate_memcache_meta_service(config: dict, directory: Path) -> None:
     for client in clients:
         env = {**config.get("env", {}), **config[client].get("env", {})}
         if generated and "MMC_LOCAL_CONFIG_PATH" in env:
-            raise ValueError(f"MemCache {client} 端的 MMC_LOCAL_CONFIG_PATH 由 prepare 生成")
+            raise ValueError(f"MemCache {client} 端的 MMC_LOCAL_CONFIG_PATH 由 experiment run 生成")
         if not generated and not env.get("MMC_LOCAL_CONFIG_PATH"):
             raise ValueError(f"MemCache {client} 端缺少 MMC_LOCAL_CONFIG_PATH")
 
@@ -123,13 +123,30 @@ def resolve_memcache_configs(config: dict, groups: Sequence[str], directory: Pat
     return files
 
 
-def freeze_memcache_configs(config: dict, groups: Sequence[str], root: Path, roots: dict[str, Path]) -> set[Path]:
-    files = resolve_memcache_configs(config, groups, root.parent, roots)
+def publish_memcache_configs(config: dict, groups: Sequence[str], directory: Path, runtime: Path,
+                             remote_dirs: dict[str, Path]) -> None:
+    """Write the native files to the controller and the containers that consume them."""
+    files = resolve_memcache_configs(config, groups, directory, remote_dirs)
+    if not files:
+        return
+    from .remote_process import in_container
+
     for name, content in files.items():
-        path = root / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(content, encoding="utf-8")
-    return set(files)
+        local = runtime / name
+        local.parent.mkdir(parents=True, exist_ok=True)
+        local.write_text(content, encoding="utf-8")
+        for role, root in remote_dirs.items():
+            target = root / name
+            node = config[role]
+            env = node.get("env", {})
+            if str(target) not in (env.get("MMC_LOCAL_CONFIG_PATH"), config["memcache_meta_service"]["config"]):
+                continue
+            print(f"{node['host']}/{node['container']} 写入 MemCache 配置：{target}", flush=True)
+            command = in_container(
+                node["host"], node["container"], "bash", "-ec", 'mkdir -p -- "${1%/*}"; cat > "$1"',
+                "memcache-config", str(target), attach_stdin=True,
+            )
+            subprocess.run(command, input=content.encode(), timeout=30, check=True)
 
 
 def meta_service_command(service: dict) -> tuple[list[str], dict[str, str]]:
@@ -158,7 +175,7 @@ def hold_memcache_meta_service(
         yield None
         return
     if remote_checkouts is None or service["role"] not in remote_checkouts:
-        raise ValueError("启动 MemCache MetaService 需要 prepare 固化的远端脚本目录")
+        raise ValueError("启动 MemCache MetaService 需要对应容器中的 ai-infra-dev checkout")
 
     from .remote_process import close_process, in_container, launch
 

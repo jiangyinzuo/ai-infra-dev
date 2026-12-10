@@ -120,7 +120,9 @@ python3 ~/ai-infra-dev/ssh/container-dev containers ls --json
 
 默认通过 bindfs 共享 HOME，容器内 root 创建的文件归宿主机当前用户。`--no-bindfs` 使用 Docker 直接挂载，容器创建不需要 bindfs 或挂载映射所用的 sudo，容器新文件可能归宿主机 root 所有。`--share PATH` 添加共享目录，`--test-home PATH` 使用隔离目录代替真实 HOME。
 
-`/mnt` 和显式共享的 `/mnt` 子目录直接从宿主机挂入容器，NFS 权重沿用原文件系统及其权限。`experiment prepare` 核对 `/mnt` 的 Docker 挂载来源。模型位于 `/mnt` 下时，检查模型目录实际所在的文件系统是否为 NFS；模型位于其他路径时，检查 `/mnt` 或其子挂载是否有 NFS。创建或恢复容器前先检查宿主机，容器运行后再核对容器内的结果。已有容器若将 bindfs 视图挂在 `/mnt`，需重建才能改变挂载源。
+`/mnt` 和显式共享的 `/mnt` 子目录直接从宿主机挂入容器，NFS 权重沿用原文件系统及其权限。`experiment run` 核对 `/mnt` 的 Docker 挂载来源。模型位于 `/mnt` 下时，检查模型目录实际所在的文件系统是否为 NFS；模型位于其他路径时，检查 `/mnt` 或其子挂载是否有 NFS。创建或恢复容器前先检查宿主机，容器运行后再核对容器内的结果。已有容器若将 bindfs 视图挂在 `/mnt`，需重建才能改变挂载源。
+
+实验统一通过 `python3 code/dev experiment run --config MANIFEST` 启动。控制端 `ai-infra-dev` 工作区须干净，远端容器中的 `$HOME/ai-infra-dev` 须与运行记录的 commit 一致。AISBench config 和 preparer 必须保存在 `ai-infra-dev` 内，运行时直接使用同一提交的文件，不复制脚本快照。单个 runtime 目录保存展开后的部署清单、运行记录、环境证据、日志和结果。NPU 未就绪时加 `--npu-not-ready`；准备完成后按输出的命令使用 `python3 code/dev experiment run --runtime-dir PATH` 在同一 commit 下继续。
 
 默认不共享宿主机 `/tmp`，保留容器原生临时目录，避免 bindfs 的 `.fuse_hidden*` 行为导致 Triton JIT 临时目录清理失败（#11）。已有容器需重建才能移除原 `/tmp` 挂载；不会自动卸载共享映射或修改服务的 TMPDIR。重建前备份容器可写层及匿名 volume 中需要保留的数据。显式 `--share /tmp` 会重新引入这一风险。
 

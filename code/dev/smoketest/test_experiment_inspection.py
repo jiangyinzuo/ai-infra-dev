@@ -90,6 +90,31 @@ def test_prepared_inspection_uses_saved_environment_and_frozen_commands(tmp_path
     assert "准备" in result.stdout and "服务" in result.stdout
 
 
+def test_paused_runtime_uses_the_recorded_commit_and_client_paths(tmp_path):
+    runtime = tmp_path / 'moved-evidence'
+    runtime.mkdir()
+    deployment = _base_deployment()
+    deployment['groups']['unselected'] = deployment['groups']['single'].copy()
+    deployment['benchmark'] = {'tasks': [{
+        'kind': 'accuracy', 'name': 'accuracy', 'config': 'repo:code/dev/fixtures/native.py',
+        'aisbench_args': ['--mode', 'all'],
+    }]}
+    (runtime / 'deployment.yaml').write_text(yaml.safe_dump(deployment, sort_keys=False))
+    commit = 'a' * 40
+    (runtime / 'runtime.json').write_text(json.dumps({
+        'runtime_id': 'original-id', 'ai_infra_dev_commit': commit, 'groups': ['single'],
+    }))
+
+    result = _cli('--evidence', runtime)
+
+    assert result.returncode == 0, result.stderr
+    assert f'experiment run --runtime-dir {runtime}' in result.stdout
+    assert f'ai-infra-dev commit {commit}:code/dev/fixtures/native.py' in result.stdout
+    assert '/home/fixture/ai-infra-dev/code/dev/fixtures/native.py' in result.stdout
+    assert '/tmp/inspect-test/original-id/results/single/accuracy' in result.stdout
+    assert 'unselected' not in result.stdout and '远端快照 SHA-256' not in result.stdout
+
+
 def test_run_inspection_uses_saved_native_commands_and_configs(tmp_path):
     run = tmp_path / "run"
     group = run / "single"

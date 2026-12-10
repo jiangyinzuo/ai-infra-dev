@@ -8,8 +8,9 @@ from pathlib import Path
 from typing import Any
 
 from ..deployment import load_deployment, load_snapshot
+from ..directories import experiment_directory
 from ..network import deployment_networks
-from ..orchestration.snapshot import controller_revision
+from ..provenance import controller_revision
 from ..records import read_object
 from ..remote_process import checkout_path, container_home
 from ..topology import backend_roles
@@ -23,7 +24,7 @@ class Context:
     manifest: Path
     groups: tuple[str, ...]
     evidence_directory: Path | None
-    prepared_directory: Path | None
+    runtime_directory: Path | None
     source: dict[str, Any]
     frozen_root: Path | None
     actual_run: bool
@@ -37,12 +38,20 @@ class Context:
         remote = (self.source.get("script_snapshot") or {}).get("remote", {}).get(role)
         return Path(remote) if remote else checkout_path(self.home(role))
 
+    def role_runtime(self, role: str) -> Path:
+        return experiment_directory(self.config, self.home(role), self.source.get("runtime_id", "manual")) / role
+
     def script_reference(self, relative: Path, symbol: str, arguments: Sequence[str]) -> ScriptReference:
         if self.frozen_root is not None:
             archived = (self.frozen_root / relative).resolve()
             if archived.is_relative_to(self.frozen_root.resolve()) and archived.is_file():
                 return ScriptReference(archived, symbol, arguments)
-        note = "历史快照文件不可用，引用当前代码仓的对应实现" if self.evidence_directory is not None else None
+        if self.evidence_directory is not None:
+            commit = self.source.get("ai_infra_dev_commit")
+            note = (f"ai-infra-dev commit {commit}:{relative.as_posix()}"
+                    if commit and self.frozen_root is None else "历史快照文件不可用，引用当前代码仓的对应实现")
+        else:
+            note = None
         return ScriptReference(REPO_ROOT / relative, symbol, arguments, note)
 
     def path_bases(self) -> dict[str, Path]:
@@ -89,24 +98,31 @@ class Context:
     def _from_evidence(cls, directory: Path) -> Context:
         manifest = directory / "deployment.yaml"
         if not manifest.is_file():
-            raise ValueError(f"复现实验目录缺少冻结清单：{manifest}")
+            raise ValueError(f"复现实验目录缺少运行时部署清单：{manifest}")
         config = load_snapshot(manifest)
         groups = tuple(config["groups"])
         run_record = directory / "run-source.json"
         actual_run = run_record.is_file()
         source = read_object(run_record)
-        prepared = None
+        runtime_marker = directory / "runtime.json"
+        legacy_marker = directory / "prepared.json"
+        runtime = directory if runtime_marker.is_file() else None
+        if runtime is not None:
+            source = {**read_object(runtime_marker), **source}
         if actual_run:
-            groups = tuple(group for group in groups if (directory / group).is_dir())
-            if source.get("prepared_dir"):
-                prepared = Path(source["prepared_dir"])
-                source = {**read_object(prepared / "prepared.json"), **source}
-        elif (directory / "prepared.json").is_file():
-            prepared = directory
-            source = read_object(directory / "prepared.json")
+            groups = tuple(group for group in groups if (directory / group).is_dir()) or tuple(source.get("groups", groups))
+            if runtime is None and source.get("prepared_dir"):
+                runtime = Path(source["prepared_dir"])
+                source = {**read_object(runtime / "prepared.json"), **source}
+        elif runtime is not None:
+            selected = source.get("groups", source.get("prepared_groups", groups))
+            groups = tuple(group for group in groups if group in selected)
+        elif legacy_marker.is_file():
+            runtime = directory
+            source = read_object(legacy_marker)
             groups = tuple(source.get("prepared_groups", groups))
         snapshot = (source.get("script_snapshot") or {}).get("local")
-        frozen_root = prepared / snapshot if prepared is not None and isinstance(snapshot, str) else None
+        frozen_root = runtime / snapshot if runtime is not None and isinstance(snapshot, str) else None
         original = source.get("source_manifest")
-        return cls(config, manifest, groups, directory, prepared, source, frozen_root, actual_run,
+        return cls(config, manifest, groups, directory, runtime, source, frozen_root, actual_run,
                    source_manifest=Path(original).expanduser() if isinstance(original, str) else None)

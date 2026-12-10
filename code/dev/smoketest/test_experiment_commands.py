@@ -146,8 +146,9 @@ def test_resumed_benchmark_displays_and_records_final_argv(display, tmp_path, mo
     command = invocation[env_end:]
     assert command[command.index("--mode") + 1] == "eval"
     assert command[-3:] == ["--reuse", "reused", str(task)]
-    logs = tmp_path / "runs/resumed/group1"
+    logs = manifest.parent / "group1"
     assert shlex.split((logs / "accuracy.log").read_text().splitlines()[0]) == command
+    assert Path(command[command.index("--work-dir") + 1]) == tmp_path / "resumed/results/group1/accuracy"
     recorded = json.loads((logs / ".stage-metadata/accuracy.json").read_bytes())
     assert recorded["command"] == command
     assert recorded["environment"] == dict(arg.split("=", 1) for arg in invocation[1:env_end])

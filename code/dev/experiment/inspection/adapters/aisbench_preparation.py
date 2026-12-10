@@ -1,4 +1,4 @@
-"""Describe the controller operations that publish and check native AISBench inputs."""
+"""Describe native AISBench input checks without copying repository configs."""
 
 from __future__ import annotations
 
@@ -20,7 +20,6 @@ _CONTROLLER = Path('code/dev/experiment/orchestration')
 class Preparation:
     report: Report
     ctx: Context
-    copied: set[tuple[str, ...]] = field(default_factory=set)
     checked: set[tuple[str, str, str, str, tuple[str, ...], tuple[tuple[str, str], ...]]] = field(default_factory=set)
 
     def _step(self, component: str, filename: str, symbol: str, arguments: tuple[str, ...], command: Command,
@@ -33,14 +32,6 @@ class Preparation:
         host, container = command.host, command.container
         assert host is not None and container is not None
         remote = command.argv[-1]
-        if isinstance(command.config, Path):
-            files = (str(command.config), remote)
-            copy_key = (host, container, *files, config_digest)
-            if copy_key not in self.copied:
-                self.copied.add(copy_key)
-                self._step(f'AISBench 配置 {stage.id}', 'snapshot.py', 'publish', files, command,
-                           {'配置 SHA-256': config_digest})
-
         arguments = (remote, option_value(command.argv, '--path') or tokenizer)
         if stage.gpqa_dataset:
             arguments += (stage.gpqa_dataset,)
@@ -53,7 +44,8 @@ class Preparation:
         if key not in self.checked:
             self.checked.add(key)
             facts = {k: v for k, v in (('配置 SHA-256', config_digest), ('数据集 SHA-256', dataset_digest)) if v}
-            self._step(f'AISBench 数据准备与检查 {stage.id}', 'benchmark.py', '_inspect_inputs', arguments,
+            symbol = 'check_inputs'
+            self._step(f'AISBench 数据准备与检查 {stage.id}', 'benchmark.py', symbol, arguments,
                        command, facts, environment=env)
 
     def resume(self, group_dir: Path, stage: Stage, inputs: Mapping[str, Any], work_dir: str, command: Command) -> None:
