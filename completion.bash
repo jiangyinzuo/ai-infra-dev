@@ -223,7 +223,7 @@ _build_complete() {
     elif [[ $resource == experiment ]]; then
         local action=${COMP_WORDS[start+1]:-}
         if ((COMP_CWORD == start + 1)); then
-            _complete_values -h --help run prepare return-time status
+            _complete_values -h --help run prepare return-time status inspect
             return
         fi
         if [[ $action == status ]]; then
@@ -245,12 +245,13 @@ _build_complete() {
                 mapfile -t COMPREPLY < <(compgen -f -X '!*.pkl' -- "$current"; compgen -d -- "$current")
                 compopt -o filenames 2>/dev/null || true
                 ;;
-            --prepared|--reuse) _complete_directories ;;
+            --evidence|--prepared|--reuse) _complete_directories ;;
             --step|--group|--stage|--at|--return-at) return ;;
             *)
                 case $action in
                     prepare) _complete_values -h --help --config --group --check --reuse --stage --serve-only --dry-run ;;
                     run) _complete_values -h --help --prepared --config --step --group --stage --reuse --serve-only --startup-only --allow-low-activity-processes --return-at --dry-run ;;
+                    inspect) _complete_values -h --help --config --evidence --group --probe ;;
                     return-time)
                         if [[ $previous == return-time && $current != -* ]]; then
                             _complete_directories

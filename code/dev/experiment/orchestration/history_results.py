@@ -11,8 +11,9 @@ from aisbench.perf.progress import archived_stages
 from aisbench.plan import perf_stage_parts, stage_kind, stages, tasks
 from aisbench.summary import SUMMARY_NAME
 
+from ..records import read_object
 from .results import native_accuracy
-from .run_source import accuracy_input, gpqa_result, read_object
+from .run_source import accuracy_input, gpqa_result
 
 _ARCHIVE = "aisbench-results.tar.gz"
 Load = tuple[str, int | None]

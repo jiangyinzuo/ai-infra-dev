@@ -21,20 +21,6 @@ def _script(path: str, *args: str | Path, root: Path = ROOT) -> list[str]:
     return [sys.executable, "-EP", "-B", str(root / path), *map(str, args)]
 
 
-def _run_source() -> dict:
-    from ssh_common.remote import REPO_ROOT
-
-    from .snapshot import NPU_SUMMARY
-
-    def git(*args: str) -> str:
-        return subprocess.check_output(["git", "-C", str(REPO_ROOT), *args], text=True, timeout=10).strip()
-
-    return {
-        "ai_infra_dev_commit": git("rev-parse", "--verify", "HEAD"),
-        "experiment_files_dirty": bool(git("status", "--porcelain", "--", "code/dev", "ssh/ssh2", "ssh/ssh_common", NPU_SUMMARY)),
-    }
-
-
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     from .deadline import parse_return_at
     from .status import add_arguments as add_status_arguments
@@ -91,6 +77,13 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     status = commands.add_parser("status", help="查看实验状态、AISBench 进度和本地服务日志路径")
     add_status_arguments(status)
     status.set_defaults(command_parser=status)
+    inspect = commands.add_parser("inspect", help="一次性打印环境、准备、部署和测评的关键命令")
+    inputs = inspect.add_mutually_exclusive_group(required=True)
+    inputs.add_argument("--config", type=Path, metavar="FILE.pkl", help="预览 Pkl 清单；运行 inspect 的机器需要 Pkl CLI")
+    inputs.add_argument("--evidence", type=Path, metavar="DIR", help="读取 prepare 或 run 目录中的冻结清单和证据，无需 Pkl CLI")
+    inspect.add_argument("--probe", action="store_true", help="配合 --config，只读采集当前主机、NPU、镜像、网络和软件信息")
+    inspect.add_argument("--group", action="append", help="筛选实验组；可重复指定，默认全部")
+    inspect.set_defaults(command_parser=inspect)
     checks = prepare.add_mutually_exclusive_group()
     checks.add_argument("--check", action="store_true", help="只读检查容器、镜像、Docker 空间和 /mnt 的 NFS 挂载")
     checks.add_argument("--reuse", type=Path, metavar="RUN_DIR", help="只读校验指定组与已有 GPQA 归档是否兼容")
@@ -98,6 +91,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def _prepare(args: argparse.Namespace, parser: argparse.ArgumentParser, manifest: Path, config: dict) -> int:
+    import hashlib
+
     import yaml
     from aisbench.plan import stages
     from ssh_common.terminal import title
@@ -179,7 +174,7 @@ def _prepare(args: argparse.Namespace, parser: argparse.ArgumentParser, manifest
 
         from ..network import deployment_networks
         from .benchmark import check_inputs
-        from .snapshot import EXPERIMENT_DIR, freeze, publish
+        from .snapshot import EXPERIMENT_DIR, controller_revision, freeze, publish
         from .source_prepare import prepare_sources
 
         for role, network in zip(roles, deployment_networks(config), strict=True):
@@ -190,7 +185,16 @@ def _prepare(args: argparse.Namespace, parser: argparse.ArgumentParser, manifest
                 print(f"{role} {node['host']} 自动探测到数据网卡 {interface}，IPv4 {network.address}", flush=True)
 
         print(title("【prepare 2/5】同步选定 worktree" if ascend_names else "【prepare 2/5】使用容器镜像内的 vLLM"), flush=True)
-        source = _run_source()
+        source = controller_revision()
+        source["source_manifest"] = str(manifest)
+        source["prepare_invocation"] = [sys.executable, "-B", str(ROOT.parent), "experiment", "prepare",
+                                        "--config", str(manifest)]
+        if args.group:
+            source["prepare_invocation"].extend(("--group", args.group))
+        if args.serve_only:
+            source["prepare_invocation"].append("--serve-only")
+        with manifest.open("rb") as stream:
+            source["source_manifest_sha256"] = hashlib.file_digest(stream, "sha256").hexdigest()
         revisions, core_revisions = prepare_sources(config, ascend_names, core_names)
 
         frozen = output / "ai-infra-dev"
@@ -207,11 +211,19 @@ def _prepare(args: argparse.Namespace, parser: argparse.ArgumentParser, manifest
             print(title("【prepare 4/5】仅部署，跳过测评输入检查"), flush=True)
         snapshot.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
         print(title("【prepare 5/5】准备并校验模型 runtime"), flush=True)
+        environments_by_runtime = {}
         for (worktree, core), group in worktrees.items():
             command = _script("vllm-ascend/deploy.py", snapshot, "--group", group, "--prepare",
                               "--script-dirs", *(roots[role] for role in roles),
                               *_revision_options(revisions.get(worktree), core_revisions.get(core)), root=frozen / EXPERIMENT_DIR)
             subprocess.run(command, check=True)
+            evidence = output / "prepare-logs" / group / "environment.json"
+            environments_by_runtime[(worktree, core)] = json.loads(evidence.read_bytes())
+        environments = {
+            group: environments_by_runtime[(ascend_worktree(config, group), core_worktree(config, group))]
+            for group in groups
+        }
+        source["environments"] = environments
         source.update(runtime_layout=1, preparation_id=preparation_id, prepared_groups=groups, revisions=revisions, core_revisions=core_revisions,
                       script_snapshot={"local": frozen.name, "remote": {role: str(path) for role, path in roots.items()},
                                        "remote_bundle_sha256": digest})
@@ -278,6 +290,11 @@ def _enter_snapshot(args: argparse.Namespace, prepared: Path, script_root: Path,
 
 
 def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    if args.experiment_action == "inspect":
+        from ..inspection.cli import inspect_experiment
+
+        return inspect_experiment(args)
+
     if args.experiment_action == "status":
         from .status import execute as show_status
 
@@ -472,7 +489,15 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     snapshot = logs / "deployment.yaml"
     snapshot.write_text(yaml.safe_dump(recorded_config, sort_keys=False), encoding="utf-8")
     (logs / "run-id").write_text(run_id + "\n", encoding="utf-8")
-    run_source = {**source, "prepared_dir": str(prepared)}
+    invocation = [sys.executable, "-B", str(script_root.parent), "experiment", "run", "--prepared", str(prepared)]
+    for key in ("group", "step", "stage", "reuse", "allow_low_activity_processes", "serve_only", "startup_only"):
+        if (value := getattr(args, key)) is not None and value is not False:
+            invocation.append("--" + key.replace("_", "-"))
+            if value is not True:
+                invocation.append(str(value))
+    if args.return_at is not None:
+        invocation.extend(("--return-at", args.return_at.isoformat()))
+    run_source = {**source, "prepared_dir": str(prepared), "run_invocation": invocation}
     if service := launching_service():
         run_source["systemd"] = service
     (logs / "run-source.json").write_text(json.dumps(run_source, indent=2) + "\n", encoding="utf-8")

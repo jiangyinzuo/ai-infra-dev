@@ -1,3 +1,4 @@
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -15,12 +16,19 @@ def test_managed_metadata_keeps_reuse_selector_and_explicit_stage(tmp_path):
     output = tmp_path / "group"
     stage_dir = tmp_path / "remote" / "group" / "accuracy"
     command = ["ais_bench", "--mode", "eval", "--reuse", "reused", "--work-dir", str(stage_dir), "accuracy.py"]
+    task_config = tmp_path / "accuracy.py"
+    task_config.write_text("models = []\n")
     stage = Stage("accuracy", "accuracy", "accuracy.py", gpqa_dataset="GPQA_diamond")
-    benchmark._write_stage_metadata(output, stage_dir, "group", stage, command)
+    benchmark._write_stage_metadata(output, stage_dir, "group", stage, command, config_file=task_config,
+                                    host="recorded-host", container="recorded-client")
 
     record = json.loads((output / ".stage-metadata" / "accuracy.json").read_text())
-    assert record == {"version": 1, "group": "group", "stage": "accuracy", "work_dir": str(stage_dir),
-                      "args": command[1:-1]}
+    assert record == {
+        "version": 1, "group": "group", "stage": "accuracy", "work_dir": str(stage_dir),
+        "args": command[1:-1], "command": command, "environment": {},
+        "host": "recorded-host", "container": "recorded-client",
+        "config_file": str(task_config), "config_sha256": hashlib.sha256(task_config.read_bytes()).hexdigest(),
+    }
     config = {
         "benchmark": {"tasks": [{"name": "accuracy", "kind": "accuracy", "config": "accuracy.py",
                                    "gpqa_dataset": "GPQA_diamond", "aisbench_args": ["--mode", "all"]}]},

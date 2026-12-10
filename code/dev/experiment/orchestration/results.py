@@ -11,7 +11,7 @@ from pathlib import Path, PurePosixPath
 
 import yaml
 from aisbench.plan import Stage
-from experiment.launch_record import launch_services
+from experiment.records import launch_services
 
 _ARCHIVE = "aisbench-results.tar.gz"
 _GPQA = "GPQA_diamond"

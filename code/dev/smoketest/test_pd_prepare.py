@@ -177,7 +177,7 @@ groups { ["glm53"] { server { `max-model-len` = 8192 } } }
 def test_prepare_publishes_ready_only_after_inputs_and_runtime_pass(tmp_path, monkeypatch, failure, mixed_core, capsys):
     import argparse
 
-    monkeypatch.syspath_prepend(str(DEV))
+    monkeypatch.syspath_prepend(str(DEV.parents[1]))
     from experiment import network
     from experiment.orchestration import (
         benchmark,
@@ -253,6 +253,9 @@ benchmark {{
         assert not ready.exists()
         if failure == "runtime":
             raise subprocess.CalledProcessError(1, command)
+        evidence = output / "prepare-logs" / name / "environment.json"
+        evidence.parent.mkdir(parents=True)
+        evidence.write_text(json.dumps({"decode": {"host": {"hostname": "actual-d"}}}))
         return subprocess.CompletedProcess(command, 0)
 
     monkeypatch.setattr(snapshot, "publish", publish)
@@ -274,7 +277,14 @@ benchmark {{
         assert run.execute(args, parser) == 0
         record = json.loads(ready.read_bytes())
         assert record["prepared_groups"] == prepared_groups == expected_groups
+        assert record["source_manifest_sha256"] == hashlib.sha256(manifest.read_bytes()).hexdigest()
+        prepare_invocation = record["prepare_invocation"]
+        assert prepare_invocation[prepare_invocation.index("experiment") + 1] == "prepare"
+        assert prepare_invocation[prepare_invocation.index("--config") + 1] == str(manifest)
+        assert ("--group" in prepare_invocation) is not mixed_core
+        assert ("--serve-only" in prepare_invocation) == (failure == "serve-only")
         assert record["revisions"] == revisions and record["core_revisions"] == cores
+        assert all(record["environments"][g]["decode"]["host"]["hostname"] == "actual-d" for g in expected_groups)
         from experiment.deployment import load_snapshot
 
         config = load_snapshot(output / "deployment.yaml")
@@ -283,7 +293,7 @@ benchmark {{
             assert node["address"] == addresses[node["host"]]
             effective_env = {**config["env"], **node["env"]}
             for name in ("HCCL_SOCKET_IFNAME", "GLOO_SOCKET_IFNAME", "TP_SOCKET_IFNAME"):
-                assert effective_env[name] == (interfaces[node["host"]] if mixed_core else "data0.172")
+                assert effective_env[name] == interfaces[node["host"]]
         benchmark = config["benchmark"]
         if failure == "serve-only":
             assert benchmark["tasks"] == []
@@ -462,9 +472,9 @@ def test_tiny_model_runtime_preflight_needs_only_model_config(tmp_path):
     (tmp_path / "config.json").write_text("{}")
     (tmp_path / "model.safetensors.index.json").write_text('{"weight_map":{"weight":"missing.safetensors"}}')
     command = [sys.executable, "-B", str(INSTALLER), "--model-only"]
-    tiny = subprocess.run([*command, "--tiny-model", str(tmp_path)], capture_output=True, text=True, timeout=5)
+    tiny = subprocess.run([*command, "--tiny-model", str(tmp_path)], check=False, capture_output=True, text=True, timeout=5)
     assert tiny.returncode == 0, tiny.stderr
-    full = subprocess.run([*command, str(tmp_path)], capture_output=True, text=True, timeout=5)
+    full = subprocess.run([*command, str(tmp_path)], check=False, capture_output=True, text=True, timeout=5)
     assert full.returncode != 0 and "missing.safetensors" in full.stderr
 
 

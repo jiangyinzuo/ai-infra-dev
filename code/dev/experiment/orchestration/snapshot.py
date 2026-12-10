@@ -57,6 +57,17 @@ except BaseException:
 '''
 
 
+def controller_revision() -> dict:
+    """Record the controller revision alongside the state of the experiment scripts."""
+    def git(*args: str) -> str:
+        return subprocess.check_output(["git", "-C", str(REPO_ROOT), *args], text=True, timeout=10).strip()
+
+    return {
+        "ai_infra_dev_commit": git("rev-parse", "--verify", "HEAD"),
+        "experiment_files_dirty": bool(git("status", "--porcelain", "--", "code/dev", "ssh/ssh2", "ssh/ssh_common", NPU_SUMMARY)),
+    }
+
+
 def freeze(root: Path, config: dict, directory: Path) -> set[Path]:
     names = subprocess.check_output([
         "git", "-C", str(REPO_ROOT), "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", *_CONTROL,

@@ -8,7 +8,7 @@ env {
   ["HCCL_BUFFSIZE"] = "400"
   ["ASCEND_LOCAL_COMM_RES"] = #"{"version":"1.3"}"#
 }
-image_tag = "nightly-ci-main-a5-openeuler-cann9.3.0_20261203200000-20261204-r223"
+image_tag = "nightly-ci-main-a5-openeuler-cann9.3.0_20261203200000-20261208-r262"
 local imagePullBudget = 42000000000
 local npuIds = new Listing { 0; 1; 2; 3; 4; 5; 6; 7 }
 prefill {

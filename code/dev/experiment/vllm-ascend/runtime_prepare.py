@@ -11,6 +11,7 @@ from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+COMMAND_RECORD = 'VLLM_ASCEND_PREPARE_COMMAND '
 _OPP = Path("_cann_ops_custom")
 _OPAPI = _OPP / "vendors/custom_transformer/op_api/lib/libcust_opapi.so"
 _TORCH_BINDING_FILES = {
@@ -77,6 +78,11 @@ def _reuse_image_vendor(checkout: Path, revision: str, package: Path) -> None:
     shutil.copytree(source, target, dirs_exist_ok=True, ignore=skip_links, symlinks=True)
 
 
+def _run_build(argv: list[str], cwd: Path) -> None:
+    subprocess.run(argv, cwd=cwd, check=True)
+    print(COMMAND_RECORD + json.dumps({'argv': argv, 'cwd': str(cwd)}), flush=True)
+
+
 def _build_extension(python: str, checkout: Path) -> None:
     torch_npu = find_spec("torch_npu")
     if torch_npu is None or not torch_npu.origin:
@@ -96,10 +102,10 @@ def _build_extension(python: str, checkout: Path) -> None:
     ]
     if (batch_memcpy := os.environ.get("VLLM_ASCEND_ENABLE_BATCH_MEMCPY")) is not None:
         configure.append(f"-DVLLM_ASCEND_ENABLE_BATCH_MEMCPY={batch_memcpy}")
-    subprocess.run(["nice", "-n", "10", *configure], cwd=checkout, check=True)
-    subprocess.run(["nice", "-n", "10", "cmake", "--build", str(build), "--target", "vllm_ascend_C",
-                    "--parallel", os.environ.get("MAX_JOBS") or "4"], cwd=checkout, check=True)
-    subprocess.run(["cmake", "--install", str(build)], cwd=checkout, check=True)
+    _run_build(["nice", "-n", "10", *configure], checkout)
+    _run_build(["nice", "-n", "10", "cmake", "--build", str(build), "--target", "vllm_ascend_C",
+                "--parallel", os.environ.get("MAX_JOBS") or "4"], checkout)
+    _run_build(["cmake", "--install", str(build)], checkout)
 
 
 def _check_model(model: Path, *, tiny: bool = False) -> None:

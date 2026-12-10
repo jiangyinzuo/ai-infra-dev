@@ -101,6 +101,8 @@ kernel block 指 P 端/Mooncake 传输块。
 
 ## PD分离 + HiSparse设计背景
 
+PD分离流程 ../pd-disaggreation/vllm-ascend/mooncake-pull.md
+
 MooncakePullRecvingThread, 拉模式。
 
 Decode节点会从Prefill节点拉取以下KVCache:
@@ -122,7 +124,7 @@ Decode节点内部Host -> Device (H2D):
 | **HiSparse PD 的主 MLA（BF16 等 NoPE/RoPE 分离布局）** | Component-major（`[All NoPE]`, `[All RoPE]`） | Host Source 要求 Token-major（每行 `[NoPE_i \| RoPE_i]`） | **需要**（因为目标在 Host CPU 内存里，所以拉完后在 CPU 侧原地 `_reorder_host_pages`） |
 
 
-## block校验
+## 修改点1：block校验
 
 Paged Attention逻辑块 --通过查找block table-> Paged Attention物理块（即调度器Scheduler Block） --1:scale映射--> kernel block（核函数实际处理的数据块粒度）
 
@@ -199,7 +201,30 @@ vllm_ascend/attention/indexer.py:335
    `_HiSparsePullThread` 最初在 `#22109` 合入时就是基于“Host Source 恒为 1 块 = 1 页”编写的，直接用 `spec.block_size` 最简洁（不需要在每次热路径上反复做除法，也不会改变已有单测 `test_hisparse_pd.py` 对 mock 字段的最小依赖）。
 
 
-## 需要校验
+### 待测试项
 
 - 标准 SFA（本 PR 常规场景）：D 端 page_tokens = 128，P 端 remote_scale = 1 → page_tokens * remote_scale = 128，要求 P 端 layer_block_size == 128；
 - 混合模型（P 端因对齐 Mamba/KDA 放大调度器块）：D 端 page_tokens = 128，P 端 remote_scale = 4 → page_tokens * remote_scale = 512，与 P 端 layer_block_size = 512 匹配。
+
+## 修改点2：tail block拉取
+
+假设 block_size = 128，P 端 DCP = 2，来了 prompt_tokens = 257（= 2 * 128 + 1）：
+
+- Page 0（token 0..127）在 P rank 0
+- Page 1（token 128..255）在 P rank 1
+- Page 2（token 256，只有 1 个 token 的尾页） 在 P rank 0
+
+## DCP路径对尾页拉取的优化
+
+在普通的 PD 分离（无 HiSparse）中，D 节点拉完 KV 后，第一步 Decode 会重算最后一个 prompt token（用来产 logits / 续推），
+所以普通 NPU KV Pull 刻意不把最后这 1 个 token 算进需要拉取的范围——反正 D 节点自己会立刻算出来覆盖写入 NPU KV Cache。
+
+## 非DCP路径，以及常规Replicated Indexer路径，没有忽略拉取"只有一个token的尾页"
+
+非 DCP 和 Replicated Indexer 的 P/D 块列表是 1:1 顺序对齐的，根本不需要按 token 坐标重算映射，直接对两端 Scheduler 实际分配出来的块列表取 min(len)即可。
+就算特意在非 DCP / Replicated Indexer 里人为裁掉尾页，也只有 prompt_tokens % block_size == 1（1/128 的概率）才能省下 1 个块，收益几乎为零，反而会破坏 HiSparse 这类需要尾页的场景，因此完全没必要加。
+
+## HiSparse的约束
+
+- Decode 启动前，HiSparse 的 Host 导入/恢复流程会按完整的请求页（含尾页）恢复到 Host Source / Resident，之后 Decode 才会重放最后一个 token 并把新算的 KV 镜像写回 Host；
+- 如果跳过尾页，不但 Host Source 尾页里留下未初始化的脏数据，而且和同请求里走了非 DCP 分支的 NPU Indexer（拉了 3 页）在页范围上也不一致（如 prompt_tokens=1 或前缀命中只剩尾页时主 KV 甚至为空）。

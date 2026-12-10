@@ -42,7 +42,7 @@ def test_tiny_deployment_uses_selected_cards_for_both_roles(tmp_path):
         return [value for key, value in zip(argv, argv[1:]) if key == flag]
 
     assert [arg for arg in argv if arg.startswith("ASCEND_RT_VISIBLE_DEVICES=")] == [
-        "ASCEND_RT_VISIBLE_DEVICES=2,3", "ASCEND_RT_VISIBLE_DEVICES=6,7",
+        "ASCEND_RT_VISIBLE_DEVICES=2,3", "ASCEND_RT_VISIBLE_DEVICES=6,7", "ASCEND_RT_VISIBLE_DEVICES=",
     ]
     assert values("--served-model-name") == ["ci-tiny", "ci-tiny"]
     assert values("--load-format") == ["dummy", "dummy"]
@@ -320,11 +320,10 @@ def test_experiment_preview_shares_worktree_but_keeps_group_configs(manifest):
     assert result.returncode == 0, result.stderr
     assert "1. p-dcp-d" in result.stdout and "2. p-dcp-d-hisparse" in result.stdout
     workspace = "~/ai-infra-dev/code/vllm-ascend-workspace"
-    assert result.stdout.count(f"{workspace}/vllm-ascend-p-dcp-d-hisparse-v2/") == 2
-    for group in ("p-dcp-d", "p-dcp-d-hisparse"):
-        for role in ("prefill", "decode"):
-            assert f"<generated>/{group}-{role}.yaml" in result.stdout
-    assert result.stdout.count("runtime-<HEAD前12位>/bin/python") == 4
+    assert f"{workspace}/vllm-ascend-p-dcp-d-hisparse-v2/" in result.stdout
+    assert '"$experiment_tmp/serve.yaml"' in result.stdout
+    assert "tensor-parallel-size:" in result.stdout
+    assert result.stdout.count("--config \"$experiment_tmp/serve.yaml\"") == 4
     assert "--prefiller-hosts '<prefill IPv4 on auto-detected data interface>'" in result.stdout
     assert "--host-ip '<decode IPv4 on auto-detected data interface>'" in result.stdout
 
@@ -575,7 +574,7 @@ def test_cli_help_links_to_pkl_without_requiring_it(tmp_path, options):
 
 
 @pytest.mark.parametrize(("options", "diagnostic"), [
-    ([], "{run,prepare,return-time,status}"), (["--dry-run"], "{run,prepare,return-time,status}"),
+    ([], "{run,prepare,return-time,status,inspect}"), (["--dry-run"], "{run,prepare,return-time,status,inspect}"),
     (["prepare", "--stage", "accuracy"], "--stage accuracy"),
     (["prepare", "--output", "/tmp/old"], "--output"),
     (["run", "--output", "/tmp/old"], "--output"),

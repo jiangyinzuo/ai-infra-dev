@@ -1,6 +1,6 @@
 amends "deployment-common.pkl"
 
-// 登录别名、容器、模型路径和网卡由站点清单指定。
+// 站点清单指定主机、容器与模型。prepare 优先发现 data0 或其 VLAN，缺少时根据到对端的路由选择网卡。
 parallel_start = true
 runtime_dir = "~/ai-infra-dev-runtime-data/glm53-a3-hisparse-pd"
 required_op_symbols {
@@ -8,7 +8,7 @@ required_op_symbols {
   "aclnnKvQuantSparseFlashAttentionVllm"
 }
 env { ["HCCL_BUFFSIZE"] = "200" }
-image_tag = "nightly-ci-main-a3-cann9.3.0_20261203200000-20261204-r223"
+image_tag = "nightly-ci-main-a3-openeuler-cann9.3.0_20261203200000-20261208-r262"
 // Docker 存储预算包括下载和解压，按完整镜像预留。
 local imagePullBudget = 36000000000
 local npuIds = new Listing { 0; 1; 2; 3; 4; 5; 6; 7; 8; 9; 10; 11; 12; 13; 14; 15 }

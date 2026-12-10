@@ -1,15 +1,9 @@
 // 133 做 P、135 做 D。目标容器需使用宿主机网络并挂载 /mnt/weight。
 amends "deployment-a3.pkl"
 
-local dataInterface = "data0.172"
 local containerName = "jiangyinzuo-glm53-a3"
 local modelPath = "/mnt/weight/GLM-5.3-0day-W8A8C8-A3"
 
-env {
-  ["HCCL_SOCKET_IFNAME"] = dataInterface
-  ["GLOO_SOCKET_IFNAME"] = dataInterface
-  ["TP_SOCKET_IFNAME"] = dataInterface
-}
 prefill {
   host = "suzhou-a3-team1-133"
   container = containerName

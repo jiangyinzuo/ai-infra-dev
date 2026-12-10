@@ -3,6 +3,7 @@
 
 import argparse
 import hashlib
+import importlib
 import json
 import shlex
 import signal
@@ -43,6 +44,7 @@ from experiment.remote_process import (
     stream_prepare,
     synced_path,
 )
+from experiment.command_display import show_command
 from experiment.startup_timing import StartupTiming
 from experiment.topology import backend_roles, client_role, endpoint_port
 from experiment.vllm_serve_config_validate import (
@@ -175,7 +177,7 @@ def _node_revision(node: dict, home: Path, worktree: str, *, report: bool = Fals
 
 
 def services(config, group, directory, *, tiny_random=None, devices=None, dry_run=False, prepare=False,
-             script_dirs=None, expected_commit=None, expected_core_commit=None):
+             script_dirs=None, expected_commit=None, expected_core_commit=None, source_root: Path | None = None):
     """Return the server, or the prefill, decode and proxy in startup order."""
     roles = backend_roles(config)
     split = len(roles) > 1
@@ -317,7 +319,8 @@ exec {shlex.join(entrypoint)} serve "$VLLM_TINY_MODEL_DIR" --tokenizer "$1" "${{
             command.extend(["--kv-transfer-config", json.dumps(transfer)])
         command.extend([
             "--config",
-            str(synced_path(config_file, script_dir)) if isinstance(config_file, Path) else f"<generated>/{group}-{role}.yaml",
+            str(synced_path(config_file, script_dir, source_root=source_root)) if isinstance(config_file, Path)
+            else f"<generated>/{group}-{role}.yaml",
         ])
         if setup or preset is not None:
             command = ["bash", "-c", setup + "\n" + shell_exec, "vllm", *command]
@@ -590,7 +593,7 @@ def running_services(plan, logs, *, stop_at=None, parallel_start=False, allow_lo
                             checkout=service.checkout, environment=service.environment, config_file=service.config_file,
                             bind=(service.address, service.port), stop_at=stop_at,
                             temp_dirs=service.temp_dirs, service_id=identity,
-                            cwd=service.worktree,
+                            cwd=service.worktree, label=f"run · {service.role}",
                         )
                         cleanup.callback(close_process, process, service.role, log)
                         processes.append((service.role, process))
@@ -626,6 +629,8 @@ def deploy(plan, logs, *, ready_file=None, stop_at=None, parallel_start=False, a
     pending.write_text(json.dumps([
         {"role": s.role, "host": s.host, "container": s.container, "address": s.address, "port": s.port,
          "command": s.command, "env": s.environment, "commit": s.commit,
+         "cwd": str(s.worktree) if s.worktree is not None else None, "checkout": str(s.checkout),
+         "config_file": s.command[-1] if s.config_file is not None else None, "temp_dirs": list(s.temp_dirs),
          "worktree": str(s.worktree) if s.worktree is not None else None,
          "python": str(s.python) if s.python is not None else None,
          "core": str(s.core) if s.core is not None else None, "core_commit": s.core_commit}
@@ -743,10 +748,9 @@ def main() -> int:
                 print(f"{service.role}  {service.host}/{service.container}  {service.url}")
                 if args.script_dirs and service.python:
                     print(f"  vLLM-Ascend：{service.worktree}\n  Python：{service.python}")
-                command = service.command
-                if devices is not None and service.role in devices:
-                    command = ["env", f"{_VISIBLE_DEVICES}={service.environment[_VISIBLE_DEVICES]}", *command]
-                print("  " + shlex.join(command))
+                show_command(f"dry-run · {service.role}", service.command, host=service.host, container=service.container,
+                             environment=service.environment, cwd=service.worktree, config_file=service.config_file,
+                             temp_dirs=service.temp_dirs)
             return 0
         if args.prepare:
             root = args.config.resolve().parent if args.script_dirs else prepared_directory(config, Path.home(), new_id())
@@ -756,6 +760,8 @@ def main() -> int:
         if args.preflight or args.prepare:
             _preflight(plan, logs, stop_at=args.stop_at, prepare=args.prepare)
             if args.prepare:
+                environment = importlib.import_module("experiment.vllm-ascend.environment")
+                environment.save_prepared_environment(config, plan, logs)
                 print(f"{args.group} 准备通过，日志 {logs}", flush=True)
             return 0
         if args.ready_file is None:

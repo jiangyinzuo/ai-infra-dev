@@ -44,10 +44,12 @@ def test_single_snapshot_deploy_command_keeps_tp_and_pp(deploy, config, tmp_path
     assert deploy.main() == 0
     lines = capsys.readouterr().out.splitlines()
     assert lines[0] == "server  single-endpoint/box  http://127.0.0.1:18123"
-    assert shlex.split(lines[1]) == [
-        "env", "ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4,5,6,7", "vllm", "serve", config["server"]["model"],
+    argv = shlex.split(next(line for line in lines if line.startswith("env ")))
+    assert "ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4,5,6,7" in argv[:argv.index("vllm")]
+    assert argv[argv.index("vllm"):] == [
+        "vllm", "serve", config["server"]["model"],
         "--served-model-name", "example", "--host", "127.0.0.1", "--port", "18123",
-        "--data-parallel-size", "2", "--data-parallel-size-local", "2", "--config", "<generated>/default-server.yaml",
+        "--data-parallel-size", "2", "--data-parallel-size-local", "2", "--config", "$experiment_tmp/serve.yaml",
     ]
     monkeypatch.setattr(sys, "argv", [*command, "--devices", "0,1"])
     assert deploy.main() == 1

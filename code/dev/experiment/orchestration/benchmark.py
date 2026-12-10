@@ -20,7 +20,7 @@ from aisbench.plan import Stage, numbered_stages, option_value, stages
 from aisbench.run import build_command
 from experiment.deployment import load_deployment, load_snapshot
 from experiment.directories import run_directory, runtime_root
-from experiment.launch_record import launch_services
+from experiment.records import launch_services
 from experiment.network import service_network
 from experiment.orchestration.results import (
     Accuracy,
@@ -57,6 +57,7 @@ def _run(
     log.write_text(shlex.join(command) + "\n", encoding="utf-8")
     process = launch(
         host, container, command, log, checkout=checkout, environment=environment, config_file=config_file,
+        label=f"run · AISBench {log.stem}",
     )
     try:
         return process.wait()
@@ -64,14 +65,15 @@ def _run(
         close_process(process, "AISBench", log)
 
 
-def _commands(config, directory: Path, checkout: Path, home: Path, results_dir: Path, steps, address: str):
+def _commands(config, directory: Path, checkout: Path, home: Path, results_dir: Path, steps, address: str, *,
+              source_root: Path | None = None):
     settings = config["benchmark"]
     client = config[client_role(config)]
     tokenizer = settings.get("tokenizer_path") or client["model"]
     for step, stage in steps.items():
         config_file = (directory / stage.config).resolve()
         yield step, stage, config_file, build_command(
-            stage, synced_path(config_file, checkout), address=address, port=endpoint_port(config),
+            stage, synced_path(config_file, checkout, source_root=source_root), address=address, port=endpoint_port(config),
             model_name=config["served_model"], tokenizer_path=expand_home(tokenizer, home), work_dir=results_dir / stage.id,
         )
 
@@ -140,6 +142,15 @@ def dataset_cache(config: dict, home: Path) -> Path:
     return runtime_root(config, home) / "aisbench-inputs"
 
 
+def benchmark_environment(config: dict, home: Path, address: str) -> dict[str, str]:
+    no_proxy = f"127.0.0.1,localhost,{address}"
+    return {
+        "NO_PROXY": no_proxy, "no_proxy": no_proxy, "ASCEND_RT_VISIBLE_DEVICES": "",
+        "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1",
+        "AIS_BENCH_DATASETS_CACHE": str(dataset_cache(config, home)),
+    }
+
+
 def read_gpqa(config: dict, dataset: Path) -> bytes:
     client = config[client_role(config)]
     command = in_container(client["host"], client["container"], "cat", "--", str(dataset))
@@ -172,6 +183,34 @@ def full_gpqa_stage(stage: Stage) -> bool:
                                  "--custom-dataset-infer-method"))
 
 
+_NATIVE_DATASETS = r'''
+def gpqa_type(dataset):
+    kind = dataset.get("type")
+    if isinstance(kind, type):
+        kind = f"{kind.__module__}.{kind.__name__}"
+    if isinstance(kind, str):
+        module, _, name = kind.rpartition(".")
+        if module in {"ais_bench.benchmark.datasets", "ais_bench.benchmark.datasets.gpqa"}:
+            return name
+
+def dataset_paths(config, cache):
+    datasets = config.get("datasets")
+    if not datasets:
+        raise ValueError("AISBench 配置缺少 datasets")
+    for dataset in datasets:
+        if not dataset.get("path"):
+            continue  # 生成型数据集不一定有本地文件。
+        path = cache / Path(dataset["path"]).expanduser()
+        kind = gpqa_type(dataset)
+        is_gpqa = kind in {"GPQADataset", "GPQASimpleEvalDataset"}
+        filename = dataset.get("name") if is_gpqa else dataset.get("file_name")
+        if filename:
+            path /= filename
+        readable = (path.is_file() and os.access(path, os.R_OK) and path.stat().st_size > 0
+                    or not is_gpqa and path.is_dir() and os.access(path, os.R_OK | os.X_OK))
+        yield dataset, kind, path, readable
+'''
+
 _CHECK_INPUTS = r'''
 import base64
 import json
@@ -188,15 +227,7 @@ if executable is None:
 print(f"  AISBench：{executable}", flush=True)
 
 from mmengine.config import Config
-
-def gpqa_type(dataset):
-    kind = dataset.get("type")
-    if isinstance(kind, type):
-        kind = f"{kind.__module__}.{kind.__name__}"
-    if isinstance(kind, str):
-        module, _, name = kind.rpartition(".")
-        if module in {"ais_bench.benchmark.datasets", "ais_bench.benchmark.datasets.gpqa"}:
-            return name
+''' + _NATIVE_DATASETS + r'''
 
 def full_diamond(dataset, cfg):
     reader = dataset.get("reader_cfg") or {}
@@ -214,27 +245,15 @@ if len(sys.argv) > 2:
 
 def inspect(config_file, eligible, cache):
     cfg = Config.fromfile(str(config_file), format_python_code=False)
-    datasets = cfg.get("datasets")
-    if not datasets:
-        sys.exit(f"{config_file} 未配置 datasets")
     diamond_path = None
-    for dataset in datasets:
-        if not dataset.get("path"):
-            continue  # 生成型数据集不一定有本地文件。
-        path = cache / Path(dataset["path"]).expanduser()
-        kind = gpqa_type(dataset)
-        is_gpqa = kind in {"GPQADataset", "GPQASimpleEvalDataset"}
-        filename = dataset.get("name") if is_gpqa else dataset.get("file_name")
-        if filename:
-            path /= filename
-        readable_file = path.is_file() and os.access(path, os.R_OK) and path.stat().st_size
-        if not (readable_file or not is_gpqa and path.is_dir() and os.access(path, os.R_OK | os.X_OK)):
+    for dataset, kind, path, readable in dataset_paths(cfg, cache):
+        if not readable:
             if tokenizer is None or not cfg.get("prepare_from_tokenizer"):
                 sys.exit(f"AISBench 数据路径不存在、不可读或为空：{path}")
             if prepare_missing(config_file, tokenizer, path):
                 print(f"    已生成 AISBench 数据：{path}", flush=True)
         print(f"    数据路径可读：{path}", flush=True)
-        if eligible and len(datasets) == 1 and kind == "GPQADataset" and full_diamond(dataset, cfg):
+        if eligible and len(cfg["datasets"]) == 1 and kind == "GPQADataset" and full_diamond(dataset, cfg):
             diamond_path = str(path.absolute())
     return diamond_path
 
@@ -348,11 +367,17 @@ with path.open('xb') as file:
     shutil.copyfileobj(sys.stdin.buffer, file)
 """
         remote = in_container(host, container, "python3", "-c", script, str(target), attach_stdin=True)
-        with tempfile.TemporaryFile() as predictions:
-            for row in previous.predictions.values():
-                predictions.write((json.dumps(row) + "\n").encode())
-            predictions.seek(0)
-            subprocess.run(remote, stdin=predictions, check=True, timeout=30)
+        archived = logs / ".stage-metadata" / f"{stage.id}.reused.jsonl"
+        archived.parent.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=archived.parent) as directory:
+            partial = Path(directory) / archived.name
+            with partial.open("w+b") as predictions:
+                for row in previous.predictions.values():
+                    predictions.write((json.dumps(row) + "\n").encode())
+                predictions.seek(0)
+                subprocess.run(remote, stdin=predictions, check=True, timeout=30)
+            partial.replace(archived)
+        metadata["reused_predictions_path"] = str(target)
         metadata["reused"] = len(previous.predictions)
         metadata["reused_from"] = str(reuse)
     (logs / stage.input_file).write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
@@ -378,10 +403,17 @@ def _inject_resume(command: list[str], stage: Stage, *, evaluate: bool = False) 
     command[-1:-1] = ["--reuse", "reused"]
 
 
-def _write_stage_metadata(output: Path, work_dir: Path, group: str, stage: Stage, command: list[str]) -> None:
-    """Persist the selected invocation beside the managed AISBench work directory."""
+def _write_stage_metadata(output: Path, work_dir: Path, group: str, stage: Stage, command: list[str],
+                          environment: dict[str, str] | None = None, config_file: Path | None = None,
+                          *, host: str | None = None, container: str | None = None) -> None:
+    """Persist the selected invocation and native config identity beside its work directory."""
     payload = {"version": 1, "group": group, "stage": stage.id, "work_dir": str(work_dir),
-               "args": command[1:-1]}
+               "args": command[1:-1], "command": command, "environment": environment or {},
+               "config_file": str(config_file) if config_file is not None else None,
+               "config_sha256": hashlib.sha256(config_file.read_bytes()).hexdigest()
+               if config_file is not None else None}
+    if host is not None and container is not None:
+        payload.update(host=host, container=container)
     content = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
     local_dir = output / ".stage-metadata"
     local_dir.mkdir(parents=True, exist_ok=True)
@@ -446,12 +478,7 @@ def main() -> int:
         return 0
     signal.signal(signal.SIGTERM, interrupt_on_signal)
     logs.mkdir(parents=True, exist_ok=True)
-    no_proxy = f"127.0.0.1,localhost,{address}"
-    environment = {
-        "NO_PROXY": no_proxy, "no_proxy": no_proxy, "ASCEND_RT_VISIBLE_DEVICES": "",
-        "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1",
-        "AIS_BENCH_DATASETS_CACHE": str(dataset_cache(config, home)),
-    }
+    environment = benchmark_environment(config, home, address)
     status = {}
     active = logs / ".active-stage"
     pending = logs / ".active-stage.tmp"
@@ -462,7 +489,8 @@ def main() -> int:
             if args.reuse is not None:
                 _inject_resume(command, stage, evaluate=metadata["reused"] == metadata["expected"])
                 print(f"GPQA 复用 {metadata['reused']}/{metadata['expected']} 条成功预测", flush=True)
-        _write_stage_metadata(logs, Path(command[command.index("--work-dir") + 1]), args.group, stage, command)
+        _write_stage_metadata(logs, Path(command[command.index("--work-dir") + 1]), args.group, stage, command,
+                              environment, config_file, host=node["host"], container=node["container"])
         print(f"Step {step} {args.group}/{label} started", flush=True)
         try:
             pending.write_text(label + "\n", encoding="utf-8")

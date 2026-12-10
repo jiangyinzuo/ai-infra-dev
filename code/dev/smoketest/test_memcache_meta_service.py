@@ -158,10 +158,13 @@ def test_meta_service_starts_waits_for_all_ports_and_is_cleaned(monkeypatch, tmp
     }
     assert kwargs["bind"] == (expected_ip, 18650)
     assert events[1][3][-4:] == (expected_ip, "18650", "18651", "18652")
-    output = capsys.readouterr().out
-    assert "【run · 启动 MemCache MetaService】" in output
-    assert "启动命令（容器内）：env ASCEND_RT_VISIBLE_DEVICES=" in output
-    assert "MetaService.main()" in output
+    displayed = capsys.readouterr().out
+    assert "18650,18651,18652" in displayed
+    assert "启动命令（容器内 Bash）" in displayed
+    assert "MetaService.main()" in displayed
+    record = json.loads((log.parent / "memcache-meta-launch.json").read_bytes())
+    assert record["command"] == command and record["env"] == kwargs["environment"]
+    assert record["config"] == "/task/mmc-meta.conf" and record["ports"] == [18650, 18651, 18652]
 
 
 def test_meta_service_not_started_for_selected_groups_without_memcache(monkeypatch, tmp_path):

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import shlex
+import json
 import subprocess
 import time
 from collections.abc import Callable, Iterator, Sequence
@@ -77,30 +77,20 @@ def validate_memcache_meta_service(config: dict, directory: Path) -> None:
             raise ValueError(f"MemCache {client} 端缺少 MMC_LOCAL_CONFIG_PATH")
 
 
-def freeze_memcache_configs(config: dict, groups: Sequence[str], root: Path, roots: dict[str, Path]) -> set[Path]:
-    """Render pool configs and bind snapshot paths after network discovery."""
-    service = config.get("memcache_meta_service")
-    if service is None or (local := service.get("local_service")) is None:
-        return set()
-    clients = _memcache_roles(config, groups, root.parent)
-    if not clients:
-        return set()
-    owner = service["role"]
-    address = "127.0.0.1" if clients == (owner,) else config[owner]["address"]
+_META_CONFIG = Path("generated-memcache/mmc-meta.conf")
+_LOCAL_CONFIG = _META_CONFIG.with_name("mmc-local.conf")
+
+
+def memcache_config_files(service: dict, address: str) -> dict[Path, str]:
+    local = service["local_service"]
     meta_port, store_port, metrics_port = service["ports"]
     endpoints = f"ock.mmc.meta_service_url = tcp://{address}:{meta_port}\n"
     logging = "ock.mmc.log_level = info\n"
     dram = local["dram_size_gib"]
-    meta = Path("generated-memcache/mmc-meta.conf")
-    client = meta.with_name("mmc-local.conf")
-    (root / meta.parent).mkdir()
-    (root / meta).write_text(
-        endpoints + f"ock.mmc.meta_service.config_store_url = tcp://{address}:{store_port}\n"
+    return {
+        _META_CONFIG: endpoints + f"ock.mmc.meta_service.config_store_url = tcp://{address}:{store_port}\n"
         f"ock.mmc.meta_service.metrics_url = http://{address}:{metrics_port}\n" + logging,
-        encoding="utf-8",
-    )
-    (root / client).write_text(
-        endpoints + f"ock.mmc.local_service.config_store_url = tcp://{address}:{store_port}\n"
+        _LOCAL_CONFIG: endpoints + f"ock.mmc.local_service.config_store_url = tcp://{address}:{store_port}\n"
         f"ock.mmc.local_service.world_size = {local['world_size']}\n"
         f"ock.mmc.local_service.protocol = {local['protocol']}\n"
         f"ock.mmc.local_service.dram.size = {dram}GB\n"
@@ -108,12 +98,48 @@ def freeze_memcache_configs(config: dict, groups: Sequence[str], root: Path, roo
         "ock.mmc.local_service.hbm.size = 0GB\n"
         "ock.mmc.local_service.max.hbm.size = 0GB\n"
         "ock.mmc.local_service.storage.enabled = false\n" + logging,
-        encoding="utf-8",
-    )
-    service.update(config=str(roots[owner] / meta), address=address)
+    }
+
+
+def resolve_memcache_configs(config: dict, groups: Sequence[str], directory: Path, roots: dict[str, Path]) -> dict[Path, str]:
+    """Resolve managed service and client settings and render their native configuration files."""
+    service = config.get("memcache_meta_service")
+    if service is None or service.get("local_service") is None:
+        return {}
+    clients = _memcache_roles(config, groups, directory)
+    if not clients:
+        return {}
+    owner = service["role"]
+    if clients == (owner,):
+        address = "127.0.0.1"
+    else:
+        from .network import service_network
+
+        address = service_network(config, owner, preview=True).address
+    files = memcache_config_files(service, address)
+    service.update(config=str(roots[owner] / _META_CONFIG), address=address)
     for role in clients:
-        config[role]["env"]["MMC_LOCAL_CONFIG_PATH"] = str(roots[role] / client)
-    return {meta, client}
+        config[role]["env"]["MMC_LOCAL_CONFIG_PATH"] = str(roots[role] / _LOCAL_CONFIG)
+    return files
+
+
+def freeze_memcache_configs(config: dict, groups: Sequence[str], root: Path, roots: dict[str, Path]) -> set[Path]:
+    files = resolve_memcache_configs(config, groups, root.parent, roots)
+    for name, content in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+    return set(files)
+
+
+def meta_service_command(service: dict) -> tuple[list[str], dict[str, str]]:
+    command = [
+        "bash", "-lc",
+        'source /usr/local/Ascend/ascend-toolkit/set_env.sh\nexec "$@"',
+        "memcache-meta", "python3", "-c", "from memcache_hybrid import MetaService; MetaService.main()",
+    ]
+    environment = {"ASCEND_RT_VISIBLE_DEVICES": "", "MMC_META_CONFIG_PATH": service["config"]}
+    return command, environment
 
 
 @contextmanager
@@ -140,28 +166,23 @@ def hold_memcache_meta_service(
     ports = service["ports"]
     address = service.get("address", "127.0.0.1")
     log = logs / "memcache-meta.log"
-    environment = {
-        "ASCEND_RT_VISIBLE_DEVICES": "",
-        "MMC_META_CONFIG_PATH": service["config"],
-    }
-    command = [
-        "bash", "-lc",
-        'source /usr/local/Ascend/ascend-toolkit/set_env.sh\nexec "$@"',
-        "memcache-meta", "python3", "-c", "from memcache_hybrid import MetaService; MetaService.main()",
-    ]
-    from ssh_common.terminal import title
-
-    print(title("【run · 启动 MemCache MetaService】"), flush=True)
-    print(f"  目标：{node['host']}/{node['container']}", flush=True)
-    print(f"  容器配置：{service['config']}；就绪端口：{','.join(map(str, ports))}", flush=True)
-    service_command = ["env", *(f"{key}={value}" for key, value in environment.items()), *command]
-    print(f"  启动命令（容器内）：{shlex.join(service_command)}", flush=True)
-    print(f"  日志：{log}", flush=True)
+    command, environment = meta_service_command(service)
+    logs.mkdir(parents=True, exist_ok=True)
+    record = log.with_name("memcache-meta-launch.json")
+    pending = record.with_suffix(".tmp")
+    pending.write_text(json.dumps({
+        "role": service["role"], "host": node["host"], "container": node["container"],
+        "command": command, "env": environment, "config": service["config"], "ports": ports,
+        "address": address,
+    }, indent=2) + "\n", encoding="utf-8")
+    pending.replace(record)
+    print(f"MemCache MetaService 就绪检查：{address}，端口 {','.join(map(str, ports))}", flush=True)
     process = launch(
         node["host"], node["container"], command, log,
         checkout=Path(remote_checkouts[service["role"]]),
         environment=environment,
         bind=(address, ports[0]),
+        label="run · 启动 MemCache MetaService",
     )
     probe_source = (
         "import socket,sys\n"

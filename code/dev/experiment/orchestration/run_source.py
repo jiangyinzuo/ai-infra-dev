@@ -9,6 +9,7 @@ from pathlib import Path
 from aisbench.perf.progress import native_options
 from aisbench.plan import option_value, perf_stage_parts, stage_kind, stages, tasks
 
+from ..records import launch_services, read_object
 from ..topology import client_role
 from .results import native_accuracy
 
@@ -43,16 +44,6 @@ class RunSource:
 def experiment_directory(text: str) -> str | None:
     entries = re.findall(r"Current exp folder: (.+)$", text, re.MULTILINE)
     return entries[-1].strip() if entries else None
-
-
-def read_object(path: Path) -> dict:
-    try:
-        value = json.loads(path.read_bytes())
-    except FileNotFoundError:
-        return {}
-    if not isinstance(value, dict):
-        raise TypeError(f"{path} 应为 JSON 对象")
-    return value
 
 
 def accuracy_input(directory: Path, stage: str) -> Path:
@@ -92,8 +83,6 @@ def _decode(group_dir, config):
     if not node:
         launch = group_dir / "launch.json"
         if launch.is_file():
-            from ..launch_record import launch_services
-
             services = launch_services(group_dir)
             node = services.get("server") or services.get(role)
     if not node or not (node.get("host") and node.get("container")):

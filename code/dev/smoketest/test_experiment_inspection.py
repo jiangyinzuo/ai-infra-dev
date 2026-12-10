@@ -1,0 +1,190 @@
+"""Exercise generic inspect plans and saved run evidence without remote services."""
+
+import hashlib
+import json
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import yaml
+
+DEV = Path(__file__).resolve().parents[1]
+SSH = DEV.parents[1] / "ssh"
+
+
+def _base_deployment():
+    return {
+        "served_model": "fixture-model",
+        "server": {
+            "host": "fixture-host", "container": "fixture-box", "image": "registry/a3:test",
+            "address": "127.0.0.1", "home": "/home/fixture", "model": "/models/fixture",
+            "devices": [0], "port": 8100, "env": {},
+        },
+        "groups": {"single": {"server": {"config": {"tensor-parallel-size": 1}}}},
+        "benchmark": {"tasks": []}, "runtime_dir": "/tmp/inspect-test",
+    }
+
+
+def _cli(*args):
+    return subprocess.run(
+        [sys.executable, "-B", str(DEV), "experiment", "inspect", *map(str, args)],
+        check=False, capture_output=True, text=True, timeout=15,
+    )
+
+
+def test_perf_plan_renders_proxy_and_global_step_range():
+    manifest = DEV / "experiment/deployment-a5-perf-126-129.pkl"
+    result = _cli("--config", manifest, "--group", "kvoffload")
+    assert result.returncode == 0, result.stderr
+    assert "--prefiller-hosts" in result.stdout and "--decoder-hosts" in result.stdout
+    assert "# step 19–24\n" in result.stdout
+    assert "for batch_size in 1 8 16 32 48 64; do" in result.stdout
+
+
+def test_prepared_inspection_uses_saved_environment_and_frozen_commands(tmp_path):
+    prepared = tmp_path / "prepared"
+    prepared.mkdir()
+    frozen = prepared / "ai-infra-dev"
+    configs = frozen / "generated-scenarios"
+    configs.mkdir(parents=True)
+    (configs / "single-server.yaml").write_text("tensor-parallel-size: 1\n")
+    config = _base_deployment()
+    # Prepared manifests persist the adapter identifier that existed at prepare time.
+    config["reproducibility"] = {"adapters": ["experiment.orchestration.inspect_adapters.vllm_ascend:build"]}
+    config["groups"]["single"]["server"]["config"] = "ai-infra-dev/generated-scenarios/single-server.yaml"
+    (prepared / "deployment.yaml").write_text(yaml.safe_dump(config, sort_keys=False))
+    evidence = {
+        "server": {
+            "timestamp": "2026-01-01T00:00:00+00:00",
+            "host": {"hostname": "actual-a3-01", "os": "openEuler", "npu": {"generation": "a3", "model": "Atlas 800I A3"}},
+            "container": {
+                "docker": {"configured_image": "registry/a3:test", "image_id": "sha256:immutable",
+                           "repo_digests": ["registry/a3@sha256:repo"]},
+                "facts": {"python": "/usr/bin/python3", "hostname": "container-a3"},
+            },
+            "software": {"versions": {"vllm": "0.34.0"}},
+            "git": {"worktree": {"revision": "a" * 40}},
+            "model": {"path": "/models/fixture", "filesystem": "nfs", "index_shards": 4,
+                      "index_total_bytes": 4096},
+            "configs": [{"path": "/frozen/server.yaml", "size_bytes": 24, "sha256": "b" * 64}],
+        },
+    }
+    (prepared / "prepared.json").write_text(json.dumps({
+        "prepared_groups": ["single"], "revisions": {}, "core_revisions": {},
+        "ai_infra_dev_commit": "e" * 40, "experiment_files_dirty": False,
+        "script_snapshot": {"local": "ai-infra-dev", "remote": {"server": "/frozen/server/ai-infra-dev"},
+                            "remote_bundle_sha256": "sha256:immutable-control"},
+        "environments": {"single": evidence},
+    }))
+
+    result = _cli("--evidence", prepared)
+
+    assert result.returncode == 0, result.stderr
+    assert "actual-a3-01" in result.stdout and "a3" in result.stdout
+    assert "sha256:immutable" in result.stdout and "0.34.0" in result.stdout
+    assert "vllm serve /models/fixture" in result.stdout
+    assert "tensor-parallel-size: 1" in result.stdout
+    assert "ai-infra-dev commit" in result.stdout and "sha256:immutable-control" in result.stdout
+    assert "b" * 64 in result.stdout
+    assert "准备" in result.stdout and "服务" in result.stdout
+
+
+def test_run_inspection_uses_saved_native_commands_and_configs(tmp_path):
+    run = tmp_path / "run"
+    group = run / "single"
+    group.mkdir(parents=True)
+    deployment = _base_deployment()
+    deployment["groups"]["single"]["server"]["config"] = "scenario.yaml"
+    deployment["benchmark"] = {"tasks": [{
+        "name": "accuracy", "kind": "accuracy", "config": "aisbench-gpqa.py",
+        "gpqa_dataset": "gpqa_diamond.csv", "aisbench_args": ["--mode", "all"],
+    }]}
+    (run / "deployment.yaml").write_text(yaml.safe_dump(deployment, sort_keys=False))
+    (group / "server.yaml").write_text("tensor-parallel-size: 1\n")
+    (run / "aisbench-gpqa.py").write_text("datasets = []\nmodels = []\n")
+    benchmark_copy = group / "accuracy.py"
+    benchmark_copy.write_text("datasets = []\nmodels = []\n")
+    vllm_argv = ["/runtime/bin/python", "-m", "vllm.entrypoints.cli.main", "serve", "/models/fixture",
+                 "--host", "127.0.0.1", "--port", "8100", "--config", "/snapshot/scenario.yaml"]
+    (group / "launch.json").write_text(json.dumps([{
+        "role": "server", "host": "fixture-host", "container": "fixture-box", "command": vllm_argv,
+        "env": {"ASCEND_RT_VISIBLE_DEVICES": "0"}, "commit": "b" * 40,
+        "core_commit": "c" * 40, "cwd": "/snapshot/worktree", "config_file": "/snapshot/scenario.yaml",
+        "temp_dirs": ["TRITON_CACHE_DIR"],
+    }]))
+    (group / "startup.json").write_text(json.dumps({"services": {"server": {"reused": False,
+                                                                                 "launch_offset_seconds": 0.0}}}))
+    aisbench_argv = ["ais_bench", "--mode", "all", "--work-dir", "/remote/results/single/accuracy",
+                     "/snapshot/aisbench-gpqa.py"]
+    metadata = {
+        "version": 1, "group": "single", "stage": "accuracy",
+        "work_dir": "/remote/results/single/accuracy", "args": aisbench_argv[1:-1],
+        "command": aisbench_argv, "environment": {"AIS_BENCH_DATASETS_CACHE": "/data/inputs"},
+        "config_file": str(benchmark_copy),
+        "config_sha256": hashlib.sha256(benchmark_copy.read_bytes()).hexdigest(),
+    }
+    stage_meta = group / ".stage-metadata"
+    stage_meta.mkdir()
+    (stage_meta / "accuracy.json").write_text(json.dumps(metadata))
+    (group / "accuracy.log").write_text(
+        "ais_bench --mode all --work-dir /remote/results/single/accuracy /snapshot/aisbench-gpqa.py\n"
+    )
+    (group / "benchmark-exits.json").write_text('{"accuracy": 0}\n')
+    (group / "gpqa-input.json").write_text(json.dumps({"expected": 198, "dataset_sha256": "d" * 64}))
+    environment = {
+        "server": {"host": {"hostname": "actual-host", "npu": {"generation": "a3"}},
+                   "container": {"docker": {"configured_image": "registry/a3:test", "image_id": "sha256:actual"}}}
+    }
+    (run / "run-source.json").write_text(json.dumps({
+        "ai_infra_dev_commit": "e" * 40, "experiment_files_dirty": False,
+        "environments": {"single": environment},
+    }))
+
+    result = _cli("--evidence", run)
+
+    assert result.returncode == 0, result.stderr
+    assert "actual-host" in result.stdout and "sha256:actual" in result.stdout
+    assert "vLLM-Ascend：bbbb" in result.stdout and "vLLM Core：cccc" in result.stdout
+    assert "vllm.entrypoints.cli.main serve /models/fixture" in result.stdout
+    assert "AIS_BENCH_DATASETS_CACHE=/data/inputs ais_bench --mode all" in result.stdout
+    assert "198" in result.stdout and "d" * 64 in result.stdout
+    assert str(run) in result.stdout and "[实验目录] single/accuracy.py" in result.stdout
+    assert hashlib.sha256(benchmark_copy.read_bytes()).hexdigest() in result.stdout
+    assert "datasets = []" not in result.stdout
+
+
+def test_inspect_probe_samples_live_config_without_starting_services(tmp_path, monkeypatch, capsys):
+    monkeypatch.syspath_prepend(str(DEV))
+    monkeypatch.syspath_prepend(str(SSH))
+    from experiment.inspection import cli, context, environment
+
+    manifest = tmp_path / "deployment.pkl"
+    manifest.write_text("fixture pkl source\n")
+    captured = []
+    config = _base_deployment()
+    monkeypatch.setattr(context, "load_deployment", lambda _: config)
+    monkeypatch.setattr(context, "controller_revision", lambda: {"ai_infra_dev_commit": "f" * 40})
+    monkeypatch.setattr(context, "container_home", lambda _: Path("/home/fixture"))
+    monkeypatch.setattr(context, "deployment_networks", lambda _: (SimpleNamespace(
+        address="192.0.2.10", env={"HCCL_SOCKET_IFNAME": "data0"}),))
+
+    def capture(service, model, config_paths):
+        captured.append((service.host, service.container, model, config_paths))
+        return {
+            "host": {"hostname": "live-a3", "npu": {"generation": "a3", "model": "Atlas 800I A3"}},
+            "container": {"docker": {"configured_image": "registry/a3:test", "image_id": "sha256:live"},
+                          "facts": {"python": "/usr/bin/python3"}},
+            "software": {"versions": {"vllm": "0.34.0"}},
+            "model": {"path": model, "filesystem": "nfs", "index_shards": 0, "index_total_bytes": 0},
+            "git": {}, "configs": [], "errors": [],
+        }
+
+    monkeypatch.setattr(environment, "capture_environment", capture)
+    args = SimpleNamespace(config=manifest, evidence=None, group=None, probe=True)
+
+    assert cli.inspect_experiment(args) == 0
+    output = capsys.readouterr().out
+    assert captured == [("fixture-host", "fixture-box", "/models/fixture", ())]
+    assert "live-a3" in output and "sha256:live" in output and "Atlas 800I A3" in output
+    assert "192.0.2.10" in output and "启动服务" not in output

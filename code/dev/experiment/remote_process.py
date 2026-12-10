@@ -34,9 +34,10 @@ def expand_home(value: str, home: Path) -> str:
     return value
 
 
-def synced_path(path: Path, checkout: Path) -> Path:
-    if path.is_relative_to(REPO_ROOT):
-        return checkout / path.relative_to(REPO_ROOT)
+def synced_path(path: Path, checkout: Path, *, source_root: Path | None = None) -> Path:
+    root = source_root if source_root is not None else REPO_ROOT
+    if path.is_relative_to(root):
+        return checkout / path.relative_to(root)
     return path
 
 
@@ -195,8 +196,12 @@ def launch(
     temp_dirs: tuple[str, ...] = (),
     service_id: str | None = None,
     cwd: Path | None = None,
+    label: str | None = None,
 ) -> subprocess.Popen[bytes]:
     """启动远端命令；冻结配置核验 SHA-256，独立部署随 stdin 传入 YAML。"""
+    # Only the controller ships the display module; the remote helper runs standalone.
+    from experiment.command_display import show_command
+
     config_digest = ""
     generated = isinstance(config_file, bytes)
     content = b""
@@ -205,6 +210,8 @@ def launch(
         suffix = ".yaml" if generated else config_file.suffix
         log.with_suffix(suffix).write_bytes(content)
         config_digest = hashlib.sha256(content).hexdigest()
+    show_command(label or log.stem, command, host=host, container=container, environment=environment,
+                 cwd=cwd, config_file=config_file, log=log, temp_dirs=temp_dirs, config_digest=config_digest)
     address, port = bind or ("", "")
     identity = ["env", f"AI_INFRA_PD_SERVICE_ID={service_id}"] if service_id else []
     remote = [

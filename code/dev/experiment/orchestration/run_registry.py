@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 
+from ..records import read_object
 from .deadline import controller_state
 
 
@@ -44,7 +45,7 @@ def active_group(output: Path) -> str | None:
 
 
 def discover(unit: str | None, *, system: bool, mode: str, stage=None):
-    from .run_source import experiment_sources, read_object
+    from .run_source import experiment_sources
 
     scope = "system" if system else "user"
     if unit and not unit.endswith(".service"):

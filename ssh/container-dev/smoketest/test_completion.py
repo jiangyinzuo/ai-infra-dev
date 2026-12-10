@@ -338,7 +338,7 @@ def test_experiment_completion(tmp_path):
     prefix = ["python3", str(SSH.parent / "code/dev")]
     assert complete(tmp_path, [*prefix, "exp"]) == ["experiment"]
     experiment = [*prefix, "experiment"]
-    assert set(complete(tmp_path, [*experiment, ""])) == {"-h", "--help", "run", "prepare", "return-time", "status"}
+    assert set(complete(tmp_path, [*experiment, ""])) == {"-h", "--help", "run", "prepare", "return-time", "status", "inspect"}
     run = [*experiment, "run"]
     assert set(complete(tmp_path, [*run, "--"])) == {
         "--help", "--prepared", "--config", "--step", "--group", "--stage", "--reuse",
@@ -353,6 +353,10 @@ def test_experiment_completion(tmp_path):
     (tmp_path / "previous file").touch()
     assert complete(tmp_path, [*run, "--reuse", "prev"]) == ["previous results"]
     assert complete(tmp_path, [*run, "--prepared", "prev"]) == ["previous results"]
+    inspect = [*experiment, "inspect"]
+    assert complete(tmp_path, [*inspect, "--evidence", "prev"]) == ["previous results"]
+    assert set(complete(tmp_path, [*inspect, "--"])) == {"--help", "--config", "--evidence", "--group", "--probe"}
+    assert set(complete(tmp_path, [*inspect, "--config", "site"])) == {"site configs", "site deployment.pkl"}
     assert complete(tmp_path, [*run, "--step", "2", "--d"]) == ["--dry-run"]
     return_time = [*experiment, "return-time"]
     assert complete(tmp_path, [*return_time, "prev"]) == ["previous results"]

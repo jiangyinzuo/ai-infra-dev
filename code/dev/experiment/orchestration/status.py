@@ -11,12 +11,12 @@ from aisbench.gpqa import progress as accuracy
 from aisbench.perf import progress as perf
 from aisbench.plan import stage_kind, tasks
 
+from ..records import read_object
 from ..topology import backend_roles
 from .run_source import (
     RunSource,
     experiment_sources,
     native_source,
-    read_object,
     standalone_sources,
 )
 

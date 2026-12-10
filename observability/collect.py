@@ -32,7 +32,8 @@ from experiment.orchestration.run_registry import (
     registered_runs,
     state_dir,
 )
-from experiment.orchestration.run_source import accuracy_input, gpqa_result, read_object
+from experiment.orchestration.run_source import accuracy_input, gpqa_result
+from experiment.records import launch_services, read_object
 
 
 def _read(*command: str, timeout: int = 5) -> bytes:
@@ -224,7 +225,6 @@ def _register_run(routes, jobs, listener, output):
         with summary.open(encoding="utf-8-sig", newline="") as file:
             summary_groups.update(row["group"] for row in csv.DictReader(file))
     from experiment.deployment import load_snapshot
-    from experiment.launch_record import launch_services
     from experiment.topology import backend_roles, client_role
 
     run_id = (output / "run-id").read_text().strip()
