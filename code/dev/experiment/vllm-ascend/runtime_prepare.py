@@ -104,7 +104,7 @@ def _build_extension(python: str, checkout: Path) -> None:
         configure.append(f"-DVLLM_ASCEND_ENABLE_BATCH_MEMCPY={batch_memcpy}")
     _run_build(["nice", "-n", "10", *configure], checkout)
     _run_build(["nice", "-n", "10", "cmake", "--build", str(build), "--target", "vllm_ascend_C",
-                "--parallel", os.environ.get("MAX_JOBS") or "4"], checkout)
+                "--parallel", os.environ.get("MAX_JOBS") or "32"], checkout)
     _run_build(["cmake", "--install", str(build)], checkout)
 
 
