@@ -95,7 +95,7 @@ Tree-sitter CLI 固定使用官方 Linux ARM64 v0.25.10，以兼容服务器的 
 
 `images ls --host HOST` 列出宿主机上已缓存的 vLLM-Ascend 镜像。支持的仓库见 [镜像仓库清单](../ssh_common/images.py)。
 
-`images nightly` 查询 GitHub CI 发布的日构建地址。`images download --host HOST` 使用同一套查询，探测目标机的 A2、A3 或 A5 平台，并在目标机拉取对应的最新 openEuler 镜像。发起命令的机器需要安装 `gh` 并登录 GitHub。`INTERNET_ACCESS_GROUPS` 中的主机使用 SWR，其余目标使用 Harbor。
+`images nightly` 从官方公开的 OBS `build-info` 查询 `main` 分支最新日构建地址及镜像内 `vllm-ascend` 源码对应的 Git Commit（支持 `--json` 输出结构化结果）。`images download --host HOST` 使用同一套查询，探测目标机的 A2、A3 或 A5 平台，并在目标机拉取对应的最新 openEuler 镜像。`INTERNET_ACCESS_GROUPS` 中的主机使用 SWR，其余目标使用 Harbor。其他内部脚本可直接复用 [nightly_images.py](../ssh_common/nightly_images.py) 查询最新日构建镜像和源码 Commit。
 
 `images upload` 从 WSL 上传并导入 Docker：远端已有精确镜像 tag 时跳过全部操作；已有归档则直接导入；否则上传到 `~/ai-infra-dev/ssh/container-dev/devtools/containers/` 后导入并核对 tag。文件名可用 `vllm-ascend:TAG.tar.gz`、`vllm-ascend_TAG.tar.gz` 或文档中的 Quay 归档名。传输中的部分文件单独保存在 `.rsync-partial/`，不会作为完整归档导入。
 

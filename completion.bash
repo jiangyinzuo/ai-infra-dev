@@ -135,6 +135,7 @@ _container_dev_complete() {
         containers:recover-and-start) options+=(--name) ;;
         containers:delete) options+=(--name --keep-bindfs --cleanup-bindfs --yes) ;;
         images:upload) options+=(--archive) ;;
+        images:nightly) options+=(--json) ;;
         containers:ls) options+=(--json) ;;
         models:discovery) options+=(--root --json --timeout) ;;
         models:fetch) options+=(--root --model --output --timeout) ;;

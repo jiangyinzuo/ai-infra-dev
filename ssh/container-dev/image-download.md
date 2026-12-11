@@ -2,14 +2,14 @@
 
 ## GitHub CI
 
-安装 GitHub CLI（`gh`）并运行 `gh auth login` 后，查询 `main` 最新日构建。
-脚本读取成功运行的 `Create multi-arch manifest` 日志，为 a2、a3、a5、310p 各输出 Ubuntu 和 openEuler 的 `docker pull` 命令。
+脚本通过公开的 OBS `build-info`（`https://vllm-ascend.obs.cn-north-4.myhuaweicloud.com/ci/build-info/index_main.json`）查询 `main` 最新日构建，无需 `gh` 登录，为 a2、a3、a5、310p 各输出对应的 `vllm-ascend` 源码 Git Commit 以及 Ubuntu 和 openEuler 的 `docker pull` 命令（加 `--json` 输出结构化 JSON）：
 
 ```bash
 python3 ssh/container-dev images nightly
+python3 ssh/container-dev images nightly --json
 ```
 
-开启 VPN 时，若 HTTPS 代理连接被重置或超时，命令会对 GitHub API 和 Actions 日志请求尝试直连。
+开启 VPN 时，若 HTTPS 代理连接被重置或超时，命令会对 OBS `build-info` 请求自动尝试直连。
 
 在https://github.com/vllm-project/vllm-ascend/actions中，找到 Nightly Image Build (with base) #215
 

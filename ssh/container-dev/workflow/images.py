@@ -46,7 +46,13 @@ def register(subparsers):
     add_host_argument(listing)
     listing.set_defaults(handler=list_images)
     nightly = actions.add_parser(
-        "nightly", help="按 SWR、Harbor 分组输出 GitHub CI 最新日构建的 docker pull 命令"
+        "nightly",
+        help="输出最新日构建的源码 commit 及 SWR、Harbor 的 docker pull 命令",
+    )
+    nightly.add_argument(
+        "--json",
+        action="store_true",
+        help="以 JSON 格式输出镜像地址、摘要及对应的 vllm-ascend 源码 commit",
     )
     nightly.set_defaults(handler=nightly_images.print_commands, no_hints=True)
 
@@ -87,8 +93,13 @@ def execute(args):
     platform = detect_platform(args.host)
     print(f"检测到 NPU 平台：{platform}", flush=True)
     variant = (platform, "openeuler")
-    image = nightly_images.latest_images((variant,))[variant]
-    source = nightly_images.image_for_host(image, args.host or "localhost")
+    build = nightly_images.latest_builds((variant,))[variant]
+    if build.source_commits is not None:
+        print(
+            f"vllm-ascend commit：{build.source_commits.format_summary()}",
+            flush=True,
+        )
+    source = nightly_images.image_for_host(build.swr_image, args.host or "localhost")
     pull = ["docker", "pull", source]
     command = shlex.join(pull)
     print(command, flush=True)

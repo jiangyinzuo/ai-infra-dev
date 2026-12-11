@@ -1,14 +1,17 @@
+import io
 import json
 import shlex
 from pathlib import Path
 import subprocess
 import shutil
 import sys
+from urllib.error import HTTPError, URLError
 
 import pytest
 
 from container_cli import build_parser
 from workflow import images, nightly_images
+from ssh_common import nightly_images as shared_nightly_images
 from ssh_common import remote
 
 
@@ -63,52 +66,156 @@ def test_upload_rejects_server(monkeypatch):
 
 
 SWR = "swr.cn-north-12.myhuaweicloud.com/atlas_inference/vllm-ascend"
+BASE_SWR = "swr.cn-north-12.myhuaweicloud.com/ascend/vllm-ascend"
 HARBOR = "harbor.computing.lab.rnd.huawei.com/hisecr/vllm-ascend"
 VARIANTS = [
     (chip, os_name)
     for chip in ("a2", "a3", "a5", "310p")
     for os_name in ("ubuntu", "openeuler")
 ]
+COMMIT_216_BASE = "a" * 40
+COMMIT_216_NIGHTLY = "b" * 40
+COMMIT_215_BASE = "c" * 40
+COMMIT_215_AMD = "d" * 40
+COMMIT_217_BASE_ONLY = "e" * 40
 
 
-def ci_tag(chip, os_name):
+def ci_tag(chip, os_name, run=None):
     suffix = "-openeuler" if os_name == "openeuler" else ""
-    run = 215 if (chip, os_name) == ("a3", "openeuler") else 216
+    if run is None:
+        run = 215 if (chip, os_name) == ("a3", "openeuler") else 216
     return f"nightly-ci-main-{chip}{suffix}-cann9.3.0_20261201230000-20261202-r{run}"
+
+
+def base_tag(chip, os_name):
+    chip_part = "" if chip == "a2" else f"-{chip}"
+    os_part = "-openeuler" if os_name == "openeuler" else ""
+    return f"nightly-main{chip_part}{os_part}"
+
+
+def make_image_entry(chip, os_name, tag, commits, repositories, digest_char):
+    return {
+        "hardware": chip,
+        "os": os_name,
+        "commits": commits,
+        "tag": tag,
+        "digest": f"sha256:{digest_char * 64}",
+        "repositories": list(repositories),
+    }
+
+
+def build_obs_fixture(uniform_commit=False):
+    commit_215_arm = COMMIT_216_BASE if uniform_commit else COMMIT_215_BASE
+    commit_215_amd = COMMIT_216_BASE if uniform_commit else COMMIT_215_AMD
+    builds = {
+        "index_main.json": {
+            "updated_at": "2026-12-02T20:03:47Z",
+            "latest_order": 15,
+            "info_urls": {
+                # 故意包含跳号 order（13 -> 15）与更新的独立 base 构建（15）
+                "12": "builds/2026/main/2026-12-01-main-base-nightly.json",
+                "13": "builds/2026/main/2026-12-02-main-base-nightly.json",
+                "15": "builds/2026/main/2026-12-02-main-base.json",
+            },
+        },
+        "builds/2026/main/2026-12-02-main-base.json": {
+            "run_id": 21700,
+            "build_type": ["base"],
+            "branch": "main",
+            "base": {
+                "images": [
+                    make_image_entry(
+                        "a3",
+                        "openeuler",
+                        base_tag("a3", "openeuler"),
+                        {"arm64": COMMIT_217_BASE_ONLY, "amd64": COMMIT_217_BASE_ONLY},
+                        [BASE_SWR],
+                        "9",
+                    )
+                ]
+            },
+        },
+        "builds/2026/main/2026-12-02-main-base-nightly.json": {
+            "run_id": 21600,
+            "build_type": ["base", "nightly"],
+            "branch": "main",
+            "base": {
+                "images": [
+                    make_image_entry(
+                        chip,
+                        os_name,
+                        base_tag(chip, os_name),
+                        {"arm64": COMMIT_216_BASE, "amd64": COMMIT_216_BASE},
+                        [BASE_SWR],
+                        "1",
+                    )
+                    for chip, os_name in VARIANTS
+                    if (chip, os_name) != ("a3", "openeuler")
+                ]
+            },
+            "nightly": {
+                "images": [
+                    make_image_entry(
+                        chip,
+                        os_name,
+                        ci_tag(chip, os_name, run=216),
+                        {"arm64": COMMIT_216_NIGHTLY, "amd64": COMMIT_216_NIGHTLY},
+                        [SWR],
+                        "2",
+                    )
+                    for chip, os_name in VARIANTS
+                    if (chip, os_name) != ("a3", "openeuler")
+                ]
+            },
+        },
+        "builds/2026/main/2026-12-01-main-base-nightly.json": {
+            "run_id": 21500,
+            "build_type": ["base", "nightly"],
+            "branch": "main",
+            "base": {
+                "images": [
+                    make_image_entry(
+                        chip,
+                        os_name,
+                        base_tag(chip, os_name),
+                        {
+                            "arm64": commit_215_arm,
+                            "amd64": commit_215_amd
+                            if (chip, os_name) == ("a3", "openeuler")
+                            else commit_215_arm,
+                        },
+                        [BASE_SWR],
+                        "3",
+                    )
+                    for chip, os_name in VARIANTS
+                ]
+            },
+            "nightly": {
+                "images": [
+                    make_image_entry(
+                        chip,
+                        os_name,
+                        ci_tag(chip, os_name, run=215),
+                        {"arm64": COMMIT_216_NIGHTLY, "amd64": COMMIT_216_NIGHTLY},
+                        [SWR],
+                        "4",
+                    )
+                    for chip, os_name in VARIANTS
+                ]
+            },
+        },
+    }
+    return builds
 
 
 @pytest.fixture
 def ci_images(monkeypatch):
-    def get(self, endpoint, *options):
-        path = endpoint.split("?", 1)[0]
-        if path.startswith("workflows/"):
-            return json.dumps({
-                "workflow_runs": [{"id": n, "run_number": n} for n in (216, 215)],
-            })
-        if path.startswith("runs/"):
-            run = int(path.split("/")[1])
-            return json.dumps({
-                "jobs": [
-                    {
-                        "id": run * 100 + index,
-                        "name": f"Build nightly-{chip} ({os_name}) / Build / Merge multi-arch nightly-{chip}",
-                        "conclusion": "success",
-                        "steps": [{"name": "Create multi-arch manifest", "number": 3, "conclusion": "success"}],
-                    }
-                    for index, (chip, os_name) in enumerate(VARIANTS)
-                ],
-            })
-        _, job, _, step, _ = path.split("/")
-        assert step == "3"
-        run, index = divmod(int(job), 100)
-        chip, os_name = VARIANTS[index]
-        tag = ci_tag(chip, os_name)
-        stable = tag.split("-cann", 1)[0]
-        if not tag.endswith(f"-r{run}"):
-            return f"Creating multi-arch manifests: {SWR}:{stable}\n"
-        return f"Creating multi-arch manifests: {SWR}:{stable} and {SWR}:{tag}\n"
+    payloads = build_obs_fixture(uniform_commit=False)
 
-    monkeypatch.setattr(nightly_images._GitHubActions, "get", get)
+    def fetch_json(self, relative_path):
+        return payloads[relative_path]
+
+    monkeypatch.setattr(shared_nightly_images.BuildInfoClient, "fetch_json", fetch_json)
 
 
 @pytest.mark.parametrize("failure", ["reset", "timeout", "forbidden"])
@@ -117,33 +224,29 @@ def test_nightly_proxy_recovery(monkeypatch, failure):
     monkeypatch.setenv("https_proxy", "http://127.0.0.1:7890")
     monkeypatch.delenv("NO_PROXY", raising=False)
     monkeypatch.setenv("no_proxy", "localhost,internal.example")
-    proxies = []
+    modes = []
 
-    def run(command, *, env, timeout, **kwargs):
-        if env is None:
-            proxies.append(None)
+    def fake_open(self, request, *, direct):
+        modes.append(direct)
+        if not direct:
             if failure == "timeout":
-                raise subprocess.TimeoutExpired(command, timeout)
-            stderr = (
-                "gh: Resource not accessible by integration (HTTP 403)"
-                if failure == "forbidden"
-                else "Get https://api.github.com/: read tcp: connection reset by peer"
-            )
-            raise subprocess.CalledProcessError(1, command, stderr=stderr)
-        proxies.append(env["NO_PROXY"])
-        return subprocess.CompletedProcess(command, 0, stdout='{"jobs": []}')
+                raise TimeoutError("timed out")
+            if failure == "forbidden":
+                raise HTTPError(request.full_url, 403, "Forbidden", {}, None)
+            raise URLError(ConnectionResetError("connection reset by peer"))
+        return io.BytesIO(b'{"info_urls": {}}')
 
-    monkeypatch.setattr(nightly_images.subprocess, "run", run)
-    github = nightly_images._GitHubActions()
+    monkeypatch.setattr(shared_nightly_images.BuildInfoClient, "_open", fake_open)
+    client = shared_nightly_images.BuildInfoClient()
     if failure == "forbidden":
-        with pytest.raises(subprocess.CalledProcessError):
-            github.get("runs/1/jobs")
-        assert proxies == [None]
+        with pytest.raises(RuntimeError, match="HTTP 403"):
+            client.fetch_json("index_main.json")
+        assert modes == [False]
         return
 
-    github.get("runs/1/jobs")
-    github.get("runs/2/jobs")
-    assert proxies == [None, "*", "*"]
+    assert client.fetch_json("index_main.json") == {"info_urls": {}}
+    assert client.fetch_json("index_main.json") == {"info_urls": {}}
+    assert modes == [False, True, True]
 
 
 @pytest.mark.parametrize("platform", ["a2", "a3", "a5"])
@@ -179,18 +282,166 @@ def test_download_pulls_published_openeuler_image(monkeypatch, ci_images, platfo
     assert pulled == [f"{repository}:{ci_tag(platform, 'openeuler')}"]
 
 
-def test_nightly_lists_published_images(ci_images, capsys):
+def test_nightly_lists_published_images_with_uniform_commit(monkeypatch, capsys):
+    payloads = build_obs_fixture(uniform_commit=True)
+    monkeypatch.setattr(
+        shared_nightly_images.BuildInfoClient,
+        "fetch_json",
+        lambda self, path: payloads[path],
+    )
     args = build_parser().parse_args(["images", "nightly"])
     args.handler(args)
     swr = [f"docker pull {SWR}:{ci_tag(*variant)}" for variant in VARIANTS]
     harbor = [f"docker pull {HARBOR}:{ci_tag(*variant)}" for variant in VARIANTS]
-    assert capsys.readouterr().out.splitlines() == [*swr, "", *harbor]
+    assert capsys.readouterr().out.splitlines() == [
+        f"vllm-ascend commit: {COMMIT_216_BASE}",
+        "",
+        *swr,
+        "",
+        *harbor,
+    ]
+
+
+def test_nightly_lists_per_variant_commits_when_divergent(ci_images, capsys):
+    args = build_parser().parse_args(["images", "nightly"])
+    args.handler(args)
+    expected_commits = [
+        "vllm-ascend commits:",
+        *[
+            f"  {chip}/{os_name}: "
+            + (
+                f"arm64={COMMIT_215_BASE} amd64={COMMIT_215_AMD}"
+                if (chip, os_name) == ("a3", "openeuler")
+                else COMMIT_216_BASE
+            )
+            for chip, os_name in VARIANTS
+        ],
+    ]
+    swr = [f"docker pull {SWR}:{ci_tag(*variant)}" for variant in VARIANTS]
+    harbor = [f"docker pull {HARBOR}:{ci_tag(*variant)}" for variant in VARIANTS]
+    assert capsys.readouterr().out.splitlines() == [
+        *expected_commits,
+        "",
+        *swr,
+        "",
+        *harbor,
+    ]
+
+
+def test_nightly_json_output(ci_images, capsys):
+    args = build_parser().parse_args(["images", "nightly", "--json"])
+    assert args.handler(args) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["branch"] == "main"
+    assert len(payload["images"]) == len(VARIANTS)
+    by_variant = {(item["chip"], item["os"]): item for item in payload["images"]}
+    a5 = by_variant[("a5", "openeuler")]
+    assert a5["commit"] == COMMIT_216_BASE
+    assert a5["source_commits"] == {"arm64": COMMIT_216_BASE, "amd64": COMMIT_216_BASE}
+    assert a5["nightly_commits"] == {"arm64": COMMIT_216_NIGHTLY, "amd64": COMMIT_216_NIGHTLY}
+    assert a5["swr_image"] == f"{SWR}:{ci_tag('a5', 'openeuler')}"
+    assert a5["harbor_image"] == f"{HARBOR}:{ci_tag('a5', 'openeuler')}"
+    # a3/openeuler 双架构 commit 不同，且不应误关联到更新的 order 15 独立 base
+    a3 = by_variant[("a3", "openeuler")]
+    assert a3["commit"] is None
+    assert a3["source_commits"] == {"arm64": COMMIT_215_BASE, "amd64": COMMIT_215_AMD}
+    assert a3["base_run_id"] == 21500
+
+
+def test_shared_nightly_commit_api(ci_images):
+    # 单变体一致提交：返回 base 源码提交而非 nightly 阶段提交
+    assert shared_nightly_images.latest_nightly_commit("a5", "openeuler") == COMMIT_216_BASE
+    assert (
+        shared_nightly_images.latest_nightly_commit("a5", "openeuler", arch="aarch64")
+        == COMMIT_216_BASE
+    )
+    # 双架构提交不同：不指定 arch 报错，指定 arch 精确返回
+    with pytest.raises(ValueError, match="指定 arch"):
+        shared_nightly_images.latest_nightly_commit("a3", "openeuler")
+    assert (
+        shared_nightly_images.latest_nightly_commit("a3", "openeuler", arch="aarch64")
+        == COMMIT_215_BASE
+    )
+    assert (
+        shared_nightly_images.latest_nightly_commit("a3", "openeuler", arch="x86_64")
+        == COMMIT_215_AMD
+    )
+    # 批量查询与按 tag 反查
+    commits = shared_nightly_images.latest_nightly_commits([("a5", "openeuler"), ("a3", "openeuler")])
+    assert commits[("a5", "openeuler")].unique_commit == COMMIT_216_BASE
+    assert commits[("a3", "openeuler")].arm64 == COMMIT_215_BASE
+    assert commits[("a3", "openeuler")].amd64 == COMMIT_215_AMD
+
+    historic = shared_nightly_images.nightly_build_for_tag(
+        f"{HARBOR}:{ci_tag('a5', 'openeuler', run=215)}"
+    )
+    assert historic.run_id == 21500
+    assert historic.commit() == COMMIT_215_BASE
+
+
+def test_skip_base_nightly_resolves_previous_base(monkeypatch):
+    payloads = {
+        "index_main.json": {
+            "latest_order": 2,
+            "info_urls": {
+                "1": "builds/2026/main/1-base.json",
+                "2": "builds/2026/main/2-nightly-only.json",
+            },
+        },
+        "builds/2026/main/2-nightly-only.json": {
+            "run_id": 220,
+            "build_type": ["nightly"],
+            "branch": "main",
+            "nightly": {
+                "images": [
+                    make_image_entry(
+                        "a5",
+                        "openeuler",
+                        ci_tag("a5", "openeuler", run=220),
+                        {"arm64": COMMIT_216_NIGHTLY, "amd64": COMMIT_216_NIGHTLY},
+                        [SWR],
+                        "5",
+                    )
+                ]
+            },
+        },
+        "builds/2026/main/1-base.json": {
+            "run_id": 219,
+            "build_type": ["base"],
+            "branch": "main",
+            "base": {
+                "images": [
+                    make_image_entry(
+                        "a5",
+                        "openeuler",
+                        base_tag("a5", "openeuler"),
+                        {"arm64": COMMIT_215_BASE, "amd64": COMMIT_215_BASE},
+                        [BASE_SWR],
+                        "6",
+                    )
+                ]
+            },
+        },
+    }
+    monkeypatch.setattr(
+        shared_nightly_images.BuildInfoClient,
+        "fetch_json",
+        lambda self, path: payloads[path],
+    )
+    build = shared_nightly_images.latest_nightly_build("a5", "openeuler")
+    assert build.run_id == 220
+    assert build.base_run_id == 219
+    assert build.commit() == COMMIT_215_BASE
 
 
 def test_download_requires_published_image(monkeypatch):
     monkeypatch.setattr(images, "is_wsl", lambda: False)
     monkeypatch.setattr(images, "npu_platform", lambda: {"platform": "a3"})
-    monkeypatch.setattr(nightly_images._GitHubActions, "get", lambda *args: '{"workflow_runs": []}')
+    monkeypatch.setattr(
+        shared_nightly_images.BuildInfoClient,
+        "fetch_json",
+        lambda self, path: {"info_urls": {}},
+    )
     monkeypatch.setattr(images.subprocess, "run", lambda *args, **kwargs: pytest.fail("must not pull an unpublished image"))
     args = build_parser().parse_args(["images", "download", "--host", "localhost"])
     with pytest.raises(RuntimeError, match="a3/openeuler"):

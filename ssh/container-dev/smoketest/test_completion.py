@@ -60,7 +60,7 @@ printf '%s\\n' "${{COMPREPLY[@]}}"
         (["images", ""], {"download", "upload", "ls", "nightly"}),
         (["images", "download", "--"], {"--host"}),
         (["images", "ls", "--"], {"--host", "--help"}),
-        (["images", "nightly", "--"], {"--help"}),
+        (["images", "nightly", "--"], {"--help", "--json"}),
         (
             ["containers", "create", "--"],
             {
