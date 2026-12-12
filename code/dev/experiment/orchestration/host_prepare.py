@@ -71,7 +71,7 @@ def _inventory(config: dict) -> dict:
     }}
 
 
-def prepare_hosts(config: dict, logs: Path, *, check_only: bool = False) -> None:
+def prepare_hosts(config: dict, logs: Path, *, check_only: bool = False) -> dict[str, dict]:
     playbook = shutil.which("ansible-playbook")
     if playbook is None:
         raise RuntimeError("prepare 需要控制端安装 ansible-core：\nuv tool install ansible-core")
@@ -109,7 +109,7 @@ def prepare_hosts(config: dict, logs: Path, *, check_only: bool = False) -> None
             print(f"重新检查宿主机，日志 {log}", flush=True)
         if check_only:
             print("宿主机检查通过，未同步仓库、拉取镜像、创建或启动容器", flush=True)
-            return
+            return plans
 
     source = None
     for role in roles:
@@ -128,3 +128,4 @@ def prepare_hosts(config: dict, logs: Path, *, check_only: bool = False) -> None
         transport = on_host(host, "python3", "-B", "-c", source, json.dumps(options))
         if status := stream_prepare(transport, action_log):
             raise RuntimeError(f"{role} 容器准备失败（{status}），日志 {action_log}")
+    return plans

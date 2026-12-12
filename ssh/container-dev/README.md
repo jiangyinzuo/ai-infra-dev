@@ -103,10 +103,10 @@ Tree-sitter CLI 固定使用官方 Linux ARM64 v0.25.10，以兼容服务器的 
 python3 ssh/container-dev images upload --host suzhou-a3-130 --archive ssh/container-dev/devtools/containers/镜像.tar.gz
 # 以下命令在服务器本地执行，也可在 WSL 加 --host 远程执行
 python3 ~/ai-infra-dev/ssh/container-dev containers create
-python3 ~/ai-infra-dev/ssh/container-dev containers create --image vllm-ascend:TAG --name jiangyinzuo-dev1
+python3 ~/ai-infra-dev/ssh/container-dev containers create --image vllm-ascend:TAG
 python3 ~/ai-infra-dev/ssh/container-dev containers create \
   --npu-platform a5 --image 'quay.io/ascend/vllm-ascend:nightly-main-a5-openeuler' \
-  --name jiangyinzuo-a5-dev1 --no-bindfs
+  --no-bindfs
 python3 ~/ai-infra-dev/ssh/container-dev containers ls
 python3 ~/ai-infra-dev/ssh/container-dev containers ls --json
 ```
@@ -122,11 +122,11 @@ python3 ~/ai-infra-dev/ssh/container-dev containers ls --json
 
 `/mnt` 和显式共享的 `/mnt` 子目录直接从宿主机挂入容器，NFS 权重沿用原文件系统及其权限。`experiment run` 核对 `/mnt` 的 Docker 挂载来源。模型位于 `/mnt` 下时，检查模型目录实际所在的文件系统是否为 NFS；模型位于其他路径时，检查 `/mnt` 或其子挂载是否有 NFS。创建或恢复容器前先检查宿主机，容器运行后再核对容器内的结果。已有容器若将 bindfs 视图挂在 `/mnt`，需重建才能改变挂载源。
 
-实验统一通过 `python3 code/dev experiment run --config MANIFEST` 启动。控制端 `ai-infra-dev` 工作区须干净，远端容器中的 `$HOME/ai-infra-dev` 须与运行记录的 commit 一致。AISBench config 和 preparer 必须保存在 `ai-infra-dev` 内，运行时直接使用同一提交的文件，不复制脚本快照。单个 runtime 目录保存展开后的部署清单、运行记录、环境证据、日志和结果。NPU 未就绪时加 `--npu-not-ready`；准备完成后按输出的命令使用 `python3 code/dev experiment run --runtime-dir PATH` 在同一 commit 下继续。
+实验统一通过 `python3 code/dev experiment run --config MANIFEST` 启动，运行前可用 `python3 code/dev experiment inspect --config MANIFEST` 做只读预检（自动匹配镜像、计算容器名、检查宿主机与容器、预览步骤与命令）。控制端 `ai-infra-dev` 工作区须干净，远端容器中的 `$HOME/ai-infra-dev` 须与运行记录的 commit 一致。AISBench config 和 preparer 必须保存在 `ai-infra-dev` 内，运行时直接使用同一提交的文件，不复制脚本快照。单个 runtime 目录保存展开后的部署清单、运行记录、环境证据、日志和结果。NPU 未就绪时加 `--npu-not-ready`；准备完成后按输出的命令使用 `python3 code/dev experiment run --runtime-dir PATH` 在同一 commit 下继续。
 
 默认不共享宿主机 `/tmp`，保留容器原生临时目录，避免 bindfs 的 `.fuse_hidden*` 行为导致 Triton JIT 临时目录清理失败（#11）。已有容器需重建才能移除原 `/tmp` 挂载；不会自动卸载共享映射或修改服务的 TMPDIR。重建前备份容器可写层及匿名 volume 中需要保留的数据。显式 `--share /tmp` 会重新引入这一风险。
 
-默认交互选择镜像和容器名。`--image` 可直接指定宿主机已有的镜像，接受完整仓库名加 tag 或镜像 ID。交互镜像列表与 `images ls` 共用镜像查询，按创建时间从新到旧排列。使用 `--host` 时，由本地 CLI 查询目标机镜像并显示菜单，再把选中的镜像传给远端创建命令。
+默认交互选择镜像；容器名不再手工指定，统一由配置自动计算为 `jiangyinzuo-(no)bindfs-<镜像简写>-<6位hash>-v1`（并把完整规格写入 Docker label，详见 [container.py](../ssh_common/container.py)）。`--image` 可直接指定宿主机已有的镜像，接受完整仓库名加 tag 或镜像 ID。交互镜像列表与 `images ls` 共用镜像查询，按创建时间从新到旧排列。使用 `--host` 时，由本地 CLI 查询目标机镜像并显示菜单，再把选中的镜像传给远端创建命令。
 
 新建或复用托管 bindfs 挂载时提高守护进程的 open-files 限制，防止并行编译受默认 1024 上限影响；不需要改变容器自身的限制。
 

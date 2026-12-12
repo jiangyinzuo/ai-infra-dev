@@ -6,6 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from conftest import load_manifest_offline
+
 DEV = Path(__file__).resolve().parents[1]
 EXPERIMENT = DEV / "experiment"
 PERF_MANIFEST = EXPERIMENT / "deployment-a5-perf-128-129.pkl"
@@ -40,12 +42,11 @@ def _config():
 
 def test_perf_manifest_manages_meta_service_for_kvoffload(monkeypatch):
     monkeypatch.syspath_prepend(str(DEV))
-    from experiment.deployment import load_deployment
     from experiment.memcache_meta_service import (
         managed_memcache_meta_service,
     )
 
-    config = load_deployment(PERF_MANIFEST)
+    config = load_manifest_offline(PERF_MANIFEST, monkeypatch)
     service = config["memcache_meta_service"]
     assert service == {
         "role": "prefill", "config": None, "ports": [18650, 18651, 18652],
@@ -222,15 +223,3 @@ def test_managed_meta_service_requires_pool_config_and_local_client_config(monke
     config["env"] = {}
     with pytest.raises(ValueError, match="MMC_LOCAL_CONFIG_PATH"):
         validate_memcache_meta_service(config, tmp_path)
-
-
-def test_run_dry_run_reports_managed_pool_service():
-
-    result = subprocess.run(
-        [sys.executable, "-B", str(DEV), "experiment", "run", "--config", str(PERF_MANIFEST),
-         "--group", "kvoffload", "--stage", "perf-c01", "--dry-run"],
-        capture_output=True, text=True, timeout=8, check=False,
-    )
-    assert result.returncode == 0, result.stderr
-    assert "MemCache MetaService：lianqiuhu-a5-128/jiangyinzuo-glm53-a5" in result.stdout
-    assert "Step 19 [perf-c01]" in result.stdout

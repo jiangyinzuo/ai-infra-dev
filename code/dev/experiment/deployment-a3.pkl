@@ -1,6 +1,6 @@
 amends "deployment-common.pkl"
 
-// 站点清单指定主机、容器与模型。prepare 优先发现 data0 或其 VLAN，缺少时根据到对端的路由选择网卡。
+// 站点清单只需指定主机与模型；镜像按 worktree 自动匹配 A3 openEuler nightly，容器名自动计算。
 parallel_start = true
 runtime_dir = "~/ai-infra-dev-runtime-data/glm53-a3-hisparse-pd"
 required_op_symbols {
@@ -8,7 +8,8 @@ required_op_symbols {
   "aclnnKvQuantSparseFlashAttentionVllm"
 }
 env { ["HCCL_BUFFSIZE"] = "200" }
-image_tag = "nightly-ci-main-a3-openeuler-cann9.3.0_20261203200000-20261209-r270"
+// 省略 image_tag 即自动按 worktree 硬约束选镜像（宿主机已有最少下载 > 最新）；需固定版本时覆写 image_tag。
+npu_platform = "a3"
 // Docker 存储预算包括下载和解压，按完整镜像预留。
 local imagePullBudget = 36000000000
 local npuIds = new Listing { 0; 1; 2; 3; 4; 5; 6; 7; 8; 9; 10; 11; 12; 13; 14; 15 }

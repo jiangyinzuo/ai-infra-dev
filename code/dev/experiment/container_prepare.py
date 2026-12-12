@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import inspect
 import json
 import os
 import shlex
@@ -80,9 +81,12 @@ def _use_host_devtools() -> None:
 def _load_host_create():
     _use_host_devtools()
     try:
-        from containers.commands.create import create_on_host
-    except ImportError as error:
+        from containers.commands import create as create_module
+        create_on_host = create_module.create_on_host
+    except (ImportError, AttributeError) as error:
         raise HostRepoSyncRequired(f"无法加载 containers create：{error}") from error
+    if "name" in inspect.signature(create_on_host).parameters:
+        raise HostRepoSyncRequired("宿主机 containers create 为旧版（尚未启用统一自动容器命名）")
     return create_on_host
 
 
@@ -211,8 +215,13 @@ def _prepare(node: dict, *, check_only: bool = False) -> dict:
         print(f"空间检查通过，拉取镜像 {reference}", flush=True)
         subprocess.run(["docker", "pull", reference], check=True)
     print(f"使用 bindfs 创建容器 {name}", flush=True)
-    create_on_host(name=name, image=reference, connection_host=node.get("host"),
-                   test_home=str(Path(node["bindfs_home"]).expanduser()) if "bindfs_home" in node else None)
+    created_name = create_on_host(
+        image=reference,
+        connection_host=node.get("host"),
+        test_home=str(Path(node["bindfs_home"]).expanduser()) if "bindfs_home" in node else None,
+    )
+    if created_name and created_name != name:
+        raise ValueError(f"宿主机创建的容器名 {created_name} 与清单计算结果 {name} 不一致")
     _check_mnt_bind(node, _inspect("container", name) or {})
     _check_mnt_nfs(node, in_container=True)
     print(f"容器 {name} 准备通过", flush=True)

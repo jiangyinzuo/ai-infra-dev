@@ -67,6 +67,6 @@ def test_create_refuses_unknown_platform_before_creating_resources(monkeypatch):
 
     monkeypatch.setattr(create, "detect_local_platform", unknown_platform)
     monkeypatch.setattr(create, "run", lambda *a, **kw: pytest.fail("must not create resources"))
-    args = build_parser().parse_args(["containers", "create", "--name", "box", "--image", "image"])
+    args = build_parser().parse_args(["containers", "create", "--image", "image"])
     with pytest.raises(ValueError, match="无法识别本地 NPU 平台"):
         interface.execute(args)

@@ -10,6 +10,7 @@ import pytest
 from container_cli import build_parser, main
 from containers import interface
 from containers.core import remote as common
+from ssh_common import container as shared_container
 from ssh_common import remote as shared_remote
 from ssh_common.images import select_image
 
@@ -34,17 +35,16 @@ def test_create_interactive_defaults_and_image_selection(monkeypatch, capsys):
     assert select_image() == "vllm-ascend:older"
     assert "1) vllm-ascend:newest" in capsys.readouterr().out
 
-    assert (
-        module.next_container_name(
-            ["jiangyinzuo-dev2", "other", "jiangyinzuo-dev10"], mapped=False
-        )
-        == "jiangyinzuo-dev11"
-    )
-    monkeypatch.setattr("builtins.input", lambda prompt: "")
-    assert (
-        module.select_container_name(["jiangyinzuo-bindfs-dev2"])
-        == "jiangyinzuo-bindfs-dev3"
-    )
+    swr = "swr.cn-north-12.myhuaweicloud.com/atlas_inference/vllm-ascend:nightly-ci-main-a5-openeuler-cann9.3.0_20261203200000-20261210-r283"
+    harbor = "harbor.computing.lab.rnd.huawei.com/hisecr/vllm-ascend:nightly-ci-main-a5-openeuler-cann9.3.0_20261203200000-20261210-r283"
+    swr_name = shared_container.container_name(swr, bindfs=True)
+    harbor_name = shared_container.container_name(harbor, bindfs=True)
+    assert swr_name == harbor_name
+    assert swr_name.startswith("jiangyinzuo-bindfs-a5-oe-261210-r283-")
+    assert swr_name.endswith(f"-{shared_container.CONTAINER_SPEC_VERSION}")
+    assert shared_container.container_name(swr, bindfs=False).startswith("jiangyinzuo-nobindfs-a5-oe-261210-r283-")
+    assert shared_container.container_name(swr, bindfs=True, home="/home/custom") != swr_name
+    assert shared_container.container_name(swr, bindfs=True, version="v2").endswith("-v2")
 
 
 def test_create_image_selection_rejects_empty_image_list(monkeypatch):
@@ -115,7 +115,7 @@ def test_create_prepare_uses_interactive_defaults(monkeypatch, tmp_path):
     monkeypatch.setattr(module.os, "getuid", lambda: 1000)
     monkeypatch.setattr(module.shutil, "which", lambda name: "/usr/bin/bindfs")
     monkeypatch.setattr(module.Path, "home", lambda: tmp_path)
-    answers = iter(("", ""))
+    answers = iter(("",))
     monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
 
     store = MagicMock()
@@ -123,10 +123,14 @@ def test_create_prepare_uses_interactive_defaults(monkeypatch, tmp_path):
     monkeypatch.setattr(module, "MappingStore", lambda: store)
     monkeypatch.setattr(module, "discover_devices", lambda: [{"path": "/dev/davinci0"}])
     monkeypatch.setattr(module, "verify_identity", lambda *_: None)
-    module.create_on_host(npu_platform="a3")
+    created = module.create_on_host(npu_platform="a3")
 
+    expected_name = shared_container.container_name("vllm-ascend:newest", bindfs=True)
     command, = (call for call in calls if call[:2] == ("docker", "create"))
-    assert command[command.index("--name") + 1] == "jiangyinzuo-bindfs-dev1"
+    assert created == expected_name
+    assert command[command.index("--name") + 1] == expected_name
+    assert f"ai-infra-dev.container.version={shared_container.CONTAINER_SPEC_VERSION}" in command
+    assert "ai-infra-dev.container.bindfs=true" in command
     assert command[-1] == "sha256:selected"
     assert f"/views/{tmp_path.name}:{tmp_path}" in command
     assert "/mnt:/mnt" in command
@@ -140,7 +144,7 @@ def test_missing_bindfs_only_suggests_deleting_an_existing_container(monkeypatch
     monkeypatch.setattr(module, "require_host", lambda: None)
     monkeypatch.setattr(module.os, "getuid", lambda: 1000)
     monkeypatch.setattr(module.shutil, "which", lambda _: None)
-    name = "jiangyinzuo-existing"
+    name = shared_container.container_name("image", bindfs=True)
 
     def list_names(*command, **kwargs):
         assert command[:3] == ("docker", "container", "ls")
@@ -148,7 +152,7 @@ def test_missing_bindfs_only_suggests_deleting_an_existing_container(monkeypatch
 
     monkeypatch.setattr(module, "run", list_names)
     with pytest.raises(ValueError, match="宿主机缺少 bindfs") as error:
-        module.create_on_host(name=name, image="image", connection_host="a3-smoke", npu_platform="a3")
+        module.create_on_host(image="image", connection_host="a3-smoke", npu_platform="a3")
     assert (f"containers delete --host a3-smoke --name {name} --keep-bindfs" in str(error.value)) == existing
 
 
@@ -182,6 +186,7 @@ def test_direct_create_without_bindfs_sudo_or_package_setup(
         "/dev/ummu",
         "/dev/uburma",
     ]
+    expected_name = shared_container.container_name(image, bindfs=False)
     commands = []
 
     def run(*command, **kwargs):
@@ -193,7 +198,7 @@ def test_direct_create_without_bindfs_sudo_or_package_setup(
             return subprocess.CompletedProcess(
                 command, 0, json.dumps([{"Id": "sha256:test", "RepoTags": [image]}])
             )
-        if command[:4] == ("docker", "exec", "test", "python3") and kwargs.get(
+        if command[:4] == ("docker", "exec", expected_name, "python3") and kwargs.get(
             "capture_output"
         ):
             home = str(tmp_path)
@@ -221,8 +226,6 @@ def test_direct_create_without_bindfs_sudo_or_package_setup(
             *(["--npu-platform", "a5"] if distribution == "ubuntu" else []),
             "--image",
             image,
-            "--name",
-            "test",
             "--no-bindfs",
         ],
     )
@@ -231,8 +234,9 @@ def test_direct_create_without_bindfs_sudo_or_package_setup(
 
     assert main() == 0
     (command,) = (call for call in commands if call[:2] == ("docker", "create"))
-    assert ("docker", "start", "test") in commands
-    assert [call[3] for call in commands if call[:3] == ("docker", "exec", "test")] == [
+    assert command[command.index("--name") + 1] == expected_name
+    assert ("docker", "start", expected_name) in commands
+    assert [call[3] for call in commands if call[:3] == ("docker", "exec", expected_name)] == [
         "python3", "mkdir", "python3",
     ]
     assert all(call[:3] != ("docker", "exec", "-i") for call in commands)
@@ -352,7 +356,7 @@ def test_remote_listing_and_create_find_cached_images(setup, monkeypatch, capsys
     "options, platform, image",
     [
         (
-            ["--name", "jiangyinzuo-dev1"],
+            ["--share", "/data/extra"],
             "a3",
             "image with spaces",
         ),

@@ -3,9 +3,11 @@ amends "deployment-schema.pkl"
 import "../aisbench/default-plan.pkl" as defaultPlan
 
 served_model = "glm"
-// 只填容器内 ~/ai-infra-dev/code/vllm-ascend-workspace/ 下的目录名。各组可覆盖，两端 HEAD 须一致。
+// 只填 ~/ai-infra-dev/code/vllm-ascend-workspace/ 下的工作树目录名（各组可覆盖，多组强制共用同一镜像）。
+// 省略 image_tag 时会按本机该工作树的硬约束自动选择兼容 nightly（优先宿主机已有，其次最新）；
+// 若设为 null（测试镜像内置 vLLM-Ascend）或工作树改了自定义算子，须显式指定 image_tag。
 vllm_ascend_worktree = "vllm-ascend-p-dcp-d-hisparse-v2"
-// vllm_worktree = "vllm"  // null 表示复用容器内的 vLLM Core。
+// vllm_worktree = "vllm"  // null 表示复用容器内的 vLLM Core（自动选镜像会强校验 vllm-main-verified.commit）。
 // 切换工作树后须使用匹配的 ACLNN 库和 Python 扩展。可在节点下配置 native_artifacts_dir，
 // 目录布局为 <完整 Ascend SHA>/vllm_ascend/。
 required_op_symbols {

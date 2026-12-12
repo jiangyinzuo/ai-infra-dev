@@ -85,9 +85,10 @@ def parse_args(argv=None):
     worktree.set_defaults(command_parser=worktree)
     experiment = resources.add_parser(
         "experiment",
-        help="幂等准备并运行实验；NPU 不可用时可在启动前暂停",
-        description="单一 run 流程同时准备和执行实验。初次加载 .pkl 清单需要控制端 Pkl CLI（https://pkl-lang.org/）；"
-                    "运行或继续前检查 ai-infra-dev 工作区干净且 HEAD 匹配运行记录，不创建整仓快照。"
+        help="自动选镜像并准备运行实验；跑前检查与预览用 inspect --config",
+        description="run 负责准备并执行实验（自动按 worktree 选镜像与计算容器名）；"
+                    "inspect --config 连远端只读预检并输出完整计划，inspect --evidence 离线查看归档证据。"
+                    "加载 .pkl 清单需要控制端 Pkl CLI（https://pkl-lang.org/）。"
     )
     experiment_cli.add_arguments(experiment)
     aisbench_parser = resources.add_parser(

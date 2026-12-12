@@ -9,6 +9,8 @@ from types import SimpleNamespace
 
 import yaml
 
+from conftest import load_manifest_offline
+
 DEV = Path(__file__).resolve().parents[1]
 SSH = DEV.parents[1] / "ssh"
 
@@ -33,13 +35,35 @@ def _cli(*args):
     )
 
 
-def test_perf_plan_renders_proxy_and_global_step_range():
+def test_perf_plan_renders_proxy_steps_and_handles_absent_containers(monkeypatch, capsys):
+    monkeypatch.syspath_prepend(str(DEV))
+    monkeypatch.syspath_prepend(str(SSH))
+    from experiment.inspection import cli, context
+    from experiment.orchestration import host_prepare
+
     manifest = DEV / "experiment/deployment-a5-perf-126-129.pkl"
-    result = _cli("--config", manifest, "--group", "kvoffload")
-    assert result.returncode == 0, result.stderr
-    assert "--prefiller-hosts" in result.stdout and "--decoder-hosts" in result.stdout
-    assert "# step 19–24\n" in result.stdout
-    assert "for batch_size in 1 8 16 32 48 64; do" in result.stdout
+    config = load_manifest_offline(manifest, monkeypatch)
+    monkeypatch.setattr(context, "load_deployment", lambda _: config)
+    monkeypatch.setattr(context, "controller_revision", lambda: {"ai_infra_dev_commit": "f" * 40})
+    monkeypatch.setattr(
+        host_prepare,
+        "prepare_hosts",
+        lambda *_args, **_kwargs: {
+            "prefill": {"action": "create", "pull_min_free_bytes": 100},
+            "decode": {"action": "create", "pull_min_free_bytes": None},
+        },
+    )
+
+    args = SimpleNamespace(config=manifest, evidence=None, group=["kvoffload"])
+    assert cli.inspect_experiment(args) == 0
+    output = capsys.readouterr().out
+    assert "--prefiller-hosts" in output and "--decoder-hosts" in output
+    assert "# step 19–24\n" in output
+    assert "for batch_size in 1 8 16 32 48 64; do" in output
+    assert "Step 19: kvoffload/perf-c01" in output
+    assert "尚未创建，run 时将拉取镜像并创建" in output
+    assert "尚未创建（宿主机已有镜像），run 时将直接创建" in output
+    assert "目标容器尚未运行" in output
 
 
 def test_prepared_inspection_uses_saved_environment_and_frozen_commands(tmp_path):
@@ -179,10 +203,11 @@ def test_run_inspection_uses_saved_native_commands_and_configs(tmp_path):
     assert "datasets = []" not in result.stdout
 
 
-def test_inspect_probe_samples_live_config_without_starting_services(tmp_path, monkeypatch, capsys):
+def test_inspect_config_checks_hosts_and_samples_live_containers_by_default(tmp_path, monkeypatch, capsys):
     monkeypatch.syspath_prepend(str(DEV))
     monkeypatch.syspath_prepend(str(SSH))
     from experiment.inspection import cli, context, environment
+    from experiment.orchestration import host_prepare
 
     manifest = tmp_path / "deployment.pkl"
     manifest.write_text("fixture pkl source\n")
@@ -190,6 +215,9 @@ def test_inspect_probe_samples_live_config_without_starting_services(tmp_path, m
     config = _base_deployment()
     monkeypatch.setattr(context, "load_deployment", lambda _: config)
     monkeypatch.setattr(context, "controller_revision", lambda: {"ai_infra_dev_commit": "f" * 40})
+    monkeypatch.setattr(
+        host_prepare, "prepare_hosts", lambda *_args, **_kwargs: {"server": {"action": "reuse"}}
+    )
     monkeypatch.setattr(context, "container_home", lambda _: Path("/home/fixture"))
     monkeypatch.setattr(context, "deployment_networks", lambda _: (SimpleNamespace(
         address="192.0.2.10", env={"HCCL_SOCKET_IFNAME": "data0"}),))
@@ -206,10 +234,11 @@ def test_inspect_probe_samples_live_config_without_starting_services(tmp_path, m
         }
 
     monkeypatch.setattr(environment, "capture_environment", capture)
-    args = SimpleNamespace(config=manifest, evidence=None, group=None, probe=True)
+    args = SimpleNamespace(config=manifest, evidence=None, group=None)
 
     assert cli.inspect_experiment(args) == 0
     output = capsys.readouterr().out
     assert captured == [("fixture-host", "fixture-box", "/models/fixture", ())]
     assert "live-a3" in output and "sha256:live" in output and "Atlas 800I A3" in output
+    assert "已运行，可直接复用" in output
     assert "192.0.2.10" in output and "启动服务" not in output

@@ -1,6 +1,7 @@
 """容器平台选择与远程调度。"""
 
 from ssh_common.config import NPU_PLATFORMS
+from ssh_common.container import container_name
 from ssh_common.images import select_image
 from ssh_common.inventory import read_machines, machine_record
 from ssh_common.remote import (
@@ -42,6 +43,17 @@ def dispatch_create(args, options):
     if args.npu_platform and args.npu_platform != npu:
         raise ValueError("指定平台与机器 CSV 不一致")
     image = args.image or select_image(args.host)
+    share = list(getattr(args, "share", ()))
+    test_home = getattr(args, "test_home", None)
+    if (test_home is None or test_home.startswith("/")) and all(
+        item.startswith("/") for item in share
+    ):
+        args.created_container = container_name(
+            image,
+            bindfs=not getattr(args, "no_bindfs", False),
+            home=test_home,
+            share=share,
+        )
     return run_remote_cli(
         args.host,
         ["containers", "create", "--npu-platform", npu, "--image", image, *options],

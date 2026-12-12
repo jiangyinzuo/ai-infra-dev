@@ -9,6 +9,7 @@ from threading import Event
 from time import monotonic
 
 import pytest
+from conftest import load_manifest_offline
 
 DEV = Path(__file__).resolve().parents[1]
 EXPERIMENT = DEV / "experiment"
@@ -18,9 +19,11 @@ PERF_MANIFEST = EXPERIMENT / "deployment-a5-perf-128-129.pkl"
 GPQA_SOURCE = Path("ais_bench/datasets/gpqa/gpqa_diamond.csv")
 
 
-def _preview(*options):
+def _preview(tmp_path, *options):
+    manifest = tmp_path / "preview.pkl"
+    manifest.write_text(f'amends "{A5_MANIFEST.as_uri()}"\nimage_tag = "test-preview"\n')
     return subprocess.run(
-        [sys.executable, "-B", str(ASCEND / "deploy.py"), str(A5_MANIFEST),
+        [sys.executable, "-B", str(ASCEND / "deploy.py"), str(manifest),
          "--group", "p-dcp-d-hisparse", "--dry-run", *options],
         capture_output=True, text=True, timeout=5,
     )
@@ -34,7 +37,7 @@ def test_tiny_deployment_uses_selected_cards_for_both_roles(tmp_path):
     del preset["model"]  # The deployment manifest supplies each role's local model.
     path = tmp_path / "tiny preset.json"
     path.write_text(json.dumps(preset))
-    result = _preview("--tiny-random", str(path), "--devices", "2,3:6,7")
+    result = _preview(tmp_path, "--tiny-random", str(path), "--devices", "2,3:6,7")
     assert result.returncode == 0, result.stderr
     argv = shlex.split(result.stdout)
 
@@ -65,10 +68,9 @@ def test_tiny_hidevlab_recipe_runs_without_controller_snapshot(tmp_path, monkeyp
     monkeypatch.syspath_prepend(str(DEV))
     monkeypatch.syspath_prepend(str(ASCEND))
     from deploy import services
-    from experiment.deployment import load_deployment
 
     manifest = EXPERIMENT / "deployment-a5-tiny-glm53-hidevlab-3-51-4-52.pkl"
-    config = load_deployment(manifest)
+    config = load_manifest_offline(manifest, monkeypatch)
     group = "tiny-glm53-pd"
     for role, address in (("prefill", "192.0.2.20"), ("decode", "192.0.2.21")):
         config[role].update(home=f"/home/{role}", address=address)
@@ -88,8 +90,8 @@ def test_tiny_hidevlab_recipe_runs_without_controller_snapshot(tmp_path, monkeyp
     assert [json.loads(value)["kv_role"] for value in values("--kv-transfer-config")] == ["kv_producer", "kv_consumer"]
     assert plan[-1].url == "http://192.0.2.21:18300"
 
-def test_devices_override_without_switching_to_dummy():
-    result = _preview("--devices", "0,2,3,5")
+def test_devices_override_without_switching_to_dummy(tmp_path):
+    result = _preview(tmp_path, "--devices", "0,2,3,5")
     assert result.returncode == 0, result.stderr
     argv = shlex.split(result.stdout)
     assert argv.count("ASCEND_RT_VISIBLE_DEVICES=0,2,3,5") == 2
@@ -99,8 +101,8 @@ def test_devices_override_without_switching_to_dummy():
 
 
 @pytest.mark.parametrize("devices", ["0", "1,1", "0,1:"])
-def test_deployment_rejects_invalid_device_lists(devices):
-    result = _preview("--devices", devices)
+def test_deployment_rejects_invalid_device_lists(tmp_path, devices):
+    result = _preview(tmp_path, "--devices", devices)
     assert result.returncode != 0
     assert "--devices" in result.stderr
 
@@ -113,6 +115,7 @@ def test_deployment_preview_uses_pkl_role_override(tmp_path, monkeypatch):
 
     manifest = tmp_path / "custom deployment.pkl"
     manifest.write_text(f'''amends "{A5_MANIFEST.as_uri()}"
+image_tag = "test-override"
 groups {{
   ["p-dcp-d-hisparse"] {{
     prefill {{ `max-num-seqs` = 12 }}
@@ -126,10 +129,7 @@ groups {{
 
 
 def test_dcp_parameters_update_tp_dp_and_mooncake_topology(monkeypatch):
-    monkeypatch.syspath_prepend(str(DEV))
-    from experiment.deployment import load_deployment
-
-    groups = load_deployment(PERF_MANIFEST)["groups"]
+    groups = load_manifest_offline(PERF_MANIFEST, monkeypatch)["groups"]
     for dcp, tp, dp in ((2, 2, 4), (4, 4, 2), (8, 8, 1)):
         group = groups[f"dcp-{dcp}"]
         prefill, decode = (group[role]["config"] for role in ("prefill", "decode"))
@@ -157,10 +157,7 @@ def test_dcp_parameters_update_tp_dp_and_mooncake_topology(monkeypatch):
 
 
 def test_kvoffload_and_dcp_use_matched_serve_options(monkeypatch):
-    monkeypatch.syspath_prepend(str(DEV))
-    from experiment.deployment import load_deployment
-
-    groups = load_deployment(PERF_MANIFEST)["groups"]
+    groups = load_manifest_offline(PERF_MANIFEST, monkeypatch)["groups"]
     tested, control = (groups[group] for group in ("dcp-8", "kvoffload"))
     shared = (
         "quantization", "kv-cache-dtype", "no-enable-prefix-caching", "enable-expert-parallel",
@@ -190,12 +187,11 @@ def test_kvoffload_and_dcp_use_matched_serve_options(monkeypatch):
 
 def test_vllm_validator_rejects_stale_mooncake_topology(monkeypatch):
     monkeypatch.syspath_prepend(str(DEV))
-    from experiment.deployment import load_deployment
     from experiment.vllm_serve_config_validate import (
         validate_vllm_serve_group,
     )
 
-    group = load_deployment(PERF_MANIFEST)["groups"]["dcp-4"]
+    group = load_manifest_offline(PERF_MANIFEST, monkeypatch)["groups"]["dcp-4"]
     bad, decode = (group[role]["config"] for role in ("prefill", "decode"))
     child = next(
         row for row in bad["kv-transfer-config"]["kv_connector_extra_config"]["connectors"]
@@ -208,9 +204,9 @@ def test_vllm_validator_rejects_stale_mooncake_topology(monkeypatch):
 
 def test_device_override_updates_layerwise_mooncake_topology(monkeypatch):
     monkeypatch.syspath_prepend(str(ASCEND))
-    from deploy import load_deployment, services
+    from deploy import services
 
-    config = load_deployment(PERF_MANIFEST)
+    config = load_manifest_offline(PERF_MANIFEST, monkeypatch)
     plan = services(
         config, "kvoffload", PERF_MANIFEST.parent,
         devices={"prefill": [0, 1], "decode": [0, 1]}, dry_run=True,
@@ -262,7 +258,7 @@ print(json.dumps({
 }))
 ''')
     cli.chmod(0o755)
-    config = load_deployment(A5_MANIFEST)
+    config = load_manifest_offline(A5_MANIFEST, monkeypatch)
     del config["setup"]
     config["prefill"]["model"] = str(source)
     group = "p-dcp-d-hisparse"
@@ -296,24 +292,6 @@ print(json.dumps({
     assert not Path(observed["model"]).exists()
 
 
-@pytest.mark.parametrize("manifest", [A5_MANIFEST.name, "deployment-126-127.pkl"])
-def test_experiment_preview_shares_worktree_but_keeps_group_configs(manifest):
-    result = subprocess.run(
-        [sys.executable, "-B", str(DEV), "experiment", "run", "--dry-run",
-         "--config", str(EXPERIMENT / manifest)],
-        capture_output=True, text=True, timeout=20, check=False,
-    )
-    assert result.returncode == 0, result.stderr
-    assert "1. p-dcp-d" in result.stdout and "2. p-dcp-d-hisparse" in result.stdout
-    workspace = "~/ai-infra-dev/code/vllm-ascend-workspace"
-    assert f"{workspace}/vllm-ascend-p-dcp-d-hisparse-v2/" in result.stdout
-    assert '"$experiment_tmp/serve.yaml"' in result.stdout
-    assert "tensor-parallel-size:" in result.stdout
-    assert result.stdout.count("--config \"$experiment_tmp/serve.yaml\"") == 4
-    assert "--prefiller-hosts '<prefill IPv4 on auto-detected data interface>'" in result.stdout
-    assert "--host-ip '<decode IPv4 on auto-detected data interface>'" in result.stdout
-
-
 def test_deployment_amends_nested_defaults_and_can_replace_lists(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(DEV))
     from experiment.deployment import load_deployment
@@ -321,6 +299,7 @@ def test_deployment_amends_nested_defaults_and_can_replace_lists(tmp_path, monke
     intermediate = tmp_path / "site" / "a5.pkl"
     intermediate.parent.mkdir()
     intermediate.write_text(f'''amends "{A5_MANIFEST.as_uri()}"
+image_tag = "test-site"
 env {{ ["overridden"] = "site" }}
 prefill {{ devices = new {{ 3 }} }}
 ''')
@@ -358,7 +337,7 @@ def test_run_rejects_legacy_authored_formats(tmp_path, extension):
     manifest = tmp_path / f"deployment.{extension}"
     manifest.write_text("{}")
     result = subprocess.run(
-        [sys.executable, "-B", str(DEV), "experiment", "run", "--config", str(manifest), "--dry-run"],
+        [sys.executable, "-B", str(DEV), "experiment", "run", "--config", str(manifest)],
         capture_output=True, text=True, timeout=5, check=False,
     )
     assert result.returncode == 2 and "部署清单须为 .pkl" in result.stderr
@@ -389,16 +368,18 @@ def test_deployment_rejects_nonleaf_worktree_paths(tmp_path, monkeypatch, name):
     ('decode { port = "18200" }', 'port'),
     ('decode { port = 65536 }', 'port'),
     ('prefill { devices = new { 0; 0 } }', 'devices'),
-    ('image_tag = null', 'image_tag'),
+    ('prefill { container = "custom" }', 'container'),
+    ('npu_platform = null', 'npu_platform'),
     ('decode { image_tag = " " }', 'image_tag'),
     ('decode { image_url = "quay.io/ascend/vllm-ascend:bundled-tag" }', 'image_url'),
     ('decode { image_pull_min_free_bytes = 0 }', 'image_pull_min_free_bytes'),
+    ('prefill { bindfs_home = "relative" }', 'bindfs_home'),
     ('prefill { native_artifacts_dir = "relative" }', 'native_artifacts_dir'),
     ('prefill { repo_dir = "~/old-deploy" }', 'repo_dir'),
     ('parallel_start = "false"', 'parallel_start'),
     ('prefill { address = "127.0.0.1" }', '必须可供 P/D 节点互访'),
     ('proxy { port = 18200 }', 'Proxy 与 D 共用容器'),
-    ('server { host = "single"; container = "test"; model = "/weights"; devices { 0 }; port = 10000 }',
+    ('server { host = "single"; model = "/weights"; devices { 0 }; port = 10000 }',
      '部署须指定 server，或同时指定 prefill、decode 和 proxy'),
     ('proxy = null', '部署须指定 server，或同时指定 prefill、decode 和 proxy'),
     ('prefill { rpc_port = null }', 'prefill 缺少 rpc_port'),
@@ -422,7 +403,8 @@ def test_invalid_manifest_is_rejected_before_remote_setup(tmp_path, monkeypatch,
 
     monkeypatch.setattr(host_prepare, "prepare_hosts", forbid_remote)
     manifest = tmp_path / "deployment.pkl"
-    manifest.write_text(f'amends "{A5_MANIFEST.as_uri()}"\n{overrides}\n')
+    tag_line = '' if field in {'npu_platform', 'image_tag'} else 'image_tag = "test-invalid"\n'
+    manifest.write_text(f'amends "{A5_MANIFEST.as_uri()}"\n{tag_line}{overrides}\n')
     monkeypatch.setenv("HOME", str(tmp_path))
     output = tmp_path / "ai-infra-dev-runtime-data"
     parser = argparse.ArgumentParser()
@@ -440,7 +422,7 @@ def test_worktree_head_selects_runtime_and_detects_drift(monkeypatch):
     monkeypatch.syspath_prepend(str(ASCEND))
     import deploy
 
-    config = deploy.load_deployment(A5_MANIFEST)
+    config = load_manifest_offline(A5_MANIFEST, monkeypatch)
     p, d = config["prefill"], config["decode"]
     p["home"], d["home"] = "/home/p", "/data/d"
     p["address"], d["address"] = "192.0.2.10", "192.0.2.11"
@@ -468,7 +450,7 @@ def test_explicit_core_worktree_selects_runtime_and_rejects_commit_drift(monkeyp
     monkeypatch.syspath_prepend(str(ASCEND))
     import deploy
 
-    config = deploy.load_deployment(A5_MANIFEST)
+    config = load_manifest_offline(A5_MANIFEST, monkeypatch)
     group = "p-dcp-d"
     config["groups"][group]["vllm_worktree"] = "core-dev"
     for role, address in (("prefill", "192.0.2.10"), ("decode", "192.0.2.11")):
@@ -491,7 +473,7 @@ def test_runtime_preflight_failure_preserves_diagnostic_and_blocks_launch(tmp_pa
     monkeypatch.syspath_prepend(str(ASCEND))
     import deploy
 
-    config = deploy.load_deployment(A5_MANIFEST)
+    config = load_manifest_offline(A5_MANIFEST, monkeypatch)
     plan = deploy.services(config, "p-dcp-d", EXPERIMENT, dry_run=True)
     commit = "a" * 40
     plan = (
@@ -524,7 +506,8 @@ def test_experiment_help_distinguishes_orchestration_and_native_reuse():
     assert "--stage" in orchestration and "--reuse RUN_DIR" in orchestration
     assert "--output" not in orchestration
     assert "--reuse TIMESTAMP" in native and "--work-dir" in native
-    assert "--dry-run" in native and "<stage>.log" in native
+    assert "experiment inspect --config" in native and "<stage>.log" in native
+    assert "--dry-run" not in result.stdout and "--check" not in result.stdout
     assert "--window-start" not in result.stdout and "--window-end" not in result.stdout
     assert "coordinator" not in result.stdout
 
@@ -543,6 +526,9 @@ def test_cli_help_links_to_pkl_without_requiring_it(tmp_path, options):
     ([], "{run,return-time,status,inspect}"),
     (["--dry-run"], "{run,return-time,status,inspect}"),
     (["prepare"], "invalid choice"),
+    (["run", "--dry-run"], "--dry-run"),
+    (["run", "--check"], "--check"),
+    (["inspect", "--config", str(A5_MANIFEST), "--probe"], "--probe"),
     (["run", "--output", "/tmp/old"], "--output"),
     (["return-time", "--output", "/tmp/old"], "--output"),
 ])
@@ -556,27 +542,22 @@ def test_experiment_requires_an_explicit_action_and_rejects_old_options(options,
     assert not result.stdout
 
 
-@pytest.mark.parametrize(("step", "expected"), [(1, range(1, 15)), (6, range(6, 15)), (8, range(8, 15)), (14, [14])])
-def test_experiment_preview_starts_at_requested_measurement(step, expected):
-    result = subprocess.run(
-        [sys.executable, "-B", str(DEV), "experiment", "run", "--dry-run", "--step", str(step)],
-        capture_output=True, text=True, timeout=8,
-    )
-    assert result.returncode == 0, result.stderr
-    rows = [line.split(maxsplit=3) for line in result.stdout.splitlines() if line.startswith("  Step ")]
-    assert [int(row[1]) for row in rows] == list(expected)
-    labels = ["perf-c01", "perf-c08", "perf-c16", "perf-c32", "perf-c48", "perf-c64", "accuracy"]
-    assert [row[2] for row in rows] == [f"[{labels[(n - 1) % len(labels)]}]" for n in expected]
+@pytest.mark.parametrize(("step", "expected_groups"), [(1, [1, 2]), (6, [1, 2]), (8, [2]), (14, [2])])
+def test_run_plan_starts_at_requested_measurement_and_validates_bounds(monkeypatch, step, expected_groups):
+    from types import SimpleNamespace
 
+    monkeypatch.syspath_prepend(str(DEV))
+    from experiment.orchestration import run
 
-@pytest.mark.parametrize("step", [0, 15])
-def test_experiment_rejects_step_outside_measurement_plan(step):
-    result = subprocess.run(
-        [sys.executable, "-B", str(DEV), "experiment", "run", "--dry-run", "--step", str(step)],
-        capture_output=True, text=True, timeout=5,
-    )
-    assert result.returncode == 2
-    assert "--step 必须在 1 到 14 之间" in result.stderr
+    config = load_manifest_offline(A5_MANIFEST, monkeypatch)
+    args = SimpleNamespace(group=None, step=step, stage=None, reuse=None, serve_only=False,
+                           startup_only=False, npu_not_ready=False)
+    plan = run._plan(args, config, {})
+    assert [index for index, _ in plan.groups] == expected_groups
+    for bad in (0, 15):
+        bad_args = SimpleNamespace(**{**vars(args), "step": bad})
+        with pytest.raises(ValueError, match="--step 必须在 1 到 14 之间"):
+            run._plan(bad_args, config, {})
 
 
 def test_run_rechecks_controller_revision_before_each_group(tmp_path, monkeypatch):
@@ -627,7 +608,7 @@ def test_deployment_reuses_matching_roles_and_refuses_unknown_listener(tmp_path,
     monkeypatch.syspath_prepend(str(ASCEND))
     import deploy
 
-    config = deploy.load_deployment(A5_MANIFEST)
+    config = load_manifest_offline(A5_MANIFEST, monkeypatch)
     plan = deploy.services(config, "p-dcp-d", EXPERIMENT, dry_run=True)
     events = []
     occupied = {"prefill": deploy._service_id(plan[0]), "decode": "occupied"}
@@ -721,7 +702,7 @@ def test_parallel_deployment_launches_both_backends_before_probing(tmp_path, mon
         def poll(self):
             return 1 if self.role == fail_role else None
 
-    config = deploy.load_deployment(EXPERIMENT / "deployment-126-127.pkl")
+    config = load_manifest_offline(EXPERIMENT / "deployment-126-127.pkl", monkeypatch)
     plan = deploy.services(config, "p-dcp-d-hisparse", EXPERIMENT, dry_run=True)
     events = []
     decode_probed = Event()
@@ -827,38 +808,43 @@ def test_wait_ready_retries_without_startup_deadline_but_honors_stop_time(tmp_pa
         assert attempts == [(0, 8), (1800, 8)]
 
 
-@pytest.mark.parametrize(("stage", "step", "group"), [
-    ("accuracy", 14, "p-dcp-d-hisparse"), ("perf-c64", 6, "p-dcp-d"),
+@pytest.mark.parametrize(("stage", "group"), [
+    ("accuracy", "p-dcp-d-hisparse"), ("perf-c64", "p-dcp-d"),
 ])
-def test_experiment_preview_selects_one_named_measurement(stage, step, group):
-    result = subprocess.run(
-        [sys.executable, "-B", str(DEV), "experiment", "run", "--dry-run",
-         "--group", group, "--stage", stage],
-        capture_output=True, text=True, timeout=8,
-    )
-    assert result.returncode == 0, result.stderr
-    rows = [line for line in result.stdout.splitlines() if line.startswith("  Step ")]
-    assert len(rows) == 1 and rows[0].startswith(f"  Step {step} [{stage}]")
+def test_run_plan_selects_one_named_measurement(monkeypatch, stage, group):
+    from types import SimpleNamespace
+
+    monkeypatch.syspath_prepend(str(DEV))
+    from experiment.orchestration import run
+
+    config = load_manifest_offline(A5_MANIFEST, monkeypatch)
+    args = SimpleNamespace(group=group, step=None, stage=stage, reuse=None, serve_only=False,
+                           startup_only=False, npu_not_ready=False)
+    plan = run._plan(args, config, {})
+    assert plan.stage_ids == {stage}
+    assert [name for _, name in plan.groups] == [group]
 
 
-@pytest.mark.parametrize("options", [
-    ["--stage", "unknown"], ["--stage", "accuracy", "--step", "1"],
-    ["--stage", "accuracy", "--reuse", "previous"],
-])
-def test_experiment_rejects_invalid_stage_selection(options):
-    result = subprocess.run(
-        [sys.executable, "-B", str(DEV), "experiment", "run", "--dry-run", *options],
-        capture_output=True, text=True, timeout=8,
-    )
-    assert result.returncode == 2
-    assert "Step " not in result.stdout
+def test_run_plan_rejects_invalid_stage_selection(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    monkeypatch.syspath_prepend(str(DEV))
+    from experiment.orchestration import run
+
+    config = load_manifest_offline(A5_MANIFEST, monkeypatch)
+    with pytest.raises(ValueError, match="找不到测评 unknown"):
+        run._plan(SimpleNamespace(group=None, step=None, stage="unknown", reuse=None, serve_only=False,
+                                  startup_only=False, npu_not_ready=False), config, {})
+    with pytest.raises(ValueError, match="--reuse 需要指定 --group"):
+        run._plan(SimpleNamespace(group=None, step=None, stage="accuracy", reuse=tmp_path, serve_only=False,
+                                  startup_only=False, npu_not_ready=False), config, {})
 
 
 def test_gpqa_resume_rejects_native_reuse_collision(monkeypatch, capsys):
     monkeypatch.syspath_prepend(str(DEV))
     from experiment.orchestration import benchmark
 
-    config = benchmark.load_deployment(A5_MANIFEST)
+    config = load_manifest_offline(A5_MANIFEST, monkeypatch)
     task = next(task for task in config["benchmark"]["tasks"] if task["name"] == "accuracy")
     task["aisbench_args"].append("-rsaved")
     monkeypatch.setattr(benchmark, "load_deployment", lambda _: config)
@@ -1025,10 +1011,9 @@ def test_gpqa_reuses_successes_and_checks_native_artifacts(tmp_path, monkeypatch
 
     monkeypatch.syspath_prepend(str(DEV))
     from aisbench.plan import stages
-    from experiment.deployment import load_deployment
     from experiment.orchestration import benchmark
 
-    config = load_deployment(A5_MANIFEST)
+    config = load_manifest_offline(A5_MANIFEST, monkeypatch)
     config["runtime_dir"] = str(tmp_path / "runtime")
     config["decode"]["address"] = "192.0.2.11"
     task = next(t for t in config["benchmark"]["tasks"] if t["name"] == "accuracy")
@@ -1186,8 +1171,8 @@ def test_a3_deployment_uses_sdma_with_matched_int8_scenarios(monkeypatch):
     monkeypatch.syspath_prepend(str(ASCEND))
     import deploy
 
-    config = deploy.load_deployment(EXPERIMENT / "deployment-suzhou-a3-team1-133-135.pkl")
-    a5 = deploy.load_deployment(A5_MANIFEST)
+    config = load_manifest_offline(EXPERIMENT / "deployment-suzhou-a3-team1-133-135.pkl", monkeypatch)
+    a5 = load_manifest_offline(A5_MANIFEST, monkeypatch)
     launches = []
     for group, a5_group in (("p-dcp1-d-hisparse", "p-dcp-d"), ("p-dcp16-d-hisparse", "p-dcp-d-hisparse")):
         prefill, decode, proxy = deploy.services(config, group, EXPERIMENT, dry_run=True)
@@ -1221,10 +1206,15 @@ def test_a3_deployment_uses_sdma_with_matched_int8_scenarios(monkeypatch):
         }
 
 
-def test_a3_device_override_requires_cards_for_effective_tp():
+def test_a3_device_override_requires_cards_for_effective_tp(tmp_path):
+    manifest = tmp_path / "a3.pkl"
+    manifest.write_text(
+        f'amends "{(EXPERIMENT / "deployment-suzhou-a3-team1-133-135.pkl").as_uri()}"\n'
+        'image_tag = "test-a3"\n'
+    )
     result = subprocess.run(
         [sys.executable, "-B", str(ASCEND / "deploy.py"),
-         str(EXPERIMENT / "deployment-suzhou-a3-team1-133-135.pkl"),
+         str(manifest),
          "--group", "p-dcp16-d-hisparse", "--devices", "0,1", "--dry-run"],
         capture_output=True, text=True, timeout=5,
     )

@@ -1,16 +1,14 @@
+// 镜像按 worktree 自动匹配，容器名自动计算；需固定版本时可覆写 image_tag。
 amends "deployment-a3.pkl"
 
-local containerName = "jiangyinzuo-glm53-a3"
 local modelPath = "/mnt/weight/GLM-5.3-w8a8c8"
 
 prefill {
   host = "xiaoqiaoling-a3-25"
-  container = containerName
   model = modelPath
 }
 decode {
   host = "xiaoqiaoling-a3-29"
-  container = containerName
   model = modelPath
 }
 benchmark {

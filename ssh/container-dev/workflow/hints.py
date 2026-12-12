@@ -116,7 +116,8 @@ def show_dev(args, *, resource=None):
     connection = []
     if is_wsl() or (selected_host and selected_host != "localhost"):
         name = (
-            getattr(args, "container", None) or getattr(args, "name", None)
+            getattr(args, "container", None)
+            or getattr(args, "created_container", None)
             if getattr(args, "container_action", "create") == "create"
             else None
         )

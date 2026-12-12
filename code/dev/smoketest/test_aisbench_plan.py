@@ -24,7 +24,10 @@ def deployment_for(plan, monkeypatch):
     from experiment.deployment import load_deployment
 
     manifest = plan.parent / "deployment.pkl"
-    manifest.write_text(f'amends "{MANIFEST.as_uri()}"\nbenchmark {{ tasks = import("{plan.as_uri()}").tasks }}\n')
+    manifest.write_text(
+        f'amends "{MANIFEST.as_uri()}"\nimage_tag = "test-plan"\n'
+        f'benchmark {{ tasks = import("{plan.as_uri()}").tasks }}\n'
+    )
     return load_deployment(manifest)
 
 
@@ -59,20 +62,6 @@ tasks { [0] { aisbench_args { [4] = "17" } } }
         assert cmd[-1] == str(tmp_path / job.config)
         assert tuple(cmd[1:1 + len(job.args)]) == job.args
     assert "--mode" not in commands[-1] and "--dump-eval-details" not in commands[-1]
-    result = subprocess.run(
-        [sys.executable, "-B", str(DEV), "experiment", "run", "--dry-run", "--group", "p-dcp-d-hisparse",
-         "--stage", "perf-long-c04", "--config", str(tmp_path / "deployment.pkl")],
-        capture_output=True, text=True, timeout=10, check=True,
-    )
-    command, = (line.strip() for line in result.stdout.splitlines() if line.strip().startswith("Step "))
-    assert command.startswith("Step 7 [perf-long-c04] ")
-    args = shlex.split(command.split("]  ", 1)[1])
-    assert args[args.index("--batch-size") + 1] == "4"
-    assert args[args.index("--num-prompts") + 1] == "23"
-    assert args[-1] == str(tmp_path / "long.py")
-    assert Path(args[args.index("--work-dir") + 1]).parts[-4:] == (
-        "dry-run", "results", "p-dcp-d-hisparse", "perf-long-c04",
-    )
 
 
 def test_task_configs_use_the_repository_without_runtime_copies(tmp_path, monkeypatch):

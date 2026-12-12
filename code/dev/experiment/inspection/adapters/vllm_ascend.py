@@ -104,7 +104,7 @@ def _service_plan(ctx: Context, group: str, roles: tuple[str, ...], directory: P
     plans = {}
     for service in services:
         plans[service.role] = {**vars(service), 'env': service.environment, 'cwd': service.worktree}
-        if ctx.probe and ctx.evidence_directory is None and service.role in roles:
+        if ctx.evidence_directory is None and service.role in ctx.live_containers:
             environment = importlib.import_module('experiment.vllm-ascend.environment')
             fallback = expand_home(config[service.role]['model'], ctx.home(service.role))
             samples[service.role] = environment.sample_environment(config, service, _input_model(service.command, fallback))

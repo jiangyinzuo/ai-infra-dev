@@ -66,7 +66,6 @@ printf '%s\\n' "${{COMPREPLY[@]}}"
             {
                 "--host",
                 "--image",
-                "--name",
                 "--share",
                 "--test-home",
                 "--no-bindfs",
@@ -341,8 +340,8 @@ def test_experiment_completion(tmp_path):
     assert set(complete(tmp_path, [*experiment, ""])) == {"-h", "--help", "run", "return-time", "status", "inspect"}
     run = [*experiment, "run"]
     assert set(complete(tmp_path, [*run, "--"])) == {
-        "--help", "--runtime-dir", "--npu-not-ready", "--check", "--config", "--step", "--group", "--stage", "--reuse",
-        "--dry-run", "--return-at", "--serve-only", "--startup-only", "--allow-low-activity-processes",
+        "--help", "--runtime-dir", "--npu-not-ready", "--config", "--step", "--group", "--stage", "--reuse",
+        "--return-at", "--serve-only", "--startup-only", "--allow-low-activity-processes",
     }
     (tmp_path / "site deployment.pkl").touch()
     (tmp_path / "site deployment.yaml").touch()
@@ -355,9 +354,9 @@ def test_experiment_completion(tmp_path):
     assert complete(tmp_path, [*run, "--runtime-dir", "prev"]) == ["previous results"]
     inspect = [*experiment, "inspect"]
     assert complete(tmp_path, [*inspect, "--evidence", "prev"]) == ["previous results"]
-    assert set(complete(tmp_path, [*inspect, "--"])) == {"--help", "--config", "--evidence", "--group", "--probe"}
+    assert set(complete(tmp_path, [*inspect, "--"])) == {"--help", "--config", "--evidence", "--group"}
     assert set(complete(tmp_path, [*inspect, "--config", "site"])) == {"site configs", "site deployment.pkl"}
-    assert complete(tmp_path, [*run, "--step", "2", "--d"]) == ["--dry-run"]
+    assert complete(tmp_path, [*run, "--step", "2", "--se"]) == ["--serve-only"]
     return_time = [*experiment, "return-time"]
     assert complete(tmp_path, [*return_time, "prev"]) == ["previous results"]
     assert set(complete(tmp_path, [*return_time, "previous results", "--"])) == {"--at", "--help"}

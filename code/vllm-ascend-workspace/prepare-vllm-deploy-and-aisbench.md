@@ -104,7 +104,7 @@ benchmark {
 }
 ```
 
-`run --dry-run` 显示全局步骤和命令。`--stage perf-long-c32` 可单跑第二项，`--step N` 可从指定步骤开始。`experiment` 提供部署端点和每阶段的 `--work-dir`。GPQA 续跑从 Decode 上解析的 Python 配置获取数据文件路径。默认计划沿用 `perf-cNN` 和 `accuracy` 两种阶段名。性能汇总 CSV 用 `group`、`task` 和 `concurrency` 标识一行结果。
+`experiment inspect --config MANIFEST` 会连接远端主机与 OBS，按工作树自动匹配镜像、计算容器名、执行宿主机与容器只读预检，并显示全局步骤和命令。`--stage perf-long-c32` 可单跑第二项，`--step N` 可从指定步骤开始。`experiment` 提供部署端点和每阶段的 `--work-dir`。GPQA 续跑从 Decode 上解析的 Python 配置获取数据文件路径。默认计划沿用 `perf-cNN` 和 `accuracy` 两种阶段名。性能汇总 CSV 用 `group`、`task` 和 `concurrency` 标识一行结果。
 
 ## 只启动服务并记录加载时间
 

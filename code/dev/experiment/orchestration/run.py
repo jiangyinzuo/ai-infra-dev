@@ -12,7 +12,6 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 import yaml
 from aisbench.plan import numbered_stages, stages
@@ -23,7 +22,6 @@ from ..deployment import ascend_worktree, core_worktree, load_deployment, load_s
 from ..directories import experiment_directory, new_id
 from ..memcache_meta_service import (
     hold_memcache_meta_service,
-    managed_memcache_meta_service,
     publish_memcache_configs,
 )
 from ..network import deployment_networks
@@ -96,7 +94,7 @@ def _plan(args: argparse.Namespace, config: dict, source: dict) -> _Plan:
     selected = [(index, group) for index, group, steps in selected_steps if steps]
     stage_ids = {stage.id for _, _, steps in selected_steps for stage in steps.values()}
     if not selected:
-        raise ValueError(f"找不到测评 {args.stage or step}，请用 --dry-run 查看可选测评")
+        raise ValueError(f"找不到测评 {args.stage or step}，请用 experiment inspect --config 查看可选测评")
     if source and stage_ids.difference(source["stage_ids"]):
         raise ValueError("所选测评不在已准备的范围内，请按所需测评开启新实验")
     previous = None
@@ -104,7 +102,7 @@ def _plan(args: argparse.Namespace, config: dict, source: dict) -> _Plan:
         if not args.group or not any(s.id == args.stage and benchmark.full_gpqa_stage(s) for s in measurements):
             raise ValueError("--reuse 需要指定 --group 和可复用的 GPQA --stage")
         previous = args.reuse.expanduser().resolve() / args.group
-        if not args.dry_run and not (previous / "aisbench-results.tar.gz").is_file():
+        if not (previous / "aisbench-results.tar.gz").is_file():
             raise ValueError(f"未找到 GPQA 续跑归档：{previous / 'aisbench-results.tar.gz'}")
     return _Plan(selected, stage_ids, step, args.stage, previous, False)
 
@@ -172,30 +170,6 @@ def _run_command(args: argparse.Namespace, option: str, path: Path) -> list[str]
     return command
 
 
-def _preview(args: argparse.Namespace, config: dict, manifest: Path, plan: _Plan, source: dict,
-             setup_groups: list[str]) -> int:
-    if not source:
-        print(title("【run · 准备计划】检查容器与镜像 → 同步提交 → 准备所选输入和模型 runtime"), flush=True)
-        for group in setup_groups:
-            subprocess.run(_deploy_command(config, manifest, group, source, "--prepare", "--dry-run"), check=True)
-    if args.npu_not_ready:
-        print(title("【run 计划】环境就绪后暂停，等待 NPU 可用"), flush=True)
-        return 0
-    print(title("【run · 启动计划】检查 NPU 占用 → 启动服务" + (" → 执行测评并归档" if plan.stage_ids else "")), flush=True)
-    if args.return_at is not None:
-        print(f"  归还时间：{args.return_at.isoformat()}（提前 6 分钟停测）", flush=True)
-    if service := managed_memcache_meta_service(config, [group for _, group in plan.groups], manifest.parent):
-        node = config[service["role"]]
-        print(f"  MemCache MetaService：{node['host']}/{node['container']} 端口 {','.join(map(str, service['ports']))}", flush=True)
-    options = ("--run-id", source["runtime_id"]) if source else ()
-    for index, group in plan.groups:
-        print(color(f"{index}. {group}", "1;94"), flush=True)
-        subprocess.run(_deploy_command(config, manifest, group, source, "--dry-run"), check=True)
-        if not plan.serve_only:
-            subprocess.run(_measurement_command(manifest, group, plan, "--dry-run", *options), check=True)
-    return 0
-
-
 def _setup(args: argparse.Namespace, config: dict, manifest: Path, runtime: Path, run_id: str,
            driver: str, plan: _Plan, worktrees: dict[tuple[str | None, str | None], str]) -> dict:
     ascends = list(dict.fromkeys(ascend for ascend, _ in worktrees if ascend is not None))
@@ -208,6 +182,16 @@ def _setup(args: argparse.Namespace, config: dict, manifest: Path, runtime: Path
     source_hash = hashlib.sha256(manifest.read_bytes()).hexdigest()
     runtime.mkdir(parents=True)
     print(title(f"【run · 实验目录】{runtime}"), flush=True)
+    if selection := config.get("image_selection"):
+        if selection.get("mode") == "auto":
+            commit = (selection.get("source_commit") or "")[:12]
+            reason = selection.get("reason") or ""
+            detail = "，".join(part for part in (reason, f"base {commit}" if commit else "") if part)
+            suffix = f"（{detail}）" if detail else ""
+            print(f"自动选中镜像：{selection.get('tag')}{suffix}", flush=True)
+    for role in backend_roles(config):
+        node = config[role]
+        print(f"  {role}  {node['host']}/{node['container']}  镜像 {node['image']}", flush=True)
     print(title("【run · 容器准备】"), flush=True)
     host_prepare.prepare_hosts(config, runtime)
     for role, network in zip(backend_roles(config), deployment_networks(config), strict=True):
@@ -231,6 +215,8 @@ def _setup(args: argparse.Namespace, config: dict, manifest: Path, runtime: Path
     source = {"ai_infra_dev_commit": driver, "source_manifest": str(manifest), "source_manifest_sha256": source_hash,
               "runtime_id": run_id, "groups": groups, "stage_ids": sorted(plan.stage_ids), "run_options": _options(args),
               "revisions": revisions, "core_revisions": core_revisions}
+    if selection := config.get("image_selection"):
+        source["image_selection"] = selection
     print(title("【run · 模型 runtime 准备】"), flush=True)
     evidence = {}
     for pair, group in worktrees.items():
@@ -390,21 +376,11 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             parser.error(str(error))
         run_id = new_id()
         runtime = experiment_directory(config, Path.home(), run_id).resolve()
-    if args.check:
-        for role in backend_roles(config):
-            node = config[role]
-            print(f"{role}  {node['host']}/{node['container']}  镜像 {node['image']}", flush=True)
-        if not args.dry_run:
-            with TemporaryDirectory(prefix="experiment-host-check-") as directory:
-                host_prepare.prepare_hosts(config, Path(directory), check_only=True)
-        return 0
     try:
         plan = _plan(args, config, source)
         worktrees = {} if source else _worktrees(config, manifest, plan)
     except (TypeError, ValueError) as error:
         parser.error(str(error))
-    if args.dry_run:
-        return _preview(args, config, manifest, plan, source, list(worktrees.values()))
 
     driver = require_controller_revision(source.get("ai_infra_dev_commit"))
     if source:

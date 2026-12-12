@@ -1,5 +1,7 @@
 """Evaluate an authored Pkl deployment or read its resolved runtime manifest."""
 
+from __future__ import annotations
+
 from pathlib import Path
 
 import yaml
@@ -7,16 +9,19 @@ from aisbench.plan import stages
 from pkl_config import evaluate
 from tiny_random import read_tiny_preset
 
+from .image_selection import BuildIterator, HostProber, resolve_deployment_images
 from .network import deployment_networks
 from .topology import backend_roles
 
-# network loads remote_process, which adds the repository's ssh directory for direct CLI invocations.
-from ssh_common.config import is_internet_access_host
-from ssh_common.images import HARBOR_IMAGE, SWR_IMAGE
 
-
-def load_deployment(path: Path) -> dict:
-    """Evaluate the entire deployment (including its role modules) on the controller."""
+def load_deployment(
+    path: Path,
+    *,
+    workspace: Path | None = None,
+    host_prober: HostProber | None = None,
+    build_iterator: BuildIterator | None = None,
+) -> dict:
+    """Evaluate a deployment .pkl on the controller, resolve images and auto container names."""
     if path.suffix != ".pkl":
         raise ValueError(f"部署清单须为 .pkl：{path}")
     manifest = path.expanduser().resolve()
@@ -26,19 +31,19 @@ def load_deployment(path: Path) -> dict:
         if preset := config.pop("tiny_random"):
             config["tiny_random"] = read_tiny_preset(manifest.parent / preset)
             config["served_model"] = config["tiny_random"]["served_model_name"]
+        resolve_deployment_images(
+            config,
+            manifest,
+            workspace=workspace,
+            host_prober=host_prober,
+            build_iterator=build_iterator,
+        )
     except ValueError as error:
-        raise ValueError(f"{manifest}：{error}") from error
+        message = str(error)
+        if not message.startswith(str(manifest)):
+            raise ValueError(f"{manifest}：{message}") from error
+        raise
     roles = backend_roles(config)
-    default_tag = config.pop("image_tag")
-    for role in roles:
-        node = config[role]
-        tag = node.pop("image_tag") or default_tag
-        if tag is None:
-            raise ValueError(f"{manifest}：{role} 缺少 image_tag")
-        url = node.pop("image_url")
-        if url is None:
-            url = SWR_IMAGE if is_internet_access_host(node["host"]) else HARBOR_IMAGE
-        node["image"] = f"{url}:{tag}"
     for role in ("server", "prefill", "decode", "proxy"):
         if config[role] is None:
             del config[role]

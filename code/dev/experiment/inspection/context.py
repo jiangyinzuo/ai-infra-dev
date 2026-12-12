@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from ..deployment import load_deployment, load_snapshot
 from ..directories import experiment_directory
 from ..network import deployment_networks
+from ..orchestration import host_prepare
 from ..provenance import controller_revision
 from ..records import read_object
 from ..remote_process import checkout_path, container_home
@@ -28,8 +30,13 @@ class Context:
     source: dict[str, Any]
     frozen_root: Path | None
     actual_run: bool
-    probe: bool = False
     source_manifest: Path | None = None
+    host_plans: dict[str, dict[str, Any]] = field(default_factory=dict)
+    live_containers: frozenset[str] = frozenset()
+
+    @property
+    def all_containers_live(self) -> bool:
+        return self.evidence_directory is None and set(backend_roles(self.config)).issubset(self.live_containers)
 
     def home(self, role: str) -> Path:
         return Path(self.config[role].get("home") or "~")
@@ -66,18 +73,27 @@ class Context:
         return bases
 
     @classmethod
-    def load(cls, *, config: Path | None, evidence: Path | None, groups: Sequence[str] | None,
-             probe: bool = False) -> Context:
+    def load(cls, *, config: Path | None, evidence: Path | None, groups: Sequence[str] | None) -> Context:
         if evidence is None:
             if config is None:
                 raise ValueError("需要 --config 或 --evidence")
             manifest = config.expanduser().resolve()
             deployment = load_deployment(manifest)
+            with TemporaryDirectory(prefix="experiment-inspect-check-") as directory:
+                host_plans = host_prepare.prepare_hosts(deployment, Path(directory), check_only=True) or {}
+            roles = backend_roles(deployment)
+            live = frozenset(role for role in roles if host_plans.get(role, {}).get("action") == "reuse")
+            for role in live:
+                deployment[role]["home"] = str(container_home(deployment[role]))
+            if set(roles).issubset(live):
+                for role, network in zip(roles, deployment_networks(deployment), strict=True):
+                    node = deployment[role]
+                    node["address"] = network.address
+                    node.setdefault("env", {}).update(network.env)
             context = cls(deployment, manifest, tuple(deployment["groups"]), None, None,
-                          controller_revision(), None, False, probe=probe, source_manifest=manifest)
+                          controller_revision(), None, False, source_manifest=manifest,
+                          host_plans=host_plans, live_containers=live)
         else:
-            if probe:
-                raise ValueError("--probe 需要 --config，用于采集当前环境")
             context = cls._from_evidence(evidence.expanduser().resolve())
         if groups:
             missing = [group for group in groups if group not in context.groups]
@@ -86,12 +102,6 @@ class Context:
             context.groups = tuple(group for group in context.groups if group in groups)
         if not context.groups:
             raise ValueError("没有可检查的实验组")
-        if probe:
-            for role, network in zip(backend_roles(context.config), deployment_networks(context.config), strict=True):
-                node = context.config[role]
-                node["home"] = str(container_home(node))
-                node["address"] = network.address
-                node.setdefault("env", {}).update(network.env)
         return context
 
     @classmethod

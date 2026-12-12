@@ -9,6 +9,8 @@ typealias Positive = Int(this > 0)
 typealias Worktree = String(!isBlank, this != ".", this != "..", this != ".git", !contains("/"), !contains("\\"))
 typealias ImageUrl = String(matches(Regex("[A-Za-z0-9][A-Za-z0-9_.-]*((:[0-9]+)?(/[A-Za-z0-9_][A-Za-z0-9_.-]*)+)?")))
 typealias ImageTag = String(matches(Regex("[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}")))
+typealias NpuPlatform = "a2" | "a3" | "a5"
+typealias ImageOs = "openeuler" | "ubuntu"
 
 
 class MemcacheLocalService {
@@ -28,12 +30,15 @@ class MemcacheMetaService {
 
 class Node {
   host: Name
-  container: Name
-  // 省略 image_url 时，prepare 按宿主机分组选择 SWR 或 Harbor。
+  // 容器名不支持自定义，由 ssh_common.container.container_name 按配置自动计算：
+  // jiangyinzuo-(no)bindfs-<镜像简写>-<6位hash>-v1（SWR/Harbor 归一化为同一镜像）。
+  // 省略 image_url 时，按宿主机外网分组自动选择 SWR 或 Harbor。
   image_url: ImageUrl?
+  // 可选：仅需固定特定/私有镜像时填写；留空则由 worktree 自动选择兼容 nightly 镜像。
   image_tag: ImageTag?
   image_pull_min_free_bytes: Positive?
-  bindfs_home: Text?
+  // 可选：替代宿主机默认 HOME 的绝对路径（进入容器名 hash，避免与默认 HOME 容器冲突）。
+  bindfs_home: String(startsWith("/"))?
   model: Text
   devices: Listing<Int(this >= 0)>(!isEmpty, isDistinct)
   port: Port
@@ -97,7 +102,14 @@ memcache_meta_service: MemcacheMetaService?
 served_model: Text
 // Optional dummy-weight preset JSON, resolved relative to the deployment manifest.
 tiny_random: Text?
-// 各后端共享的 Docker tag，节点的 image_tag 可以覆盖。
+// 自动选镜像时的目标平台与系统（通常在平台基类如 deployment-a5-common.pkl / deployment-a3.pkl 中声明）。
+npu_platform: NpuPlatform?
+image_os: ImageOs = "openeuler"
+// 可选固定镜像 tag（留空则自动按 worktree 匹配兼容的 OBS nightly 镜像）：
+//   1. 自动选择要求所有硬约束一致（ACLNN 算子源码、Dockerfile、requirements.txt、pyproject 构建依赖；
+//      复用容器 vLLM Core 时还要求 .github/vllm-main-verified.commit 一致）；暂不支持修改自定义算子的 worktree。
+//   2. 多部署组强制共用同一镜像；优先选目标宿主机已缓存（需下载次数最少）的镜像，其次选最新。
+//   3. vllm_ascend_worktree = null（测镜像内置插件）时必须显式指定 image_tag。
 image_tag: ImageTag?
 parallel_start: Boolean = false
 env: Mapping<String, String>
@@ -105,7 +117,10 @@ setup: String?
 // 绝对路径按原值使用；~/ 和相对路径以各端的 HOME 为基准。
 runtime_dir: Text = "~/ai-infra-dev-runtime-data"
 required_op_symbols: Listing<Text>
+// 容器内 ~/ai-infra-dev/code/vllm-ascend-workspace/ 下的工作树目录名；
+// 为 null 时使用镜像内置 vLLM-Ascend，且必须显式指定 image_tag。
 vllm_ascend_worktree: Worktree?
+// 为 null 时复用容器镜像内的 vLLM Core（自动选镜像会校验 .github/vllm-main-verified.commit 一致）。
 vllm_worktree: Worktree?
 
 // Omitting null here would erase a group's explicit choice to use the image's Core.

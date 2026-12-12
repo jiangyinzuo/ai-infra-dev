@@ -116,7 +116,7 @@ class _Client:
         self.node = ctx.config[role]
         self.home = ctx.home(role)
         self.checkout = ctx.checkout(role)
-        preview = ctx.evidence_directory is not None or not ctx.probe
+        preview = not ctx.all_containers_live
         self.address = service_network(ctx.config, role, preview=preview).address
         self.environment = benchmark_environment(ctx.config, self.home, self.address)
         self.tokenizer = expand_home(ctx.config['benchmark'].get('tokenizer_path') or self.node['model'], self.home)

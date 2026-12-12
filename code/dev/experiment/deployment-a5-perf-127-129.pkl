@@ -1,16 +1,13 @@
-// P 使用 129 的 950PR，D 使用 127 的 950DT。
+// P 使用 129 的 950PR，D 使用 127 的 950DT；镜像与容器名均自动解析。
 amends "deployment-a5-perf.pkl"
 
-local containerName = "jiangyinzuo-glm53-a5"
 local modelPath = "/mnt/share/weights/GLM-5.3-w4a4c8-mxfp4"
 
 prefill {
   host = "lianqiuhu-a5-129"
-  container = containerName
   model = modelPath
 }
 decode {
   host = "lianqiuhu-a5-127"
-  container = containerName
   model = modelPath
 }

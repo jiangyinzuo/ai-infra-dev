@@ -562,3 +562,20 @@ def test_dated_quay_nightly_archive_tag():
         images.image_from_archive("nightly-main-a3-openeuler-20261019.tar.gz")
         == "quay.io/ascend/vllm-ascend:nightly-main-a3-openeuler-20261019"
     )
+
+
+def test_iter_nightly_builds_pairs_each_nightly_with_nearest_older_base():
+    payloads = build_obs_fixture()
+
+    class StubClient(shared_nightly_images.BuildInfoClient):
+        def fetch_json(self, relative_path):
+            return payloads[relative_path]
+
+    builds = list(
+        shared_nightly_images.iter_nightly_builds("a5", "openeuler", client=StubClient())
+    )
+    assert [build.run_id for build in builds] == [21600, 21500]
+    assert builds[0].tag == ci_tag("a5", "openeuler", run=216)
+    assert builds[0].source_commits.arm64 == COMMIT_216_BASE
+    assert builds[1].tag == ci_tag("a5", "openeuler", run=215)
+    assert builds[1].source_commits.arm64 == COMMIT_215_BASE

@@ -10,6 +10,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from conftest import load_manifest_offline
+
 DEV = Path(__file__).resolve().parents[1]
 EXPERIMENT = DEV / "experiment"
 INSTALLER = EXPERIMENT / "vllm-ascend/runtime_prepare.py"
@@ -23,44 +25,41 @@ MANIFEST = EXPERIMENT / "deployment-suzhou-a3-team1-133-135.pkl"
     ("deployment-126-127.pkl", ("lianqiuhu-a5-126", "lianqiuhu-a5-127"), False),
     ("deployment-a5-perf-hidevlab-3-51-4-52.pkl", ("hidevlab-3-51", "hidevlab-4-52"), True),
 ])
-def test_run_preview_shows_each_host_and_image(tmp_path, monkeypatch, manifest, hosts, use_swr):
-    monkeypatch.syspath_prepend(str(DEV))
-    from pkl_config import evaluate
-
-    path = EXPERIMENT / manifest
-    config = evaluate(path, EXPERIMENT / "deployment-schema.pkl")
-    result = subprocess.run(
-        [sys.executable, "-B", str(DEV), "experiment", "run", "--config", str(path), "--dry-run"],
-        check=False, capture_output=True, text=True, timeout=10,
-    )
-    assert result.returncode == 0, result.stderr
+def test_manifest_routes_swr_or_harbor_and_computes_deterministic_container_names(monkeypatch, manifest, hosts, use_swr):
+    config = load_manifest_offline(EXPERIMENT / manifest, monkeypatch, tag="test-auto")
     repository = ("swr.cn-north-12.myhuaweicloud.com/atlas_inference/vllm-ascend" if use_swr
                   else "harbor.computing.lab.rnd.huawei.com/hisecr/vllm-ascend")
     for role, host in zip(("prefill", "decode"), hosts, strict=True):
         node = config[role]
-        tag = node["image_tag"] or config["image_tag"]
-        assert f"{role}  {host}/{node['container']}  镜像 {repository}:{tag}" in result.stdout
-    assert "检查容器与镜像" in result.stdout
-    assert "按需同步部署脚本和选定工作树" in result.stdout
-    assert "复用容器内已有的 vLLM Core" in result.stdout
+        assert node["host"] == host
+        assert node["image"] == f"{repository}:test-auto"
+        assert node["container"].startswith("jiangyinzuo-bindfs-test-auto-")
+        assert node["container"].endswith("-v1")
+    if manifest == MANIFEST.name:
+        # suzhou-133 指定了 bindfs_home，容器名 hash 必须与默认 HOME 的 decode 节点区分。
+        assert config["prefill"]["container"] != config["decode"]["container"]
+    else:
+        assert config["prefill"]["container"] == config["decode"]["container"]
 
 
-def test_run_check_preview_routes_mixed_hosts_and_respects_tag_overrides(tmp_path):
+def test_explicit_tag_overrides_route_mixed_hosts_without_remote_calls(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(DEV))
+    from experiment.deployment import load_deployment
+    from ssh_common.container import container_name
+
     manifest = tmp_path / "mixed.pkl"
     manifest.write_text(f'''amends "{MANIFEST.as_uri()}"
 image_tag = "test-shared"
 prefill {{ host = "hidevlab-3-51" }}
 decode {{ image_tag = "test-decode" }}
 ''')
-    result = subprocess.run(
-        [sys.executable, "-B", str(DEV), "experiment", "run", "--config", str(manifest), "--check", "--dry-run"],
-        check=True, capture_output=True, text=True, timeout=8,
+    config = load_deployment(manifest)
+    assert config["prefill"]["image"] == "swr.cn-north-12.myhuaweicloud.com/atlas_inference/vllm-ascend:test-shared"
+    assert config["decode"]["image"] == "harbor.computing.lab.rnd.huawei.com/hisecr/vllm-ascend:test-decode"
+    assert config["prefill"]["container"] == container_name(
+        config["prefill"]["image"], bindfs=True, home=config["prefill"]["bindfs_home"]
     )
-    prefill, decode = (line for line in result.stdout.splitlines() if " 镜像 " in line)
-    assert prefill.startswith("prefill  hidevlab-3-51/")
-    assert prefill.endswith(" 镜像 swr.cn-north-12.myhuaweicloud.com/atlas_inference/vllm-ascend:test-shared")
-    assert decode.startswith("decode  suzhou-a3-team1-135/")
-    assert decode.endswith(" 镜像 harbor.computing.lab.rnd.huawei.com/hisecr/vllm-ascend:test-decode")
+    assert config["decode"]["container"] == container_name(config["decode"]["image"], bindfs=True)
 
 
 def test_controller_revision_requires_a_clean_matching_checkout(tmp_path, monkeypatch):
@@ -97,14 +96,14 @@ def test_run_creates_one_runtime_and_resumes_without_a_repo_snapshot(tmp_path, m
     import argparse
     import yaml
 
+    monkeypatch.syspath_prepend(str(DEV))
     monkeypatch.syspath_prepend(str(DEV.parents[1]))
     monkeypatch.setenv("HOME", str(tmp_path))
     from experiment.cli import add_arguments
-    from experiment.deployment import load_deployment
     from experiment.orchestration import host_prepare, run, source_prepare
 
     manifest = EXPERIMENT / "deployment-a5-perf-128-129.pkl"
-    config = load_deployment(manifest)
+    config = load_manifest_offline(manifest, monkeypatch)
     config["runtime_dir"] = str(tmp_path / "experiments")
     config["benchmark"]["tasks"] = []
     group = "dcp-2"
@@ -153,9 +152,11 @@ def test_run_creates_one_runtime_and_resumes_without_a_repo_snapshot(tmp_path, m
     assert "环境就绪，等待 NPU" in output
     assert f"experiment run --runtime-dir {runtime}" in output
 
-    args = parser.parse_args(["run", "--runtime-dir", str(runtime), "--dry-run"])
-    assert run.execute(args, parser) == 0
-    assert "检查容器与镜像" not in capsys.readouterr().out
+    args = parser.parse_args(["inspect", "--evidence", str(runtime)])
+    from experiment.inspection import cli as inspect_cli
+
+    assert inspect_cli.inspect_experiment(args) == 0
+    assert f"experiment run --runtime-dir {runtime}" in capsys.readouterr().out
 
 @pytest.mark.parametrize("check_only", [False, True])
 @pytest.mark.parametrize(("status", "cached", "enough", "explicit_budget"), [
@@ -181,9 +182,10 @@ def test_prepare_finishes_image_checks_before_bindfs_creation(
     events = []
     root = str(tmp_path / "docker-data")
 
-    def create_on_host(*, name, image, test_home, connection_host):
-        assert (name, image, test_home, connection_host) == ("test-pd", node["image"], str(bindfs_home), "pd-host")
+    def create_on_host(*, image, test_home, connection_host):
+        assert (image, test_home, connection_host) == (node["image"], str(bindfs_home), "pd-host")
         events.append("create")
+        return "test-pd"
 
     monkeypatch.setitem(prepare.__globals__, "_load_host_create", lambda: create_on_host)
 
@@ -509,7 +511,7 @@ def test_prepare_shows_remote_diagnostics_and_keeps_them_in_each_log(tmp_path, m
     monkeypatch.syspath_prepend(str(EXPERIMENT / "vllm-ascend"))
     import deploy
 
-    config = deploy.load_deployment(MANIFEST)
+    config = load_manifest_offline(MANIFEST, monkeypatch)
     plan = deploy.services(config, "p-dcp16-d-hisparse", EXPERIMENT, dry_run=True)
     diagnostics = {
         config["prefill"]["host"]: ("model shards checked", "import path verified", 0),
@@ -585,10 +587,11 @@ esac
     (recovery.parent / "create.py").write_text('''\
 from pathlib import Path
 
-def create_on_host(*, name, image, connection_host, test_home):
-    assert (name, image, connection_host) == ('pd-p', 'image-p', 'pd-prefill')
+def create_on_host(*, image, connection_host, test_home):
+    assert (image, connection_host) == ('image-p', 'pd-prefill')
     Path.home().joinpath('created').touch()
     print('bindfs ready', flush=True)
+    return 'pd-p'
 ''')
     recovery.write_text('''\
 from pathlib import Path
@@ -727,11 +730,10 @@ def test_run_reuse_checks_the_selected_archive_before_installing_runtime(
 
     monkeypatch.syspath_prepend(str(DEV))
     from experiment.cli import add_arguments
-    from experiment.deployment import load_deployment
     from experiment.orchestration import benchmark, host_prepare, run, source_prepare
 
     manifest = MANIFEST
-    config = load_deployment(manifest)
+    config = load_manifest_offline(manifest, monkeypatch)
     group = "p-dcp16-d-hisparse"
     config["runtime_dir"] = str(tmp_path / "experiment-runtime")
     task = next(item for item in config["benchmark"]["tasks"] if item["name"] == "accuracy")

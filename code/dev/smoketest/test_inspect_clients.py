@@ -24,7 +24,7 @@ def _context(tmp_path, config, groups, *, actual=False, source=None):
 
     return Context(config=config, manifest=tmp_path / 'deployment.yaml', groups=tuple(groups),
                    source=source or {}, runtime_directory=None, evidence_directory=tmp_path if actual else None,
-                   frozen_root=None, actual_run=actual, probe=False)
+                   frozen_root=None, actual_run=actual)
 
 
 @pytest.mark.parametrize('checkpoint_saved', [False, True])

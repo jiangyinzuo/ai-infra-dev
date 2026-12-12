@@ -38,11 +38,9 @@ def test_dev_hints_only_for_containers_and_use_created_name(monkeypatch, capsys)
         build_parser().parse_args(["models", "discovery", "--host", "suzhou-one"])
     )
     assert f"python3 {dev}" not in capsys.readouterr().err
-    hints.show(
-        build_parser().parse_args(
-            ["containers", "create", "--host", "suzhou-one", "--name", "my-container"]
-        )
-    )
+    created = build_parser().parse_args(["containers", "create", "--host", "suzhou-one"])
+    created.created_container = "my-container"
+    hints.show(created)
     output = capsys.readouterr().err
     sync = f"python3 {dev} repo-update vllm-ascend-worktree --host suzhou-one"
     assert f"{sync} --worktree '<NAME>'\n" in output

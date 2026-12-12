@@ -131,7 +131,7 @@ _container_dev_complete() {
         binaries:download) options+=(--lock --output --repos --jobs --prune) ;;
         binaries:extract) options+=(--output --jobs) ;;
         binaries:sync) options+=(--apply --dry-run --prune) ;;
-        containers:create) options+=(--image --name --no-bindfs --share --test-home --npu-platform) ;;
+        containers:create) options+=(--image --no-bindfs --share --test-home --npu-platform) ;;
         containers:recover-and-start) options+=(--name) ;;
         containers:delete) options+=(--name --keep-bindfs --cleanup-bindfs --yes) ;;
         images:upload) options+=(--archive) ;;
@@ -250,8 +250,8 @@ _build_complete() {
             --step|--group|--stage|--at|--return-at) return ;;
             *)
                 case $action in
-                    run) _complete_values -h --help --config --npu-not-ready --runtime-dir --check --step --group --stage --reuse --serve-only --startup-only --allow-low-activity-processes --return-at --dry-run ;;
-                    inspect) _complete_values -h --help --config --evidence --group --probe ;;
+                    run) _complete_values -h --help --config --npu-not-ready --runtime-dir --step --group --stage --reuse --serve-only --startup-only --allow-low-activity-processes --return-at ;;
+                    inspect) _complete_values -h --help --config --evidence --group ;;
                     return-time)
                         if [[ $previous == return-time && $current != -* ]]; then
                             _complete_directories

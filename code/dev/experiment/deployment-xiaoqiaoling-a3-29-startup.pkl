@@ -1,11 +1,11 @@
 amends "deployment-schema.pkl"
 
-// GLM-5.3 W8A8C8 的 A3 单机启动计时。使用镜像内的 vLLM 和 Ascend 插件。
+// GLM-5.3 W8A8C8 的 A3 单机启动计时。
+// vllm_ascend_worktree = null（测试镜像内置 vLLM 与 Ascend 插件），必须显式指定 image_tag；容器名仍自动计算。
 served_model = "glm"
 runtime_dir = "~/ai-infra-dev-runtime-data/glm53-startup"
 server {
   host = "xiaoqiaoling-a3-29"
-  container = "jiangyinzuo-glm53-a3-startup"
   image_url = "quay.io/ascend/vllm-ascend"
   image_tag = "v0.34.0rc1-a3"
   model = "/mnt/weight/GLM-5.3-w8a8c8"

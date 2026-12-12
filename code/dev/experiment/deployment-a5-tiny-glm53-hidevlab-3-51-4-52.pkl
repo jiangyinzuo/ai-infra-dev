@@ -1,8 +1,8 @@
+// 继承 A5 平台配置，镜像按 worktree 自动匹配，容器名自动计算。
 amends "deployment-a5-common.pkl"
 import "deployment-a5-perf-hidevlab-3-51-4-52.pkl" as site
 import "../serve_config_v2/vllm-ascend/pd-hisparse/tiny-glm53/common.pkl" as tiny
 
-image_tag = site.image_tag
 vllm_ascend_worktree = site.vllm_ascend_worktree
 runtime_dir = "~/ai-infra-dev-runtime-data/glm53-tiny-pd-hidevlab"
 tiny_random = "../tinyrandom_model/glm-5.3.json"
@@ -11,7 +11,6 @@ env { ["ASCEND_GLOBAL_RESOURCE_CONFIG"] = site.env["ASCEND_GLOBAL_RESOURCE_CONFI
 
 prefill {
   host = site.prefill.host
-  container = site.prefill.container
   model = site.prefill.model
   devices = new { 0 }
   port = 18301
@@ -20,7 +19,6 @@ prefill {
 }
 decode {
   host = site.decode.host
-  container = site.decode.container
   model = site.decode.model
   devices = new { 0 }
   port = 18302

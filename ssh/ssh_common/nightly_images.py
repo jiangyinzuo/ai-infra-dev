@@ -7,7 +7,7 @@ import json
 import os
 import re
 import socket
-from typing import Any, Dict, Iterator, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, Request, build_opener, urlopen
@@ -412,6 +412,37 @@ def latest_nightly_builds(
         )
         for variant in normalized
     }
+
+
+def iter_nightly_builds(
+    chip: str,
+    os_name: str = "openeuler",
+    *,
+    branch: str = DEFAULT_BRANCH,
+    client: Optional[BuildInfoClient] = None,
+) -> Iterator[NightlyImageBuild]:
+    """按构建顺序从新到旧惰性迭代单个 (chip, os) 变体的日构建镜像及其对应 base 信息。"""
+    variant = (chip.strip().lower(), os_name.strip().lower())
+    if not variant[0] or not variant[1]:
+        raise ValueError(f"无效的镜像变体：{variant!r}")
+    fetcher = client or BuildInfoClient()
+    pending: List[Tuple[int, Dict[str, Any]]] = []
+
+    for build_info in fetcher.iter_branch_builds(branch):
+        run_id = _extract_run_id(build_info)
+        nightly_records = _extract_images(build_info, "nightly")
+        base_records = _extract_images(build_info, "base")
+
+        if variant in nightly_records:
+            pending.append((run_id, nightly_records[variant]))
+        if variant in base_records and pending:
+            base_entry = (run_id, base_records[variant])
+            for nightly_run_id, nightly_record in pending:
+                yield _assemble_build(branch, nightly_run_id, nightly_record, base_entry)
+            pending.clear()
+
+    for nightly_run_id, nightly_record in pending:
+        yield _assemble_build(branch, nightly_run_id, nightly_record, None)
 
 
 def latest_nightly_build(

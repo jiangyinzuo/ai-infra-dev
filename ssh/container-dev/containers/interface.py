@@ -15,11 +15,13 @@ from ssh_common.remote import add_host_argument, is_remote_host, is_wsl, run_rem
 def register(subparsers) -> None:
     parser = subparsers.add_parser("containers", help="容器管理")
     commands = parser.add_subparsers(dest="container_action", required=True)
-    creator = commands.add_parser("create", help="创建 root 容器，默认 bindfs 映射")
+    creator = commands.add_parser(
+        "create",
+        help="创建 root 容器，默认 bindfs 映射；容器名按配置自动计算（<user>-(no)bindfs-<镜像简写>-<hash>-v1）",
+    )
     creator.add_argument(
         "--image", help="宿主机已有的镜像名、完整仓库地址或 ID。省略时交互选择"
     )
-    creator.add_argument("--name", help="容器名；默认递增并交互确认")
     creator.add_argument(
         "--no-bindfs",
         action="store_true",
