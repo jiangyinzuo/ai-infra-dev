@@ -1,0 +1,411 @@
+/**
+ * 单个注意力层的逻辑布局。可在浏览器或 Node 中单独运行，无 DOM 依赖。
+ *
+ * 约定
+ *   tp、pcp、dcp 是并行度，p、t 是一张卡的 PCP / TP 坐标。
+ *   qHeads 是模型的 Q 头总数，kvHeads 是显式 K/V 头数，MLA 用 1 条共享潜向量。
+ *   tokens 是一次 Prefill 的新 token 数，interleave 是连续分给同一分片的行数。
+ *   所有编号从 0 开始。范围 [start, end) 不含 end。
+ *
+ * 例子
+ *   prefillRanges(16, 2, 4, 1)       -> [[4, 8], [8, 12]]
+ *   cachePosition(6, 4, 4)          -> {stripe: 1, shard: 1, local: 2}
+ *   headRange(8, 2, 1)              -> [4, 8]
+ */
+const Layout = (() => {
+  'use strict'
+  const maxInput = 2147483647
+
+  // 教学用小矩阵。上限只约束页面显示，和模型、硬件能支持的维度无关。
+  const defaultDims = { hidden: 8, qRank: 4, kvRank: 4, nope: 2, rope: 2, valueDim: 2, headDim: 4 }
+  const limits = { hidden:32, qRank:16, kvRank:16, nope:8, rope:8, valueDim:8, headDim:8,
+    tokens:32, qHeads:16, kvHeads:16, tp:16, pcp:8, dcp:16 }
+
+  function dimensions(config) {
+    const { hidden, qRank, kvRank, nope, rope, valueDim, headDim } = { ...defaultDims, ...config }
+    const mla = config.model === 'mla'
+    return { hidden, qRank, kvRank, nope, rope, key: mla ? nope + rope : headDim, value: valueDim }
+  }
+
+  // 本卡权重按 Y = XW 表示。h 是本卡的 Q 头数，g 是本卡的 KV 头数。
+  function weightShapes(d, h, g) {
+    return {
+      W_QA: [d.hidden, d.qRank],
+      W_KVA: [d.hidden, d.kvRank + d.rope],
+      W_QB: [d.qRank, h * d.key],
+      W_KVB: [d.kvRank, h * (d.nope + d.value)],
+      W_UK_T: [h, d.nope, d.kvRank],
+      W_UV: [h, d.kvRank, d.value],
+      W_Q: [d.hidden, h * d.key],
+      W_K: [d.hidden, g * d.key],
+      W_V: [d.hidden, g * d.value],
+      W_O: [h * d.value, d.hidden],
+    }
+  }
+
+  // 1. 一套实例占用 TP × PCP 张卡。DCP 复用现有卡。
+  // 两端使用相同模型。分离时各自配置并行度和 KV 的 interleave size。
+  function stages(config) {
+    const { tp, pcp, dcp, qHeads, kvHeads, tokens, interleave, model } = config
+    const shared = { qHeads, kvHeads, tokens, model, dims: dimensions(config) }
+    const prefill = { ...shared, tp, pcp, dcp, interleave, side: config.split ? 'P' : 'R' }
+    if (!config.split) return [prefill]
+    const decode = {
+      ...shared, side: 'D', tp: config.decodeTP, pcp: config.decodePCP,
+      dcp: config.decodeDCP, interleave: config.decodeInterleave,
+    }
+    return [prefill, decode]
+  }
+
+  // 选 GQA 时，从 Q 头数的真因数中选一个能在两端均分或复制的 KV 头数。
+  function gqaHeads(config) {
+    const n = config.qHeads
+    if (!Number.isInteger(n) || n > maxInput) return 2
+    const sides = stages(config)
+    for (let i = 2; i * i <= n; i++) {
+      if (n % i !== 0) continue
+      for (const kv of [i, n / i]) {
+        if (sides.every(s => s.tp % kv === 0 || kv % s.tp === 0)) return kv
+      }
+    }
+    return 2 // 无可用分组时保留示例值，由 validate 解释约束。
+  }
+
+  // 本图只画等宽头切分，同一 DCP 组内的卡必须拥有相同的 KV 头范围。
+  // 这是一项布局检查。具体后端的支持边界另由 backendNotes 标注。
+  function validate(config) {
+    const dimKeys = config.model === 'mla' ? ['hidden', 'qRank', 'kvRank', 'nope', 'rope', 'valueDim']
+      : ['hidden', 'headDim', 'valueDim']
+    for (const key of dimKeys) {
+      const d = config[key] ?? defaultDims[key]
+      if (!Number.isInteger(d) || d < 1 || d > limits[key]) {
+        const labels = {hidden:'Hidden size', qRank:'Q 压缩维度', kvRank:'KV 压缩维度', nope:'QK NoPE',
+          rope:'QK RoPE', valueDim:'V 每头维度', headDim:'QK 每头维度'}
+        return labels[key] + ' 应为 1 到 ' + limits[key] + ' 之间的整数。'
+      }
+    }
+    for (const stage of stages(config)) {
+      const { tp, pcp, dcp, qHeads, kvHeads, tokens, interleave, model } = stage
+      const side = { P: 'Prefill 端', D: 'Decode 端', R: '混部实例' }[stage.side]
+      for (const key of ['qHeads','kvHeads','tokens','tp','pcp','dcp','interleave']) {
+        const n = stage[key]
+        const max = limits[key] ?? maxInput
+        if (!Number.isInteger(n) || n < 1 || n > max) {
+          const label = {qHeads:'Q heads',kvHeads:'KV heads',tokens:'Num Tokens',interleave:'interleave size'}[key]
+          return side + '的 ' + (label || key.toUpperCase()) + ' 应为 1 到 ' + max + ' 之间的整数。'
+        }
+      }
+      if (model === 'mla' && kvHeads !== 1) return 'MLA 的主 KV 使用一条共享潜向量。'
+      if (model === 'mha' && kvHeads !== qHeads) return 'MHA 要求 KV heads 和 Q heads 相等。'
+      if (model === 'mqa' && kvHeads !== 1) return 'MQA 的全部 Q 头共享一组 K/V。'
+      if (model === 'gqa' && !(1 < kvHeads && kvHeads < qHeads && qHeads % kvHeads === 0)) {
+        return 'GQA 要求 1 < KV heads < Q heads，且 Q heads 能被 KV heads 整除。'
+      }
+      if (qHeads % kvHeads !== 0) return 'Q heads 要能被 KV heads 整除，才能均匀分组。'
+      if (qHeads % tp !== 0) return side + ' 的 TP 必须整除 Q heads。'
+      if (tp % kvHeads !== 0 && kvHeads % tp !== 0) {
+        return side + ' 的 TP 和 KV heads 中，较大的值需要能被较小的值整除。'
+      }
+      if (pcp === 1 && tp % dcp !== 0) {
+        return side + ' 的 PCP = 1，DCP 必须整除 TP。'
+      }
+      if (pcp > 1 && ![1, pcp, pcp * tp].includes(dcp)) {
+        const sizes = [...new Set([1, pcp, pcp * tp])]
+        return side + ' 的 PCP > 1，可选择的 DCP 为 ' + sizes.join('、') + '。'
+      }
+      const tpPerGroup = dcp > pcp ? dcp / pcp : 1
+      if (kvCopiesInTP(stage) % tpPerGroup !== 0) {
+        return side + '的 DCP 通信组跨越了不同 KV 头。组内 KV 头应一致，请减小 DCP 或 KV heads。'
+      }
+    }
+    return ''
+  }
+
+  function backendNotes(config) {
+    if (config.model !== 'mla' && stages(config).some(s => s.dcp > 1)) {
+      return '仅作数学推演。当前 vLLM-Ascend 的 MHA、GQA 和 MQA 路径要求 DCP = 1。'
+    }
+    return ''
+  }
+
+  function rankId(p, t, tp) {
+    return p * tp + t
+  }
+
+  // 先按 PCP 列构组，再按全局 rank 排序确定组内编号。
+  // 全网格的组内顺序是 0, 1, …, TP×PCP−1，和遍历列的顺序不同。
+  function dcpCoordinate({ tp, pcp, dcp }, p, t) {
+    const rank = rankId(p, t, tp)
+    if (dcp === 1) return { group: rank, shard: 0 }
+    if (pcp === 1) return { group: Math.floor(t / dcp), shard: t % dcp }
+    if (dcp === pcp) return { group: t, shard: p }
+    return { group: 0, shard: rank }
+  }
+
+  // 同一 TP 坐标跨 PCP 构组时，相邻成员相隔 TP 张卡。其余情况按连续 rank 构组。
+  function dcpMembers({ tp, pcp, dcp }, { id, shard }) {
+    const step = pcp > 1 && dcp === pcp ? tp : 1
+    return rankSeries(id - shard * step, step, dcp)
+  }
+
+  // Decode 做局部 Attention 时所需的 Q 头。PCP 行间已有相同的头，只汇集不同 TP 坐标。
+  // 对应 common_cp.py 的 _dcp_all_gather_fragments。合并后回到本卡的 TP 头范围。
+  function decodeAttentionHeads({ tp, pcp, dcp, qHeads }, t) {
+    const distinctTP = Math.max(1, dcp / pcp)
+    const firstTP = Math.floor(t / distinctTP) * distinctTP
+    const width = qHeads / tp
+    return [firstTP * width, (firstTP + distinctTP) * width]
+  }
+
+  // 固定 p 的一行是 TP 通信组，固定 t 的一列是 PCP 通信组。
+  // DCP 跨整个网格时，先在行内交换不同头，再在列内收齐其余 PCP 行的贡献。
+  function attentionGroups(stage, rank) {
+    const { tp, pcp, dcp } = stage
+    const row = rankSeries(rank.p * tp, 1, tp)
+    const column = rankSeries(rank.t, tp, pcp)
+    const shards = dcpMembers(stage, rank)
+    const exchange = dcp > pcp ? (pcp === 1 ? shards : row) : null
+    const gather = dcp > 1 && pcp > 1 ? column : null
+    return { row, column, shards, exchange, gather }
+  }
+
+  // 2. 等宽头切分。若 TP 比头多，连续的若干 TP rank 各持有同一个完整头。
+  // 输入 heads = Q 头数时，已保证 heads 能被 TP 整除。
+  function headRange(heads, tp, t) {
+    if (heads >= tp) {
+      const width = heads / tp
+      return [t * width, (t + 1) * width]
+    }
+    const replicas = tp / heads
+    const head = Math.floor(t / replicas)
+    return [head, head + 1]
+  }
+
+  // 逆映射：给定一个头，找出所有持有它的 TP 坐标。
+  function headOwners(head, heads, tp) {
+    if (heads >= tp) {
+      const t = Math.floor(head / (heads / tp))
+      return [t, t + 1]
+    }
+    const width = tp / heads
+    return [head * width, (head + 1) * width]
+  }
+
+  function kvHeadForQuery(q, qHeads, kvHeads) {
+    return Math.floor(q / (qHeads / kvHeads))
+  }
+
+  // 同一 TP 组中，每个 KV 头由几张卡持有。
+  function kvCopiesInTP({ tp, kvHeads }) {
+    return Math.max(1, tp / kvHeads)
+  }
+
+  // 以 Y = XW 为矩阵书写约定。输出维度切列，输入维度切行。
+  // MLA 的两个 A 投影属于同一个 fused_qkv_a_proj。此处按逻辑输出分别画出。
+  // mla_v1.py 加载本地 kv_b_proj 后，按头拆出 W_UK_T 和 W_UV。
+  // 这里关闭 dcp_q_replicate，两个三维张量均只持有本地 Q 头。
+  function projectionWeights(stage, t) {
+    const { tp, qHeads, kvHeads, model } = stage
+    const q = headRange(qHeads, tp, t)
+    const kv = headRange(kvHeads, tp, t)
+    const d = stage.dims ?? dimensions(stage)
+    const local = weightShapes(d, q[1] - q[0], kv[1] - kv[0])
+    const global = weightShapes(d, qHeads, kvHeads)
+    const part = (name, axis, range, total) => ({
+      name, axis, range, total, shape: local[name], globalShape: global[name],
+    })
+    const output = part('W_O', 'row', q, qHeads)
+    if (model === 'mla') {
+      return [
+        part('W_QA', 'full', [0, 1], 1),
+        part('W_KVA', 'full', [0, 1], 1),
+        part('W_QB', 'column', q, qHeads),
+        { ...part('W_KVB', 'column', q, qHeads), phase: 'P' },
+        { ...part('W_UK_T', 'head', q, qHeads), phase: 'D' },
+        { ...part('W_UV', 'head', q, qHeads), phase: 'D' },
+        output,
+      ]
+    }
+    return [
+      part('W_Q', 'column', q, qHeads),
+      part('W_K', 'column', kv, kvHeads),
+      part('W_V', 'column', kv, kvHeads),
+      output,
+    ]
+  }
+
+  // 3. 单个新请求一次做完 Prefill，没有前缀命中。对照本地
+  // vllm_ascend/worker/v2/pcp_manager.py 的 replicated_requests 和 _iter_rank_chunks。
+  function prefillPlan(n, pcp, dcp) {
+    const width = Math.ceil(n / (2 * pcp))
+    if (pcp === 1) return { kind: 'all', width }
+    if (dcp > 1 && n < 3 * pcp && n !== 2 * pcp) return { kind: 'replicate', width }
+    const lastChunkEmpty = (2 * pcp - 1) * width >= n
+    return { kind: dcp > 1 && lastChunkEmpty ? 'balance' : 'pair', width }
+  }
+
+  function prefillRanges(n, pcp, dcp, p) {
+    const { kind, width } = prefillPlan(n, pcp, dcp)
+    if (kind === 'all' || kind === 'replicate') return [[0, n]]
+
+    const headStart = p * width
+    const headEnd = Math.min(n, headStart + width)
+    const tailIndex = pcp - 1 - p
+    let tailStart = (pcp + tailIndex) * width
+    let tailEnd = Math.min(n, tailStart + width)
+
+    // 固定宽度会留下空尾块时，PCP + DCP 保持头块宽度，均分剩余的行。
+    if (kind === 'balance') {
+      const cut = pcp * width
+      const tailWidth = Math.floor((n - cut) / pcp)
+      const extra = (n - cut) % pcp
+      tailStart = cut + tailIndex * tailWidth + Math.min(tailIndex, extra)
+      tailEnd = tailStart + tailWidth + Number(tailIndex < extra)
+    }
+    return [[headStart, headEnd], [tailStart, tailEnd]].filter(([a, b]) => b > a)
+  }
+
+  // prefillRanges 的逆映射。用区间表示短请求的所有副本，避免枚举全部 rank。
+  function prefillOwners(n, pcp, dcp, token) {
+    const { kind, width } = prefillPlan(n, pcp, dcp)
+    if (kind === 'replicate' || kind === 'all') return [0, pcp]
+    const chunk = Math.floor(token / width)
+    if (chunk < pcp) return [chunk, chunk + 1]
+    let tailIndex = chunk - pcp
+    if (kind === 'balance') {
+      const remaining = n - pcp * width
+      const small = Math.floor(remaining / pcp)
+      const extra = remaining % pcp
+      const offset = token - pcp * width
+      const bigEnd = extra * (small + 1)
+      tailIndex = offset < bigEnd
+        ? Math.floor(offset / (small + 1))
+        : extra + Math.floor((offset - bigEnd) / small)
+    }
+    return [pcp - 1 - tailIndex, pcp - tailIndex]
+  }
+
+  // 4. interleave size 以 token 为单位。local 是紧凑的本地逻辑行号，物理地址还需要块表。
+  function cachePosition(token, dcp, interleave) {
+    const stripe = Math.floor(token / interleave)
+    const shard = stripe % dcp
+    const local = Math.floor(stripe / dcp) * interleave + token % interleave
+    return { stripe, shard, local }
+  }
+
+  // 求分片 shard 在前 n 行里持有多少行。避免为长序列创建逐 token 数组。
+  function cacheRows(n, dcp, interleave, shard) {
+    const stripes = Math.floor(n / interleave)
+    const fullRounds = Math.floor(stripes / dcp)
+    const leftover = stripes % dcp
+    const whole = fullRounds + Number(shard < leftover)
+    return whole * interleave + (shard === leftover ? n % interleave : 0)
+  }
+
+  // 分片的第 i 个连续区间。只按需取样，长序列也无需生成逐行列表。
+  function shardRanges(stage, shard, end) {
+    const { dcp, interleave } = stage
+    const width = dcp === 1 ? end : interleave
+    const rows = cacheRows(end, dcp, interleave, shard)
+    const count = rows ? Math.ceil(rows / width) : 0
+    return {
+      rows, count,
+      at: i => {
+        const start = (i * dcp + shard) * width
+        return [start, Math.min(end, start + width)]
+      },
+    }
+  }
+
+  // 对某个固定 KV 头和位置，先算 TP 上的头副本，再乘 PCP，最后除以 DCP。
+  function copiesPerKV(stage) {
+    return kvCopiesInTP(stage) * stage.pcp / stage.dcp
+  }
+
+  // 5. 混部时，PCP-only 取批内第一个 Decode 请求，由 p=0 投影，
+  //    之后各 PCP 副本同步写 KV。启用 DCP 时每个 PCP 行都执行 Decode。
+  function projectsNext(stage, p) {
+    return stage.side !== 'P' && (stage.dcp > 1 || p === 0)
+  }
+
+  function rankLayout(stage, id) {
+    const { tp, pcp, dcp, tokens, interleave, qHeads, kvHeads, side } = stage
+    const p = Math.floor(id / tp)
+    const t = id % tp
+    const { group, shard } = dcpCoordinate(stage, p, t)
+    const ranges = side === 'D' ? [] : prefillRanges(tokens, pcp, dcp, p)
+    return {
+      id, p, t, group, shard, ranges,
+      q: headRange(qHeads, tp, t),
+      kv: headRange(kvHeads, tp, t),
+      weights: projectionWeights(stage, t),
+      projected: ranges.reduce((total, [lo, hi]) => total + hi - lo, 0),
+      cached: cacheRows(tokens, dcp, interleave, shard),
+      projectNext: projectsNext(stage, p),
+      cacheNext: side !== 'P' && cachePosition(tokens, dcp, interleave).shard === shard,
+    }
+  }
+
+  // 区间 [start,end) 上实际命中的 token 数。图上的每格都调用同一计算。
+  function countInRange(stage, rank, start, end, isCache) {
+    if (isCache) {
+      const { dcp, interleave } = stage
+      return cacheRows(end, dcp, interleave, rank.shard)
+        - cacheRows(start, dcp, interleave, rank.shard)
+    }
+    return rank.ranges.reduce((sum, [a, b]) =>
+      sum + Math.max(0, Math.min(b, end) - Math.max(a, start)), 0)
+  }
+
+  // 6. 用等差数列表示持有者。给任意大配置也可以在常量时间内统计或按需取样。
+  function rankSeries(first, step, count) {
+    return { count, at: i => first + step * i }
+  }
+
+  // 选定 PCP 行区间和 TP 列区间，得到一个矩形内的所有 rank。
+  function rectangleRanks([p0, p1], [t0, t1], tp) {
+    const width = t1 - t0
+    return {
+      count: (p1 - p0) * width,
+      at: i => rankId(p0 + Math.floor(i / width), t0 + i % width, tp),
+    }
+  }
+
+  function cacheOwners(stage, token, kvHead) {
+    const { pcp, tp, dcp, interleave, kvHeads } = stage
+    const [lo, hi] = headOwners(kvHead, kvHeads, tp)
+    const { shard } = cachePosition(token, dcp, interleave)
+    if (dcp === 1) return rectangleRanks([0, pcp], [lo, hi], tp)
+    if (pcp === 1) return rankSeries(lo + shard, dcp, (hi - lo) / dcp)
+    if (dcp === pcp) return rectangleRanks([shard, shard + 1], [lo, hi], tp)
+    return rankSeries(shard, 1, 1)
+  }
+
+  function trace(stage, token, qHead) {
+    const { tp, pcp, dcp, qHeads, kvHeads, tokens, interleave } = stage
+    const kvHead = kvHeadForQuery(qHead, qHeads, kvHeads)
+    const qTP = headOwners(qHead, qHeads, tp)
+    const kvTP = headOwners(kvHead, kvHeads, tp)
+    const prompt = token < tokens
+    const rows = prompt ? prefillOwners(tokens, pcp, dcp, token) : [0, dcp > 1 ? pcp : 1]
+    const computedHere = prompt ? stage.side !== 'D' : stage.side !== 'P'
+    return {
+      kvHead,
+      qRanks: rectangleRanks(computedHere ? rows : [0, 0], qTP, tp),
+      kvRanks: rectangleRanks(computedHere ? rows : [0, 0], kvTP, tp),
+      cacheRanks: !prompt && stage.side === 'P'
+        ? rankSeries(0, 1, 0) : cacheOwners(stage, token, kvHead),
+      position: cachePosition(token, dcp, interleave),
+    }
+  }
+
+  return {
+    defaultDims, limits, dimensions, weightShapes,
+    stages, gqaHeads, validate, backendNotes, rankId, dcpCoordinate, dcpMembers, decodeAttentionHeads, attentionGroups,
+    headRange, headOwners,
+    kvHeadForQuery, kvCopiesInTP, projectionWeights, prefillPlan, prefillRanges, prefillOwners,
+    cachePosition, cacheRows, shardRanges, copiesPerKV, projectsNext, rankLayout, countInRange, trace,
+  }
+})()
+
+if (typeof module !== 'undefined') module.exports = Layout
