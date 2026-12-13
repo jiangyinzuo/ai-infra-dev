@@ -80,6 +80,28 @@ def test_npu_platform_accepts_device_id_field(version, expected):
     assert result["evidence"] == ["Device ID: 0xd80a"]
 
 
+@pytest.mark.parametrize("recovers", [True, False])
+def test_npu_board_probe_retries_timeout(recovers):
+    args = ["sudo", "-n", "/bin/npu-smi", "info", "-t", "board", "-i", "0"]
+    first = subprocess.TimeoutExpired(args, 8)
+    second = (
+        subprocess.CompletedProcess(args, 0, "Device ID : 0xD80A\nSoftware Version : 26.1.0", "")
+        if recovers
+        else subprocess.TimeoutExpired(args, 20)
+    )
+    with (
+        patch.object(PROBE.shutil, "which", return_value="/bin/npu-smi"),
+        patch.object(PROBE.subprocess, "run", side_effect=[first, second]) as run,
+    ):
+        result = PROBE.npu_platform()
+
+    assert [call.kwargs["timeout"] for call in run.call_args_list] == [8, 20]
+    assert result["platform"] == ("a5" if recovers else "unknown")
+    assert result["status"] == ("ok" if recovers else "failed")
+    assert result["hdk_version"] == ("26.1.0" if recovers else None)
+    assert result["errors"] == ([] if recovers else [f"npu-smi board: {second}"])
+
+
 def test_missing_npu_smi_is_not_collection_failure():
     with (
         patch.object(PROBE.shutil, "which", return_value=None),

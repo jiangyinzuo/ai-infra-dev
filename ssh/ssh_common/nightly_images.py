@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from http.client import IncompleteRead
 import json
 import os
 import re
-import socket
+from socket import timeout as SocketTimeout
+from ssl import SSLEOFError
+from time import sleep
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
@@ -277,6 +280,7 @@ class BuildInfoClient:
         url = f"{self.base_url}/{path}"
         request = Request(url, headers={"Accept": "application/json"})
         direct = self._direct
+        retry_delays = iter((0.5, 1.0))
         while True:
             try:
                 with self._open(request, direct=direct) as response:
@@ -285,10 +289,18 @@ class BuildInfoClient:
                 raise RuntimeError(
                     f"读取 build-info 失败（HTTP {exc.code}）：{url}"
                 ) from exc
-            except (URLError, TimeoutError, socket.timeout, OSError) as exc:
+            except (OSError, IncompleteRead) as exc:
                 if not direct and _can_bypass_proxy():
                     direct = True
                     continue
+                reason = exc.reason if isinstance(exc, URLError) else exc
+                if isinstance(
+                    reason, (ConnectionError, TimeoutError, SocketTimeout, SSLEOFError, IncompleteRead)
+                ):
+                    delay = next(retry_delays, None)
+                    if delay is not None:
+                        sleep(delay)
+                        continue
                 raise RuntimeError(f"请求 build-info 失败（{url}）：{exc}") from exc
             except ValueError as exc:
                 raise RuntimeError(f"解析 build-info JSON 失败（{url}）：{exc}") from exc

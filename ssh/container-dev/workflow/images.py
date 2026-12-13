@@ -81,6 +81,8 @@ def detect_platform(host=None):
     if platform in NPU_PLATFORMS:
         return platform
     details = "; ".join(report.get("errors", []))
+    if report.get("status") == "failed":
+        raise RuntimeError(f"服务器 NPU 平台探测失败：{details}")
     message = "无法识别服务器 NPU 平台，支持的平台为 a2、a3、a5"
     if details:
         message += "：" + details

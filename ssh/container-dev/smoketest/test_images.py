@@ -1,7 +1,10 @@
+from http.client import IncompleteRead
 import io
 import json
 import shlex
 from pathlib import Path
+from socket import timeout as SocketTimeout
+from ssl import SSLCertVerificationError, SSLEOFError
 import subprocess
 import shutil
 import sys
@@ -249,6 +252,70 @@ def test_nightly_proxy_recovery(monkeypatch, failure):
     assert modes == [False, True, True]
 
 
+@pytest.mark.parametrize("proxy", [False, True])
+@pytest.mark.parametrize("failure", ["tls-eof", "incomplete-read"])
+def test_nightly_retries_build_detail(monkeypatch, proxy, failure):
+    for name in ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    if proxy:
+        monkeypatch.setenv("https_proxy", "http://127.0.0.1:7890")
+    payloads = build_obs_fixture()
+    detail = "builds/2026/main/2026-12-02-main-base-nightly.json"
+    requests = []
+    delays = []
+
+    class TruncatedResponse(io.BytesIO):
+        def read(self):
+            raise IncompleteRead(b'{"run_id":')
+
+    def fake_open(self, request, *, direct):
+        path = request.full_url.removeprefix(self.base_url + "/")
+        attempt = (path, direct)
+        first_attempt = attempt not in requests
+        requests.append(attempt)
+        if proxy and not direct:
+            raise URLError(ConnectionResetError("proxy reset"))
+        if path == detail and first_attempt:
+            if failure == "tls-eof":
+                raise URLError(SSLEOFError(8, "UNEXPECTED_EOF_WHILE_READING"))
+            return TruncatedResponse()
+        return io.BytesIO(json.dumps(payloads[path]).encode())
+
+    monkeypatch.setattr(shared_nightly_images.BuildInfoClient, "_open", fake_open)
+    monkeypatch.setattr(shared_nightly_images, "sleep", delays.append)
+    build = shared_nightly_images.latest_nightly_build("a5", "openeuler")
+
+    assert build.tag == ci_tag("a5", "openeuler")
+    assert build.commit() == COMMIT_216_BASE
+    assert requests.count((detail, proxy)) == 2
+    assert delays == [0.5]
+
+
+@pytest.mark.parametrize(
+    "reason,expected_delays",
+    [
+        (SSLEOFError(8, "UNEXPECTED_EOF_WHILE_READING"), [0.5, 1.0]),
+        (SocketTimeout(1, "timed out"), [0.5, 1.0]),
+        (SSLCertVerificationError(1, "certificate verify failed"), []),
+    ],
+)
+def test_build_info_limits_retries_to_temporary_failures(monkeypatch, reason, expected_delays):
+    monkeypatch.setenv("NO_PROXY", "*")
+    requests = []
+    delays = []
+
+    def fail(self, request, *, direct):
+        requests.append(request.full_url)
+        raise URLError(reason)
+
+    monkeypatch.setattr(shared_nightly_images.BuildInfoClient, "_open", fail)
+    monkeypatch.setattr(shared_nightly_images, "sleep", delays.append)
+    with pytest.raises(RuntimeError, match=f"index_main.json.*{reason.strerror}"):
+        shared_nightly_images.BuildInfoClient().fetch_branch_index()
+    assert len(requests) == len(expected_delays) + 1
+    assert delays == expected_delays
+
+
 @pytest.mark.parametrize("platform", ["a2", "a3", "a5"])
 @pytest.mark.parametrize(
     "host,repository",
@@ -461,8 +528,20 @@ def test_download_rejects_unknown_platform(monkeypatch):
         "npu_platform",
         lambda: {"platform": "unknown", "errors": ["npu-smi unavailable"]},
     )
-    with pytest.raises(RuntimeError, match="npu-smi unavailable"):
+    with pytest.raises(RuntimeError, match="无法识别服务器 NPU 平台.*npu-smi unavailable"):
         images.detect_platform()
+
+
+def test_download_reports_board_probe_failure(monkeypatch):
+    monkeypatch.setattr(images, "is_wsl", lambda: False)
+    monkeypatch.setattr(
+        images,
+        "npu_platform",
+        lambda: {"platform": "unknown", "status": "failed", "errors": ["npu-smi board: timed out"]},
+    )
+    args = build_parser().parse_args(["images", "download", "--host", "localhost"])
+    with pytest.raises(RuntimeError, match="NPU 平台探测失败.*npu-smi board: timed out"):
+        args.handler(args)
 
 
 @pytest.mark.parametrize(

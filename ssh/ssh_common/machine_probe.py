@@ -28,9 +28,14 @@ CONFIG_PATHS = (
 )
 
 
-def command(args):
+def command(args, *, retry_timeout=None):
     try:
-        result = subprocess.run(args, capture_output=True, text=True, timeout=8)
+        try:
+            result = subprocess.run(args, capture_output=True, text=True, timeout=8)
+        except subprocess.TimeoutExpired:
+            if retry_timeout is None:
+                raise
+            result = subprocess.run(args, capture_output=True, text=True, timeout=retry_timeout)
         return {
             "returncode": result.returncode,
             "stdout": result.stdout.strip(),
@@ -71,7 +76,9 @@ def npu_platform():
     program = shutil.which("npu-smi")
     if program is None:
         return result
-    response = command(["sudo", "-n", program, "info", "-t", "board", "-i", "0"])
+    response = command(
+        ["sudo", "-n", program, "info", "-t", "board", "-i", "0"], retry_timeout=20
+    )
     result["status"] = "failed"
     if response["returncode"] != 0:
         result["errors"].append(
