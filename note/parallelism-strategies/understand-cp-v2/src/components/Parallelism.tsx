@@ -45,22 +45,27 @@ export function Parallelism({ s,prefill,state,visible,dispatch }: {
   const copies = copiesPerKV(s)
   const tpCopies = kvCopiesInTP(s)
   const kvNote = s.model === 'mla'
-    ? `MLA 共用压缩 KV。当前 ${s.side} 端 KVCache 每头存 ${copies} 份，${copies === 1 ? '无重复' : '有重复'}。`
-    : `KV heads ${s.kvHeads} ${s.kvHeads < s.tp ? '<' : '≥'} TP ${s.tp}，每头在 ${tpCopies} 个 TP rank ${tpCopies === 1 ? '不重复' : '重复存储'}；${s.side} 端 KVCache 每头共 ${copies} 份。`
+    ? `MLA 各 Q 头共享压缩 KV，每个位置的 KVCache 存 ${copies} 份，${copies === 1 ? '无重复' : '有重复'}。`
+    : tpCopies > 1
+      ? `KV heads ${s.kvHeads} < TP ${s.tp}，组内每个 KV 头在 ${tpCopies} 张卡上重复存储。`
+      : `KV heads ${s.kvHeads} ≥ TP ${s.tp}，组内 KV 头不重复。`
   return <div className={styles.map} aria-label={s.side+' 端并行切分'}>
-    <div className={styles.title}><b>TP 按 Q 头切分对应的投影权重</b><span className="kv">{kvNote}</span></div>
-    <div className={styles.content}>
-    <div className={`${styles.head} q`}>
-      <div>
+    <div className={styles.head}>
+      <b className={styles.title}>TP 按 Q 头切分对应的投影权重</b>
+      <div className="q">
         <span>Q 头<br/>TP 坐标</span>
         {sequence(s.qHeads,h => cell(h,headOwners(h,s.qHeads,s.tp)[0],'TP 坐标',true))}
       </div>
+      <span className="kv">{kvNote}</span>
     </div>
     <div className={styles.positions}>
-      {strip('kv',s.side === 'D' ? 'Prefill 的 PCP 计算归属' : 'PCP 切分 Prefill 计算行','PCP',pcp)}
-      {strip('x',s.sp ? 'SP 在 PCP 行内切 X / Y' : 'SP 关闭，X / Y 组内复制','TP',sp)}
-      {strip('cache','DCP 交错切 KVCache 行','分片',i => cachePosition(i,s.dcp,s.interleave).shard)}
-    </div>
+      <div className={styles.title}>
+        <b>PCP、SP、DCP 按 token 位置切分（序列维）</b>
+        <span>同一列对应同一个位置，计算和存储可以分属不同的卡。</span>
+      </div>
+      {strip('kv','PCP 分配 Prefill 计算','PCP',pcp)}
+      {strip('x',s.sp ? 'SP 在 PCP 行内切分 X / Y' : 'SP 关闭，层间 X / Y 复制','TP',sp)}
+      {strip('cache',s.dcp > 1 ? 'DCP 交错切分 KVCache 行' : 'DCP 未切分 KVCache','分片',i => cachePosition(i,s.dcp,s.interleave).shard)}
     </div>
   </div>
 }

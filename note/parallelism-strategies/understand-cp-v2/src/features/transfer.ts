@@ -1,4 +1,4 @@
-import { cacheOwners, headOwners, headRange, rankId, type Range, type Rank, type Stage } from '../core/layout.ts'
+import { cacheOwners, copiesPerKV, headOwners, headRange, rankId, rankLayout, type Range, type Rank, type Stage } from '../core/layout.ts'
 
 export type TransferMode = 'push' | 'pull'
 export type TransferPart = { heads:Range; sourceAt:(position:number) => number }
@@ -41,4 +41,21 @@ export function transferParts(p:Stage, d:Stage, receiver:Rank, mode:TransferMode
     h = next
   }
   return parts
+}
+
+// 两种模式按相同的 KV 头区间切分。对每个接收端和头区间，选定的 P 端副本
+// 在本次请求内固定。不同副本的卡互不重合，比较接收端的第一行即可区分。
+export function transferSourcesDiffer(p:Stage, d:Stage) {
+  if (copiesPerKV(p) === 1) return false
+  for (let id=0; id<d.tp*d.pcp; id++) {
+    const receiver = rankLayout(d,id)
+    if (!receiver.cached) continue
+    const first = receiver.shard * d.interleave
+    const push = transferParts(p,d,receiver,'push')
+    const pull = transferParts(p,d,receiver,'pull')
+    if (push.length !== pull.length) return true
+    if (push.some((part,i) => part.heads[0] !== pull[i].heads[0] ||
+      part.heads[1] !== pull[i].heads[1] || part.sourceAt(first) !== pull[i].sourceAt(first))) return true
+  }
+  return false
 }

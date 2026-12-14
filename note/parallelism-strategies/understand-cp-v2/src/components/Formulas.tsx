@@ -42,7 +42,7 @@ export function Notes({ stages }: { stages: Stage[] }) {
     <p>词嵌入参考 Ascend 的 <code>ops/vocab_parallel_embedding.py</code>。示例未启用新增词条和独立的 embedding TP。PCP 大于 1 时采用默认的 <code>PCP_X_TP</code>，否则按 TP 切词表。P、D 各自查表。</p>
     <p>图中按单请求补到 PCP 组内最大行数，归约后只追踪有效行。实际缓冲区可包含更多填充。浅灰零向量来自词表范围掩码，填充行用灰蓝色单独标记。ID 0 是合法词条。</p>
     <p>投影行表示本地逻辑计算，KVCache 行表示持久保留的历史。临时 AllGather、分块读取和归约缓冲区未计入。interleave size 的单位是 token。使用真实块表时需满足对应后端的块对齐要求。</p>
-    <p>分离时 P 和 D 独立编号，使用各自的模型权重和 KVCache。混部沿用同一套卡和 KVCache。绿色格内的 P 卡号按普通 Mooncake 的单请求主 KV 路径推演。Push 按目标卡选择副本，Pull 取本批第一个请求的副本。图按逻辑行标注来源，不校验物理块对齐，未展开 HiSparse 共享 Host 池、Indexer 和外部卸载。</p>
+    <p>分离时 P 和 D 独立编号，使用各自的模型权重和 KVCache。混部沿用同一套卡和 KVCache。D 端绿色格内的 P 卡号按普通 Mooncake 的单请求主 KV 路径推演。MLA 的 Push 按接收卡选择 P 端副本，Pull 按请求顺序轮换副本，这里取本批第一个请求。只有两种模式选中的来源卡有差异时，才显示切换选项。图按逻辑行标注来源，不校验物理块对齐，未展开 HiSparse 共享 Host 池、Indexer 和外部卸载。</p>
     <p>默认使用稠密因果注意力、单 token Decode 和常规 TP 行并行输出投影。通信按逻辑数据流展示，SP 图只补齐单个请求所需的 TP 行，忽略批处理、图捕获和后端额外填充。其他模型和算子融合路径的通信边界可能不同。</p>
     <p>规则依据为本地 vLLM 9d86a6a392 的 <code>parallel_state.py</code>、<code>QKVParallelLinear</code>、<code>deepseek_v2.py</code> 及 vLLM-Ascend 2b915ffc9 的 <code>worker/v2/pcp_manager.py</code>、<code>compute_slot_mappings.py</code>、<code>attention/mla_v1.py</code>、<code>attention/context_parallel/mla_cp.py</code>、<code>context_parallel/common_cp.py</code> 和 <code>ops/triton/dcp/dcp_a2a.py</code>。图采用 DCP 通信组内 KV 头一致的等宽布局，后端支持范围还取决于模型和设备。</p>
     <p>SP 参考 <code>DeepseekV2DecoderLayer.forward</code> 和 Ascend 的 <code>patch_deepseek_v2.py</code>。假定前一层输出和本层 MoE 输入都沿 token 切分。首次进入 SP 层时，若输入已复制，可直接做投影并在输出处首次切分。离开 SP 时需恢复完整行。</p>

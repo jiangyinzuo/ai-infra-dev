@@ -1,7 +1,7 @@
 import { Fragment, useState, type CSSProperties, type ReactNode } from 'react'
 import { copiesPerKV, countInRange, kvHeadForQuery, rankLayout, spSize, trace, type Group, type Stage, type Rank } from '../core/layout.ts'
 import { sequenceLayout } from '../features/sequence.ts'
-import { transferLimit, transferParts, type TransferMode, type TransferPart } from '../features/transfer.ts'
+import { transferLimit, transferParts, transferSourcesDiffer, type TransferMode, type TransferPart } from '../features/transfer.ts'
 import { corpusLength, corpusVerses } from '../core/tokens.ts'
 import { embeddingOwner, vocabShard } from '../features/embedding.ts'
 import { indices, pageSize, rangeText, sequence, within } from '../format.ts'
@@ -63,7 +63,6 @@ export function Follow({ stages, state, dispatch, pickRank }: View & { pickRank:
 function Poem({ state, dispatch, visible }: { state: State; dispatch: Dispatch; visible: number[] }) {
   const { config:{tokens,corpus}, token, input } = state
   const verses = corpusVerses(corpus)
-  const name = corpus === 'jiu' ? '李白《将进酒》' : '《桃花源记》第一段'
   const selectedID = input.ids[token]
   const lines = verses.filter(([start]) => start < tokens)
   return <div className={styles.poem}>
@@ -73,10 +72,10 @@ function Poem({ state, dispatch, visible }: { state: State; dispatch: Dispatch; 
         <option value="jiu">李白《将进酒》</option>
         <option value="tao">《桃花源记》第一段</option>
       </select></label>
-      <span>{name} · 每字或标点一个 token，同字复用随机 ID；两段文本的共有字符也使用相同 ID。</span>
-      {lines.length > 1 && <span>点字切换诗句，显示位置 {rangeText([visible[0],visible.at(-1)!+1])}，行数按全部 {tokens} 个位置统计。</span>}
-      {tokens < corpusLength(corpus) && <button onClick={() => dispatch({ type:'configure', changes:{ tokens:corpusLength(corpus) } })}>使用全文（{corpusLength(corpus)} 个 token）</button>}
-      {input.edited && <><button onClick={() => dispatch({ type:'restore-ids' })}>恢复原文</button><span>□ 表示诗外词条</span></>}
+      <span>每字或标点算一个 token。两段文本共用同一套模拟 ID，同字同 ID。</span>
+      {lines.length > 1 && <span>点字切换显示范围。当前显示位置 {rangeText([visible[0],visible.at(-1)!+1])}，共 {tokens} 个位置参与计算。</span>}
+      {tokens < corpusLength(corpus) && <button onClick={() => dispatch({ type:'configure', changes:{ tokens:corpusLength(corpus) } })}>{corpus === 'jiu' ? '使用全文' : '使用整段'}（{corpusLength(corpus)} 个 token）</button>}
+      {input.edited && <><button onClick={() => dispatch({ type:'restore-ids' })}>恢复原文</button><span>□ 表示示例文本以外的词条</span></>}
     </div>
     <div className={styles.verses} style={{ gridTemplateRows:`repeat(${Math.ceil(lines.length/3)}, auto)` }}>
       {lines.map(([start,end]) => <div key={start} className={start === visible[0] ? styles.currentVerse : styles.verse}>
@@ -224,12 +223,12 @@ function RankGroup({ s, prefill, state, dispatch, visible, source }: StageView &
         <button aria-label="下一页 rank" disabled={(page+1)*pageSize >= n} onClick={() => setPage(page+2)}>›</button>
       </div>}
     </div>
+    <Parallelism s={s} prefill={prefill} state={state} visible={visible} dispatch={dispatch}/>
     <div className="column-head"><span>Rank / 坐标</span><span className="embed">词表 E</span><span>Attention 权重</span>
       <div className="axis-row"><span className="axis-key"><b>Token</b>位置<span className="embed">Token ID</span></span>
         <div className="axis-tokens">{visible.map(pos)}</div>
         <span className="col-count">行数</span><span className="next-heading">{s.side === 'P' ? '下一步' : pos(s.tokens)}</span></div>
     </div>
-    <Parallelism s={s} prefill={prefill} state={state} visible={visible} dispatch={dispatch}/>
     {ids.map(id => {
       const r = rankLayout(s,id)
       const selected = state.focus.side === s.side && state.focus.id === id
@@ -254,9 +253,11 @@ function RankGroup({ s, prefill, state, dispatch, visible, source }: StageView &
 export function Ranks(props: View) {
   const { stages, state, dispatch } = props
   const { tokens, model } = state.config
-  const [mode,setMode] = useState<TransferMode | 'off'>('off')
+  const [choice,setChoice] = useState<TransferMode | 'off'>('push')
   const [prefill,decode] = stages
-  const limit = decode && mode !== 'off' ? transferLimit(prefill,decode) : ''
+  const limit = decode ? transferLimit(prefill,decode) : ''
+  const differs = decode && !limit && transferSourcesDiffer(prefill,decode)
+  const mode = differs ? choice : 'push'
   const source = decode && mode !== 'off' && !limit ? { p:prefill, mode } : undefined
   // 仅截取逐卡图的可见列。并行分片、通信和行数统计始终使用整个请求。
   const position = Math.min(state.token,tokens-1)
@@ -272,10 +273,10 @@ export function Ranks(props: View) {
           <span><i className="cache"/>KVCache</span>
           <span><i className="y"/>{outputLabel}</span>
         </div>
-        {decode && <div className="transfer-switch" role="radiogroup" aria-label="KVCache 来源">
+        {differs && <div className="transfer-switch" role="radiogroup" aria-label="KVCache 来源">
           KVCache 来源
           {(['off','push','pull'] as const).map(value => <label key={value}>
-            <input type="radio" name="transfer" value={value} checked={mode === value} onChange={() => setMode(value)}/>
+            <input type="radio" name="transfer" value={value} checked={mode === value} onChange={() => setChoice(value)}/>
             {{off:'隐藏',push:'Push',pull:'Pull'}[value]}
           </label>)}
         </div>}
@@ -288,14 +289,15 @@ export function Ranks(props: View) {
       <div className="canvas" id="ranks" ref={ref} style={{ '--n':visible.length } as CSSProperties}>
         {stages.map((s,i) => <Fragment key={s.side}>
           {i > 0 && <div className="connect">↓<span><b>历史 KVCache 交接</b>　{limit || (source ?
-            <>D 端绿色格内标出来源 P 卡。{mode === 'push' ? 'Push 按目标卡选择 P 端副本。' : 'Pull 按本批首个请求选择第一份可用副本。'}下一步由 D 端计算。</>
+            <>D 端绿色格内标出来源 P 卡。{!differs ? '本次请求的 Push 和 Pull 来源相同。' :
+              mode === 'push' ? 'Push 按接收卡选择 P 端副本。' : 'Pull 按请求轮换副本，图中取本批第一个请求。'}下一步由 D 端计算。</>
             : <>{tokens} 行按 D 端布局存放。Q 和权重不随请求传输。</>)}</span></div>}
           <RankGroup s={s} prefill={prefill ?? s} state={state} dispatch={dispatch} visible={visible} source={s.side === 'D' ? source : undefined}/>
         </Fragment>)}
       </div>
       <div className="guide" id="guide">
         {state.token === tokens ? '正在查看新增的 Decode 位置。' : '点击任一格追踪 token，点击卡号切换 rank。'}
-        {' '}白点标出所选位置和头的归属。行数统计全部历史。下一步单独显示位置 {tokens}。
+        {' '}白点{source && '或深绿色格'}标出所选位置和头的归属。行数统计全部历史。下一步单独显示位置 {tokens}。
       </div>
     </section>
 }

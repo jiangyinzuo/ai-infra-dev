@@ -14,7 +14,11 @@ const jiuLines = [
   "五花马，千金裘，呼儿将出换美酒，",
   "与尔同销万古愁。"
 ]
-const taoLines = ['晋太元中，武陵人捕鱼为业。缘溪行，忘路之远近。忽逢桃花林，夹岸数百步，中无杂树，芳草鲜美，落英缤纷。']
+const taoLines = [
+  '晋太元中，武陵人捕鱼为业。缘溪行，',
+  '忘路之远近。忽逢桃花林，夹岸数百步，',
+  '中无杂树，芳草鲜美，落英缤纷。'
+]
 
 const corpusLines = { jiu:jiuLines, tao:taoLines }
 export type Corpus = keyof typeof corpusLines

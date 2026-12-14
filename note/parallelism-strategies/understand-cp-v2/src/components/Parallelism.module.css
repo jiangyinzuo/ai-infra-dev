@@ -1,5 +1,6 @@
 .map {
-  display: block;
+  display: grid;
+  grid-template-columns: var(--rank) var(--vocab) var(--weights) minmax(0, 1fr);
   padding: 6px var(--gutter);
   background: #f8fafc;
   border-top: 1px solid #e7edf3;
@@ -8,21 +9,13 @@
 }
 
 .title {
-  display: flex;
-  align-items: baseline;
-  gap: 16px;
   text-align: left;
-  padding-bottom: 3px;
+  font-size: 13px;
+  color: var(--navy);
 }
 
-.title b { color: var(--q); white-space: nowrap; }
-.title .kv { font-weight: 500; line-height: 1.35; }
-
-.content {
-  display: grid;
-  grid-template-columns: var(--rank) var(--vocab) var(--weights) minmax(0, 1fr);
-  align-items: center;
-}
+.title span { margin-left: 12px; font-size: 12px; color: var(--muted); }
+.head, .positions { display: grid; gap: 3px; align-content: start; }
 
 .head {
   grid-column: 1 / 4;
@@ -34,7 +27,6 @@
   display: flex;
   gap: 1px;
   align-items: end;
-  margin-top: 3px;
   color: var(--muted);
 }
 
@@ -42,6 +34,7 @@
 
 .cell {
   display: grid;
+  grid-template-columns: 1fr;
   flex: 1;
   gap: 1px;
   min-width: 0;
@@ -63,6 +56,5 @@
 .cell[aria-pressed="true"] b { background: var(--c); color: white; }
 .cell:hover b { outline: 1px solid var(--c); }
 
-.positions { display: grid; gap: 3px; }
 .positions :global(.row-label) { text-align: left; }
 .positions :global(.next-cell) button { height: auto; }
