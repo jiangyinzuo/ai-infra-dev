@@ -6,21 +6,21 @@ import styles from './Parallelism.module.css'
 
 // 表头和逐卡图共用位置列。TP 以头为横轴，其余三项以位置为横轴。
 // SP 先取该位置所在的 PCP 行，再按本行的实际 token 顺序切给 TP 通信组。
-export function Parallelism({ s,prefill,state,visible,dispatch }: {
-  s:Stage; prefill:Stage; state:State; visible:number[]; dispatch:Dispatch
+export function Parallelism({ s,state,visible,dispatch }: {
+  s:Stage; state:State; visible:number[]; dispatch:Dispatch
 }) {
+  const { prefix,prompt } = s.plan
   const ranks = sequence(s.pcp,p => rankLayout(s,p*s.tp))
   const rows = ranks.map(rank => sequenceLayout(s,rank,false))
   const next = sequenceLayout(s,ranks[0],true)
-  const pcpStage = s.side === 'D' ? prefill : s
   function pcp(i:number) {
-    if (i >= pcpStage.tokens) return '—'
-    const [start,end] = projectionRows(pcpStage,i)
+    const [start,end] = projectionRows(s,i)
     return end-start === 1 ? start : '全'
   }
   function sp(i:number) {
     if (!s.sp) return s.tp === 1 ? 0 : '全'
-    const layout = i === s.tokens ? next : rows[projectionRows(s,i)[0]]
+    if (i >= s.tokens) return next.shards.findIndex(shard => shard.valid.length > 0)
+    const layout = rows[projectionRows(s,i)[0]]
     return layout.shards.findIndex(shard => shard.valid.includes(i))
   }
   function cell(i:number,owner:number|'全'|'—',axis:string,head=false) {
@@ -32,14 +32,16 @@ export function Parallelism({ s,prefill,state,visible,dispatch }: {
     </button>
   }
   function strip(style:string,title:string,axis:string,assign:(i:number)=>number|'全'|'—') {
-    const item = (i:number) => cell(i,assign(i),axis)
-    const history = style === 'cache' || s.side !== 'D'
+    const item = (i:number) => cell(i,s.side === 'P' && i >= s.tokens ? '—' : assign(i),axis)
+    const history = s.side === 'D' && style !== 'cache' ? visible.filter(i => i < prefix).length : 0
     return <div className={`data-row ${style}`}>
       <span className="row-label">{title}</span>
-      <div className="blocks">{history ? visible.map(item) :
-        <span className="empty-caption">历史位置已在 P 端计算</span>}</div>
+      <div className="blocks">
+        {history > 0 && <span className="empty-caption" style={{ gridColumn:'span '+history }}>前缀已在 P 端计算</span>}
+        {visible.slice(history).map(item)}
+      </div>
       <span>{axis}</span>
-      <span className="next-cell">{s.side !== 'P' && item(s.tokens)}</span>
+      <span className="next-cell">{s.side !== 'P' && item(prompt)}</span>
     </div>
   }
   const copies = copiesPerKV(s)
@@ -63,7 +65,7 @@ export function Parallelism({ s,prefill,state,visible,dispatch }: {
         <b>PCP、SP、DCP 按 token 位置切分（序列维）</b>
         <span>同一列对应同一个位置，计算和存储可以分属不同的卡。</span>
       </div>
-      {strip('kv','PCP 分配 Prefill 计算','PCP',pcp)}
+      {strip('kv',s.side === 'D' ? 'PCP 分配 Decode 计算' : 'PCP 分配 Prefill 计算','PCP',pcp)}
       {strip('x',s.sp ? 'SP 在 PCP 行内切分 X / Y' : 'SP 关闭，层间 X / Y 复制','TP',sp)}
       {strip('cache',s.dcp > 1 ? 'DCP 交错切分 KVCache 行' : 'DCP 未切分 KVCache','分片',i => cachePosition(i,s.dcp,s.interleave).shard)}
     </div>

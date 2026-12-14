@@ -4,7 +4,8 @@
  * 约定
  *   tp、pcp、dcp 是并行度，p、t 是一张卡的 PCP / TP 坐标。
  *   qHeads 是模型的 Q 头总数，kvHeads 是显式 K/V 头数，MLA 用 1 条共享潜向量。
- *   tokens 是一次 Prefill 的新 token 数，interleave 是连续分给同一分片的行数。
+ *   config.tokens 是原始 prompt 长度。stage.tokens 是 P 实算长度或 D 本步计算前的历史长度。
+ *   interleave 是连续分给同一分片的行数。
  *   所有编号从 0 开始。范围 [start, end) 不含 end。
  *
  * 例子
@@ -22,6 +23,7 @@ export type Config = typeof defaultDims & {
   model: Model
   corpus: Corpus
   split: boolean
+  recompute: 'ignore' | 'mla' | 'linear'
   tokens: number
   vocabSize: number
   qHeads: number
@@ -40,6 +42,7 @@ export type Config = typeof defaultDims & {
 
 export type Stage = Pick<Config, 'model' | 'corpus' | 'qHeads' | 'kvHeads' | 'tokens' | 'vocabSize' | 'tp' | 'pcp' | 'dcp' | 'interleave' | 'sp'> & {
   side: Side
+  plan: ReturnType<typeof promptPlan>
   dims: ReturnType<typeof dimensions>
 }
 export type Rank = ReturnType<typeof rankLayout>
@@ -89,18 +92,47 @@ export function spSize(enabled: boolean, tp: number) {
   return enabled && tp > 1 ? tp : 1
 }
 
+// vLLM 在完整命中后回退一个位置来计算采样所需的 logits。
+// Mooncake 遇到递归状态组时提前截短 P 的请求，单 token 请求除外。
+// prefix 是 D 复用的逻辑行数，不推断底层按块搬运的字节数。
+export function promptPlan({ split, tokens, recompute }: Config) {
+  const mode = split ? recompute : 'ignore'
+  const last = tokens - 1
+  const truncated = mode === 'linear' && tokens > 1
+  const prefill = truncated ? last : tokens
+  const prefix = mode === 'ignore' ? tokens : last
+  return { mode, prompt:tokens, last, truncated, prefill, prefix }
+}
+
 // 1. 一套实例占用 TP × PCP 张卡。DCP 和 SP 复用现有卡。
 // 两端使用相同模型。分离时各自配置并行度和 KV 的 interleave size。
 export function stages(config: Config): Stage[] {
-  const { tp, pcp, dcp, qHeads, kvHeads, tokens, interleave, model } = config
-  const shared = { qHeads, kvHeads, tokens, corpus:config.corpus, vocabSize:config.vocabSize, model, dims: dimensions(config) }
-  const prefill: Stage = { ...shared, sp: config.sp && tp > 1, tp, pcp, dcp, interleave, side: config.split ? 'P' : 'R' }
+  const { tp, pcp, dcp, qHeads, kvHeads, interleave, model } = config
+  const plan = promptPlan(config)
+  const shared = { qHeads, kvHeads, plan, corpus:config.corpus, vocabSize:config.vocabSize, model, dims: dimensions(config) }
+  const prefill: Stage = { ...shared, tokens:plan.prefill, sp: config.sp && tp > 1, tp, pcp, dcp, interleave, side: config.split ? 'P' : 'R' }
   if (!config.split) return [prefill]
   const decode: Stage = {
-    ...shared, sp: config.decodeSP && config.decodeTP > 1, side: 'D', tp: config.decodeTP, pcp: config.decodePCP,
+    ...shared, tokens:plan.prefix, sp: config.decodeSP && config.decodeTP > 1, side: 'D', tp: config.decodeTP, pcp: config.decodePCP,
     dcp: config.decodeDCP, interleave: config.decodeInterleave,
   }
   return [prefill, decode]
+}
+
+// 逐卡图同时展示 D 首次前向与下一步。明细每次只展开一次前向。
+export function stepAt(stage: Stage, position: number): Stage {
+  if (stage.side === 'D' && position === stage.plan.prompt) return { ...stage, tokens:position }
+  return stage
+}
+
+export function inputStage([prefill, decode]: Stage[], position: number) {
+  return decode && position >= decode.plan.prefix ? stepAt(decode,position) : prefill
+}
+
+export function hasInput(stage: Stage, position: number) {
+  if (stage.side === 'P') return position < stage.plan.prefill
+  if (stage.side === 'D') return position >= stage.plan.prefix
+  return true
 }
 
 // 选 GQA 时，从 Q 头数的真因数中选一个能在两端均分或复制的 KV 头数。
@@ -137,7 +169,7 @@ export function validate(config: Config) {
     const { tp, pcp, dcp, qHeads, kvHeads, model } = stage
     const side = { P: 'Prefill 端', D: 'Decode 端', R: '混部实例' }[stage.side]
     for (const key of ['qHeads','kvHeads','tokens','tp','pcp','dcp','interleave'] as const) {
-      const n = stage[key]
+      const n = key === 'tokens' ? config.tokens : stage[key]
       const max = key === 'interleave' ? maxInput : key === 'tokens' ? corpusLength(config.corpus) : limits[key]
       if (!Number.isInteger(n) || n < 1 || n > max) {
         const label = {qHeads:'Q heads',kvHeads:'KV heads',tokens:'Num Tokens',interleave:'interleave size',tp:'TP',pcp:'PCP',dcp:'DCP'}[key]

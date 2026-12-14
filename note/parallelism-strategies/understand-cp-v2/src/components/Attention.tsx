@@ -14,12 +14,15 @@ export function Attention({ stages, stage:s, rank:r, state, dispatch }: {
   const ref = useMatrixScale('steps')
   const groups = attentionGroups(s,r)
   const { token,head } = state
+  const promptTail = s.side === 'D' && s.tokens === s.plan.last
   const group = (name:string, ids:Group) => <span><b>{name} 通信组</b>　{ownerText(ids,s.side)}</span>
   function phase(decode:boolean) {
     const props = { s,r,groups,decode }
     const active = decode ? r.projectNext : r.projected > 0
     return <>
-      <h3>{decode ? 'Decode · 位置 '+s.tokens : 'Prefill · '+s.tokens+' 个位置'}</h3>
+      <h3>{decode ? 'Decode · 位置 '+s.tokens : 'Prefill · '+s.tokens+' 个位置'}
+        {s.side === 'P' && s.plan.truncated && '（最后一个 prompt token 留给 D）'}
+        {promptTail && (s.plan.truncated ? '（D 首次计算）' : '（D 重算）')}</h3>
       <InputSteps {...props}/>
       {active && <>
         {decode ? <Decode {...props} head={head}/> : <Prefill {...props} token={token} head={head}/>}
@@ -41,6 +44,7 @@ export function Attention({ stages, stage:s, rank:r, state, dispatch }: {
     </div>
     <div id="comm-groups">{group('TP',groups.row)}{group('PCP',groups.column)}{group('DCP',groups.shards)}</div>
     <p id="matrix-key">输入投影中，行号表示 token 位置，列组上方是头编号。<b>（头数 × 每头维度）</b>合为一条轴，粗线分隔各头。点击矩阵可放大查看。</p>
+    {promptTail && <p className="replay-note">D 首步输入位置 {s.tokens}「{state.input.characters[s.tokens]}」。当前 {s.model.toUpperCase()} 层可见 {s.tokens} 行前缀和当前行，共 {s.tokens+1} 行。模型最终用该位置的 logits 采样位置 {s.plan.prompt} 的首个生成 token。</p>}
     {s.sp && <p className="sp-note"><b>SP 复用本行 TP 通信组。</b>层间按 token 行做 RMSNorm，Attention 内按头分工。SP 不改变 PCP 分工、权重切分和 KVCache 的归属。</p>}
     <div id="comm-steps" ref={ref}>
       {s.model !== 'mla' && s.dcp > 1 && <p>当前后端仅对 MLA 等模型支持 DCP。以下为该配置的数学推演。</p>}

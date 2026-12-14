@@ -44,3 +44,29 @@
   background: var(--navy);
   color: white;
 }
+
+.replay {
+  display: grid;
+  gap: 6px;
+  margin: 0 21px 10px;
+  padding: 9px 12px;
+  border: 1px solid #d8e3ea;
+  border-left: 3px solid var(--cache);
+  border-radius: 5px;
+  background: #f8fbfc;
+  color: #40576b;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.replayFlow { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; font-size: 14px; }
+.replayFlow > strong { padding: 1px 6px; border-radius: 4px; background: #fff2dc; color: #875515; }
+.replay b { color: var(--navy); }
+.handoff { width: 100%; border-collapse: collapse; text-align: left; }
+.handoff :is(th,td) { padding: 3px 12px; border-bottom: 1px solid var(--line); }
+.handoff :is(th,td):first-child { padding-left: 0; width: 16%; }
+.handoff :is(th,td):nth-child(2) { width: 38%; }
+.handoff thead { color: var(--muted); font-size: 12px; }
+.handoff tbody th { color: var(--navy); }
+.tail { padding: 2px 6px; color: #075c49; border-color: #83b6a9; font-weight: 600; }
+.tail[aria-pressed="true"] { color: white; background: var(--navy); }

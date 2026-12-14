@@ -1,10 +1,10 @@
-import { defaultDims, gqaHeads, stages, validate, type Config, type Side } from './core/layout.ts'
+import { defaultDims, gqaHeads, inputStage, stages, trace, validate, type Config, type Side } from './core/layout.ts'
 import { bound, pageSize } from './format.ts'
 import { corpusLength, defaultVocabSize, poemLength, sampleTokens, type TokenInput } from './core/tokens.ts'
 
 const initial: Config = {
   ...defaultDims, model:'mla', corpus:'jiu', qHeads:8, kvHeads:1, tokens:16, vocabSize:defaultVocabSize, split:true,
-  tp:2, pcp:2, dcp:4, sp:false, interleave:2,
+  recompute:'mla', tp:2, pcp:2, dcp:4, sp:false, interleave:2,
   decodeTP:2, decodePCP:1, decodeDCP:1, decodeSP:false, decodeInterleave:2,
 }
 
@@ -52,6 +52,16 @@ export type Action =
 
 export type Dispatch = (action: Action) => void
 
+// 只在切换位置时跟随计算端。之后可自由选择其他 rank 查看同一步的分工。
+function selectPosition(state: State, token: number): State {
+  const next = { ...state,token }
+  if (!state.config.split) return next
+  const stage = inputStage(stages(state.config),token)
+  if (stage.side === state.focus.side) return next
+  const id = trace(stage,token,state.head).qRanks.at(0)
+  return update(next,{ type:'select',side:stage.side,id })
+}
+
 export function update(state: State, action: Action): State {
   switch (action.type) {
     case 'example': return preset(action.name)
@@ -59,7 +69,7 @@ export function update(state: State, action: Action): State {
       const { side, id } = action
       return { ...state, focus:{ side,id }, pages:{ ...state.pages, [side]:Math.floor(id/pageSize) } }
     }
-    case 'token': return { ...state, token:bound(action.value, 0, state.config.tokens) }
+    case 'token': return selectPosition(state,bound(action.value, 0, state.config.tokens))
     case 'id': {
       const ids = state.input.ids.slice()
       ids[state.token] = bound(action.value,0,state.config.vocabSize-1)
@@ -99,5 +109,6 @@ export function update(state: State, action: Action): State {
     if (focus.side === s.side) focus.id = Math.min(focus.id,last)
     pages[s.side] = Math.min(pages[s.side], Math.floor(last/pageSize))
   }
-  return { ...next, pages, focus, token:Math.min(state.token,c.tokens), head:Math.min(state.head,c.qHeads-1) }
+  const result = { ...next, pages, focus, token:Math.min(state.token,c.tokens), head:Math.min(state.head,c.qHeads-1) }
+  return 'recompute' in changes && result.token === c.tokens-1 ? selectPosition(result,result.token) : result
 }

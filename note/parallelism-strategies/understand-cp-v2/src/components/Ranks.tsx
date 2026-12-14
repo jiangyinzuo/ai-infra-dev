@@ -1,5 +1,5 @@
 import { Fragment, useState, type CSSProperties, type ReactNode } from 'react'
-import { copiesPerKV, countInRange, kvHeadForQuery, rankLayout, spSize, trace, type Group, type Stage, type Rank } from '../core/layout.ts'
+import { copiesPerKV, countInRange, hasInput, inputStage, kvHeadForQuery, rankLayout, spSize, trace, type Group, type Stage, type Rank } from '../core/layout.ts'
 import { sequenceLayout } from '../features/sequence.ts'
 import { transferLimit, transferParts, transferSourcesDiffer, type TransferMode, type TransferPart } from '../features/transfer.ts'
 import { corpusLength, corpusVerses } from '../core/tokens.ts'
@@ -20,8 +20,9 @@ const outputLabel = 'Y 输出 hidden states'
 export function Follow({ stages, state, dispatch, pickRank }: View & { pickRank:boolean }) {
   const { token, head, config:c } = state
   const next = token === c.tokens
-  const from = next ? stages.at(-1)! : stages[0]
-  const origin = trace(from, token, head)
+  const from = inputStage(stages,token)
+  const tail = from.side === 'D' && !next
+  const origin = trace(from,token,head)
   const id = state.input.ids[token]
   const owner = embeddingOwner(from,id)
   function part(label: string, s: Stage, group: Group, style: string) {
@@ -54,8 +55,9 @@ export function Follow({ stages, state, dispatch, pickRank }: View & { pickRank:
       {part('查词表',from,{ count:1, at:() => owner.rank },'embed')}
       {part(`Q 头 ${head} 投影`,from,origin.qRanks,'q')}
       {part(c.model === 'mla' ? '压缩 KV 投影' : `KV 头 ${origin.kvHead} 投影`,from,origin.kvRanks,'kv')}
-      {part(c.split && !next ? 'P KVCache' : 'KVCache',from,origin.cacheRanks,'cache')}
-      {c.split && !next && part('D KVCache',stages[1],trace(stages[1],token,head).cacheRanks,'cache')}
+      {tail && !from.plan.truncated && part('P 本地 KVCache',stages[0],trace(stages[0],token,head).cacheRanks,'cache')}
+      {part(tail ? 'D 本地写入 KVCache' : c.split && !next ? 'P KVCache' : 'KVCache',from,origin.cacheRanks,'cache')}
+      {c.split && !next && !tail && part('D KVCache',stages[1],trace(stages[1],token,head).cacheRanks,'cache')}
     </div>
   </section>
 }
@@ -97,41 +99,48 @@ type StageView = { s: Stage; state: State; dispatch: Dispatch; visible: number[]
 
 function Tracks({ s, r, state, dispatch, visible, source }: StageView & { r: Rank }) {
   const { head, token } = state
+  const { prompt,prefix,truncated } = s.plan
   const mla = s.model === 'mla'
   const kv = kvHeadForQuery(head,s.qHeads,s.kvHeads)
-  const layerRows = sequenceLayout(s,r,false).local.valid
-  const nextRow = sequenceLayout(s,r,true).local.valid.length > 0
+  const layerRows = new Set(sequenceLayout(s,r,false).local.valid)
+  const decodeRow = sequenceLayout(s,r,true).local.valid.length > 0
   const shard = vocabShard(s,r.p,r.t)
-  function lookup(i:number) {
-    const id = state.input.ids[i]
-    return id >= shard.start && id < shard.start+shard.valid
-  }
+  const positions = indices([0,prompt])
+
   function track(style:'embed'|'q'|'kv'|'cache'|'x'|'y'|'x0', label:ReactNode, text:string, part?:TransferPart) {
     const cache = style === 'cache'
-    const embedding = style === 'embed'
     const hidden = style === 'x' || style === 'y'
     const match = style === 'q' ? within(head,r.q) : style === 'kv' || cache ? within(kv,part?.heads ?? r.kv) : true
-    const future = embedding ? lookup(s.tokens) : hidden ? nextRow : cache ? r.cacheNext : r.projectNext
-    const empty = !cache && s.side === 'D'
-    const size = embedding ? sequence(s.tokens,lookup).filter(Boolean).length :
-      hidden ? layerRows.length : cache ? r.cached : r.projected
-    const message = style === 'q' ? '不接收历史 Q' : style === 'kv' ? '历史 KV 来自 P 端' : '本端仅计算下一步'
+    // KVCache 由 DCP 决定落点。单 token 投影、SP 层间行和查表各自有独立的归属。
+    function active(i:number) {
+      if (cache) return (s.side !== 'P' || i < s.tokens) && countInRange(s,r,i,i+1,true) > 0
+      if (!hasInput(s,i)) return false
+      if (style === 'embed') {
+        const id = state.input.ids[i]
+        return id >= shard.start && id < shard.start+shard.valid
+      }
+      if (s.side === 'D' || i === prompt) return hidden ? decodeRow : r.projectNext
+      return hidden ? layerRows.has(i) : countInRange(s,r,i,i+1,false) > 0
+    }
+    const empty = s.side === 'D' && !cache && prefix === prompt
     function cell(i:number) {
-      const next = i === s.tokens
-      const on = next ? future : embedding ? lookup(i) : hidden ? layerRows.includes(i) : countInRange(s,r,i,i+1,cache) > 0
-      const id = state.input.ids[i]
-      const from = part && on && !next ? 'P'+part.sourceAt(i) : ''
-      const title = `${s.side}${r.id} · ${text} · 位置 ${i}「${state.input.characters[i]}」 · ID ${id} · ${from ? '来自 '+from : on ? '有' : '无'}`
+      const on = active(i)
+      const local = on && s.side === 'D' && i === prefix && i < prompt
+      const skipped = s.side === 'P' && i >= s.tokens
+      const from = part && on && i < prefix ? 'P'+part.sourceAt(i) : ''
+      const action = skipped ? 'P 不计算，留给 D' : from ? '复用 '+from+' 的 KVCache' :
+        local ? (cache ? 'D 本地写入 KVCache' : truncated ? 'D 首次计算' : 'D 重算') : on ? '有' : '无'
+      const title = `${s.side}${r.id} · ${text} · 位置 ${i}「${state.input.characters[i]}」 · ID ${state.input.ids[i]} · ${action}`
       return <button key={i} tabIndex={-1} data-pos={i} title={title} aria-label={title}
-        data-source={from || undefined}
-        className={`${next ? '' : 'tok'}${on ? ' on' : ''}${on && match && token === i ? ' focus' : ''}`}
-        onClick={() => dispatch({ type:'token', value:i })}>{from}</button>
+        data-source={from || undefined} data-local-replay={local || undefined} data-p-skipped={skipped || undefined}
+        className={`${i === prompt ? '' : 'tok'}${on ? ' on' : ''}${on && match && token === i ? ' focus' : ''}`}
+        onClick={() => dispatch({ type:'token', value:i })}>{from || (local && cache ? 'D' : '')}</button>
     }
     return <div className={`data-row ${style}`} key={part?.heads[0] ?? style}>
       <span className="row-label" title={text}>{label}</span>
-      <div className="blocks">{empty ? <span className="empty-caption">{message}</span> : visible.map(cell)}</div>
-      <span className="count">{empty ? '—' : size}</span>
-      <span className="next-cell">{s.side !== 'P' && cell(s.tokens)}</span>
+      <div className="blocks">{empty ? <span className="empty-caption">历史位置已在 P 端计算</span> : visible.map(cell)}</div>
+      <span className="count">{positions.filter(active).length}</span>
+      <span className="next-cell">{s.side !== 'P' && cell(prompt)}</span>
     </div>
   }
   const qLabel = 'Q 头 ' + rangeText(r.q)
@@ -161,8 +170,7 @@ export function pageRanks(s: Stage, state: State) {
 function EmbeddingShard({ s,r,state }: { s:Stage; r:Rank; state:State }) {
   const { width,start,valid } = vocabShard(s,r.p,r.t)
   const id = state.input.ids[state.token]
-  const active = state.token === s.tokens ? s.side !== 'P' : s.side !== 'D'
-  const hit = active && id >= start && id < start+valid
+  const hit = hasInput(s,state.token) && id >= start && id < start+valid
   const span = valid ? rangeText([start,start+valid]) : '仅填充'
   // 每次只生成一页的矩阵和行标。行号对应分片中的实际行，填充行没有 Token ID。
   const rowsPerPage = 64
@@ -194,27 +202,34 @@ function EmbeddingShard({ s,r,state }: { s:Stage; r:Rank; state:State }) {
   </div>
 }
 
-function RankGroup({ s, prefill, state, dispatch, visible, source }: StageView & { prefill:Stage }) {
+function RankGroup({ s, state, dispatch, visible, source }: StageView) {
+  const { prompt,prefix,truncated } = s.plan
   const n = s.tp*s.pcp
   const page = state.pages[s.side]
   const ids = pageRanks(s,state)
   const setPage = (v:number) => dispatch({ type:'select', side:s.side, id:(v-1)*pageSize })
   const title = { P:'Prefill', D:'Decode', R:'Prefill 与 Decode 混部' }[s.side]
   function pos(i:number) {
-    const next = i === s.tokens
+    const next = i === prompt
     const id = state.input.ids[i]
-    const history = s.side === 'D' && !next
-    const title = `位置 ${i}「${state.input.characters[i]}」，Token ID ${id}${history ? '，仅读取历史 KVCache' : ''}`
+    const history = s.side === 'D' && i < prefix
+    const replay = s.side === 'D' && i === prefix && !next
+    const skipped = s.side === 'P' && i >= s.tokens
+    const note = skipped ? '留给 D' : replay ? (truncated ? 'D 计算' : 'D 重算') : ''
+    const title = `位置 ${i}「${state.input.characters[i]}」，Token ID ${id}${history ? '，复用前缀 KVCache' : note ? '，'+note : ''}`
     return <button key={i} data-pos={i} title={title} aria-label={title}
-      className={`tok-number${i === state.token ? ' focus' : ''}`}
+      className={`tok-number${i === state.token ? ' focus' : ''}${skipped ? ' skipped' : ''}${replay ? ' replay' : ''}`}
       onClick={() => dispatch({ type:'token',value:i })}>
       <b>{state.input.characters[i]}</b><span>{next && '下一步 '}{i}</span><small>{id}</small>
+      {note && <em className="token-note">{note}</em>}
     </button>
   }
   return <>
     <div className="stage-top">
       <div><span className={`stage-badge ${s.side}`}>{s.side}</span><strong>{title}</strong>
         <span>TP {s.tp} · SP = {spSize(s.sp,s.tp)} · PCP {s.pcp} · DCP {s.dcp} · interleave size {s.interleave}</span>
+        {s.side === 'P' && <strong>计算 {s.tokens} / {prompt} 个 prompt token</strong>}
+        {s.side === 'D' && prefix < prompt && <strong>首步{truncated ? '计算' : '重算'}位置 {prefix}</strong>}
         <span>{n/s.dcp} 个 DCP 通信组 · 每行 {s.model === 'mla' ? '压缩 KV' : '每个 KV 头'} 存 {copiesPerKV(s)} 份</span>
       </div>
       {n > pageSize && <div className="pagebar">{ids[0]}–{ids.at(-1)} / {n} 卡
@@ -223,11 +238,11 @@ function RankGroup({ s, prefill, state, dispatch, visible, source }: StageView &
         <button aria-label="下一页 rank" disabled={(page+1)*pageSize >= n} onClick={() => setPage(page+2)}>›</button>
       </div>}
     </div>
-    <Parallelism s={s} prefill={prefill} state={state} visible={visible} dispatch={dispatch}/>
+    <Parallelism s={s} state={state} visible={visible} dispatch={dispatch}/>
     <div className="column-head"><span>Rank / 坐标</span><span className="embed">词表 E</span><span>Attention 权重</span>
       <div className="axis-row"><span className="axis-key"><b>Token</b>位置<span className="embed">Token ID</span></span>
         <div className="axis-tokens">{visible.map(pos)}</div>
-        <span className="col-count">行数</span><span className="next-heading">{s.side === 'P' ? '下一步' : pos(s.tokens)}</span></div>
+        <span className="col-count">行数</span><span className="next-heading">{s.side === 'P' ? '下一步' : pos(prompt)}</span></div>
     </div>
     {ids.map(id => {
       const r = rankLayout(s,id)
@@ -250,15 +265,66 @@ function RankGroup({ s, prefill, state, dispatch, visible, source }: StageView &
   </>
 }
 
+function Handoff({ plan,state,dispatch }: { plan:Stage['plan']; state:State; dispatch:Dispatch }) {
+  const { mode,prompt,last,prefill,prefix,truncated } = plan
+  const { input,config } = state
+  const tail = <button className={styles.tail} aria-pressed={state.token === last}
+    title={`追踪最后一个 prompt token，Token ID ${input.ids[last]}`}
+    onClick={() => dispatch({ type:'token',value:last })}>位置 {last}「{input.characters[last]}」</button>
+  const sample = <span>采样首个生成 token（位置 {prompt}）</span>
+  if (truncated) return <div className={styles.replay} aria-label="P/D 交接" aria-live="polite">
+    <div className={styles.replayFlow}>
+      <b>P 只计算位置 {rangeText([0,prefill])}（{prefill} / {prompt} 个 token）</b>
+      <strong>末位留给 D</strong>
+      <span>→</span><span>D 首步计算 {tail}</span><span>→</span>{sample}
+    </div>
+    <table className={styles.handoff} aria-label="混合模型各层的交接与更新">
+      <thead><tr>
+        <th scope="col">混合模型</th>
+        <th scope="col">P 传给 D 的前缀</th>
+        <th scope="col">D 处理位置 {last}「{input.characters[last]}」</th>
+      </tr></thead>
+      <tbody>
+        <tr>
+          <th scope="row">{config.model.toUpperCase()} 层</th>
+          <td className="cache">位置 {rangeText([0,prefix])} 的 KVCache，共 {prefix} 行</td>
+          <td>在位置 {last} 写入本地 KV，当前查询可见 {prompt} 行</td>
+        </tr>
+        <tr>
+          <th scope="row">线性注意力层</th>
+          <td>处理完前 {prefix} 个 token 的递归状态 <b>S<sub>{prefix}</sub></b></td>
+          <td><b>S<sub>{prompt}</sub> = F(S<sub>{prefix}</sub>, x<sub>{last}</sub>)</b>，末位只更新一次</td>
+        </tr>
+      </tbody>
+    </table>
+    <span>若 P 传来 S<sub>{prompt}</sub>，D 再输入「{input.characters[last]}」就会重复更新。逐卡矩阵和 KVCache 行对应 {config.model.toUpperCase()} 层。</span>
+  </div>
+  return <div className={styles.replay} aria-label="P/D 交接" aria-live="polite">
+    <div className={styles.replayFlow}>
+      <b>Prompt 共 {prompt} 个 token</b>
+      <span>P 计算位置 <b>{rangeText([0,prefill])}</b>（{prefill} 个）</span>
+      <span>→</span>
+      <span className="cache">{prefix ? <>D 复用前 {prefix} 行 KVCache</> : 'D 无可复用前缀'}</span>
+      {mode !== 'ignore' && <><span>→</span><span>D 重算 {tail}</span><span>→</span>{sample}</>}
+    </div>
+    {mode === 'ignore' ? <span>简化视图把整个 prompt 当作已就绪的历史，省略 D 对末位 {tail} 的处理。</span> :
+      <span>
+        {mode === 'linear' && '单 token 请求不截短 P 输入。此处只展示空前缀，省略递归状态交接。'}
+        D 需要末位的 logits 才能采样。{prefix > 0 && '即使末行 KV 随物理块一起到达，D 也只复用前缀。'}
+      </span>}
+  </div>
+}
+
 export function Ranks(props: View) {
   const { stages, state, dispatch } = props
-  const { tokens, model } = state.config
+  const { tokens, model, recompute } = state.config
   const [choice,setChoice] = useState<TransferMode | 'off'>('push')
   const [prefill,decode] = stages
+  const { prefix,truncated } = prefill.plan
   const limit = decode ? transferLimit(prefill,decode) : ''
   const differs = decode && !limit && transferSourcesDiffer(prefill,decode)
   const mode = differs ? choice : 'push'
-  const source = decode && mode !== 'off' && !limit ? { p:prefill, mode } : undefined
+  const source = decode && prefix > 0 && mode !== 'off' && !limit ? { p:prefill, mode } : undefined
   // 仅截取逐卡图的可见列。并行分片、通信和行数统计始终使用整个请求。
   const position = Math.min(state.token,tokens-1)
   const [start,end] = corpusVerses(state.config.corpus).find(range => within(position,range))!
@@ -273,12 +339,21 @@ export function Ranks(props: View) {
           <span><i className="cache"/>KVCache</span>
           <span><i className="y"/>{outputLabel}</span>
         </div>
-        {differs && <div className="transfer-switch" role="radiogroup" aria-label="KVCache 来源">
-          KVCache 来源
-          {(['off','push','pull'] as const).map(value => <label key={value}>
-            <input type="radio" name="transfer" value={value} checked={mode === value} onChange={() => setChoice(value)}/>
-            {{off:'隐藏',push:'Push',pull:'Pull'}[value]}
-          </label>)}
+        {decode && <div className="protocol-switches">
+          {differs && <div className="transfer-switch" role="radiogroup" aria-label="KVCache 来源">
+            KVCache 来源
+            {(['off','push','pull'] as const).map(value => <label key={value}>
+              <input type="radio" name="transfer" value={value} checked={mode === value} onChange={() => setChoice(value)}/>
+              {{off:'隐藏',push:'Push',pull:'Pull'}[value]}
+            </label>)}
+          </div>}
+          <div className="recompute-switch" role="radiogroup" aria-label="P/D 最后一个 prompt token 的处理">
+            <span>最后一个 prompt token</span>
+            {(['ignore','mla','linear'] as const).map(value => <label key={value}>
+              <input type="radio" name="recompute" value={value} checked={recompute === value} onChange={() => dispatch({ type:'configure',changes:{ recompute:value } })}/>
+              {{ignore:'不考虑重算',mla:'常规 '+model.toUpperCase(),linear:'线性注意力'}[value]}
+            </label>)}
+          </div>
         </div>}
       </div>
       <p className="xy-key"><b className="x">X</b> 代表 hidden states，是 Attention 的输入。<b className="y">Y</b> 是输出投影汇总后的 hidden states。
@@ -286,18 +361,21 @@ export function Ranks(props: View) {
           '同一 TP 通信组的各卡持有相同的 X 和 Y。'}<br/>
         <b className="embed">E</b> 是 {state.config.vocabSize} × {state.config.hidden} 的词表权重。点击分片可翻页，深色为选中 ID，灰色为填充。下图数字为并行坐标或分片号，「全」表示组内全部坐标。</p>
       <Poem state={state} dispatch={dispatch} visible={visible}/>
+      {decode && <Handoff plan={prefill.plan} state={state} dispatch={dispatch}/>}
       <div className="canvas" id="ranks" ref={ref} style={{ '--n':visible.length } as CSSProperties}>
         {stages.map((s,i) => <Fragment key={s.side}>
-          {i > 0 && <div className="connect">↓<span><b>历史 KVCache 交接</b>　{limit || (source ?
-            <>D 端绿色格内标出来源 P 卡。{!differs ? '本次请求的 Push 和 Pull 来源相同。' :
-              mode === 'push' ? 'Push 按接收卡选择 P 端副本。' : 'Pull 按请求轮换副本，图中取本批第一个请求。'}下一步由 D 端计算。</>
-            : <>{tokens} 行按 D 端布局存放。Q 和权重不随请求传输。</>)}</span></div>}
-          <RankGroup s={s} prefill={prefill ?? s} state={state} dispatch={dispatch} visible={visible} source={s.side === 'D' ? source : undefined}/>
+          {i > 0 && <div className="connect">↓<span><b>{truncated ? '前缀 KVCache 与递归状态交接' : 'KVCache 交接'}</b>　{limit || <>
+            {source && <>P 卡号表示复用来源。{!differs ? '本次请求的 Push 和 Pull 来源相同。' :
+              mode === 'push' ? 'Push 按接收卡选择 P 端副本。' : 'Pull 按请求轮换副本，图中取本批第一个请求。'}</>}
+            {mode === 'off' && differs && '已隐藏 P 卡号。'}
+            {prefix < tokens && <>D 在位置 {prefix} 本地写入 KV。下方 KVCache 行数包含这次写入。</>}
+          </>}</span></div>}
+          <RankGroup s={s} state={state} dispatch={dispatch} visible={visible} source={s.side === 'D' ? source : undefined}/>
         </Fragment>)}
       </div>
       <div className="guide" id="guide">
         {state.token === tokens ? '正在查看新增的 Decode 位置。' : '点击任一格追踪 token，点击卡号切换 rank。'}
-        {' '}白点{source && '或深绿色格'}标出所选位置和头的归属。行数统计全部历史。下一步单独显示位置 {tokens}。
+        {' '}白点{source && '或深绿色格'}标出所选位置和头的归属。行数统计各行在整个 prompt 中的有效位置。右侧单列显示位置 {tokens} 的下一步输入。
       </div>
     </section>
 }

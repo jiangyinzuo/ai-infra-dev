@@ -1,6 +1,6 @@
 import { useReducer, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { rankLayout, stages, validate } from './core/layout.ts'
+import { inputStage, rankLayout, stages, stepAt, validate } from './core/layout.ts'
 import { defaultExample, preset, update } from './state.ts'
 import { Controls } from './components/Controls.tsx'
 import { allChapters, ChapterMenu } from './components/ChapterMenu.tsx'
@@ -24,7 +24,7 @@ function App() {
   if (error) return <>{controls}</>
 
   const sides = stages(config)
-  const stage = sides.find(s => s.side === focus.side)!
+  const stage = stepAt(sides.find(s => s.side === focus.side)!,token)
   const rank = rankLayout(stage,focus.id)
   const props = { stages:sides, stage, rank, state, dispatch }
   return <>
@@ -33,7 +33,7 @@ function App() {
       <div id="visual">
         <Follow {...props} pickRank={!shown.includes('ranks') && (shown.includes('weights') || shown.includes('attention'))}/>
         {shown.includes('ranks') && <Ranks {...props}/>}
-        {shown.includes('embedding') && <TokenEmbedding s={token === config.tokens ? sides.at(-1)! : sides[0]} state={state} dispatch={dispatch}/>}
+        {shown.includes('embedding') && <TokenEmbedding s={inputStage(sides,token)} state={state} dispatch={dispatch}/>}
         {shown.includes('weights') && <Weights stage={stage} rank={rank}/>}
         {shown.includes('attention') && <Attention {...props}/>}
         {shown.includes('notes') && <Notes stages={sides}/>}

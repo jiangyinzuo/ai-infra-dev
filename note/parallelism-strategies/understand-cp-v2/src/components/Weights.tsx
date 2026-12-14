@@ -86,7 +86,7 @@ function shapeName(stage: Stage) {
 }
 
 export function decodeDescription(stage: Stage, rank: Rank) {
-  if (stage.side === 'P') return 'P 端到此停止。历史 KVCache 交给 D 端，Q 和模型权重留在本端。'
+  if (stage.side === 'P') return `D 复用 ${stage.plan.prefix} 行前缀 KVCache，从位置 ${stage.plan.prefix} 开始计算。Q 和权重留在 P 端。`
   if (!rank.projectNext) return '本次请求交给 PCP 0 计算。本卡同步新增的 KV，保留完整历史副本。'
   const answer = `投影位置 ${stage.tokens} 的 Q 和${shapeName(stage)}。`
   if (stage.dcp === 1) return answer + '本卡读取本地历史，追加当前行。'
@@ -109,13 +109,13 @@ export function Weights({ stage, rank }: { stage: Stage; rank: Rank }) {
   const ref = useMatrixScale('weights')
   const { side, tokens, dcp, interleave, model } = stage
   const usage = { P: '本轮 Prefill 直接用 W_KVB 展开 K 和 V。', D: '本轮 Decode 使用 W_UK_T 和 W_UV，保留的 W_KVB 可供本地 Prefill 使用。', R: 'Prefill 直接用 W_KVB，Decode 使用 W_UK_T 和 W_UV。' }
-  const text = side === 'D' ? '本端不计算 prompt。接收 P 端的历史 KV，按 D 端布局存储。' :
+  const text = side === 'D' ? `D 从 P 复用 ${stage.plan.prefix} 行前缀 KVCache。${stage.plan.mode === 'ignore' ? '' : 'D 首步处理最后一个 prompt token。'}` :
     rank.projected === 0 ? '输入很短，这个 PCP 坐标没有分到有效 token。权重仍驻留在本卡。' :
     `本卡处理位置 ${rank.ranges.map(rangeText).join(' 和 ')}，共 ${rank.projected} 行，投影 Q 头 ${rangeText(rank.q)} 及${stage.model === 'mla' ? '共享潜向量' : ' KV 头 ' + rangeText(rank.kv)}。`
   const locations = dcp === 1 ? '保留全部历史位置' :
     `每轮 ${dcp} 片，每片最多 ${interleave} 行。本卡留第 ${rank.shard} 片`
   const kvLabel = stage.model === 'mla' ? '共享的 C 和 K_R' : 'KV 头 ' + rangeText(rank.kv)
-  const rows = `${locations}。${kvLabel} 在本卡保留 ${rank.cached} / ${tokens} 行。`
+  const rows = tokens ? `${locations}。${kvLabel} 在本卡保留 ${rank.cached} / ${tokens} 行。` : '首步前没有可复用的前缀。'
 
   return <section className="detail" id="weights" aria-label="所选 rank 的权重切分和计算范围">
     <div className="detail-heading">
@@ -137,8 +137,8 @@ export function Weights({ stage, rank }: { stage: Stage; rank: Rank }) {
       加载时按头拆分 W_KVB 得到 <b className="kv">W_UK_T</b>（UKT，K 投影的转置）和 <b className="kv">W_UV</b>（UV，V 投影）。{usage[side]} 三者在本卡对应 Q 头 {rangeText(rank.q)}。</p>}
     <div id="description">
       <div><b className="q">Prefill 投影</b><p>{text}</p></div>
-      <div><b className="cache">历史 KVCache</b><p>{rows}</p></div>
-      <div><b>下一步 Decode</b><p>{decodeDescription(stage, rank)}</p></div>
+      <div><b className="cache">{side === 'D' ? '本步输入前的 KVCache' : '历史 KVCache'}</b><p>{rows}</p></div>
+      <div><b>{side === 'D' && tokens === stage.plan.last ? 'Decode 首步' : '下一步 Decode'}</b><p>{decodeDescription(stage, rank)}</p></div>
     </div>
   </section>
 }

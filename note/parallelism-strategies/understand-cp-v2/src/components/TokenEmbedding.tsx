@@ -81,6 +81,7 @@ function EmbeddingGroups({ s,path,pos,char }: { s:Stage; path:Path; pos:number; 
 export function TokenEmbedding({ s,state,dispatch }: { s:Stage; state:State; dispatch:Dispatch }) {
   const ref = useMatrixScale('steps')
   const { token:pos,focus,input } = state
+  const promptTail = s.side === 'D' && pos === s.plan.last
   const preferred = focus.side === s.side ? Math.floor(focus.id/s.tp) : undefined
   const path = embeddingPath(s,pos,input.ids,preferred)
   const { id,owner,columns,row,p,target,copies,chunks,gathered,local,positions,width } = path
@@ -112,7 +113,7 @@ export function TokenEmbedding({ s,state,dispatch }: { s:Stage; state:State; dis
         <TokenPosition state={state} dispatch={dispatch} prefix="embedding-"/>
         <span>「{input.characters[pos]}」的 Token ID 如何变成首层输入 <span className="x">X₀</span></span>
       </h2>
-      <span>{s.side === 'R' ? '混部' : s.side + ' 端'} · {pos === s.tokens ? 'Decode' : 'Prefill'}</span>
+      <span>{s.side === 'R' ? '混部' : s.side + ' 端'} · {promptTail ? '处理最后一个 prompt token' : pos === s.tokens ? 'Decode' : 'Prefill'}</span>
     </div>
     <p>位置 <b>{pos}</b> 归 PCP 坐标 <b>{p}</b> 处理，Token ID <b className="embed">{id}</b> 命中 <b>{code(owner.rank)}</b> 的词表分片，片内行号为 <b>{owner.local}</b>。
       {copies > 1 && <>本次有 {copies} 份相同输入，下面跟踪其中一份。</>}
