@@ -1,0 +1,46 @@
+.poem {
+  margin: 0 21px 10px;
+  border-top: 1px solid #e8edf3;
+  padding-top: 8px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.poemHeading,.verse,.currentVerse { display: flex; align-items: center; }
+.poemHeading { gap: 5px 12px; flex-wrap: wrap; }
+.poemHeading button { padding: 1px 8px; }
+
+.verses {
+  display: grid;
+  grid-auto-flow: column;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 1px 8px;
+  margin-top: 6px;
+}
+
+.verse,.currentVerse { border-radius: 4px; color: var(--ink); }
+.currentVerse { background: #eef5fb; }
+.verse span,.currentVerse span {
+  width: 32px;
+  padding-right: 8px;
+  color: var(--muted);
+  font-size: 11px;
+  text-align: right;
+}
+
+.verse button,.currentVerse button {
+  width: 16px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  font-size: 15px;
+}
+
+.sameId { background: #d8f2f4; color: var(--embed); }
+.verse button:hover,.currentVerse button:hover { background: #d5e7ff; }
+.verse button[aria-pressed="true"],.currentVerse button[aria-pressed="true"] {
+  background: var(--navy);
+  color: white;
+}

@@ -1,0 +1,103 @@
+import { defaultDims, gqaHeads, stages, validate, type Config, type Side } from './core/layout.ts'
+import { bound, pageSize } from './format.ts'
+import { corpusLength, defaultVocabSize, poemLength, sampleTokens, type TokenInput } from './core/tokens.ts'
+
+const initial: Config = {
+  ...defaultDims, model:'mla', corpus:'jiu', qHeads:8, kvHeads:1, tokens:16, vocabSize:defaultVocabSize, split:true,
+  tp:2, pcp:2, dcp:4, sp:false, interleave:2,
+  decodeTP:2, decodePCP:1, decodeDCP:1, decodeSP:false, decodeInterleave:2,
+}
+
+type Example = { title: string; config: Partial<Config>; token?: number; head?: number }
+
+export const defaultExample = 'full'
+export const examples: Record<string, Example> = {
+  full: { title:'MLA · 四路分片', config:{} },
+  poem: { title:'《将进酒》全文 · MLA', config:{ corpus:'jiu',tokens:poemLength }, token:5 },
+  sp: { title:'MLA · TP + SP + PCP', config:{ sp:true, decodeSP:true }, token:12, head:1 },
+  pcp: { title:'MLA · 两组副本', config:{ dcp:2 } },
+  grid: { title:'MLA · Decode 跨 TP 和 PCP', config:{ decodePCP:2, decodeDCP:4 } },
+  asymmetric: { title:'MLA · P/D 不同分组', config:{ decodeTP:4, decodePCP:2, decodeDCP:2, decodeInterleave:4 } },
+  long: { title:'MLA · 32 tokens', config:{ tokens:32, interleave:4, decodeInterleave:4 }, token:17 },
+  gqa: { title:'GQA · KV 头复制', config:{ model:'gqa', tp:4, decodeTP:4, dcp:1, qHeads:16, kvHeads:2 }, head:6, token:5 },
+  mha: { title:'MHA · 均分头', config:{ model:'mha', dcp:1, kvHeads:8, split:false } },
+  mqa: { title:'MQA · 共享头', config:{ model:'mqa', tp:4, pcp:1, dcp:1, split:false } },
+}
+
+export interface State {
+  config: Config
+  example: string
+  notice: string
+  token: number
+  input: TokenInput
+  head: number
+  focus: { side: Side; id: number }
+  pages: Record<Side, number>
+}
+
+export function preset(name: string): State {
+  const { config, token = 9, head = 5 } = examples[name]
+  const values = { ...initial, ...config }
+  return { config:values, example:name, notice:'', token, input:sampleTokens(values.vocabSize,values.corpus), head, pages:{ P:0,D:0,R:0 },
+    focus:{ side:values.split ? 'P' : 'R', id:0 } }
+}
+
+export type Action =
+  | { type:'example'; name:string }
+  | { type:'configure'; changes:Partial<Config> }
+  | { type:'select'; side:Side; id:number }
+  | { type:'token' | 'head'; value:number }
+  | { type:'id'; value:number }
+  | { type:'restore-ids' }
+
+export type Dispatch = (action: Action) => void
+
+export function update(state: State, action: Action): State {
+  switch (action.type) {
+    case 'example': return preset(action.name)
+    case 'select': {
+      const { side, id } = action
+      return { ...state, focus:{ side,id }, pages:{ ...state.pages, [side]:Math.floor(id/pageSize) } }
+    }
+    case 'token': return { ...state, token:bound(action.value, 0, state.config.tokens) }
+    case 'id': {
+      const ids = state.input.ids.slice()
+      ids[state.token] = bound(action.value,0,state.config.vocabSize-1)
+      return { ...state, input:{ ...state.input, ids, edited:true } }
+    }
+    case 'restore-ids': return { ...state, input:sampleTokens(state.config.vocabSize,state.config.corpus) }
+    case 'head': return { ...state, head:bound(action.value, 0, state.config.qHeads-1) }
+  }
+  const { changes } = action
+  const c = { ...state.config, ...changes }
+  if ('corpus' in changes && c.tokens > corpusLength(c.corpus)) c.tokens = corpusLength(c.corpus)
+  let notice = ''
+  if (changes.model) {
+    if (c.model !== 'mla' && (c.dcp > 1 || (c.split && c.decodeDCP > 1))) {
+      c.dcp = 1
+      if (c.split) c.decodeDCP = 1
+      notice = '已将 DCP 设为 1，以匹配当前 vLLM-Ascend 的注意力实现。'
+    }
+    c.kvHeads = c.model === 'mha' ? c.qHeads : c.model === 'gqa' ? gqaHeads(c) : 1
+  } else if ('qHeads' in changes && c.model === 'mha') {
+    c.kvHeads = c.qHeads
+  } else if ('kvHeads' in changes && c.kvHeads >= 1) {
+    c.model = c.kvHeads === c.qHeads ? 'mha' : c.kvHeads > 1 ? 'gqa' : 'mqa'
+  }
+  if (c.tp === 1) c.sp = false
+  if (c.decodeTP === 1) c.decodeSP = false
+  const next = { ...state, config:c, notice, example:'' }
+  if (validate(c)) return next
+  if (c.vocabSize !== state.input.size || c.corpus !== state.input.corpus) next.input = sampleTokens(c.vocabSize,c.corpus)
+  const sides = stages(c)
+  const pages = { ...state.pages }
+  const focus = { ...state.focus }
+  if (!sides.some(s => s.side === focus.side)) return { ...next, pages:{ P:0,D:0,R:0 },
+    focus:{ side:sides[0].side, id:0 }, token:Math.min(state.token,c.tokens), head:Math.min(state.head,c.qHeads-1) }
+  for (const s of sides) {
+    const last = s.tp * s.pcp - 1
+    if (focus.side === s.side) focus.id = Math.min(focus.id,last)
+    pages[s.side] = Math.min(pages[s.side], Math.floor(last/pageSize))
+  }
+  return { ...next, pages, focus, token:Math.min(state.token,c.tokens), head:Math.min(state.head,c.qHeads-1) }
+}
