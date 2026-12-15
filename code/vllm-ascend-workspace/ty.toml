@@ -1,4 +1,11 @@
 [environment]
 python = ".venv"
 python-version = "3.12"
-root = ["./vllm", "./vllm-ascend"]
+# 开发哪个worktree就改为哪个
+root = ["./vllm", "./vllm-ascend-refactor"]
+
+[src]
+# 切换 worktree 时与上面的 root 保持一致，避免跨 worktree 重命名。
+include = ["./vllm", "./vllm-ascend-refactor"]
+# worktree 被外层忽略规则排除，仍需纳入跨文件引用索引。
+respect-ignore-files = false

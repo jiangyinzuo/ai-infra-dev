@@ -3,7 +3,7 @@ amends "deployment-a5-common.pkl"
 import "deployment-a5-perf-hidevlab-3-51-4-52.pkl" as site
 import "../serve_config_v2/vllm-ascend/pd-hisparse/tiny-glm53/common.pkl" as tiny
 
-vllm_ascend_worktree = site.vllm_ascend_worktree
+vllm_ascend_worktree = "vllm-ascend"
 runtime_dir = "~/ai-infra-dev-runtime-data/glm53-tiny-pd-hidevlab"
 tiny_random = "../tinyrandom_model/glm-5.3.json"
 benchmark { tasks = new {} }

@@ -1,48 +1,20 @@
-# L1 物理层：光电介质、UDie/Port、SerDes/FEC 与光模块
+# L1 物理层：光电端口布局、机内拓扑、光模块与 FEC 误码
 
-物理层决定比特流能否在铜线或光纤上稳定传输。L1 未 `UP` 时，上层 L2/L3/URMA 均无法工作。
+## 单卡 19 个物理口与光电介质（`hccn_tool -g -dev_info`）
 
-## 核心概念
+UB（UnifiedBus，灵衢）是互联协议，底层物理介质按距离选用：机内短距走电口（`Electrical`，PCB/铜线/背板直连），出机箱跨机走光口（`Optical`，经光模块连交换机）。每张 950DT 含两个互联 Die 共 19 个物理口：
 
-### UB 电口与光口
+- `UDie 1 Port 0~7`：8×400G `UB` 电口，机内 8 卡互连
+- `UDie 0 Port 0`：1×400G `UB` 电口，NPU 连接本机 CPU 侧 UB 控制器
+- `UDie 1 Port 8~9`：2×200G `ETH` 光口，跨机 UBoE（绑定为 `bondN`，当前 `Port 9` 已 `UP`）
+- `UDie 0 Port 1~8`：8×400G `UB` 光口，跨机原生 UB 超节点互连（当前未插光模块）
 
-UB（UnifiedBus，灵衢）是互联协议，底层物理介质按距离选用：
+在 `hidevlab-3-51` 查询 NPU 0（首张物理端口表）并批量巡检两机 8 卡的 `ETH` 口：
 
-- UB 电口（`Electrical`）：走机内 PCB、铜缆或背板，无光电转换、延迟最低（`ub_ping` RTT ~0.31ms），用于机内 8 卡互连及 NPU-CPU 互连（部分超节点柜内相邻节点也可走电背板）。
-- UB 光口（`Optical`）：经光模块与光纤连 UB 交换机，用于跨机/跨柜 Scale-Up 超节点互连。
-- ETH 光口（`Optical`，即 UBoE）：跑 UB over Ethernet，经 400G 光模块连以太网交换机，用于跨机 Scale-Out。
-
-### 单卡 UDie 与端口布局
-
-每张 950DT 包含 `UDie 0` 和 `UDie 1` 两个互联 Die，共 19 个物理口：
-
-| UDie | Port ID | 速率与通道 | 协议类型 | 介质 | 用途 |
-|---|---|---|---|---|---|
-| `1` | `0 ~ 7` | 400G (`4×100G X4`) | `UB` | `Electrical` | 机内 8 卡互连 |
-| `0` | `0` | 400G (`4×100G X4`) | `UB` | `Electrical` | NPU 连接本机 CPU 侧 UB 控制器 |
-| `1` | `8 ~ 9` | 200G (`2×100G X2`) | `ETH` | `Optical` | 跨机 UBoE（两口聚合为 400G `bondN`） |
-| `0` | `1 ~ 8` | 400G (`4×100G X4`) | `UB` | `Optical` | 跨机灵衢 UB 光口（对应 4 个 800G 槽位） |
-
-区分机内口与跨机口可交叉核对三项证据：
-1. `hccn_tool -g -optical -i 0` 列出的 5 个外部光模块槽位（`Optical_9/11/13/15` 与 `FLEX1_Optical_1`）对应出机箱接交换机的跨机口。
-2. `npu-smi info -t topo` 显示机内 8 卡全 `UB` 互连；`UDie 1 Port 8~9` 配置了三层 IP `20.0.244.x` 与 LACP，属于跨机口。
-3. 同机卡间 `ub_ping` 通而跨机 `ub_ping` 不通，说明当前 `UP` 的电口仅覆盖机内（见 [04-transport-rdma-ub.md](./04-transport-rdma-ub.md)）。
-
-### SerDes、FEC 与 CMIS 光模块
-
-- SerDes 与 Lane：400G 口由 4 条 112G/106.25G Lane（`X4`）组成；200G ETH 口由 2 条 100G Lane（`X2`）组成。
-- FEC（前向纠错）：高速 SerDes 存在少量原始比特翻转，由 `RS-FEC` 自动纠错。`st_fec_err_bit_num` 非零属正常现象，关键看 `st_fec_decoding_fail_num`（纠错失败块数）是否为 `0`。
-- CMIS 光模块状态：400G/800G 光模块在低功耗模式（`High_power: disable`）下激光器不工作（`Bias=0`、`TxPower=0`）；切入高功耗并打开 `tx_signal` 后才会发光，收到对端光信号后 `RxLos` 恢复 `Normal`。
-
-## 端口总览与 8 卡巡检（`-dev_info`）
-
-在 `hidevlab-3-51` 查看 NPU 0 的物理口状态表：
-
-```bash
-hccn_tool -g -dev_info -i 0
-```
+> [!IMPORTANT] ETH + Optical是参数面，UB + Optical是超平面
 
 ```text
+[jiangyinzuo@localhost ~]$ hccn_tool -g -dev_info -i 0
 +---------+---------+---------------------+-----------+-------------+------------+
 | UDie ID | Port ID | Speed Ability(Gbps) | Port Type | Link Status | Media Type |
 +---------+---------+---------------------+-----------+-------------+------------+
@@ -55,7 +27,7 @@ hccn_tool -g -dev_info -i 0
 | 1       | 6       | 400                 | UB        | UP          | Electrical |
 | 1       | 7       | 400                 | UB        | UP          | Electrical |
 | 1       | 8       | 200                 | ETH       | DOWN        | Optical    |
-| 1       | 9       | 200                 | ETH       | DOWN        | Optical    |
+| 1       | 9       | 200                 | ETH       | UP          | Optical    |
 | 0       | 0       | 400                 | UB        | UP          | Electrical |
 | 0       | 1       | 400                 | UB        | DOWN        | Optical    |
 | 0       | 2       | 400                 | UB        | DOWN        | Optical    |
@@ -68,37 +40,244 @@ hccn_tool -g -dev_info -i 0
 +---------+---------+---------------------+-----------+-------------+------------+
 ```
 
-> [!IMPORTANT]
-- ETH口DOWN：没连参数面。
-- UB口DOWN：没连超平面。
-
-批量巡检全机 8 张卡的 UBoE 端口：
-
 ```bash
 for i in {0..7}; do
   echo -n "NPU$i: "
-  hccn_tool -g -dev_info -i $i | grep -E 'ETH' | awk '{printf "p%s=%s ", $4, $10}'
+  hccn_tool -g -dev_info -i $i | grep ETH | awk '{printf "p%s=%s ", $4, $10}'
   echo
 done
 ```
 
 ```text
-NPU0: p8=DOWN p9=DOWN
-NPU1: p8=DOWN p9=DOWN
-NPU2: p8=DOWN p9=DOWN
-NPU3: p8=DOWN p9=DOWN
-NPU4: p8=DOWN p9=DOWN
-NPU5: p8=DOWN p9=DOWN
-NPU6: p8=DOWN p9=DOWN
-NPU7: p8=DOWN p9=DOWN
+NPU0: p8=DOWN p9=UP 
+NPU1: p8=DOWN p9=UP 
+NPU2: p8=DOWN p9=UP 
+NPU3: p8=DOWN p9=UP 
+NPU4: p8=DOWN p9=UP 
+NPU5: p8=DOWN p9=UP 
+NPU6: p8=DOWN p9=UP 
+NPU7: p8=DOWN p9=UP 
 ```
 
-## 三类端口对比（`-port_info`）
+## 机内 8 卡 UB 拓扑、CPU 亲和与超节点归属（`npu-smi` / `ubctl`）
 
-### 正常 UP 的机内电口 UB（`UDie 1, Port 0`，`hidevlab-4-52`）
+机内 8 张卡两两通过 `UB` 电口全互连，NPU 0~3 与 NPU 4~7 分别亲和两个 CPU NUMA 区间；两颗 CPU 上的 `ubctl` 各有 8 个 `up` 的 UB 口对应本机 8 张 NPU；`hidevlab-3-51` 与 `hidevlab-4-52` 同属 `Super Pod ID: 0`，`Server Index` 分别为 `50` 和 `51`。
+
+```text
+[jiangyinzuo@localhost ~]$ npu-smi info -t topo
+           NPU0       NPU1       NPU2       NPU3       NPU4       NPU5       NPU6       NPU7       CPU Affinity
+NPU0       X          UB         UB         UB         UB         UB         UB         UB         288-383
+NPU1       UB         X          UB         UB         UB         UB         UB         UB         288-383
+NPU2       UB         UB         X          UB         UB         UB         UB         UB         288-383
+NPU3       UB         UB         UB         X          UB         UB         UB         UB         288-383
+NPU4       UB         UB         UB         UB         X          UB         UB         UB         96-191
+NPU5       UB         UB         UB         UB         UB         X          UB         UB         96-191
+NPU6       UB         UB         UB         UB         UB         UB         X          UB         96-191
+NPU7       UB         UB         UB         UB         UB         UB         UB         X          96-191
+
+Legend:
+
+  X    = Self
+  SYS  = Path traversing PCIe and NUMA nodes. Nodes are connected through SMP, such as QPI, UPI.
+  PHB  = Path traversing PCIe and the PCIe host bridge of a CPU.
+  PIX  = Path traversing a single PCIe switch.
+  PXB  = Path traversing multiple PCIe switches.
+  SIO  = Path traversing the SIO bus.
+  UB   = Connection traversing UB.
+  NA   = Unknown relationship.
+```
+
+```text
+[jiangyinzuo@localhost ~]$ npu-smi info -t spod-info -i 0
+	Super Pod Size                 : 768
+	Super Pod ID                   : 0
+	Server Index                   : 50
+	Super Pod Type                 : 0
+```
+
+```text
+[jiangyinzuo@localhost ~]$ ubctl ls
+ubctl_id: 0
+	chip_id: 1
+	die_id: 1
+	port_count: 9
+		port_id: 0x0
+		port_type: ub
+		link_status: up
+		...
+		port_id: 0x7
+		port_type: ub
+		link_status: up
+		port_id: 0x8
+		port_type: ub
+		link_status: down
+ubctl_id: 1
+	chip_id: 0
+	die_id: 1
+	port_count: 9
+		port_id: 0x0
+		port_type: ub
+		link_status: up
+		...
+		port_id: 0x7
+		port_type: ub
+		link_status: up
+		port_id: 0x8
+		port_type: ub
+		link_status: down
+
+total ubctl count: 2
+```
+
+## 光模块槽位、双卡通道拆分与光功率（`hccn_tool -g -optical`）
+
+单卡对应 5 个外部光模块槽位：`0~3` 为 4 个 800G UB 槽位（`module absent`），`4` 为 400G UBoE 槽位（`FLEX1_Optical_1`）。从 `Used_by` 列可直接看出单个 400G 光模块的 4 条 100G Lane 由相邻两张卡对半分用（NPU 0 和 NPU 1 各用 2 条 Lane 即 200G，对应 `Port 9` `UP`、`Port 8` 闲置 `DOWN`）。正常建链时 `High_power: enable`、`tx signal status: enable`，4 条 Lane 的 `Bias`、`TxPower`、`RxPower` 与 `RxLos Flag` 全部 `Normal`。
+
+```bash
+hccn_tool -g -optical -i 0
+hccn_tool -g -optical -i 0 -optical_id 0 -cfg_status
+hccn_tool -g -optical -i 0 -optical_id 4 -cfg_status
+hccn_tool -g -optical -i 0 -optical_id 4
+```
+
+```text
++---------+-------------------------+------------+-------+----------+
+| Slot ID | Optical silk screen num | Optical id | Speed | Used for |
++---------+-------------------------+------------+-------+----------+
+| 1       | Optical_9               | 0          | 800G  | UB       |
+| 1       | Optical_11              | 1          | 800G  | UB       |
+| 1       | Optical_13              | 2          | 800G  | UB       |
+| 1       | Optical_15              | 3          | 800G  | UB       |
+| 1       | FLEX1_Optical_1         | 4          | 400G  | UBOE     |
++---------+-------------------------+------------+-------+----------+
+
+optical_id 0: module absent, query not supported.
+
++-----+---------+------------------+------------------+
+| NPU | Optical | loopback status  | tx signal status |
++-----+---------+------------------+------------------+
+| 0   | 4       | no loopback mode | enable           |
++-----+---------+------------------+------------------+
+
++-----+---------+---------+------------+----------------+----------+----------+----------+
+| NPU | Optical | Present | High_power | Identifier     | Wave_len | Phy_code | Revision |
++-----+---------+---------+------------+----------------+----------+----------+----------+
+| 0   | 4       | present | enable     | QSFP+ or later | 850 nm   | 34160219 | 01       |
++-----+---------+---------+------------+----------------+----------+----------+----------+
++-----+---------+------------------+------------------+------------------+---------------+---------------+
+| NPU | Optical | Name             | Part_number      | Serial_number    | Org_unique_id | Manufact_date |
++-----+---------+------------------+------------------+------------------+---------------+---------------+
+| 0   | 4       | WTD              | RTXM600-308      | MH252510110254   | 00-1C-AD      | 250627        |
++-----+---------+------------------+------------------+------------------+---------------+---------------+
++-----+---------+--------------+--------+--------+--------+--------+
+| NPU | Optical | Items        | Lane0  | Lane1  | Lane2  | Lane3  |
++-----+---------+--------------+--------+--------+--------+--------+
+| 0   | 4       | TxFault Flag | Normal | Normal | Normal | Normal |
+| 0   | 4       | TxLos Flag   | Normal | Normal | Normal | Normal |
+| 0   | 4       | RxLos Flag   | Normal | Normal | Normal | Normal |
+| 0   | 4       | TxLol Flag   | Normal | Normal | Normal | Normal |
+| 0   | 4       | RxLol Flag   | Normal | Normal | Normal | Normal |
++-----+---------+--------------+--------+--------+--------+--------+
++-----+---------+--------------------+----------+-----------+----------+---------+----------+--------+-----------------------+
+| NPU | Optical | Items              | Value    | HighAlarm | HighWarn | LowWarn | LowAlarm | Status | Used_by               |
++-----+---------+--------------------+----------+-----------+----------+---------+----------+--------+-----------------------+
+| 0   | 4       | Temperature(C)     | 45       | 80        | 70       | 15      | 5        | Normal | -                     |
+| 0   | 4       | Voltage(V)         | 3.3376   | 3.6300    | 3.4650   | 3.1350  | 2.9700   | Normal | -                     |
+| 0   | 4       | Bias Lane0(mA)     | 9.0000   | 13.0000   | 11.0000  | 5.0000  | 3.0000   | Normal | npu0_die1_port8_lane0 |
+| 0   | 4       | Bias Lane1(mA)     | 9.0000   | 13.0000   | 11.0000  | 5.0000  | 3.0000   | Normal | npu0_die1_port8_lane1 |
+| 0   | 4       | Bias Lane2(mA)     | 9.0000   | 13.0000   | 11.0000  | 5.0000  | 3.0000   | Normal | npu1_die1_port8_lane0 |
+| 0   | 4       | Bias Lane3(mA)     | 9.0000   | 13.0000   | 11.0000  | 5.0000  | 3.0000   | Normal | npu1_die1_port8_lane1 |
+| 0   | 4       | TxPower Lane0(dBm) | 1.9005   | 7.0000    | 5.5000   | -4.6005 | -7.5995  | Normal | -                     |
+| 0   | 4       | TxPower Lane1(dBm) | 2.0205   | 7.0000    | 5.5000   | -4.6005 | -7.5995  | Normal | -                     |
+| 0   | 4       | TxPower Lane2(dBm) | 2.1606   | 7.0000    | 5.5000   | -4.6005 | -7.5995  | Normal | -                     |
+| 0   | 4       | TxPower Lane3(dBm) | 2.0806   | 7.0000    | 5.5000   | -4.6005 | -7.5995  | Normal | -                     |
+| 0   | 4       | RxPower Lane0(dBm) | 2.2832   | 7.0000    | 5.5000   | -6.3004 | -9.2996  | Normal | -                     |
+| 0   | 4       | RxPower Lane1(dBm) | 1.8435   | 7.0000    | 5.5000   | -6.3004 | -9.2996  | Normal | -                     |
+| 0   | 4       | RxPower Lane2(dBm) | 2.2603   | 7.0000    | 5.5000   | -6.3004 | -9.2996  | Normal | -                     |
+| 0   | 4       | RxPower Lane3(dBm) | 2.0238   | 7.0000    | 5.5000   | -6.3004 | -9.2996  | Normal | -                     |
++-----+---------+--------------------+----------+-----------+----------+---------+----------+--------+-----------------------+
+```
+
+## 端口 SerDes/PHY 状态与 RS-FEC 误码（`-port_info` / `-bit_err`）
+
+400G UB 口由 4 条 112G Lane（`X4`）组成，200G UBoE 口由 2 条 100G Lane（`X2`）组成。对比已建链的 UBoE `u1 p9`、闲置未用的 UBoE `u1 p8` 与机内电口 `u1 p0`：高速链路上出现累计已纠正比特（`fec_err` / `st_fec_err_bit_num` 非零）属正常物理现象，只要 RS-FEC 纠错失败块数 `decoded_fail_block_num` 和 `st_fec_decoding_fail_num` 为 `0x0` 即无丢块。
+
+```bash
+hccn_tool -g -port_info -i 0 -u 1 -p 9
+hccn_tool -g -port_info -i 0 -u 1 -p 8
+```
+
+```text
+port_id: 0x9
+
+======================= ETH PORT LINK INFO =======================
+target_speed: LANE_200G_X2
+speed_ability: 200Gbps
+lane_num: X2
+fec: FEC RS
+sds_rate: 100G
+port_usage: used
+port_enable: on
+port_link: link
+driver_type: NA
+port_mode: PORT_MODE_EXCLUSIVE
+link_down_err: LINK_DOWN_ERR_UNKNOW
+
+======================== ETH DLPHY INFO ==========================
+clock_freq: 0x4a3
+fec: RSFEC (544, 514)
+phy_mode_ctrl: Ethernet Mode
+sds_rate: 100G
+cur_tx_lane_num: X2
+cur_rx_lane_num: X2
+port_en: enable
+port_mode: X2 2port
+sds_lpbk_en_lane0: off
+sds_lpbk_en_lane1: off
+phy_link: link
+mac_lstm: RXMAC_LINK_UP, RXPCS_LINK_UP
+decoded_fail_block_num: 0x0
+fec_err: 0x0
+media_type: ODSP Optical
+
+port_id: 0x8
+
+======================= ETH PORT LINK INFO =======================
+target_speed: LANE_200G_X2
+speed_ability: 200Gbps
+lane_num: X2
+fec: FEC RS
+sds_rate: 100G
+port_usage: used
+port_enable: on
+port_link: no link
+driver_type: NA
+port_mode: PORT_MODE_EXCLUSIVE
+link_down_err: NA
+
+======================== ETH DLPHY INFO ==========================
+clock_freq: 0x4a3
+fec: RSFEC (544, 514)
+phy_mode_ctrl: Ethernet Mode
+sds_rate: 100G
+cur_tx_lane_num: unset
+cur_rx_lane_num: unset
+port_en: disable
+port_mode: X2 2port
+sds_lpbk_en_lane0: off
+sds_lpbk_en_lane1: off
+phy_link: no link
+mac_lstm: RXMAC_LINK_DOWN, RXPCS_LINK_UP
+decoded_fail_block_num: 0x0
+fec_err: 0x0
+media_type: ODSP Optical
+```
+
+机内电口 UB（`u1 p0`）的 PHY 详情与误码统计：
 
 ```bash
 hccn_tool -g -port_info -i 0 -u 1 -p 0
+hccn_tool -g -bit_err -i 0 -u 1 -p 0
 ```
 
 ```text
@@ -141,233 +320,10 @@ fec_err: 0x2cf5ac92
 retry_cnt: 0x0
 dl_link_fsm: Initialization succeeded.
 media_type: Electrical
-```
 
-`dl_link: link`、`phy_link: link`、`lstm_state: LINK_ACTIVE` 表示建链完成；`fec_err` 为累计已纠正比特数，`decoded_fail_block_num: 0x0` 且 `retry_cnt: 0x0` 说明无丢块。
-
-### 未插模块的跨机光口 UB（`UDie 0, Port 1`，`hidevlab-4-52`）
-
-```bash
-hccn_tool -g -port_info -i 0 -u 0 -p 1
-```
-
-```text
-port_id: 0x1
-
-======================= UB PORT LINK INFO =======================
-target_speed: LANE_400G_X4
-speed_ability: 400Gbps
-lane_num: X4
-fec: FEC RS
-sds_rate: unset
-port_usage: used
-port_enable: off
-port_link: no link
-driver_type: TYPE_NONE
-port_mode: PORT_MODE_SHARED
-link_down_err: 0x0
-link_state: 0x0000 0x5002 0x0000 0x0000 0x0000 0x0000 0x0000 0x0000 0x0000 0x0000 0x0000 0x0000 0x0000 0x0000 0x0000 0x0000
-
-======================== UB DLPHY INFO ==========================
-port_cna: 0x6302
-clock_freq: 0x4a3
-fec: No FEC
-phy_mode_ctrl: Mode2
-sds_rate: 106.25G
-cur_speed: data rate8
-cur_tx_lane_num: X4
-cur_rx_lane_num: X4
-init_succ_tx_lane_num: unset
-init_succ_rx_lane_num: unset
-port_en: off
-port_mode: X4 2port
-port_mode_en: on
-dl_link: no link
-phy_link: no link
-cur_port_type: master
-lstm_state: LINK_IDLE
-decoded_fail_block_num: 0x0
-fec_err: 0x0
-retry_cnt: 0x0
-dl_link_fsm: Waiting for startup initialization (controlled by 0x400).
-media_type: ODSP Optical
-```
-
-### 已配置但未通的 UBoE 光口（`UDie 1, Port 8`，`hidevlab-3-51`）
-
-```bash
-hccn_tool -g -port_info -i 0 -u 1 -p 8
-```
-
-```text
-port_id: 0x8
-
-======================= ETH PORT LINK INFO =======================
-target_speed: LANE_200G_X2
-speed_ability: 200Gbps
-lane_num: X2
-fec: FEC RS
-sds_rate: 100G
-port_usage: used
-port_enable: on
-port_link: no link
-driver_type: NA
-port_mode: PORT_MODE_EXCLUSIVE
-link_down_err: LINK_DOWN_ERR_UNKNOW
-
-======================== ETH DLPHY INFO ==========================
-clock_freq: 0x4a3
-fec: RSFEC (544, 514)
-phy_mode_ctrl: Ethernet Mode
-sds_rate: 100G
-cur_tx_lane_num: X2
-cur_rx_lane_num: X2
-port_en: disable
-port_mode: X2 2port
-sds_lpbk_en_lane0: off
-sds_lpbk_en_lane1: off
-phy_link: no link
-mac_lstm: RXMAC_LINK_DOWN, RXPCS_LINK_DOWN
-decoded_fail_block_num: 0x0
-fec_err: 0x0
-media_type: ODSP Optical
-```
-
-用 `-adapt_status` 可查看端口协商状态机：
-
-```bash
-hccn_tool -g -adapt_status -i 0 -u 1 -p 8
-```
-
-```text
-print the adapt status table:
-+-----+------+------+-------+--------------------------+---------------------------+
-| NPU | UDie | Port | Index | Time_Stamp               | Adapt status: UBOE        |
-+-----+------+------+-------+--------------------------+---------------------------+
-| 0   | 1    | 8    | 0     | Fri Dec 11 16:24:22 2026 | L0:link_proc|L1:start_eth |
-...
-```
-
-## 光模块状态与光功率（`-optical`）
-
-列出 NPU 0 的光模块槽位（`hidevlab-4-52`）：
-
-```bash
-hccn_tool -g -optical -i 0
-```
-
-```text
-+---------+-------------------------+------------+-------+----------+
-| Slot ID | Optical silk screen num | Optical id | Speed | Used for |
-+---------+-------------------------+------------+-------+----------+
-| 1       | Optical_9               | 0          | 800G  | UB       |
-| 1       | Optical_11              | 1          | 800G  | UB       |
-| 1       | Optical_13              | 2          | 800G  | UB       |
-| 1       | Optical_15              | 3          | 800G  | UB       |
-| 1       | FLEX1_Optical_1         | 4          | 400G  | UBOE     |
-+---------+-------------------------+------------+-------+----------+
-```
-
-槽位 `0~3`（UB 光模块）未插模块：
-
-```bash
-hccn_tool -g -optical -i 0 -optical_id 0 -cfg_status
-```
-
-```text
-optical_id 0: module absent, query not supported.
-```
-
-槽位 `4`（400G UBoE 光模块）在位，但处于低功耗与关光状态（`hidevlab-3-51`）：
-
-```bash
-hccn_tool -g -optical -i 0 -optical_id 4 -cfg_status
-hccn_tool -g -optical -i 0 -optical_id 4
-```
-
-```text
-+-----+---------+------------------+------------------+
-| NPU | Optical | loopback status  | tx signal status |
-+-----+---------+------------------+------------------+
-| 0   | 4       | no loopback mode | disable          |
-+-----+---------+------------------+------------------+
-
-+-----+---------+---------+------------+----------------+----------+----------+----------+
-| NPU | Optical | Present | High_power | Identifier     | Wave_len | Phy_code | Revision |
-+-----+---------+---------+------------+----------------+----------+----------+----------+
-| 0   | 4       | present | disable    | QSFP+ or later | 850 nm   | 34160219 | 01       |
-+-----+---------+---------+------------+----------------+----------+----------+----------+
-+-----+---------+------------------+------------------+------------------+---------------+---------------+
-| NPU | Optical | Name             | Part_number      | Serial_number    | Org_unique_id | Manufact_date |
-+-----+---------+------------------+------------------+------------------+---------------+---------------+
-| 0   | 4       | SOURCEPHOTONICS  | SPQ4E44SQCEHW1   | P7N2005078       | 00-1F-22      | 250622        |
-+-----+---------+------------------+------------------+------------------+---------------+---------------+
-+-----+---------+--------------+----------+----------+----------+----------+
-| NPU | Optical | Items        | Lane0    | Lane1    | Lane2    | Lane3    |
-+-----+---------+--------------+----------+----------+----------+----------+
-| 0   | 4       | TxFault Flag | Normal   | Normal   | Normal   | Normal   |
-| 0   | 4       | TxLos Flag   | Normal   | Normal   | Normal   | Normal   |
-| 0   | 4       | RxLos Flag   | Abnormal | Abnormal | Abnormal | Abnormal |
-| 0   | 4       | TxLol Flag   | Normal   | Normal   | Normal   | Normal   |
-| 0   | 4       | RxLol Flag   | Normal   | Normal   | Normal   | Normal   |
-+-----+---------+--------------+----------+----------+----------+----------+
-+-----+---------+--------------------+--------+-----------+----------+---------+----------+----------+-----------------------+
-| NPU | Optical | Items              | Value  | HighAlarm | HighWarn | LowWarn | LowAlarm | Status   | Used_by               |
-+-----+---------+--------------------+--------+-----------+----------+---------+----------+----------+-----------------------+
-| 0   | 4       | Temperature(C)     | 23     | 80        | 70       | 15      | 5        | Normal   | -                     |
-| 0   | 4       | Voltage(V)         | 3.3093 | 3.6300    | 3.4650   | 3.1350  | 2.9700   | Normal   | -                     |
-| 0   | 4       | Bias Lane0(mA)     | 0.0000 | 15.0000   | 14.0000  | 2.0000  | 1.0000   | Abnormal | npu0_die1_port8_lane0 |
-| 0   | 4       | Bias Lane1(mA)     | 0.0000 | 15.0000   | 14.0000  | 2.0000  | 1.0000   | Abnormal | npu0_die1_port8_lane1 |
-| 0   | 4       | Bias Lane2(mA)     | 0.0000 | 15.0000   | 14.0000  | 2.0000  | 1.0000   | Abnormal | npu1_die1_port8_lane0 |
-| 0   | 4       | Bias Lane3(mA)     | 0.0000 | 15.0000   | 14.0000  | 2.0000  | 1.0000   | Abnormal | npu1_die1_port8_lane1 |
-| 0   | 4       | TxPower Lane0(dBm) | 0.0000 | 7.0000    | 5.5000   | -4.6005 | -7.5995  | Abnormal | -                     |
-| ... | ...     | ...                | ...    | ...       | ...      | ...     | ...      | ...      | ...                   |
-| 0   | 4       | RxPower Lane0(dBm) | 0.0000 | 7.0000    | 5.5000   | -6.3004 | -9.2996  | Abnormal | -                     |
-+-----+---------+--------------------+--------+-----------+----------+---------+----------+----------+-----------------------+
-```
-
-从 `Used_by` 列可以看到，单个 400G `FLEX1_Optical_1` 模块的 4 条 100G Lane 由相邻两张 NPU 共用（Lane 0/1 对应 `npu0_die1_port8`，Lane 2/3 对应 `npu1_die1_port8`）。
-
-## 误码与机内硬件拓扑
-
-查看链路误码统计：
-
-```bash
-hccn_tool -g -bit_err -i 0 -u 1 -p 0
-```
-
-```text
 -------------------------- dl-bit_err --------------------------
 port_id: 0x0
 st_fec_decoding_fail_num: 0x0
 st_fec_err_bit_num: 0x82fa3114
 st_fec_pre_ber: NA
-```
-
-配合 `npu-smi` 与 `ubctl` 查看超节点归属、机内 8 卡拓扑和 CPU 侧 UB 端口：
-
-```bash
-npu-smi info -t spod-info -i 0
-npu-smi info -t topo
-ubctl ls
-```
-
-```text
-# npu-smi info -t spod-info -i 0（hidevlab-3-51 为 50，hidevlab-4-52 为 51）
-	Super Pod Size                 : 768
-	Super Pod ID                   : 0
-	Server Index                   : 50
-	Super Pod Type                 : 0
-
-# npu-smi info -t topo
-	   NPU0       NPU1       NPU2       NPU3       NPU4       NPU5       NPU6       NPU7       CPU Affinity
-NPU0       X          UB         UB         UB         UB         UB         UB         UB         288-383
-...
-NPU4       UB         UB         UB         UB         X          UB         UB         UB         96-191
-
-# ubctl ls（每颗 CPU ubctl 8 个 UP 口连向本机 8 张 NPU）
-ubctl_id: 0
-	chip_id: 1  die_id: 1  port_count: 9
-		port_id: 0x0 ~ 0x7  link_status: up
-		port_id: 0x8        link_status: down
 ```
