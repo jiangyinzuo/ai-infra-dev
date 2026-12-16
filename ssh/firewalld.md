@@ -1,6 +1,26 @@
-# 双机 P/D 的 firewalld 排查和放行
+部署双机PD分离需要的网络：
+- TCP/IP网络
+- ETH Optical参数面
 
-`experiment run` 打印 `decode 就绪` 时，D 已通过健康检查。双机模式的[就绪探测](../code/dev/experiment/vllm-ascend/deploy.py)从 D 容器发出，等 P 和 D 都通过后才启动 coordinator。先从 D 请求 P 的 `/health`。
+# 查看Linux选择哪块接口
+
+在两台宿主机上执行了 ip route get，看发往对端 IP 的路由选了哪个网卡和源地址。
+
+```bash
+# 在 172.27.5.151 那台机器上
+ip -4 route get 172.27.5.152
+
+# 在 172.27.5.152 那台机器上
+ip -4 route get 172.27.5.151
+```
+当时的输出分别是：
+
+```
+172.27.5.152 dev data0.172 src 172.27.5.151 ...
+172.27.5.151 dev data0.172 src 172.27.5.152 ...
+```
+
+# 双机 P/D 的 firewalld 排查和放行
 
 本例使用 `data0.172` 上的两个 IPv4 地址。容器使用 host 网络，防火墙命令在**宿主机**执行。分别打开两个 Bash 终端，在各自终端设置下面的变量。换实验时按运行目录下的 `deployment.yaml` 和实际监听端口调整。
 
