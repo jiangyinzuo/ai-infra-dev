@@ -21,6 +21,15 @@ python3 code/dev experiment run --config "$config" --worktree "$tree" --coordina
 
 每组日志位于实验目录下的 `<组名>/mindie-motor-coord.log` 或 `<组名>/example-proxy.log`。实际选择保存在 `deployment.yaml` 中。`--runtime-dir` 续跑和 `--evidence` 回看都沿用已保存的选择。
 
+启动后从 D 机向调度器发送一次短请求。下面使用该清单的示例地址，实际地址以本次 `deployment.yaml` 中的 `decode.address` 和 `proxy.port` 为准。
+
+```bash
+python3 scripts/test-llm-api.py --ssh 'ssh/ssh2 -T jiangyinzuo@hidevlab-4-52' \
+  --base-url http://172.27.5.152:18300 --model tiny-glm-5.3
+```
+
+tiny-random 使用随机权重。验证时看响应的 `choices` 和生成 token 数，再对照 P、D 日志确认两端都处理了请求。生成内容不代表模型精度。
+
 ## 更新 vLLM 与 vLLM-Ascend 源码
 
 从任意目录执行，需 Python 3.9 或更高版本和 Git：
