@@ -15,6 +15,7 @@ tasks {
     name = "accuracy"
     config = "gpqa/config.py"
     preparer = "gpqa/preparer.py"
+    source = "train.jsonl"
     aisbench_args { "--mode"; "all"; "--dump-eval-details" }
   }
 }

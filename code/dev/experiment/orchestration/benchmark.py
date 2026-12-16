@@ -157,6 +157,12 @@ def dataset_cache(config: dict, home: Path) -> Path:
         return Path(expand_home(path, home))
     return runtime_root(config, home) / "aisbench-inputs"
 
+def dataset_source_dir(config: dict, home: Path) -> Path:
+    """Shared source files stay outside experiment-specific generated inputs."""
+    settings = config["benchmark"]
+    path = settings.get("dataset_source_dir") or "/mnt/share/datasets/gpqa_diamond"
+    return Path(expand_home(path, home))
+
 def benchmark_environment(config: dict, home: Path, address: str) -> dict[str, str]:
     no_proxy = f"127.0.0.1,localhost,{address}"
     return {
@@ -245,6 +251,7 @@ if shutil.which("ais_bench") is None:
     sys.exit("测评容器的 PATH 中未找到 ais_bench")
 
 files, tokenizer = json.loads(sys.argv[1]), sys.argv[3] if len(sys.argv) > 3 else None
+source_root = Path(sys.argv[4]).resolve() if len(sys.argv) > 4 else None
 if tokenizer is not None:
     sys.path.insert(0, sys.argv[2])
     from aisbench.prepare import load_preparer, prepare_missing, show_preparation
@@ -276,10 +283,26 @@ for source, metadata in files.items():
         if not readable and tokenizer is not None and metadata["preparer"]:
             preparer_path = Path(metadata["preparer"])
             preparer = preparer or load_preparer(preparer_path)
-            if preparer.input_kind != "tokenizer":
-                sys.exit(f"数据路径不存在：{path}。请先用 aisbench prepare --preparer {preparer_path} --source SOURCE --output {path} 准备原始数据")
-            show_preparation(preparer_path, preparer, Path(tokenizer), path, "按需准备")
-            if prepare_missing(preparer, Path(tokenizer), path):
+            if preparer.input_kind == "tokenizer":
+                preparation_source = Path(tokenizer)
+            elif preparer.input_kind == "file":
+                relative = metadata.get("source")
+                if not relative:
+                    sys.exit(f"{source} 使用文件型准备器，但 AISBench 任务未声明 source：{preparer_path}")
+                relative_path = Path(relative)
+                if relative_path.is_absolute() or ".." in relative_path.parts:
+                    sys.exit(f"AISBench source 必须是 dataset_source_dir 下的相对路径：{relative}")
+                if source_root is None:
+                    sys.exit("缺少 AISBench 源数据目录配置 dataset_source_dir")
+                preparation_source = (source_root / relative_path).resolve()
+                if not preparation_source.is_relative_to(source_root):
+                    sys.exit(f"AISBench source 必须位于 dataset_source_dir 内：{relative}")
+                if not preparation_source.is_file() or not os.access(preparation_source, os.R_OK):
+                    sys.exit(f"可复用的 AISBench 原始数据不存在或不可读：{preparation_source}。请检查 Decode 容器是否能读取该源文件")
+            else:
+                sys.exit(f"不支持的 AISBench 准备器输入类型：{preparer.input_kind}")
+            show_preparation(preparer_path, preparer, preparation_source, path, "按需准备")
+            if prepare_missing(preparer, preparation_source, path):
                 print(f"    已生成 AISBench 数据：{path}", flush=True)
             readable = True
         if not readable:
@@ -296,7 +319,7 @@ print("\0" + json.dumps(found))
 
 
 def check_inputs(config: dict, directory: Path, stage_ids: set[str], *, prepare: bool = False) -> dict[str, str]:
-    """Validate selected AISBench configs and prepare missing tokenizer-backed datasets."""
+    """Validate selected AISBench configs and prepare missing declared datasets."""
     settings = config["benchmark"]
     selected = [stage for stage in stages(settings) if stage.id in stage_ids]
     if not selected:
@@ -318,6 +341,10 @@ def check_inputs(config: dict, directory: Path, stage_ids: set[str], *, prepare:
                 raise ValueError(f"一个 AISBench 配置不能使用不同准备器：{path}")
             item["preparer"] = preparer
         item["eligible"] |= eligible
+        if stage.source:
+            if item.get("source") not in (None, stage.source):
+                raise ValueError(f"一个 AISBench 配置不能使用不同的源数据：{path}")
+            item["source"] = stage.source
         if eligible:
             candidates[stage.id] = path
     environment = benchmark_environment(config, home, "localhost")
@@ -325,7 +352,11 @@ def check_inputs(config: dict, directory: Path, stage_ids: set[str], *, prepare:
                "python3", "-B", "-c", _CHECK_INPUTS, json.dumps(files)]
     if prepare:
         tokenizer = settings.get("tokenizer_path") or node["model"]
-        command.extend((str(checkout_path(home) / "code/dev"), expand_home(tokenizer, home)))
+        command.extend((
+            str(checkout_path(home) / "code/dev"),
+            expand_home(tokenizer, home),
+            str(dataset_source_dir(config, home)),
+        ))
     print(f"{role} {node['host']}/{node['container']} · 数据缓存：{cache}", flush=True)
     try:
         transport = in_container(node["host"], node["container"], "bash", "-lc", shlex.join(command))

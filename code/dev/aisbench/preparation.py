@@ -10,7 +10,7 @@ class DatasetPreparer(ABC):
 
     Set ``input_kind`` to ``"tokenizer"`` only when the source is a local tokenizer
     directory that the experiment manifest can supply. Use ``"file"`` for a
-    caller-provided source file, which the experiment runner must never guess.
+    reusable source file declared by the task under ``dataset_source_dir``.
     """
 
     input_kind: Literal["tokenizer", "file"] = "file"

@@ -73,6 +73,8 @@ class Benchmark {
   tasks: plan.Tasks
   tokenizer_path: Text?
   dataset_cache: Text?
+  // Reusable raw datasets live outside per-run aisbench-inputs caches.
+  dataset_source_dir: Text?
 }
 
 // Ordered engine and benchmark adapters. Each adds native preparation/service/measurement steps;
