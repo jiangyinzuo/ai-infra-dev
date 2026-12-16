@@ -85,6 +85,8 @@ SSH argv 统一由 `ssh_common.remote.ssh_arguments()` 构造，rsync 传输入�
 
 ## NFS 检查与恢复
 
+手动排查可参考 [用 Linux 命令检查、恢复和测速 /mnt/share](nfs.md)，其中记录了两台 hidevlab 宿主机重启后的挂载日志。
+
 默认检查 `/mnt/share`。省略 `--host` 时在本机执行，重复指定时依次检查各台机器。任一目标失败会返回非零状态。
 
 ```bash
