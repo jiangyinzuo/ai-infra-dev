@@ -7,7 +7,11 @@ vllm_ascend_worktree = "vllm-ascend-push-p-dcp-pcp-kvoffload-d-hisparse"
 runtime_dir = "~/ai-infra-dev-runtime-data/glm53-tiny-pd-hidevlab"
 tiny_random = "../tinyrandom_model/glm-5.3.json"
 benchmark { tasks = new {} }
-env { ["ASCEND_GLOBAL_RESOURCE_CONFIG"] = site.env["ASCEND_GLOBAL_RESOURCE_CONFIG"] }
+env {
+  ["ASCEND_GLOBAL_RESOURCE_CONFIG"] = site.env["ASCEND_GLOBAL_RESOURCE_CONFIG"]
+  // MemFabric 1.5 的 device_urma 需单独启用 UBoE，才能通过这两台机器的 ETH 光口跨机传输。
+  ["MF_DEVICE_URMA_ENABLE_UBOE"] = "1"
+}
 
 prefill {
   host = site.prefill.host
