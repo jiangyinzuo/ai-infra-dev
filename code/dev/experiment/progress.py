@@ -51,17 +51,18 @@ def _display(rows):
 
     def panels():
         visible = [(name, row) for name, row in rows.items() if row.started is not None]
-        lines = min(6, (console.height - 1) // max(1, len(visible)) - 2)
+        height = (console.height - 1) // max(1, len(visible))
         windows = []
         for name, row in visible:
             elapsed = row.elapsed if row.status else time.monotonic() - row.started
-            title = Text(f"{name} · {row.host} · {row.detail} · {row.status or '进行中'} {elapsed:.0f}s")
+            header = Text(f"{name} · {row.host} · {row.detail} · {row.status or '进行中'} {elapsed:.0f}s")
+            header.append(f"\n{row.log.absolute()}", style="dim")
+            windows.append(header)
+            lines = height - len(console.render_lines(header)) - 2
             if lines < 1:
-                windows.append(title)
                 continue
             content = Text.from_ansi(_tail(row.log, row.start_byte, lines), no_wrap=True, overflow="ellipsis")
-            windows.append(Panel(content, height=lines + 2, title=title, title_align="left",
-                                 subtitle=Text(row.log.name), border_style="cyan"))
+            windows.append(Panel(content, height=lines + 2, border_style="cyan"))
         return Group(*windows)
 
     return Live(console=console, get_renderable=panels, refresh_per_second=3, transient=True,

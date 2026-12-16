@@ -110,22 +110,24 @@ def test_timeout_reaps_command(parallel, tmp_path, capsys):
     assert "waiting" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize(("height", "visible"), [(24, 6), (11, 3), (5, 0)])
+@pytest.mark.parametrize(("height", "visible"), [(60, 25), (32, 11), (24, 7), (11, 1), (5, 0)])
 def test_rich_displays_each_log_in_its_own_window(parallel, monkeypatch, tmp_path, height, visible):
     pytest.importorskip("rich")
     terminal = io.StringIO()
     monkeypatch.setattr(terminal, "isatty", lambda: True)
     monkeypatch.setattr(sys, "stdout", terminal)
-    monkeypatch.setenv("COLUMNS", "120")
     monkeypatch.setenv("TERM", "xterm")
     monkeypatch.setenv("LINES", str(height))
     p, d = tmp_path / "p.log", tmp_path / "d.log"
     p.write_text("previous run\n")
     start = p.stat().st_size
     with p.open("a") as output:
-        output.writelines(f"P-line-{i}\n" for i in range(10))
+        output.writelines(f"P-line-{i}\n" for i in range(40))
     d.write_text("D-only-line\n")
-    with parallel.LogWindows("容器准备", [("prefill", "host-p", p), ("decode", "host-d", d)]) as view:
+    monkeypatch.setenv("COLUMNS", str(max(120, len(str(p.absolute())) + 8)))
+    view = parallel.LogWindows("容器准备", [("prefill", "host-p", p), ("decode", "host-d", d)])
+    view.display.auto_refresh = False
+    with view:
         view.start("prefill", start_byte=start)
         view.start("decode")
         terminal.seek(0)
@@ -135,10 +137,11 @@ def test_rich_displays_each_log_in_its_own_window(parallel, monkeypatch, tmp_pat
         view.finish("prefill")
         view.finish("decode")
     assert "host-p" in frame and "host-d" in frame and "容器准备" in frame
+    assert str(p.absolute()) in frame and str(d.absolute()) in frame
     assert "previous run" not in frame
     assert frame.count("P-line-") == visible
     if visible:
-        assert frame.index("host-p") < frame.index("P-line-9") < frame.index("host-d") < frame.index("D-only-line")
+        assert frame.index("host-p") < frame.index("P-line-39") < frame.index("host-d") < frame.index("D-only-line")
     else:
         assert "D-only-line" not in frame
 
