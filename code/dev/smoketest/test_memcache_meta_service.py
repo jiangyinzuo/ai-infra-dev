@@ -127,17 +127,21 @@ def test_meta_service_starts_waits_for_all_ports_and_is_cleaned(monkeypatch, tmp
     events = []
     process = SimpleNamespace(poll=lambda: None)
     checkout = tmp_path / "frozen-prefill"
+    launch_process = remote_process.launch
 
     def launch(host, container, command, log, **kwargs):
         events.append(("launch", host, container, command, log, kwargs))
-        return process
+        return launch_process(host, container, command, log, **kwargs)
 
-    def in_container(host, container, *command):
+    def in_container(host, container, *command, attach_stdin=False):
+        if attach_stdin:
+            return ["remote-launch"]
         events.append(("probe", host, container, command))
         return ["remote-probe"]
 
     monkeypatch.setattr(remote_process, "launch", launch)
     monkeypatch.setattr(remote_process, "in_container", in_container)
+    monkeypatch.setattr(remote_process.subprocess, "Popen", lambda *args, **kwargs: process)
     monkeypatch.setattr(remote_process, "close_process", lambda proc, name, log: events.append(("close", proc, name, log)))
     monkeypatch.setattr(memcache_meta_service.subprocess, "run",
                         lambda *args, **kwargs: SimpleNamespace(returncode=0))
