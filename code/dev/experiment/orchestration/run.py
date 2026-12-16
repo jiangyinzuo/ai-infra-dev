@@ -18,6 +18,7 @@ from aisbench.plan import numbered_stages, stages
 from aisbench.summary import SUMMARY_NAME, write_summary
 from ssh_common.terminal import color, title
 
+from ..cli import deployment_overrides
 from ..deployment import ascend_worktree, core_worktree, load_deployment, load_snapshot
 from ..directories import experiment_directory, new_id
 from ..memcache_meta_service import (
@@ -359,7 +360,10 @@ def _execute_groups(args: argparse.Namespace, config: dict, manifest: Path, plan
 
 def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     source = {}
+    overrides = deployment_overrides(args)
     if args.runtime_dir is not None:
+        if overrides:
+            parser.error("--runtime-dir 沿用已准备的工作树和调度器，请用 --config 开启新实验以更改它们")
         runtime = args.runtime_dir.expanduser().resolve()
         source = read_object(runtime / "runtime.json")
         if not source or "ai_infra_dev_commit" not in source:
@@ -371,7 +375,7 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     else:
         manifest = (args.config or ROOT / "deployment-a5-128-129.pkl").expanduser().resolve()
         try:
-            config = load_deployment(manifest)
+            config = load_deployment(manifest, **overrides)
         except (OSError, ValueError) as error:
             parser.error(str(error))
         run_id = new_id()

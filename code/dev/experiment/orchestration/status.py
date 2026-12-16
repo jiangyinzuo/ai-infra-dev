@@ -11,7 +11,7 @@ from aisbench.gpqa import progress as accuracy
 from aisbench.perf import progress as perf
 from aisbench.plan import stage_kind, tasks
 
-from ..records import read_object
+from ..records import launch_services, read_object, service_log_path
 from ..topology import backend_roles
 from .run_source import (
     RunSource,
@@ -197,30 +197,27 @@ def _log_paths(source: RunSource) -> dict[str, str | list[str]]:
     if source.stage_log is not None:
         paths["aisbench"] = [str(source.stage_log.absolute())]
     if source.group_dir is not None:
-        if (startup := source.group_dir / "startup.json").is_file():
+        group = source.group_dir
+        if (startup := group / "startup.json").is_file():
             paths["startup"] = str(startup.absolute())
+        if (log := group.parent / "host-prepare.log").is_file():
+            paths["host_prepare"] = str(log.absolute())
+        setup = group.parent / "setup-logs" / group.name
+        services = launch_services(group) if (group / "launch.json").is_file() else {}
         for role in ("server", "prefill", "decode", "proxy"):
-            path = source.group_dir / f"{role}.log"
-            if path.is_file():
-                paths[role] = str(path.absolute())
+            entry = services.get(role, {})
+            logs = {
+                role: service_log_path(group, role, entry),
+                f"{role}_prepare": service_log_path(setup, role, entry, "-prepare.log"),
+                f"{role}_container_prepare": group.parent / f"{role}-container-prepare.log",
+            }
+            paths.update({key: str(path.absolute()) for key, path in logs.items() if path.is_file()})
     elif source.directory is not None:
         logs = source.directory / "logs"
         files = sorted(str(path.absolute()) for path in logs.rglob("*")
                        if path.suffix in {".out", ".log"} and path.is_file())
         if files:
             paths["aisbench"] = files
-    if source.group_dir is not None:
-        output = source.group_dir.parent
-        if (log := output / "host-prepare.log").is_file():
-            paths["host_prepare"] = str(log.absolute())
-        setup = output / "setup-logs" / source.group_dir.name
-        for role in ("server", "prefill", "decode", "proxy"):
-            container_log = output / f"{role}-container-prepare.log"
-            if container_log.is_file():
-                paths[f"{role}_container_prepare"] = str(container_log.absolute())
-            log = setup / f"{role}-prepare.log"
-            if log.is_file():
-                paths[f"{role}_prepare"] = str(log.absolute())
     return paths
 
 

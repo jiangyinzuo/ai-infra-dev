@@ -41,21 +41,22 @@ def _load_timings(log: Path, start: int) -> list[dict] | None:
 
 @dataclass
 class _ServiceTiming:
+    log: Path
     reused: bool | None = None
     launch_offset_seconds: float | None = None
     ready_offset_seconds: float | None = None
     log_start_byte: int | None = None
 
-    def result(self, log: Path) -> dict:
+    def result(self) -> dict:
         launched, ready = self.launch_offset_seconds, self.ready_offset_seconds
         start = self.log_start_byte
-        samples = _load_timings(log, start) if start is not None else None
+        samples = _load_timings(self.log, start) if start is not None else None
         return {
             "reused": self.reused,
             "launch_offset_seconds": launched,
             "ready_offset_seconds": ready,
             "launch_to_ready_seconds": ready - launched if ready is not None and launched is not None else None,
-            "log": {"path": log.name, "start_byte": start} if samples is not None else None,
+            "log": {"path": self.log.name, "start_byte": start} if samples is not None else None,
             "load_samples": samples or [],
         }
 
@@ -63,9 +64,9 @@ class _ServiceTiming:
 class StartupTiming:
     """Record elapsed local time through the first successful group health checks."""
 
-    def __init__(self, logs: Path, roles, *, parallel_start: bool):
+    def __init__(self, logs: Path, service_logs: dict[str, Path], *, parallel_start: bool):
         self.logs = logs
-        self.services = {role: _ServiceTiming() for role in roles}
+        self.services = {role: _ServiceTiming(path) for role, path in service_logs.items()}
         self.parallel_start = parallel_start
 
     def __enter__(self):
@@ -74,12 +75,11 @@ class StartupTiming:
         return self
 
     def launch(self, role: str) -> None:
-        log = self.logs / f"{role}.log"
+        service = self.services[role]
         try:
-            start = log.stat().st_size
+            start = service.log.stat().st_size
         except FileNotFoundError:
             start = 0
-        service = self.services[role]
         service.log_start_byte = start
         service.launch_offset_seconds = time.monotonic() - self.started
 
@@ -98,7 +98,7 @@ class StartupTiming:
             "finished_at": finished_at,
             "elapsed_seconds": elapsed,
             "parallel_start": self.parallel_start,
-            "services": {role: timing.result(self.logs / f"{role}.log") for role, timing in self.services.items()},
+            "services": {role: timing.result() for role, timing in self.services.items()},
         }
         with tempfile.NamedTemporaryFile(dir=self.logs, mode="w", encoding="utf-8", delete=False) as output:
             temporary = Path(output.name)

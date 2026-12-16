@@ -36,12 +36,6 @@ INSTALL_REMOTE_DEPENDENCIES = {
 }
 
 
-def _worktree_name(value: str) -> str:
-    if value in ("", ".", "..", ".git") or "/" in value or "\\" in value:
-        raise argparse.ArgumentTypeError("--worktree 只接受 workspace 下的工作树目录名")
-    return value
-
-
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(
         description=__doc__,
@@ -68,7 +62,7 @@ def parse_args(argv=None):
     )
     add_host_argument(worktree, required=True, multiple=True)
     worktree.add_argument(
-        "--worktree", required=True, type=_worktree_name, metavar="NAME",
+        "--worktree", required=True, type=experiment_cli.worktree_name, metavar="NAME",
         help="code/vllm-ascend-workspace/ 下的本地工作树目录名",
     )
     overwrite = worktree.add_mutually_exclusive_group()

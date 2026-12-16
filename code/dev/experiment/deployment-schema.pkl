@@ -90,6 +90,8 @@ server: Node? = Null(new Node {})
 prefill: Node? = Null(new Node {})
 decode: Node? = Null(new Node {})
 proxy: Proxy? = Null(new Proxy {})
+// P/D 调度器由 experiment/coordinators.py 注册。默认 mindie-motor-coord，可改为 example-proxy。
+coordinator: Text?
 // 新组用 ["名称"] { ... } 继承顶层 worktree；显式 null 才改用镜像内安装。
 groups: Mapping<Name, Group>(!isEmpty) = new {
   default = (_) -> new Group {

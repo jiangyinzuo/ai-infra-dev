@@ -170,6 +170,21 @@ _container_dev_complete() {
     esac
 }
 
+_complete_ascend_worktrees() {
+    local current=${COMP_WORDS[COMP_CWORD]}
+    local base=${_cli_completion_command:-${COMP_WORDS[0]}} workspace entry name
+    base=${base%/}
+    [[ $base != '~/'* ]] || base=$HOME/${base:2}
+    base=${base%/__main__.py}
+    workspace=$(CDPATH= cd -- "$base/../vllm-ascend-workspace" 2>/dev/null && pwd -P) || return
+    while IFS= read -r -d '' entry; do
+        [[ $entry == "worktree $workspace/"* ]] || continue
+        name=${entry#"worktree $workspace/"}
+        [[ $name == "$current"* && $name != */* && -f $workspace/$name/.git ]] && COMPREPLY+=("$name")
+    done < <(git -C "$workspace/vllm-ascend" worktree list --porcelain -z 2>/dev/null)
+    compopt -o filenames 2>/dev/null || true
+}
+
 _build_complete() {
     local start=${_cli_completion_start:-1} current=${COMP_WORDS[COMP_CWORD]}
     local resource=${COMP_WORDS[start]:-} previous=${COMP_WORDS[COMP_CWORD-1]}
@@ -185,17 +200,7 @@ _build_complete() {
             [[ $target == vllm-ascend-worktree || localhost != "$current"* ]] || COMPREPLY+=(localhost)
         elif [[ $target == vllm-ascend-worktree ]]; then
             if [[ $previous == --worktree ]]; then
-                local base=${_cli_completion_command:-${COMP_WORDS[0]}} workspace entry name
-                base=${base%/}
-                [[ $base != '~/'* ]] || base=$HOME/${base:2}
-                base=${base%/__main__.py}
-                workspace=$(CDPATH= cd -- "$base/../vllm-ascend-workspace" 2>/dev/null && pwd -P) || return
-                while IFS= read -r -d '' entry; do
-                    [[ $entry == "worktree $workspace/"* ]] || continue
-                    name=${entry#"worktree $workspace/"}
-                    [[ $name == "$current"* && $name != */* && -f $workspace/$name/.git ]] && COMPREPLY+=("$name")
-                done < <(git -C "$workspace/vllm-ascend" worktree list --porcelain -z 2>/dev/null)
-                compopt -o filenames 2>/dev/null || true
+                _complete_ascend_worktrees
             elif [[ $previous == --remote-home || $previous == --container || $previous == --replace-head ]]; then
                 return
             else
@@ -246,12 +251,14 @@ _build_complete() {
                 mapfile -t COMPREPLY < <(compgen -f -X '!*.pkl' -- "$current"; compgen -d -- "$current")
                 compopt -o filenames 2>/dev/null || true
                 ;;
+            --worktree) _complete_ascend_worktrees ;;
+            --coordinator) _complete_values example-proxy mindie-motor-coord ;;
             --evidence|--runtime-dir|--reuse) _complete_directories ;;
             --step|--group|--stage|--at|--return-at) return ;;
             *)
                 case $action in
-                    run) _complete_values -h --help --config --npu-not-ready --runtime-dir --step --group --stage --reuse --serve-only --startup-only --allow-low-activity-processes --return-at ;;
-                    inspect) _complete_values -h --help --config --evidence --group ;;
+                    run) _complete_values -h --help --config --worktree --coordinator --npu-not-ready --runtime-dir --step --group --stage --reuse --serve-only --startup-only --allow-low-activity-processes --return-at ;;
+                    inspect) _complete_values -h --help --config --worktree --coordinator --evidence --group ;;
                     return-time)
                         if [[ $previous == return-time && $current != -* ]]; then
                             _complete_directories

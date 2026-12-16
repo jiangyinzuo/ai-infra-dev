@@ -329,6 +329,11 @@ def test_sync_worktree_completion(tmp_path):
         "--help", "--host", "--worktree", "--force", "--replace-head", "--container", "--remote-home",
     }
     assert complete(tmp_path, [*prefix, "--worktree", "feature"]) == ["feature checkout"]
+    for action in ("run", "inspect"):
+        experiment = ["python3", str(dev), "experiment", action]
+        assert complete(tmp_path, [*experiment, "--worktree", "feature"]) == [
+            "feature checkout"
+        ]
     assert complete(tmp_path, [*prefix, "--host", "server-one", "--host", "server-t"]) == ["server-two"]
     assert "localhost" not in complete(tmp_path, [*prefix, "--host", ""])
 
@@ -340,8 +345,20 @@ def test_experiment_completion(tmp_path):
     assert set(complete(tmp_path, [*experiment, ""])) == {"-h", "--help", "run", "return-time", "status", "inspect"}
     run = [*experiment, "run"]
     assert set(complete(tmp_path, [*run, "--"])) == {
-        "--help", "--runtime-dir", "--npu-not-ready", "--config", "--step", "--group", "--stage", "--reuse",
-        "--return-at", "--serve-only", "--startup-only", "--allow-low-activity-processes",
+        "--help",
+        "--runtime-dir",
+        "--npu-not-ready",
+        "--config",
+        "--step",
+        "--group",
+        "--stage",
+        "--reuse",
+        "--return-at",
+        "--serve-only",
+        "--startup-only",
+        "--allow-low-activity-processes",
+        "--worktree",
+        "--coordinator",
     }
     (tmp_path / "site deployment.pkl").touch()
     (tmp_path / "site deployment.yaml").touch()
@@ -354,7 +371,19 @@ def test_experiment_completion(tmp_path):
     assert complete(tmp_path, [*run, "--runtime-dir", "prev"]) == ["previous results"]
     inspect = [*experiment, "inspect"]
     assert complete(tmp_path, [*inspect, "--evidence", "prev"]) == ["previous results"]
-    assert set(complete(tmp_path, [*inspect, "--"])) == {"--help", "--config", "--evidence", "--group"}
+    assert set(complete(tmp_path, [*inspect, "--"])) == {
+        "--help",
+        "--config",
+        "--evidence",
+        "--group",
+        "--worktree",
+        "--coordinator",
+    }
+    for command in (run, inspect):
+        assert complete(tmp_path, [*command, "--coordinator", ""]) == [
+            "example-proxy",
+            "mindie-motor-coord",
+        ]
     assert set(complete(tmp_path, [*inspect, "--config", "site"])) == {"site configs", "site deployment.pkl"}
     assert complete(tmp_path, [*run, "--step", "2", "--se"]) == ["--serve-only"]
     return_time = [*experiment, "return-time"]

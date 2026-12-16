@@ -9,6 +9,7 @@ from aisbench.plan import stages
 from pkl_config import evaluate
 from tiny_random import read_tiny_preset
 
+from .coordinators import DEFAULT_COORDINATOR, EXAMPLE_PROXY, get_coordinator
 from .image_selection import BuildIterator, HostProber, resolve_deployment_images
 from .network import deployment_networks
 from .topology import backend_roles
@@ -17,6 +18,8 @@ from .topology import backend_roles
 def load_deployment(
     path: Path,
     *,
+    worktree: str | None = None,
+    coordinator: str | None = None,
     workspace: Path | None = None,
     host_prober: HostProber | None = None,
     build_iterator: BuildIterator | None = None,
@@ -27,6 +30,19 @@ def load_deployment(
     manifest = path.expanduser().resolve()
     config = evaluate(manifest, Path(__file__).with_name("deployment-schema.pkl"))
     try:
+        # Pkl 已把继承值展开到每组。选镜像、同步与冻结源码前统一覆盖。
+        if worktree is not None:
+            config["vllm_ascend_worktree"] = worktree
+            for group in config["groups"].values():
+                group["vllm_ascend_worktree"] = worktree
+        if coordinator is not None:
+            config["coordinator"] = coordinator
+        elif config.get("coordinator") is None and backend_roles(config) != ("server",):
+            config["coordinator"] = DEFAULT_COORDINATOR
+            # Preserve existing custom ProxyCommand recipes when upgrading their manifest.
+            for group in config["groups"].values():
+                if group.get("proxy"):
+                    group["coordinator"] = EXAMPLE_PROXY
         _check_deployment(config, manifest.parent)
         if preset := config.pop("tiny_random"):
             config["tiny_random"] = read_tiny_preset(manifest.parent / preset)
@@ -61,6 +77,9 @@ def load_snapshot(path: Path) -> dict:
     config = yaml.safe_load(path.read_bytes())
     if not isinstance(config, dict):
         raise TypeError(f"{path} 必须是展开后的部署清单")
+    if backend_roles(config) != ("server",) and config.get("coordinator") is None:
+        # Resolved manifests predating the coordinator field launched example-proxy.
+        config["coordinator"] = EXAMPLE_PROXY
     return config
 
 
@@ -74,6 +93,8 @@ def _check_deployment(config: dict, directory: Path) -> None:
     standalone = roles == ("server",)
     deployment_networks(config, preview=True)
     if standalone:
+        if config.pop("coordinator", None) is not None:
+            raise ValueError("coordinator 仅适用于 P/D 部署")
         if config.get("memcache_meta_service") is not None:
             raise ValueError("memcache_meta_service 需要 P/D 部署")
     else:
@@ -93,9 +114,16 @@ def _check_deployment(config: dict, directory: Path) -> None:
         ascend, core = ascend_worktree(config, name), core_worktree(config, name)
         if core is not None and (ascend is None or core == ascend):
             raise ValueError(f"{name} 的 vllm_worktree 需要与 vllm_ascend_worktree 分别指定不同目录")
-        if not standalone and ascend is None and group["proxy"] is None:
-            raise ValueError(f"{name} 请指定 proxy.command 或 vllm_ascend_worktree")
+        if not standalone:
+            kind = coordinator_name(config, name)
+            coordinator = get_coordinator(kind)
+            if coordinator.requires_worktree and ascend is None and group["proxy"] is None:
+                raise ValueError(f"{name} 的 {kind} 需要 proxy.command 或 vllm_ascend_worktree")
     validate_memcache_meta_service(config, directory)
+
+
+def coordinator_name(config: dict, group: str) -> str:
+    return config["groups"][group].get("coordinator") or config.get("coordinator") or DEFAULT_COORDINATOR
 
 
 def ascend_worktree(config: dict, group: str) -> str | None:

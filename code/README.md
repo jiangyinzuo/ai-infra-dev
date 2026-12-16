@@ -1,3 +1,26 @@
+## 运行 P/D 实验
+
+在干净的 `ai-infra-dev` 工作区中，用同一份清单预览和运行实验。以下命令在仓库根目录执行。
+
+```bash
+config=code/dev/experiment/deployment-a5-tiny-glm53-hidevlab-3-51-4-52.pkl
+tree=vllm-ascend-push-p-dcp-pcp-kvoffload-d-hisparse
+python3 code/dev experiment inspect --config "$config" --worktree "$tree"
+python3 code/dev experiment run --config "$config" --worktree "$tree"
+```
+
+`--worktree` 接受 `code/vllm-ascend-workspace/` 下的目录名，在自动选择镜像之前覆盖清单及各组的 `vllm_ascend_worktree`。省略参数时沿用清单。
+
+新 P/D 实验默认用 `mindie-motor-coord`，在 D 容器内通过 `python3 -m coord` 启动。调度器沿用 `proxy.port`，需要能通过 HTTP 访问 P 和 D。镜像缺少 Motor 启动入口时，预检会报错。可显式切换到源码中的示例调度器。
+
+```bash
+python3 code/dev experiment run --config "$config" --worktree "$tree" --coordinator example-proxy
+```
+
+`run` 和 `inspect` 的 `--coordinator` 覆盖清单顶层的 `coordinator`。旧清单只配置了自定义 `proxy.command` 时，该组继续使用 `example-proxy`。
+
+每组日志位于实验目录下的 `<组名>/mindie-motor-coord.log` 或 `<组名>/example-proxy.log`。实际选择保存在 `deployment.yaml` 中。`--runtime-dir` 续跑和 `--evidence` 回看都沿用已保存的选择。
+
 ## 更新 vLLM 与 vLLM-Ascend 源码
 
 从任意目录执行，需 Python 3.9 或更高版本和 Git：

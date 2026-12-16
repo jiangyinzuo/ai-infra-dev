@@ -10,6 +10,7 @@ from aisbench.plan import numbered_stages, stages
 from ssh_common.remote import REPO_ROOT
 from ssh_common.terminal import title
 
+from ..cli import deployment_overrides
 from ..topology import backend_roles
 from .context import Context
 from .registry import build_plan
@@ -62,7 +63,7 @@ def _add_benchmark_steps(ctx: Context, report: Report) -> None:
         report.facts["测评步骤"] = steps
 
 
-def _add_control_steps(ctx: Context, report: Report) -> None:
+def _add_control_steps(ctx: Context, report: Report, overrides: dict[str, str]) -> None:
     """Report the single run entrypoint and native reproducibility commands."""
     entry = [sys.executable, "-EP", "-B", str(REPO_ROOT / "code/dev"), "experiment", "run"]
     runtime = ctx.runtime_directory
@@ -74,9 +75,10 @@ def _add_control_steps(ctx: Context, report: Report) -> None:
                                    status="准备完成，可继续启动服务"))
     elif source_manifest is not None and source_manifest.is_file():
         selections = [()] if ctx.groups == tuple(ctx.config["groups"]) else [("--group", group) for group in ctx.groups]
+        options = [word for key, value in overrides.items() for word in (f"--{key}", value)]
         for flags in selections:
             report.add_command(Command("orchestration", "experiment run",
-                                       [*entry, "--config", str(source_manifest), *flags]))
+                                       [*entry, "--config", str(source_manifest), *options, *flags]))
 
 
 def _add_hosts(ctx: Context, report: Report, roles: tuple[str, ...]) -> None:
@@ -179,7 +181,8 @@ def _show_manifest(ctx: Context) -> None:
 
 
 def inspect_experiment(args: argparse.Namespace) -> int:
-    ctx = Context.load(config=args.config, evidence=args.evidence, groups=args.group)
+    overrides = deployment_overrides(args)
+    ctx = Context.load(config=args.config, evidence=args.evidence, groups=args.group, overrides=overrides)
     _show_manifest(ctx)
     report = build_plan(ctx)
     roles = backend_roles(ctx.config)
@@ -187,7 +190,7 @@ def inspect_experiment(args: argparse.Namespace) -> int:
     _add_hosts(ctx, report, roles)
     _add_benchmark_steps(ctx, report)
     _summarize_environment(ctx, report, roles)
-    _add_control_steps(ctx, report)
+    _add_control_steps(ctx, report, overrides)
     if ctx.source_manifest is None and ctx.evidence_directory is not None:
         report.facts["原始 Pkl 清单"] = "运行记录未保存原始 Pkl 路径或哈希；可从运行目录中的 deployment.yaml、原生配置和命令复现实验。"
     version = {"ai-infra-dev commit": ctx.source.get("ai_infra_dev_commit", "未记录")}

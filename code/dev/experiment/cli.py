@@ -6,6 +6,25 @@ import argparse
 from pathlib import Path
 
 
+def worktree_name(value: str) -> str:
+    if not value.strip() or value in (".", "..", ".git") or "/" in value or "\\" in value:
+        raise argparse.ArgumentTypeError("--worktree 只接受 workspace 下的工作树目录名")
+    return value
+
+
+def add_deployment_arguments(parser) -> None:
+    from .coordinators import COORDINATORS, DEFAULT_COORDINATOR
+
+    parser.add_argument("--worktree", type=worktree_name, metavar="NAME",
+                        help="覆盖 Pkl 顶层及所有组的 vllm_ascend_worktree，填 code/vllm-ascend-workspace/ 下的目录名")
+    parser.add_argument("--coordinator", choices=tuple(COORDINATORS),
+                        help=f"覆盖 P/D 调度器类型，默认 {DEFAULT_COORDINATOR}")
+
+
+def deployment_overrides(args: argparse.Namespace) -> dict[str, str]:
+    return {name: value for name in ("worktree", "coordinator") if (value := getattr(args, name, None)) is not None}
+
+
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     from .orchestration.deadline import parse_return_at
     from .orchestration.status import add_arguments as add_status_arguments
@@ -32,6 +51,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     source = options.add_mutually_exclusive_group()
     source.add_argument("--config", type=Path, metavar="FILE.pkl", help="部署清单，需要控制端 Pkl CLI（https://pkl-lang.org/）")
     source.add_argument("--runtime-dir", type=Path, metavar="DIR", help="继续已暂停的 runtime；本机工作区须干净且提交号匹配")
+    add_deployment_arguments(options)
     options.add_argument("--group", help="仅处理指定的部署组")
     options.add_argument("--npu-not-ready", action="store_true", help="完成幂等准备后暂停；之后用打印的 --runtime-dir 命令继续")
     serving = options.add_mutually_exclusive_group()
@@ -65,6 +85,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         help="连 SSH 只读预检并预览 Pkl 清单（自动选镜像、算容器名、检查宿主机与运行中容器；需要 Pkl CLI）",
     )
     inputs.add_argument("--evidence", type=Path, metavar="DIR", help="离线读取实验目录的解析清单和证据，无需 SSH 或 Pkl CLI")
+    add_deployment_arguments(inspect)
     inspect.add_argument("--group", action="append", help="筛选实验组，可重复指定")
     inspect.set_defaults(command_parser=inspect)
 

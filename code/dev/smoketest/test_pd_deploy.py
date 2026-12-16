@@ -89,6 +89,12 @@ def test_tiny_hidevlab_recipe_runs_without_controller_snapshot(tmp_path, monkeyp
     assert values("--served-model-name") == ["tiny-glm-5.3", "tiny-glm-5.3"]
     assert [json.loads(value)["kv_role"] for value in values("--kv-transfer-config")] == ["kv_producer", "kv_consumer"]
     assert plan[-1].url == "http://192.0.2.21:18300"
+    assert plan[-1].name == "mindie-motor-coord"
+    assert plan[-1].command == [
+        "python3", "-m", "coord", "--host", "192.0.2.21", "--port", "18300",
+        "--prefill", "192.0.2.20:18301", "--decode", "192.0.2.21:18302", "--dispatch-mode", "cpcd",
+    ]
+    assert plan[-1].worktree is None and plan[-1].readiness.path == "/v1/models"
 
 def test_devices_override_without_switching_to_dummy(tmp_path):
     result = _preview(tmp_path, "--devices", "0,2,3,5")
@@ -211,7 +217,11 @@ def test_device_override_updates_layerwise_mooncake_topology(monkeypatch):
         config, "kvoffload", PERF_MANIFEST.parent,
         devices={"prefill": [0, 1], "decode": [0, 1]}, dry_run=True,
     )
-    assert Path(plan[2].command[1]).name == "load_balance_proxy_layerwise_server_example.py"
+    assert plan[2].command[-2:] == ["--dispatch-mode", "cdp"]
+    assert plan[2].environment["POD_IP"] == plan[1].address
+    config["coordinator"] = "example-proxy"
+    example = services(config, "kvoffload", PERF_MANIFEST.parent, dry_run=True)[2]
+    assert Path(example.command[1]).name == "load_balance_proxy_layerwise_server_example.py"
     for service in plan[:2]:
         transfer = json.loads(service.command[service.command.index("--kv-transfer-config") + 1])
         mooncake = next(
@@ -509,7 +519,8 @@ def test_experiment_help_distinguishes_orchestration_and_native_reuse():
     assert "experiment inspect --config" in native and "<stage>.log" in native
     assert "--dry-run" not in result.stdout and "--check" not in result.stdout
     assert "--window-start" not in result.stdout and "--window-end" not in result.stdout
-    assert "coordinator" not in result.stdout
+    assert "--coordinator {example-proxy,mindie-motor-coord}" in orchestration
+    assert "--worktree NAME" in orchestration
 
 
 @pytest.mark.parametrize("options", [[], ["experiment"], ["experiment", "run"]])
@@ -620,6 +631,7 @@ def test_deployment_reuses_matching_roles_and_refuses_unknown_listener(tmp_path,
 
     def launch(_host, _container, _command, log, **_kwargs):
         events.append(("launch", log.stem))
+        log.touch()
         return object()
 
     monkeypatch.setattr(deploy, "_service_control", control)
@@ -647,7 +659,7 @@ def test_deployment_reuses_matching_roles_and_refuses_unknown_listener(tmp_path,
             ("inspect", "prefill"), ("inspect", "decode"), ("inspect", "proxy"),
             ("npu", "decode"),
             ("health", "prefill"), ("launch", "decode"), ("health", "decode"),
-            ("launch", "proxy"), ("health", "proxy"),
+            ("launch", "mindie-motor-coord"), ("health", "proxy"),
         ]
         startup = json.loads((tmp_path / "startup.json").read_text())
         assert startup["status"] == "ready"
@@ -655,6 +667,7 @@ def test_deployment_reuses_matching_roles_and_refuses_unknown_listener(tmp_path,
         prefill = startup["services"]["prefill"]
         decode = startup["services"]["decode"]
         proxy = startup["services"]["proxy"]
+        assert proxy["log"] == {"path": "mindie-motor-coord.log", "start_byte": 0}
         assert prefill["reused"] is True
         assert prefill["launch_to_ready_seconds"] is None
         assert prefill["log"] is None and not prefill["load_samples"]
@@ -662,7 +675,7 @@ def test_deployment_reuses_matching_roles_and_refuses_unknown_listener(tmp_path,
         assert decode["launch_to_ready_seconds"] >= 0
         assert decode["ready_offset_seconds"] <= proxy["launch_offset_seconds"]
         assert proxy["ready_offset_seconds"] <= startup["elapsed_seconds"]
-    assert events[-3:] == [("stop", "proxy"), ("stop", "decode"), ("stop", "prefill")]
+    assert events[-3:] == [("stop", "mindie-motor-coord"), ("stop", "decode"), ("stop", "prefill")]
 
 
 @pytest.mark.parametrize("health", ["OK", "Warning", "Critical"])
@@ -703,6 +716,7 @@ def test_parallel_deployment_launches_both_backends_before_probing(tmp_path, mon
             return 1 if self.role == fail_role else None
 
     config = load_manifest_offline(EXPERIMENT / "deployment-126-127.pkl", monkeypatch)
+    config["coordinator"] = "example-proxy"
     plan = deploy.services(config, "p-dcp-d-hisparse", EXPERIMENT, dry_run=True)
     events = []
     decode_probed = Event()
@@ -769,7 +783,7 @@ def test_parallel_deployment_launches_both_backends_before_probing(tmp_path, mon
             ]
             assert set(events[4:6]) == {("health", f"{service.url}/health") for service in plan[:2]}
             assert events[6:] == [
-                ("launch", "proxy"), ("health", f"{plan[2].url}/healthcheck"),
+                ("launch", "example-proxy"), ("health", f"{plan[2].url}/healthcheck"),
             ]
 
 
@@ -793,7 +807,7 @@ def test_wait_ready_retries_without_startup_deadline_but_honors_stop_time(tmp_pa
             raise subprocess.TimeoutExpired(command, timeout)
         return subprocess.CompletedProcess(command, 0 if now > 3600 else 1)
 
-    service = SimpleNamespace(role="prefill", url="http://192.0.2.10:18100")
+    service = deploy.Service("prefill", "host", "box", "192.0.2.10", 18100, [], {}, tmp_path)
     decode = SimpleNamespace(host="decode", container="test")
     monkeypatch.setattr(deploy, "in_container", lambda _host, _container, *command: command)
     monkeypatch.setattr(deploy.subprocess, "run", probe)
@@ -1173,6 +1187,7 @@ def test_a3_deployment_uses_sdma_with_matched_int8_scenarios(monkeypatch):
 
     config = load_manifest_offline(EXPERIMENT / "deployment-suzhou-a3-team1-133-135.pkl", monkeypatch)
     a5 = load_manifest_offline(A5_MANIFEST, monkeypatch)
+    config["coordinator"] = a5["coordinator"] = "example-proxy"
     launches = []
     for group, a5_group in (("p-dcp1-d-hisparse", "p-dcp-d"), ("p-dcp16-d-hisparse", "p-dcp-d-hisparse")):
         prefill, decode, proxy = deploy.services(config, group, EXPERIMENT, dry_run=True)

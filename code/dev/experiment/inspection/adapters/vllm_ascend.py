@@ -13,7 +13,7 @@ from ssh_common.remote import REPO_ROOT
 
 from ...deployment import ascend_worktree, core_worktree
 from ...orchestration.freeze_sources import WORKSPACE
-from ...records import launch_services, read_object
+from ...records import launch_services, read_object, service_log_path
 from ...remote_process import expand_home
 from ...topology import backend_roles
 from ..context import Context
@@ -157,6 +157,8 @@ def _service_facts(ctx: Context, role: str, entry: dict[str, Any], config: Path 
     facts = {'vLLM-Ascend': entry.get('commit') or '镜像安装或未记录',
              'vLLM Core': entry.get('core_commit') or '镜像安装或未记录'}
     if role == 'proxy':
+        if entry.get('coordinator'):
+            facts['Coordinator'] = entry['coordinator']
         return facts
     node = ctx.config[role]
     devices = (entry.get('env') or {}).get('ASCEND_RT_VISIBLE_DEVICES', ','.join(map(str, node['devices'])))
@@ -210,7 +212,7 @@ def _build_group(ctx: Context, report: Report, group: str, roles: tuple[str, ...
         config = _service_config(ctx, directory, root, group, role, planned, entry, sample) if role in roles else None
         if isinstance(config, Path):
             report.add_artifact(config, config.read_bytes())
-        log = root / f'{role}.log' if root else None
+        log = service_log_path(root, role, record) if root else None
         report.add_command(Command(
             phase='service', component=f'{group}/{role}', group=group, argv=entry['command'],
             host=entry.get('host'), container=entry.get('container'), environment=entry.get('env') or {},

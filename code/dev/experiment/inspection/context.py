@@ -73,12 +73,13 @@ class Context:
         return bases
 
     @classmethod
-    def load(cls, *, config: Path | None, evidence: Path | None, groups: Sequence[str] | None) -> Context:
+    def load(cls, *, config: Path | None, evidence: Path | None, groups: Sequence[str] | None,
+             overrides: dict[str, str] | None = None) -> Context:
         if evidence is None:
             if config is None:
                 raise ValueError("需要 --config 或 --evidence")
             manifest = config.expanduser().resolve()
-            deployment = load_deployment(manifest)
+            deployment = load_deployment(manifest, **(overrides or {}))
             with TemporaryDirectory(prefix="experiment-inspect-check-") as directory:
                 host_plans = host_prepare.prepare_hosts(deployment, Path(directory), check_only=True) or {}
             roles = backend_roles(deployment)
@@ -94,6 +95,8 @@ class Context:
                           controller_revision(), None, False, source_manifest=manifest,
                           host_plans=host_plans, live_containers=live)
         else:
+            if overrides:
+                raise ValueError("--evidence 仅展示已有实验，请用 --config 预览其他工作树或调度器")
             context = cls._from_evidence(evidence.expanduser().resolve())
         if groups:
             missing = [group for group in groups if group not in context.groups]

@@ -57,7 +57,8 @@ def test_perf_plan_renders_proxy_steps_and_handles_absent_containers(monkeypatch
     args = SimpleNamespace(config=manifest, evidence=None, group=["kvoffload"])
     assert cli.inspect_experiment(args) == 0
     output = capsys.readouterr().out
-    assert "--prefiller-hosts" in output and "--decoder-hosts" in output
+    assert "mindie-motor-coord" in output and "--dispatch-mode cdp" in output
+    assert "--prefill " in output and "--decode " in output
     assert "# step 19–24\n" in output
     assert "for batch_size in 1 8 16 32 48 64; do" in output
     assert "Step 19: kvoffload/perf-c01" in output

@@ -20,8 +20,11 @@ from threading import Event
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from experiment.cli import add_deployment_arguments, deployment_overrides
+from experiment.coordinators import CoordinatorContext, Readiness, get_coordinator
 from experiment.deployment import (
     ascend_worktree,
+    coordinator_name,
     core_worktree,
     load_deployment,
     load_snapshot,
@@ -57,8 +60,6 @@ from tiny_random import read_tiny_preset, tiny_model_args
 _CACHE_DIRS = ("TRITON_CACHE_DIR", "PROMETHEUS_MULTIPROC_DIR")
 _VISIBLE_DEVICES = device_visibility_variable("vllm-ascend")
 _WORKSPACE = Path("code/vllm-ascend-workspace")
-_PROXY_SCRIPT = "examples/disaggregated_prefill_v1/load_balance_proxy_server_example.py"
-_LAYERWISE_PROXY_SCRIPT = "examples/disaggregated_prefill_v1/load_balance_proxy_layerwise_server_example.py"
 
 
 @dataclass(frozen=True)
@@ -79,6 +80,13 @@ class Service:
     python: Path | None = None
     core: Path | None = None
     core_commit: str | None = None
+    coordinator: str | None = None
+    readiness: Readiness = Readiness("/health")
+
+    @property
+    def name(self) -> str:
+        # 记录和编排保留 proxy 角色，日志和诊断使用实际调度器名。
+        return self.coordinator or self.role
 
     @property
     def url(self):
@@ -336,53 +344,50 @@ exec {shlex.join(entrypoint)} serve "$VLLM_TINY_MODEL_DIR" --tokenizer "$1" "${{
     decoder_role = client_role(config)
     decode = backends[decoder_role]
     proxy_port = endpoint_port(config)
-    if proxy_spec := selected.get("proxy"):
-        proxy_command = [expand_home(arg, homes[decoder_role]) for arg in proxy_spec["command"]]
-    else:
-        layerwise = _uses_layerwise_mooncake(scenarios["decode"]["kv-transfer-config"])
-        script = _LAYERWISE_PROXY_SCRIPT if layerwise else _PROXY_SCRIPT
-        proxy_command = ["python3", str(decode.worktree / script)]
-    command = [
-        *proxy_command,
-        "--host", decode.address, "--port", str(proxy_port),
-        "--prefiller-hosts", prefill.address, "--prefiller-ports", str(prefill.port),
-        "--decoder-hosts", decode.address, "--decoder-ports", str(decode.port),
-    ]
+    name = coordinator_name(config, group)
+    coordinator = get_coordinator(name)
+    custom = (selected.get("proxy") or {}).get("command")
+    frontend = coordinator.build(CoordinatorContext(
+        prefill=prefill, decode=decode, port=proxy_port,
+        layerwise=_uses_layerwise_mooncake(scenarios["decode"]["kv-transfer-config"]),
+        decode_worktree=decode.worktree, frozen_sources=source_dirs is not None,
+        custom_command=[expand_home(arg, homes[decoder_role]) for arg in custom] if custom else None,
+    ))
     return prefill, decode, Service(
-        "proxy", decode.host, decode.container, decode.address, proxy_port, command,
-        {**no_proxy, _VISIBLE_DEVICES: ""},
-        decode.checkout,
-        commit=commit,
-        worktree=decode.worktree if source_dirs is not None and proxy_spec is None else None,
+        "proxy", decode.host, decode.container, decode.address, proxy_port, frontend.command,
+        {**no_proxy, **frontend.environment, _VISIBLE_DEVICES: ""}, decode.checkout,
+        commit=commit, worktree=frontend.cwd, coordinator=name,
+        readiness=coordinator.readiness, preflight=coordinator.preflight,
     )
 
 
 def check_running(processes, logs):
-    for role, process in processes:
+    for name, process in processes:
         if (code := process.poll()) is not None:
-            raise RuntimeError(f"{role} 已退出（{code}），日志 {logs / (role + '.log')}")
+            raise RuntimeError(f"{name} 已退出（{code}），日志 {logs / (name + '.log')}")
 
 
 def wait_ready(service, probe_source, processes, logs, *, stop_at=None, cancel=None):
-    path = "/healthcheck" if service.role == "proxy" else "/health"
-    url = service.url + path
+    url = service.url + service.readiness.path
+    check_body = service.readiness.check_body
+    stdout = subprocess.PIPE if check_body is not None else subprocess.DEVNULL
     probe = in_container(
         probe_source.host, probe_source.container, "curl", "--noproxy", "*", "-fsS",
-        "--max-time", "2", "-o", "/dev/null", url,
+        "--max-time", "2", url,
     )
     while cancel is None or not cancel.is_set():
         # 权重加载没有总时限；单次探测仍须有界，避免连接卡死。
         probe_timeout = 8 if stop_at is None else min(8, stop_at - time.time())
         if probe_timeout <= 0:
-            raise TimeoutError(f"{service.role} 等待就绪时已到停机时间，日志 {logs / (service.role + '.log')}")
+            raise TimeoutError(f"{service.name} 等待就绪时已到停机时间，日志 {logs / (service.name + '.log')}")
         check_running(processes, logs)
         try:
-            result = subprocess.run(probe, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            result = subprocess.run(probe, stdin=subprocess.DEVNULL, stdout=stdout,
                                     stderr=subprocess.DEVNULL, timeout=probe_timeout, check=False)
-            if result.returncode == 0:
+            if result.returncode == 0 and (check_body is None or check_body(result.stdout)):
                 observed = time.monotonic()
                 check_running(processes, logs)
-                print(f"{service.role} 就绪 {url}", flush=True)
+                print(f"{service.name} 就绪 {url}", flush=True)
                 return observed
         except subprocess.TimeoutExpired:
             pass
@@ -405,37 +410,39 @@ def _preflight(plan, logs: Path, *, stop_at: float | None = None, prepare: bool 
     logs.mkdir(parents=True, exist_ok=True)
     phase = "prepare" if prepare else "preflight"
     label = "准备" if prepare else "预检"
-    for service in _backends(plan):
-        if service.worktree is not None:
+    for service in plan:
+        if not service.preflight:
+            continue
+        if service.worktree is not None and service.python is not None:
             action = "prepare · 安装" if prepare else "run · 启动目录"
             print(title(f"【{action} · {service.role}】{service.host}/{service.container}"), flush=True)
             print(f"  vLLM-Ascend：{service.worktree}\n  Python：{service.python}", flush=True)
             print(f"  vLLM Core：{service.core or '复用容器内安装'}", flush=True)
-        log = logs / f"{service.role}-{phase}.log"
+        log = logs / f"{service.name}-{phase}.log"
         environment = {**service.environment, "ASCEND_RT_VISIBLE_DEVICES": ""}
         command = ["env", *(f"{key}={value}" for key, value in environment.items()), *service.preflight]
         transport = in_container(service.host, service.container, "bash", "-lc", shlex.join(command))
         if prepare:
-            print(f"{service.role} {service.host}/{service.container} 开始准备 runtime，日志 {log}", flush=True)
+            print(f"{service.name} {service.host}/{service.container} 开始准备 runtime，日志 {log}", flush=True)
             status = stream_prepare(transport, log)
         else:
             remaining = 30 if stop_at is None else min(30, stop_at - time.time())
             if remaining <= 0:
-                raise TimeoutError(f"{service.role} 预检已到截止时间")
+                raise TimeoutError(f"{service.name} 预检已到截止时间")
             with log.open("wb") as output:
                 try:
                     status = subprocess.run(transport, stdin=subprocess.DEVNULL, stdout=output,
                                             stderr=subprocess.STDOUT, timeout=remaining, check=False).returncode
                 except subprocess.TimeoutExpired as error:
-                    raise TimeoutError(f"{service.role} runtime {label}超时，日志 {log}") from error
+                    raise TimeoutError(f"{service.name} runtime {label}超时，日志 {log}") from error
         if status:
-            raise RuntimeError(f"{service.role} runtime {label}失败（{status}），日志 {log}")
-        print(f"{service.role} runtime {label}通过，日志 {log}", flush=True)
+            raise RuntimeError(f"{service.name} runtime {label}失败（{status}），日志 {log}")
+        print(f"{service.name} runtime {label}通过，日志 {log}", flush=True)
 
 
 def _service_id(service: Service) -> str:
     digest = hashlib.sha256(json.dumps(
-        [service.role, service.address, service.port, service.commit, service.command, service.environment,
+        [service.name, service.address, service.port, service.commit, service.command, service.environment,
          str(service.checkout), str(service.worktree), str(service.core), service.core_commit],
         sort_keys=True,
     ).encode())
@@ -452,7 +459,7 @@ def _service_control(service: Service, action: str, identity: str) -> str:
         return subprocess.check_output(transport, stdin=subprocess.DEVNULL, text=True, timeout=22).strip()
     except subprocess.SubprocessError as error:
         error_type = CleanupError if action == "stop" else RuntimeError
-        raise error_type(f"{service.role} {service.url} 无法{('确认回收' if action == 'stop' else '确认运行状态')}") from error
+        raise error_type(f"{service.name} {service.url} 无法{('确认回收' if action == 'stop' else '确认运行状态')}") from error
 
 
 def _check_devices(service: Service, *, allow_low_activity_processes: bool = False) -> None:
@@ -482,16 +489,17 @@ def running_services(plan, logs, *, stop_at=None, parallel_start=False, allow_lo
     states = []
     probe_source = _probe_source(plan)
     with ExitStack() as cleanup:
-        with StartupTiming(logs, (service.role for service in plan), parallel_start=parallel_start) as startup:
+        service_logs = {s.role: logs / f"{s.name}.log" for s in plan}
+        with StartupTiming(logs, service_logs, parallel_start=parallel_start) as startup:
             for service in plan:
                 identity = _service_id(service)
                 status = _service_control(service, "inspect", identity)
                 if status not in {"free", identity}:
-                    raise RuntimeError(f"{service.role} {service.url} 已占用，无法确认是当前组的服务")
+                    raise RuntimeError(f"{service.name} {service.url} 已占用，无法确认是当前组的服务")
                 reuse = status == identity
                 startup.services[service.role].reused = reuse
                 if require_fresh and reuse:
-                    raise RuntimeError(f"{service.role} {service.url} 已运行；测量启动耗时需要新启动的服务")
+                    raise RuntimeError(f"{service.name} {service.url} 已运行；测量启动耗时需要新启动的服务")
                 states.append((service, identity, reuse))
             # 先确认身份，再检查所有需要新启动的后端。不能把复用服务自己的 worker 当成冲突。
             for service, _, reuse in states:
@@ -517,20 +525,20 @@ def running_services(plan, logs, *, stop_at=None, parallel_start=False, allow_lo
                     if reuse:
                         # 换组前回收本次接管的服务，腾出下一组所需端口。
                         cleanup.callback(_service_control, service, "stop", identity)
-                        print(f"{service.role} 复用身份匹配的服务 {service.url}", flush=True)
+                        print(f"{service.name} 复用身份匹配的服务 {service.url}", flush=True)
                     else:
-                        print(f"{service.role} 启动 {service.url}", flush=True)
-                        log = logs / (service.role + ".log")
+                        print(f"{service.name} 启动 {service.url}", flush=True)
+                        log = service_logs[service.role]
                         startup.launch(service.role)
                         process = launch(
                             service.host, service.container, service.command, log,
                             checkout=service.checkout, environment=service.environment, config_file=service.config_file,
                             bind=(service.address, service.port), stop_at=stop_at,
                             temp_dirs=service.temp_dirs, service_id=identity,
-                            cwd=service.worktree, label=f"run · {service.role}",
+                            cwd=service.worktree, label=f"run · {service.name}",
                         )
-                        cleanup.callback(close_process, process, service.role, log)
-                        processes.append((service.role, process))
+                        cleanup.callback(close_process, process, service.name, log)
+                        processes.append((service.name, process))
                 if len(batch) == 1:
                     wait(batch[0][0])
                 else:
@@ -562,6 +570,7 @@ def deploy(plan, logs, *, ready_file=None, stop_at=None, parallel_start=False, a
     pending = launch_record.with_suffix(".tmp")
     pending.write_text(json.dumps([
         {"role": s.role, "host": s.host, "container": s.container, "address": s.address, "port": s.port,
+         **({"coordinator": s.coordinator} if s.coordinator else {}),
          "command": s.command, "env": s.environment, "commit": s.commit,
          "cwd": str(s.worktree) if s.worktree is not None else None, "checkout": str(s.checkout),
          "config_file": s.command[-1] if s.config_file is not None else None, "temp_dirs": list(s.temp_dirs),
@@ -581,7 +590,7 @@ def deploy(plan, logs, *, ready_file=None, stop_at=None, parallel_start=False, a
             check_running(processes, logs)
             for service, identity in reused:
                 if _service_control(service, "inspect", identity) != identity:
-                    raise RuntimeError(f"{service.role} {service.url} 已退出或身份变化")
+                    raise RuntimeError(f"{service.name} {service.url} 已退出或身份变化")
 
         if ready_file is not None:
             hold_until_closed(ready_file, check_active)
@@ -596,6 +605,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("config", type=Path, help="Pkl 部署清单")
     parser.add_argument("--group", required=True, help="部署清单中的部署组")
+    add_deployment_arguments(parser)
     parser.add_argument("--tiny-random", type=Path, help="用 JSON 配方和各容器内的模型配置及 tokenizer 初始化随机权重")
     parser.add_argument(
         "--devices", metavar="IDS[:D_IDS]",
@@ -620,7 +630,10 @@ def main() -> int:
     args = parser.parse_args()
     try:
         resolved = args.config.suffix == ".yaml"
-        config = load_snapshot(args.config) if resolved else load_deployment(args.config)
+        overrides = deployment_overrides(args)
+        if resolved and overrides:
+            parser.error("运行时清单已固定工作树和调度器，请用 Pkl 清单更改它们")
+        config = load_snapshot(args.config) if resolved else load_deployment(args.config, **overrides)
         roles = backend_roles(config)
         split = len(roles) > 1
         try:
@@ -657,12 +670,12 @@ def main() -> int:
                 print(f"检查工作树提交、{model_check}、Python 导入路径及清单要求的原生算子")
                 return 0
             if parallel_start:
-                print("P/D 并行启动，两端就绪后启动 Proxy")
+                print(f"P/D 并行启动，两端就绪后启动 {plan[-1].name}")
             for service in plan:
-                print(f"{service.role}  {service.host}/{service.container}  {service.url}")
+                print(f"{service.name}  {service.host}/{service.container}  {service.url}")
                 if args.source_dirs and service.python:
                     print(f"  vLLM-Ascend：{service.worktree}\n  Python：{service.python}")
-                show_command(f"dry-run · {service.role}", service.command, host=service.host, container=service.container,
+                show_command(f"dry-run · {service.name}", service.command, host=service.host, container=service.container,
                              environment=service.environment, cwd=service.worktree, config_file=service.config_file,
                              temp_dirs=service.temp_dirs)
             return 0
