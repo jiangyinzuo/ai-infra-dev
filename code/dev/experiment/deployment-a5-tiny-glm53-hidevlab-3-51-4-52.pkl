@@ -1,29 +1,23 @@
 // 继承 A5 平台配置，镜像按 worktree 自动匹配，容器名自动计算。
 amends "deployment-a5-common.pkl"
-import "deployment-a5-perf-hidevlab-3-51-4-52.pkl" as site
+import "sites/hidevlab.pkl" as site
 import "../serve_config_v2/vllm-ascend/pd-hisparse/tiny-glm53/common.pkl" as tiny
 
 vllm_ascend_worktree = "vllm-ascend-push-p-dcp-pcp-kvoffload-d-hisparse"
 runtime_dir = "~/ai-infra-dev-runtime-data/glm53-tiny-pd-hidevlab"
 tiny_random = "../tinyrandom_model/glm-5.3.json"
 benchmark { tasks = new {} }
-env {
-  ["ASCEND_GLOBAL_RESOURCE_CONFIG"] = site.env["ASCEND_GLOBAL_RESOURCE_CONFIG"]
-  // MemFabric 1.5 的 device_urma 需单独启用 UBoE，才能通过这两台机器的 ETH 光口跨机传输。
-  ["MF_DEVICE_URMA_ENABLE_UBOE"] = "1"
-}
+env { ...site.env }
 
 prefill {
-  host = site.prefill.host
-  model = site.prefill.model
+  ...site.prefill
   devices = 1
   port = 18301
   rpc_port = 19660
   kv_port = 36000
 }
 decode {
-  host = site.decode.host
-  model = site.decode.model
+  ...site.decode
   devices = 1
   port = 18302
   rpc_port = 19661

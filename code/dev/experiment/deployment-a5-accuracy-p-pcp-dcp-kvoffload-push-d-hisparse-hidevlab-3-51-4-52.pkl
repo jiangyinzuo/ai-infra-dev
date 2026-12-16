@@ -1,0 +1,51 @@
+amends "deployment-a5-common.pkl"
+import "sites/hidevlab.pkl" as site
+import "../serve_config_v2/vllm-ascend/pd-hisparse/p-pcp-dcp-kvoffload-d-hisparse/prefill.pkl" as prefillServe
+import "../serve_config_v2/vllm-ascend/pd-hisparse/p-pcp-dcp-kvoffload-d-hisparse/decode.pkl" as decodeServe
+
+vllm_ascend_worktree = "vllm-ascend-push-p-dcp-pcp-kvoffload-d-hisparse"
+runtime_dir = "~/ai-infra-dev-runtime-data/glm53-p-pcp-dcp-kvoffload-d-hisparse-accuracy-hidevlab"
+required_op_symbols {
+  "aclnnHisparseResolveResidency"
+  "aclnnKvQuantSparseFlashAttentionVllm"
+}
+
+env {
+  ...site.env
+  ["PYTHONHASHSEED"] = "0"
+}
+
+prefill {
+  ...site.prefill
+  port = 18301
+  rpc_port = 19660
+  kv_port = 36000
+}
+decode {
+  ...site.decode
+  port = 18302
+  rpc_port = 19661
+  kv_port = 36100
+}
+proxy { port = 18300 }
+
+// experiment 生成 MMC_LOCAL_CONFIG_PATH，并管理本次实验独立的 MetaService。
+memcache_meta_service {
+  role = "prefill"
+  local_service {
+    protocol = site.memcache_protocol
+    dram_size_gib = 20
+  }
+  ports = new { 18650; 18651; 18652 }
+}
+
+groups {
+  ["p-pcp2-dcp4-kvoffload-push-d-hisparse"] {
+    prefill = prefillServe.serve
+    decode = decodeServe.serve
+  }
+}
+
+benchmark {
+  tasks = super.tasks.toList().filter((task) -> task.name == "accuracy").toListing()
+}

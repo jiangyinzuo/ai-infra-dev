@@ -1,0 +1,6 @@
+import "common.pkl"
+
+serve = common.prefill
+
+// 本配置在 8 张 P 卡上运行，TP2 × PCP2 × DP2，DCP4 复用 PCP/TP ranks。
+output { value = serve }
