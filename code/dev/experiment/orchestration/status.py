@@ -210,6 +210,10 @@ def _log_paths(source: RunSource) -> dict[str, str | list[str]]:
                 role: service_log_path(group, role, entry),
                 f"{role}_prepare": service_log_path(setup, role, entry, "-prepare.log"),
                 f"{role}_container_prepare": group.parent / f"{role}-container-prepare.log",
+                f"{role}_source_prepare": group.parent / f"{role}-source-prepare.log",
+                f"{role}_source_freeze": group.parent / f"{role}-source-freeze.log",
+                f"{role}_preflight": service_log_path(group, role, entry, "-preflight.log"),
+                f"{role}_devices": group / f"{role}-devices.log",
             }
             paths.update({key: str(path.absolute()) for key, path in logs.items() if path.is_file()})
     elif source.directory is not None:

@@ -210,6 +210,17 @@ def test_status_finds_preparation_log_before_launch(deploy, tmp_path):
     log.touch()
     source = RunSource(None, None, group_dir=tmp_path / GROUP)
     assert _log_paths(source)["proxy_prepare"] == str(log)
+    group = tmp_path / GROUP
+    group.mkdir()
+    paths = {
+        "prefill_source_prepare": tmp_path / "prefill-source-prepare.log",
+        "decode_source_freeze": tmp_path / "decode-source-freeze.log",
+        "proxy_preflight": group / "mindie-motor-coord-preflight.log",
+        "prefill_devices": group / "prefill-devices.log",
+    }
+    for path in paths.values():
+        path.touch()
+    assert _log_paths(source) == {"proxy_prepare": str(log), **{key: str(path) for key, path in paths.items()}}
 
 
 @pytest.mark.parametrize("name", ["example-proxy", "mindie-motor-coord", None])

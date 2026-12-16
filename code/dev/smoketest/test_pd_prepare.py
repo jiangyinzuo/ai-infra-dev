@@ -133,9 +133,9 @@ def test_run_creates_one_runtime_and_resumes_without_a_repo_snapshot(tmp_path, m
             evidence.write_text(json.dumps({role: {"host": {"hostname": role}} for role in ("prefill", "decode")}))
         else:
             assert "--dry-run" in command
-        return subprocess.CompletedProcess(command, 0)
+        return 0
 
-    monkeypatch.setattr(run.subprocess, "run", execute_deploy)
+    monkeypatch.setattr(run, "run_script", execute_deploy)
     parser = argparse.ArgumentParser()
     add_arguments(parser)
     args = parser.parse_args(["run", "--config", str(manifest), "--group", group, "--npu-not-ready"])
@@ -507,7 +507,7 @@ def test_runtime_check_reuses_image_core_or_reports_missing_distribution(tmp_pat
         assert f"{origin}（容器内安装，版本 0.34.0+empty）" in capsys.readouterr().out
 
 
-def test_prepare_shows_remote_diagnostics_and_keeps_them_in_each_log(tmp_path, monkeypatch, capfdbinary):
+def test_prepare_shows_only_failed_diagnostics_and_keeps_each_log(tmp_path, monkeypatch, capfdbinary):
     monkeypatch.syspath_prepend(str(EXPERIMENT / "vllm-ascend"))
     import deploy
 
@@ -532,7 +532,7 @@ def test_prepare_shows_remote_diagnostics_and_keeps_them_in_each_log(tmp_path, m
     decode = (tmp_path / "decode-prepare.log").read_bytes()
     assert prefill == b"model shards checked\nimport path verified\n"
     assert decode == b"model config checked\nmissing operator symbol\n"
-    assert terminal.index(prefill) < terminal.index(decode)
+    assert prefill not in terminal and decode in terminal
     assert "prefill runtime 准备通过".encode() in terminal
     assert "decode runtime 准备通过".encode() not in terminal
 
@@ -629,38 +629,33 @@ def recover_and_start(name, *, expected_stopped_id, check_only):
 
     monkeypatch.setattr(host_prepare, "_inventory", inventory)
     monkeypatch.setattr(host_prepare, "on_host", lambda _host, _python, *args: [sys.executable, *args])
-    monkeypatch.syspath_prepend(str(host_prepare.CONTAINER_DEV_DIR))
-    from workflow import bindfs, update_git_repo
-    repairs = []
     if mode in {"repair-repo", "repo-read-only", "repo-sync-failure"}:
-        recovery.unlink()
+        recovery.rename(tmp_path / "original-recovery")
+    # Use the real CLI arguments and the actual stdout/stderr redirection.
+    helper = tmp_path / "repair.sh"
+    helper.write_text("""set -eu
+test "$1" = --no-hints
+test ! -f pulled && test ! -f created && test ! -f started || exit 42
+case "$*" in
+  '--no-hints git-repo update --ai-infra-dev-only --host pd-decode')
+    if test "$MODE" = repo-sync-failure; then echo 'remote checkout has local changes' >&2; exit 2; fi
+    mv original-recovery "$RECOVERY" ;;
+  '--no-hints binaries install-bindfs --host pd-decode') rm bindfs-missing-on-decode ;;
+  *) exit 43 ;;
+esac
+echo repaired
+echo native-stdout
+echo native-stderr >&2
+""")
+    monkeypatch.setenv("MODE", mode)
+    monkeypatch.setenv("RECOVERY", str(recovery))
+    original = host_prepare.devtools_command
 
-    def repair(action, host):
-        assert host == "pd-decode"
-        repairs.append(action)
-        assert not any((tmp_path / name).exists() for name in ("pulled", "created", "started"))
-        if mode == "repo-sync-failure":
-            raise subprocess.CalledProcessError(2, ["git"], stderr="remote checkout has local changes\n")
-        if mode == "repair-bindfs":
-            assert action == "install-bindfs"
-            (tmp_path / "bindfs-missing-on-decode").unlink()
-        else:
-            assert action == "sync-repo"
-            recovery.write_text("class ContainerRebuildRequired(ValueError): pass\n"
-                                "def recover_and_start(name, *, expected_stopped_id, check_only):\n"
-                                "    from pathlib import Path\n"
-                                "    if not check_only: Path.home().joinpath('started').touch()\n"
-                                "    print('recovered pd-d')\n")
-        print("repaired", flush=True)
-        subprocess.run(["sh", "-c", "echo native-stdout; echo native-stderr >&2"], check=True)
-        return 0
+    def devtools(*args, **kwargs):
+        return ["sh", str(helper), *original(*args, **kwargs)[2:]]
 
-    def update(host, *, ai_infra_dev_only):
-        assert ai_infra_dev_only
-        return repair("sync-repo", host)
-
-    monkeypatch.setattr(update_git_repo, "update", update)
-    monkeypatch.setattr(bindfs, "install", lambda host: repair("install-bindfs", host))
+    monkeypatch.setattr(host_prepare, "devtools_command", devtools)
+    monkeypatch.chdir(tmp_path)
     applies = mode in {"apply", "repair-bindfs", "repair-repo"}
     replacements = {
         "wrong-image": "与清单的 image-d 不匹配",
@@ -683,7 +678,11 @@ def recover_and_start(name, *, expected_stopped_id, check_only):
         host_prepare.prepare_hosts(config, tmp_path, check_only=not applies)
     host_log = (tmp_path / "host-prepare.log").read_bytes()
     terminal = capfdbinary.readouterr().out
-    assert host_log in terminal
+    assert str(tmp_path / "host-prepare.log").encode() in terminal
+    if applies:
+        assert host_log not in terminal
+    elif mode in blocked:
+        assert blocked[mode].encode() in terminal
     assert ("计划使用 bindfs 创建容器 pd-p".encode() in host_log) == (mode != "standalone-check")
     expected = ("无法加载 recover-and-start" if mode in {"repair-repo", "repo-read-only", "repo-sync-failure"}
                 else "宿主机缺少 bindfs" if mode == "repair-bindfs" else blocked.get(mode, "plan recover pd-d"))
@@ -692,24 +691,25 @@ def recover_and_start(name, *, expected_stopped_id, check_only):
                b'containers delete --host pd-decode --name jiangyinzuo-pd-d --keep-bindfs')
     assert (command in {line.strip() for line in host_log.splitlines()}) == (mode in replacements or mode == "repair-bindfs")
     assert b"containers delete --host pd-prefill" not in host_log
+    repairs = list(tmp_path.glob("pd-decode-*.log"))
     assert len(repairs) == int(mode in {"repair-bindfs", "repair-repo", "repo-sync-failure"})
     if repairs:
-        repair_log = (tmp_path / f"pd-decode-{repairs[0]}.log").read_bytes()
-        assert repair_log in terminal
+        repair_log = repairs[0].read_bytes()
         if mode == "repo-sync-failure":
-            assert b"remote checkout has local changes" in repair_log
+            assert b"remote checkout has local changes" in repair_log and repair_log in terminal
         else:
-            assert b"repaired\nnative-stdout\nnative-stderr\n" in repair_log
+            assert b"repaired\nnative-stdout\nnative-stderr\n" in repair_log and repair_log not in terminal
     else:
         assert not list(tmp_path.glob("pd-decode-*.log"))
     for name in ("pulled", "created", "started"):
         assert (tmp_path / name).is_file() == applies
     if applies:
         action_log = (tmp_path / "prefill-container-prepare.log").read_bytes()
-        assert action_log in terminal
+        assert action_log not in terminal and b"prefill-container-prepare.log" in terminal
         assert action_log.index(b"pulled image-p") < action_log.index(b"bindfs ready")
         recovery_log = (tmp_path / "decode-container-prepare.log").read_bytes()
-        assert recovery_log in terminal and b"recovered pd-d" in recovery_log
+        assert recovery_log not in terminal and b"recovered pd-d" in recovery_log
+        assert b"decode-container-prepare.log" in terminal
     else:
         assert not (tmp_path / "decode-container-prepare.log").exists()
 
@@ -812,8 +812,8 @@ def test_run_reuse_checks_the_selected_archive_before_installing_runtime(
 
     def install(command, **_kwargs):
         runtime_commands.append(command)
-        return subprocess.CompletedProcess(command, 0)
-    monkeypatch.setattr(run, "subprocess", SimpleNamespace(run=install))
+        return 0
+    monkeypatch.setattr(run, "run_script", install)
     parser = argparse.ArgumentParser()
     add_arguments(parser)
     args = parser.parse_args(["run", "--config", str(manifest), "--group", group,

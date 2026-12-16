@@ -9,6 +9,10 @@ from dataclasses import replace
 from functools import partial
 from pathlib import Path
 
+if __name__ == "__main__":
+    root = Path(__file__).resolve().parents[4]
+    sys.path[:0] = [str(root / "code/dev"), str(root / "ssh"), str(root)]
+
 from container_command import container_exec
 from repositories import VLLM
 from ssh_common.git_command import git
@@ -18,9 +22,10 @@ from worktree_sync import NON_FAST_FORWARD, sync_worktree
 
 from pyscript_common.dependency import DependencyWhenExecuteOnRemote
 
-from ..directories import experiment_directory
-from ..remote_process import checkout_path, container_home, expand_home, in_container
-from ..topology import backend_roles
+from experiment.directories import experiment_directory
+from experiment.parallel import Command, parallel_map, run_commands
+from experiment.remote_process import checkout_path, container_home, expand_home, in_container
+from experiment.topology import backend_roles
 
 _WORKSPACE = ASCEND.path.parent.relative_to(AI_INFRA_DEV.path)
 _REVISION = r"[a-f0-9]{40}"
@@ -49,39 +54,42 @@ printf '__PD_SOURCE__%s\n' "$revision"
 '''
 
 
-def _revision(node: dict, path: Path, *, controller: bool = False) -> str | None:
-    print(f"{node['host']}/{node['container']} 检查源码 {path}", flush=True)
+def _revision(node: dict, path: Path, *, controller: bool = False, quiet: bool = False) -> str | None:
+    if not quiet:
+        print(f"{node['host']}/{node['container']} 检查源码 {path}", flush=True)
     status_args = ("all", "none") if controller else ("no", "dirty")
     command = in_container(node["host"], node["container"], "bash", "-c", _PROBE, "pd-source", str(path), *status_args)
     result = subprocess.run(command, check=False, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
-    if result.stderr:
+    if result.stderr and not quiet:
         print(result.stderr, end="", flush=True)
     if result.returncode:
-        raise RuntimeError(f"{node['host']}/{node['container']} 检查源码失败（{result.returncode}）：{path}")
+        raise RuntimeError(f"{node['host']}/{node['container']} 检查源码失败（{result.returncode}）：{path}\n{result.stderr.strip()}")
     output = result.stdout
     match = re.search(rf"^__PD_SOURCE__(missing|{_REVISION})\r?$", output, re.MULTILINE)
     if match is None:
         raise RuntimeError(f"{node['host']} 未返回源码检查结果：{path}")
     revision = match[1]
-    print(f"{path}：{'缺失' if revision == 'missing' else revision}", flush=True)
+    if not quiet:
+        print(f"{path}：{'缺失' if revision == 'missing' else revision}", flush=True)
     return None if revision == "missing" else revision
 
 
 def check_remote_controller(config: dict, driver: str) -> None:
-    for role in backend_roles(config):
+    def check(role):
         node = config[role]
-        _require_remote_controller(node, checkout_path(container_home(node)), driver)
+        _require_remote_controller(node, checkout_path(container_home(node)), driver, quiet=True)
+
+    parallel_map(check, backend_roles(config))
 
 
-def _require_remote_controller(node: dict, root: Path, driver: str) -> None:
-    if (actual := _revision(node, root, controller=True)) != driver:
+def _require_remote_controller(node: dict, root: Path, driver: str, *, quiet: bool = False) -> None:
+    if (actual := _revision(node, root, controller=True, quiet=quiet)) != driver:
         raise ValueError(f"{node['host']}/{node['container']} 的 {root} HEAD={actual}，实验要求 {driver}")
 
 
 def prepare_sources(config: dict, worktrees: list[str], core_worktrees: list[str], *, driver: str,
-                    run_id: str) -> tuple[dict[str, str], dict[str, str], dict[str, Path]]:
+                    run_id: str, logs: Path) -> tuple[dict[str, str], dict[str, str], dict[str, Path]]:
     workspace = REPO_ROOT / _WORKSPACE
-    local_ascend = workspace / ASCEND.path.name
     cores = {}
     for name in core_worktrees:
         core = workspace / name
@@ -91,8 +99,6 @@ def prepare_sources(config: dict, worktrees: list[str], core_worktrees: list[str
         if f"vllm-{commit}" in worktrees:
             raise ValueError("Core 同步目录与选中的 vLLM-Ascend 工作树重名")
         cores[name] = commit
-    # 新运行可以快进远端开发仓。暂停后继续时只核验记录的提交。
-    branch = AI_INFRA_DEV.branch or "main"
     selected = {}
     for name in worktrees:
         source = workspace / name
@@ -101,24 +107,31 @@ def prepare_sources(config: dict, worktrees: list[str], core_worktrees: list[str
         selected[name] = _local_revision(source)
 
     roles = backend_roles(config)
-    homes = {}
-    for role in roles:
+    paths = parallel_map(lambda role: container_home(config[role]), roles)
+    homes = dict(zip(roles, paths, strict=True))
+    commands = []
+    # 独立进程让每台机器的 Git/SSH 及其子进程直接继承自己的日志描述符。
+    worker = REPO_ROOT / "code/dev/experiment/orchestration/source_prepare.py"
+    for role, home in homes.items():
         node = config[role]
-        root = checkout_path(container_home(node))
-        if not root.is_absolute():
+        if not home.is_absolute():
             raise ValueError(f"{node['host']} 的容器 HOME 必须是绝对路径")
-        node["home"] = str(root.parent)
-        homes[role] = root.parent
-        wrap = partial(container_exec, node["container"], attach_stdin=True)
-        _prepare_node(node, root, wrap, driver, branch, local_ascend, selected, cores)
-    freeze_runtime_sources(config, run_id, selected, cores)
+        node["home"] = str(home)
+        target = {key: node[key] for key in ("host", "container", "home")}
+        argv = [sys.executable, "-EP", "-B", "-u", str(worker), json.dumps(target),
+                driver, json.dumps(selected), json.dumps(cores)]
+        commands.append(Command(role, node["host"], logs / f"{role}-source-prepare.log", argv))
+    run_commands("源码同步", commands)
+    freeze_runtime_sources(config, run_id, selected, cores, logs)
     source_dirs = {role: experiment_directory(config, homes[role], run_id) / role / "sources" for role in roles}
     return selected, cores, source_dirs
 
 
-def freeze_runtime_sources(config: dict, run_id: str, revisions: dict[str, str], core_revisions: dict[str, str]) -> None:
+def freeze_runtime_sources(config: dict, run_id: str, revisions: dict[str, str], core_revisions: dict[str, str],
+                           logs: Path) -> None:
     if not (revisions or core_revisions):
         return
+    commands = []
     for role in backend_roles(config):
         node = config[role]
         home = Path(node["home"])
@@ -130,9 +143,8 @@ def freeze_runtime_sources(config: dict, run_id: str, revisions: dict[str, str],
             str(root / "code/dev/experiment/orchestration/freeze_sources.py"), str(root), str(target),
             json.dumps(revisions), json.dumps(core_revisions), expand_home(native, home) if native else "",
         )
-        result = subprocess.run(command, stdin=subprocess.DEVNULL, timeout=600, check=False)
-        if result.returncode:
-            raise RuntimeError(f"{node['host']}/{node['container']} 无法固定 vLLM 源码（{result.returncode}）：{target}")
+        commands.append(Command(role, node["host"], logs / f"{role}-source-freeze.log", command))
+    run_commands("固化源码", commands, timeout=600)
 
 
 def _local_revision(source: Path) -> str:
@@ -142,7 +154,12 @@ def _local_revision(source: Path) -> str:
     return revision
 
 
-def _prepare_node(node, root, wrap, driver, branch, local_ascend, selected, cores):
+def _prepare_node(node, driver, selected, cores):
+    # 新运行可以快进远端开发仓。暂停后继续时只核验记录的提交。
+    branch = AI_INFRA_DEV.branch or "main"
+    root = checkout_path(Path(node["home"]))
+    local_ascend = REPO_ROOT / _WORKSPACE / ASCEND.path.name
+    wrap = partial(container_exec, node["container"], attach_stdin=True)
     host = node["host"]
     ascend = root / _WORKSPACE / ASCEND.path.name
     pending = []
@@ -190,3 +207,10 @@ def _prepare_node(node, root, wrap, driver, branch, local_ascend, selected, core
             push(VLLM, staged, local_ascend.with_name(name), ("pd-core", commit))
         elif actual != commit:
             raise ValueError(f"{host}:{staged} 的 HEAD={actual}，预期={commit}；未修改已有源码")
+
+
+if __name__ == "__main__":
+    try:
+        _prepare_node(json.loads(sys.argv[1]), sys.argv[2], json.loads(sys.argv[3]), json.loads(sys.argv[4]))
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+        sys.exit(str(error))

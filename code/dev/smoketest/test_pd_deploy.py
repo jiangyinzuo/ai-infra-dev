@@ -5,7 +5,7 @@ import shlex
 import subprocess
 import sys
 from pathlib import Path
-from threading import Event
+from threading import Barrier, Event
 from time import monotonic
 
 import pytest
@@ -235,7 +235,7 @@ def test_standalone_deployment_passes_yaml_and_reuses_the_dummy_tokenizer(tmp_pa
     import yaml
 
     monkeypatch.syspath_prepend(str(ASCEND))
-    from deploy import load_deployment, services
+    from deploy import services
     from experiment import remote_process
     source = tmp_path / "full model"
     source.mkdir()
@@ -680,7 +680,7 @@ def test_deployment_reuses_matching_roles_and_refuses_unknown_listener(tmp_path,
 
 @pytest.mark.parametrize("health", ["OK", "Warning", "Critical"])
 @pytest.mark.parametrize("busy", [False, True])
-def test_deployment_checks_processes_without_rejecting_health_or_utilization(monkeypatch, capsys, health, busy):
+def test_deployment_checks_processes_without_rejecting_health_or_utilization(monkeypatch, tmp_path, health, busy):
     from types import SimpleNamespace
 
     monkeypatch.syspath_prepend(str(ASCEND))
@@ -695,16 +695,18 @@ def test_deployment_checks_processes_without_rejecting_health_or_utilization(mon
         "| 1 | 46428 | Worker |" if busy else "",
     ))
     monkeypatch.setattr(deploy.subprocess, "check_output", lambda *_args, **_kwargs: table)
+    log = tmp_path / "decode-devices.log"
     if busy:
         with pytest.raises(RuntimeError, match="decode test-host.*目标 NPU 不可用"):
-            deploy._check_devices(service)
+            deploy._check_devices(service, log=log)
+        assert "已占用" in log.read_text()
     else:
-        deploy._check_devices(service)
-        assert f"Runtime=1 NPU=1 Processes=0 Health={health}" in capsys.readouterr().out
+        deploy._check_devices(service, log=log)
+        assert f"Runtime=1 NPU=1 Processes=0 Health={health}" in log.read_text()
 
 
 @pytest.mark.parametrize("fail_role", [None, "prefill", "decode", "busy-decode"])
-def test_parallel_deployment_launches_both_backends_before_probing(tmp_path, monkeypatch, fail_role):
+def test_parallel_deployment_launches_both_backends_before_probing(tmp_path, monkeypatch, capsys, fail_role):
     monkeypatch.syspath_prepend(str(ASCEND))
     import deploy
 
@@ -743,8 +745,11 @@ def test_parallel_deployment_launches_both_backends_before_probing(tmp_path, mon
 
     monkeypatch.setattr(deploy, "_service_control", lambda *_: "free")
 
+    check_barrier = Barrier(2)
+
     def check_devices(service, **kwargs):
         events.append(("npu", service.role))
+        check_barrier.wait(timeout=3)
         if fail_role == "busy-decode" and service.role == "decode":
             raise RuntimeError("decode 目标 NPU 不可用")
     monkeypatch.setattr(deploy, "_check_devices", check_devices)
@@ -756,7 +761,7 @@ def test_parallel_deployment_launches_both_backends_before_probing(tmp_path, mon
         with pytest.raises(RuntimeError, match="decode 目标 NPU 不可用"):
             with deploy.running_services(plan, tmp_path, parallel_start=True):
                 pytest.fail("D 卡被占用时不能启动 P 或 D")
-        assert events == [("npu", "prefill"), ("npu", "decode")]
+        assert sorted(events) == [("npu", "decode"), ("npu", "prefill")]
         startup = json.loads((tmp_path / "startup.json").read_text())
         assert startup["status"] == "failed"
         assert startup["services"]["decode"]["launch_offset_seconds"] is None
@@ -764,8 +769,12 @@ def test_parallel_deployment_launches_both_backends_before_probing(tmp_path, mon
         with pytest.raises(RuntimeError, match=rf"{fail_role} 已退出"):
             with deploy.running_services(plan, tmp_path, parallel_start=True):
                 pytest.fail("服务退出后不能开始测评")
-        assert events == [("npu", "prefill"), ("npu", "decode"), ("launch", "prefill"),
-                          ("launch", "decode"), ("stop", "decode"), ("stop", "prefill")]
+        assert set(events[:2]) == {("npu", "prefill"), ("npu", "decode")}
+        assert events[2:] == [("launch", "prefill"), ("launch", "decode"), ("stop", "decode"), ("stop", "prefill")]
+        output = capsys.readouterr().out
+        assert f"失败日志 {tmp_path / (fail_role + '.log')}" in output
+        assert stale not in output
+        assert (model in output) == (fail_role == "decode")
         startup = json.loads((tmp_path / "startup.json").read_text())
         assert startup["status"] == "failed"
         decode = startup["services"]["decode"]
@@ -777,10 +786,8 @@ def test_parallel_deployment_launches_both_backends_before_probing(tmp_path, mon
         ]
     else:
         with deploy.running_services(plan, tmp_path, parallel_start=True):
-            assert events[:4] == [
-                ("npu", "prefill"), ("npu", "decode"),
-                ("launch", "prefill"), ("launch", "decode"),
-            ]
+            assert set(events[:2]) == {("npu", "prefill"), ("npu", "decode")}
+            assert events[2:4] == [("launch", "prefill"), ("launch", "decode")]
             assert set(events[4:6]) == {("health", f"{service.url}/health") for service in plan[:2]}
             assert events[6:] == [
                 ("launch", "example-proxy"), ("health", f"{plan[2].url}/healthcheck"),

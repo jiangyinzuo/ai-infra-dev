@@ -12,7 +12,7 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from math import prod
 from pathlib import Path
 from threading import Event
@@ -31,6 +31,8 @@ from experiment.deployment import (
 )
 from experiment.directories import experiment_directory, new_id, runtime_root
 from experiment.network import deployment_networks
+from experiment.parallel import Command, parallel_map, run_commands
+from experiment.progress import LogWindows
 from experiment.remote_process import (
     CLEANUP_FAILED,
     CleanupError,
@@ -43,7 +45,6 @@ from experiment.remote_process import (
     interrupt_on_signal,
     launch,
     on_host,
-    stream_prepare,
     synced_path,
 )
 from experiment.command_display import show_command
@@ -54,7 +55,6 @@ from experiment.vllm_serve_config_validate import (
 )
 from serve_config_v2.native import scenario_file
 from serve_resources import device_visibility_variable, load_npu_summary, parse_npu_ids
-from ssh_common.terminal import title
 from tiny_random import read_tiny_preset, tiny_model_args
 
 _CACHE_DIRS = ("TRITON_CACHE_DIR", "PROMETHEUS_MULTIPROC_DIR")
@@ -168,19 +168,10 @@ def _remote_revision(node, worktree: Path) -> str:
         "-C", str(worktree), "rev-parse", "HEAD",
     )
     try:
-        return subprocess.check_output(command, stdin=subprocess.DEVNULL, text=True, timeout=12).strip()
+        return subprocess.check_output(command, stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=12).strip()
     except subprocess.SubprocessError as error:
-        raise RuntimeError(f"{node['host']}/{node['container']} 无法读取 {worktree} 的 HEAD：{error}") from error
-
-
-def _node_revision(node: dict, home: Path, worktree: str, *, report: bool = False, script_dir: Path | None = None) -> str:
-    path = (script_dir or checkout_path(home)) / _WORKSPACE / worktree
-    if report:
-        print(f"{node['host']}/{node['container']} 检查工作树 {path} 的 HEAD", flush=True)
-    revision = _remote_revision(node, path)
-    if report:
-        print(f"{node['host']} 工作树 HEAD={revision}", flush=True)
-    return revision
+        detail = error.stderr.strip() if isinstance(error, subprocess.CalledProcessError) else str(error)
+        raise RuntimeError(f"{node['host']}/{node['container']} 无法读取 {worktree} 的 HEAD：{detail}") from error
 
 
 def services(config, group, directory, *, tiny_random=None, devices=None, dry_run=False, prepare=False,
@@ -228,7 +219,8 @@ def services(config, group, directory, *, tiny_random=None, devices=None, dry_ru
     model_mode = ["--tiny-model"] if preset is not None else []
     if prepare and not dry_run:
         print("读取容器 HOME 并解析部署源码路径", flush=True)
-    homes = {role: container_home(config[role], dry_run=dry_run) for role in roles}
+    paths = parallel_map(lambda role: container_home(config[role], dry_run=dry_run), roles)
+    homes = dict(zip(roles, paths, strict=True))
     checkouts = {role: checkout_path(home) for role, home in homes.items()}
     sources = dict(zip(roles, source_dirs, strict=True)) if source_dirs is not None else checkouts
 
@@ -237,10 +229,7 @@ def services(config, group, directory, *, tiny_random=None, devices=None, dry_ru
             return None
         if dry_run:
             return expected
-        revisions = [
-            _node_revision(config[role], homes[role], name, report=prepare, script_dir=sources[role])
-            for role in roles
-        ]
+        revisions = parallel_map(lambda role: _remote_revision(config[role], sources[role] / _WORKSPACE / name), roles)
         revision = revisions[0]
         if split and revision != revisions[1]:
             label = "vLLM Core " if core else ""
@@ -361,10 +350,16 @@ exec {shlex.join(entrypoint)} serve "$VLLM_TINY_MODEL_DIR" --tokenizer "$1" "${{
     )
 
 
+class ServiceExited(RuntimeError):
+    def __init__(self, name, code, logs):
+        self.name = name
+        super().__init__(f"{name} 已退出（{code}），日志 {logs / (name + '.log')}")
+
+
 def check_running(processes, logs):
     for name, process in processes:
         if (code := process.poll()) is not None:
-            raise RuntimeError(f"{name} 已退出（{code}），日志 {logs / (name + '.log')}")
+            raise ServiceExited(name, code, logs)
 
 
 def wait_ready(service, probe_source, processes, logs, *, stop_at=None, cancel=None):
@@ -387,7 +382,6 @@ def wait_ready(service, probe_source, processes, logs, *, stop_at=None, cancel=N
             if result.returncode == 0 and (check_body is None or check_body(result.stdout)):
                 observed = time.monotonic()
                 check_running(processes, logs)
-                print(f"{service.name} 就绪 {url}", flush=True)
                 return observed
         except subprocess.TimeoutExpired:
             pass
@@ -409,35 +403,20 @@ def _probe_source(plan):
 def _preflight(plan, logs: Path, *, stop_at: float | None = None, prepare: bool = False) -> None:
     logs.mkdir(parents=True, exist_ok=True)
     phase = "prepare" if prepare else "preflight"
-    label = "准备" if prepare else "预检"
+    label = "runtime 准备" if prepare else "runtime 预检"
+    backends, coordinators = [], []
     for service in plan:
         if not service.preflight:
             continue
-        if service.worktree is not None and service.python is not None:
-            action = "prepare · 安装" if prepare else "run · 启动目录"
-            print(title(f"【{action} · {service.role}】{service.host}/{service.container}"), flush=True)
-            print(f"  vLLM-Ascend：{service.worktree}\n  Python：{service.python}", flush=True)
-            print(f"  vLLM Core：{service.core or '复用容器内安装'}", flush=True)
         log = logs / f"{service.name}-{phase}.log"
         environment = {**service.environment, "ASCEND_RT_VISIBLE_DEVICES": ""}
         command = ["env", *(f"{key}={value}" for key, value in environment.items()), *service.preflight]
         transport = in_container(service.host, service.container, "bash", "-lc", shlex.join(command))
-        if prepare:
-            print(f"{service.name} {service.host}/{service.container} 开始准备 runtime，日志 {log}", flush=True)
-            status = stream_prepare(transport, log)
-        else:
-            remaining = 30 if stop_at is None else min(30, stop_at - time.time())
-            if remaining <= 0:
-                raise TimeoutError(f"{service.name} 预检已到截止时间")
-            with log.open("wb") as output:
-                try:
-                    status = subprocess.run(transport, stdin=subprocess.DEVNULL, stdout=output,
-                                            stderr=subprocess.STDOUT, timeout=remaining, check=False).returncode
-                except subprocess.TimeoutExpired as error:
-                    raise TimeoutError(f"{service.name} runtime {label}超时，日志 {log}") from error
-        if status:
-            raise RuntimeError(f"{service.name} runtime {label}失败（{status}），日志 {log}")
-        print(f"{service.name} runtime {label}通过，日志 {log}", flush=True)
+        batch = coordinators if service.role == "proxy" else backends
+        batch.append(Command(service.name, service.host, log, transport))
+    # Coordinator shares D's container and must see its completed runtime.
+    for batch in (backends, coordinators):
+        run_commands(label, batch, timeout=None if prepare else 30, stop_at=stop_at)
 
 
 def _service_id(service: Service) -> str:
@@ -456,30 +435,68 @@ def _service_control(service: Service, action: str, identity: str) -> str:
     command = ["python3", str(helper), action, service.address, str(service.port), identity]
     transport = in_container(service.host, service.container, "bash", "-lc", shlex.join(command))
     try:
-        return subprocess.check_output(transport, stdin=subprocess.DEVNULL, text=True, timeout=22).strip()
+        return subprocess.check_output(transport, stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=22).strip()
     except subprocess.SubprocessError as error:
         error_type = CleanupError if action == "stop" else RuntimeError
-        raise error_type(f"{service.name} {service.url} 无法{('确认回收' if action == 'stop' else '确认运行状态')}") from error
+        detail = error.stderr.strip() if isinstance(error, subprocess.CalledProcessError) else str(error)
+        label = "确认回收" if action == "stop" else "确认运行状态"
+        raise error_type(f"{service.name} {service.url} 无法{label}：{detail}") from error
 
 
-def _check_devices(service: Service, *, allow_low_activity_processes: bool = False) -> None:
+def _check_devices(service: Service, *, log: Path, allow_low_activity_processes: bool = False) -> None:
     ids = service.environment[_VISIBLE_DEVICES]
     devices = parse_npu_ids(ids, _VISIBLE_DEVICES)
-    print(f"{service.role} {service.host} 检查目标 NPU [{ids}] 的进程占用（宿主机 npu-smi）", flush=True)
+    with log.open("w", encoding="utf-8", buffering=1) as output:
+        print(f"{service.role} {service.host} 检查目标 NPU [{ids}] 的进程占用（宿主机 npu-smi）", file=output)
 
-    def query(*args: str) -> str:
-        return subprocess.check_output(
-            on_host(service.host, "npu-smi", "info", *args),
-            stdin=subprocess.DEVNULL, text=True, timeout=20,
-        )
+        def query(*args: str) -> str:
+            result = subprocess.check_output(
+                on_host(service.host, "npu-smi", "info", *args),
+                stdin=subprocess.DEVNULL, stderr=output, text=True, timeout=20,
+            )
+            print(result, file=output)
+            return result
 
-    try:
-        for line in load_npu_summary().require_unoccupied_devices(
-            query, devices, allow_low_activity_processes=allow_low_activity_processes,
-        ):
-            print(f"  {line}", flush=True)
-    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
-        raise RuntimeError(f"{service.role} {service.host} 目标 NPU 不可用，未启动本组服务：\n{error}") from error
+        try:
+            for line in load_npu_summary().require_unoccupied_devices(
+                query, devices, allow_low_activity_processes=allow_low_activity_processes,
+            ):
+                print(line, file=output)
+        except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+            print(error, file=output)
+            raise RuntimeError(f"{service.role} {service.host} 目标 NPU 不可用，未启动本组服务，日志 {log}") from error
+
+
+def _check_backend_devices(states, logs, allow_low_activity_processes):
+    services = [service for service, _, reuse in states if service.role != "proxy" and not reuse]
+    if not services:
+        return
+    nodes = [(s.name, s.host, logs / f"{s.name}-devices.log") for s in services]
+    with LogWindows("NPU 检查", nodes) as progress:
+        with ThreadPoolExecutor(max_workers=len(services)) as pool:
+            futures = {}
+            for service in services:
+                progress.start(service.name)
+                future = pool.submit(_check_devices, service, log=progress.rows[service.name].log,
+                                     allow_low_activity_processes=allow_low_activity_processes)
+                futures[future] = service
+            _wait_for_batch(progress, futures)
+
+
+def _wait_for_batch(progress, futures, startup=None):
+    for future in as_completed(futures):
+        service = futures[future]
+        try:
+            observed = future.result()
+        except Exception as error:
+            # Any probe may observe that another service has exited.
+            name = error.name if isinstance(error, ServiceExited) else service.name
+            progress.finish(name, "失败")
+            raise
+        if startup is not None and observed is not None:
+            startup.ready(service.role, observed)
+        progress.finish(service.name, "就绪" if startup is not None else "通过")
+
 
 @contextmanager
 def running_services(plan, logs, *, stop_at=None, parallel_start=False, allow_low_activity_processes=False, require_fresh=False):
@@ -502,54 +519,46 @@ def running_services(plan, logs, *, stop_at=None, parallel_start=False, allow_lo
                     raise RuntimeError(f"{service.name} {service.url} 已运行；测量启动耗时需要新启动的服务")
                 states.append((service, identity, reuse))
             # 先确认身份，再检查所有需要新启动的后端。不能把复用服务自己的 worker 当成冲突。
-            for service, _, reuse in states:
-                if service.role != "proxy" and not reuse:
-                    _check_devices(service, allow_low_activity_processes=allow_low_activity_processes)
+            _check_backend_devices(states, logs, allow_low_activity_processes)
 
-            def wait(service, cancel=None):
-                observed = wait_ready(service, probe_source, processes, logs, stop_at=stop_at, cancel=cancel)
-                if observed is not None:
-                    startup.ready(service.role, observed)
-
-            # 后端可并行初始化，Proxy 等所有后端就绪后才接收流量。
+            # 后端可并行初始化，调度器等所有后端就绪后才接收流量。
             if parallel_start:
                 backends = [state for state in states if state[0].role != "proxy"]
                 batches = (backends, *((state,) for state in states if state[0].role == "proxy"))
             else:
                 batches = ((state,) for state in states)
-            for batch in batches:
-                for service, identity, reuse in batch:
-                    if service.worktree is not None and service.python is not None:
-                        print(f"{service.role} {service.host}/{service.container}\n"
-                              f"  vLLM-Ascend：{service.worktree}\n  Python：{service.python}", flush=True)
-                    if reuse:
-                        # 换组前回收本次接管的服务，腾出下一组所需端口。
-                        cleanup.callback(_service_control, service, "stop", identity)
-                        print(f"{service.name} 复用身份匹配的服务 {service.url}", flush=True)
-                    else:
-                        print(f"{service.name} 启动 {service.url}", flush=True)
+            nodes = [(s.name, s.host, service_logs[s.role]) for s in plan]
+            with LogWindows("服务启动", nodes) as progress, ThreadPoolExecutor(max_workers=len(plan)) as probes:
+                for batch in batches:
+                    for service, identity, reuse in batch:
                         log = service_logs[service.role]
-                        startup.launch(service.role)
-                        process = launch(
-                            service.host, service.container, service.command, log,
-                            checkout=service.checkout, environment=service.environment, config_file=service.config_file,
-                            bind=(service.address, service.port), stop_at=stop_at,
-                            temp_dirs=service.temp_dirs, service_id=identity,
-                            cwd=service.worktree, label=f"run · {service.name}",
-                        )
-                        cleanup.callback(close_process, process, service.name, log)
-                        processes.append((service.name, process))
-                if len(batch) == 1:
-                    wait(batch[0][0])
-                else:
+                        if reuse:
+                            # 换组前回收本次接管的服务，腾出下一组所需端口。
+                            cleanup.callback(_service_control, service, "stop", identity)
+                            progress.start(service.name, "复用服务，等待健康检查",
+                                           start_byte=log.stat().st_size if log.exists() else 0)
+                        else:
+                            startup.launch(service.role)
+                            progress.start(service.name, start_byte=startup.services[service.role].log_start_byte)
+                            process = launch(
+                                service.host, service.container, service.command, log,
+                                checkout=service.checkout, environment=service.environment, config_file=service.config_file,
+                                bind=(service.address, service.port), stop_at=stop_at,
+                                temp_dirs=service.temp_dirs, service_id=identity,
+                                cwd=service.worktree, display_command=False,
+                            )
+                            cleanup.callback(close_process, process, service.name, log)
+                            processes.append((service.name, process))
                     cancel = Event()
-                    with ThreadPoolExecutor(max_workers=len(batch)) as probes:
-                        try:
-                            futures = [probes.submit(wait, service, cancel) for service, _, _ in batch]
-                            for future in as_completed(futures):
-                                future.result()
-                        finally:
-                            cancel.set()
+                    try:
+                        futures = {
+                            probes.submit(wait_ready, service, probe_source, processes, logs,
+                                          stop_at=stop_at, cancel=cancel): service
+                            for service, _, _ in batch
+                        }
+                        _wait_for_batch(progress, futures, startup)
+                    finally:
+                        cancel.set()
         yield processes, [(service, identity) for service, identity, reuse in states if reuse]
 
 
@@ -681,6 +690,7 @@ def main() -> int:
             return 0
         runtime_root_dir = (args.config.resolve().parent if resolved else
                             experiment_directory(config, Path.home(), args.run_id or new_id()))
+        signal.signal(signal.SIGTERM, interrupt_on_signal)
         logs = runtime_root_dir / ("setup-logs" if args.prepare else "") / args.group
         if args.preflight or args.prepare:
             _preflight(plan, logs, stop_at=args.stop_at, prepare=args.prepare)
@@ -691,7 +701,6 @@ def main() -> int:
             return 0
         if args.ready_file is None:
             print("Ctrl-C 停止本次部署", flush=True)
-        signal.signal(signal.SIGTERM, interrupt_on_signal)
         deploy(plan, logs, ready_file=args.ready_file, stop_at=args.stop_at, parallel_start=parallel_start,
                allow_low_activity_processes=args.allow_low_activity_processes, require_fresh=args.require_fresh_start)
     except KeyboardInterrupt:

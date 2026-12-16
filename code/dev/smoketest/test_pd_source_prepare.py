@@ -2,6 +2,7 @@
 
 import importlib.util
 import shlex
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -18,7 +19,6 @@ def test_prepare_stages_selected_commits_without_copying_weights(tmp_path, monke
     for path in (root, root / "ssh", root / "code/dev"):
         monkeypatch.syspath_prepend(str(path))
     from experiment.orchestration import source_prepare
-    from experiment.remote_process import on_host
     from ssh_common import remote
 
     def git(path, *args):
@@ -61,8 +61,13 @@ def test_prepare_stages_selected_commits_without_copying_weights(tmp_path, monke
         (worktree / "model.safetensors").write_bytes(b"not for transfer")
         selected[name] = git(worktree, "rev-parse", "HEAD")
     git(main, "worktree", "add", "-qb", "unselected", str(main.with_name("unselected")))
-    bin_path = tmp_path / "bin"
-    bin_path.mkdir()
+    # The per-host workers run in their own Python processes. Give them a
+    # self-contained controller with only the mock transport and real Git.
+    for subdir in ("pyscript_common", "ssh/ssh_common", "code/dev"):
+        shutil.copytree(root / subdir, local / subdir, ignore=shutil.ignore_patterns(
+            "__pycache__", ".pytest_cache", "smoketest", "*.pkl",
+        ))
+    bin_path = local / "ssh"
     ssh = bin_path / "ssh2"
     ssh.write_text('#!/bin/bash\nexec bash -c "${!#}"\n')
     ssh.chmod(0o755)
@@ -70,21 +75,24 @@ def test_prepare_stages_selected_commits_without_copying_weights(tmp_path, monke
     docker = bin_path / "docker"
     docker.write_text('#!/bin/bash\n[[ $1 == exec && $2 == --user ]] || exit 81\nshift 3\n[[ $1 != -i ]] || shift\nshift\nexec "$@"\n')
     docker.chmod(0o755)
+    git(local, "add", "pyscript_common", "ssh", "code/dev")
+    git(local, "commit", "-qm", "add test controller and stand-in transports")
+    driver = git(local, "rev-parse", "HEAD")
     monkeypatch.setenv("PATH", str(bin_path), prepend=":")
     monkeypatch.setattr(remote, "SSH_DIR", bin_path)
     monkeypatch.setattr(source_prepare, "REPO_ROOT", local)
     roles = ("server",) if mode == "standalone" else ("prefill", "decode")
     homes = {f"pd-{role}": tmp_path / f"{role} home" for role in roles}
     monkeypatch.setattr(source_prepare, "container_home", lambda node: homes[node["host"]])
-    monkeypatch.setattr(source_prepare, "in_container", lambda host, container, *args: on_host(host, "docker", "exec", "--user", "root", container, *args))
     config = {"runtime_dir": "~/runtime", **{role: {"host": f"pd-{role}", "container": role} for role in roles}}
-    monkeypatch.setattr(source_prepare, "freeze_runtime_sources", lambda *_args, **_kwargs: None)
     core_names = [core_name] if core_name else []
     destinations = [home / "ai-infra-dev" for home in homes.values()]
 
+    run_ids = iter(("source-test", "source-repeat"))
+
     def prepare():
         return source_prepare.prepare_sources(
-            config, list(selected), core_names, driver=driver, run_id="source-test",
+            config, list(selected), core_names, driver=driver, run_id=next(run_ids), logs=tmp_path,
         )
 
     expected_source_dirs = {
@@ -92,6 +100,12 @@ def test_prepare_stages_selected_commits_without_copying_weights(tmp_path, monke
         for role in roles
     }
     assert prepare() == (selected, {core_name: core_commit} if core_name else {}, expected_source_dirs)
+    for role, source_dir in expected_source_dirs.items():
+        assert git(source_dir / workspace / "feature-a", "rev-parse", "HEAD") == selected["feature-a"]
+        assert "固化 vLLM-Ascend" in (tmp_path / f"{role}-source-freeze.log").read_text()
+        log = (tmp_path / f"{role}-source-prepare.log").read_text()
+        assert f"pd-{role}/" in log
+        assert all(f"pd-{other}/" not in log for other in roles if other != role)
     for checkout in destinations:
         assert git(checkout, "rev-parse", "HEAD") == driver
         remote_workspace = checkout / workspace
@@ -142,8 +156,10 @@ def test_prepare_stages_selected_commits_without_copying_weights(tmp_path, monke
             assert git(updated, "status", "--porcelain") == ""
     else:
         before = {file.name: file.read_bytes() for file in target.iterdir() if file.is_file()}
-        with pytest.raises(RuntimeError, match="检查源码失败|工作树同步失败") as error:
+        with pytest.raises(RuntimeError, match="prefill 源码同步失败"):
             prepare()
+        error = (tmp_path / "prefill-source-prepare.log").read_text()
+        assert "检查源码失败" in error or "工作树同步失败" in error
         assert git(target, "rev-parse", "HEAD") == original_head
         assert {file.name: file.read_bytes() for file in target.iterdir() if file.is_file()} == before
     assert git(target, "branch", "--show-current") == original_branch
@@ -152,11 +168,11 @@ def test_prepare_stages_selected_commits_without_copying_weights(tmp_path, monke
     if mode in {"behind", "detached"}:
         return
     if mode not in {"ahead", "diverged", "diverged-detached", "replace-ignored"}:
-        assert "--replace-head" not in str(error.value)
+        assert "--replace-head" not in error
         return
 
     # Execute the printed command through the real parser and the same mock SSH/Docker transport.
-    _, entry, *args = shlex.split(str(error.value).splitlines()[-1])
+    _, entry, *args = shlex.split(error.splitlines()[-1])
     assert Path(entry) == local / "code/dev"
     spec = importlib.util.spec_from_file_location("pd_recovery_cli", root / "code/dev/__main__.py")
     cli = importlib.util.module_from_spec(spec)

@@ -202,7 +202,9 @@ def _setup(args: argparse.Namespace, config: dict, manifest: Path, runtime: Path
         if interface := network.env.get("HCCL_SOCKET_IFNAME"):
             print(f"{role} {node['host']} 数据网卡 {interface}，IPv4 {network.address}", flush=True)
     print(title(f"【run · 同步源码】ai-infra-dev {driver}"), flush=True)
-    revisions, core_revisions, source_dirs = source_prepare.prepare_sources(config, ascends, cores, driver=driver, run_id=run_id)
+    revisions, core_revisions, source_dirs = source_prepare.prepare_sources(
+        config, ascends, cores, driver=driver, run_id=run_id, logs=runtime,
+    )
     groups = [group for _, group in plan.groups]
     publish_memcache_configs(config, groups, manifest.parent, runtime, {role: path.parent for role, path in source_dirs.items()})
     if plan.stage_ids:
@@ -221,7 +223,10 @@ def _setup(args: argparse.Namespace, config: dict, manifest: Path, runtime: Path
     print(title("【run · 模型 runtime 准备】"), flush=True)
     evidence = {}
     for pair, group in worktrees.items():
-        subprocess.run(_deploy_command(config, resolved, group, source, "--prepare"), check=True)
+        # 让 deploy 收到终止信号并回收两端的准备进程，再退出控制器。
+        command = _deploy_command(config, resolved, group, source, "--prepare")
+        if status := run_script(command, active=()):
+            raise subprocess.CalledProcessError(status, command)
         evidence[pair] = read_object(runtime / "setup-logs" / group / "environment.json")
     source["environments"] = {group: evidence[ascend_worktree(config, group), core_worktree(config, group)] for group in groups}
     require_controller_revision(driver)
@@ -405,7 +410,13 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                     source.get("core_revisions", {}), _source_dirs(config, run_id),
                 )
     else:
-        source = _setup(args, config, manifest, runtime, run_id, driver, plan, worktrees)
+        previous_handler = signal.signal(signal.SIGTERM, interrupt_on_signal)
+        try:
+            source = _setup(args, config, manifest, runtime, run_id, driver, plan, worktrees)
+        except KeyboardInterrupt:
+            return 130
+        finally:
+            signal.signal(signal.SIGTERM, previous_handler)
         manifest = runtime / "deployment.yaml"
     if args.npu_not_ready:
         print(title(f"【环境就绪，等待 NPU】{runtime}"), flush=True)

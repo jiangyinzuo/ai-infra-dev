@@ -1,20 +1,20 @@
-"""Run Ansible host checks before streaming container preparation."""
+"""Check all hosts before preparing containers in parallel."""
 
 import json
 import os
 import shlex
 import shutil
-import sys
-from functools import partial
+import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from ssh_common.command_errors import run_with_errors
-from ssh_common.config import CONTAINER_DEV_DIR, REMOTE_USER
+from ssh_common.config import REMOTE_USER
 from ssh_common.container import container_rebuild_hint
 from ssh_common.remote import SSH_DIR, devtools_command
 
-from ..remote_process import on_host, stream_action, stream_prepare
+from ..parallel import Command, run_commands
+from ..progress import show_failure
+from ..remote_process import on_host
 from ..topology import backend_roles
 
 _ROOT = Path(__file__).resolve().parents[1]
@@ -27,19 +27,15 @@ def _repair_command(action: str, host: str) -> list[str]:
     return devtools_command("--no-hints", "binaries", "install-bindfs", host=host)
 
 
-def _repair_host(action: str, host: str, log: Path) -> int:
-    # 宿主机修复只在 experiment run 的准备阶段加载容器管理模块。
-    if str(CONTAINER_DEV_DIR) not in sys.path:
-        sys.path.insert(0, str(CONTAINER_DEV_DIR))
-    if action == "sync-repo":
-        from workflow.update_git_repo import update
-
-        repair = partial(update, host, ai_infra_dev_only=True)
-    else:
-        from workflow.bindfs import install
-
-        repair = partial(install, host)
-    return stream_action(partial(run_with_errors, repair, host=host), log)
+def _run_logged(command, log, *, env=None, echo=False):
+    with log.open("wb") as output:
+        result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
+                                env=env, check=False)
+    if echo:  # inspect 的临时日志在返回后会被删除。
+        print(log.read_text(errors="replace"), end="", flush=True)
+    elif result.returncode:
+        show_failure(log)
+    return result.returncode
 
 
 def _node_options(node: dict, role: str) -> dict:
@@ -89,7 +85,7 @@ def prepare_hosts(config: dict, logs: Path, *, check_only: bool = False) -> dict
         environment = {**os.environ, "ANSIBLE_STDOUT_CALLBACK": "default", "ANSIBLE_CALLBACK_RESULT_FORMAT": "yaml"}
         attempted = set()
         while True:
-            if status := stream_prepare(command, log, env=environment):
+            if status := _run_logged(command, log, env=environment, echo=check_only):
                 raise RuntimeError(f"宿主机检查失败（{status}），未开始准备操作，日志 {log}")
             plans = {role: json.loads((directory / f"{role}.json").read_bytes()) for role in roles}
             repairs = [(plan["action"], config[role]["host"]) for role, plan in plans.items()
@@ -99,10 +95,10 @@ def prepare_hosts(config: dict, logs: Path, *, check_only: bool = False) -> dict
             for action, host in repairs:
                 if check_only or (action, host) in attempted:
                     raise RuntimeError(f"{host} 缺少宿主机依赖（{action}），日志 {log}")
-                command_line = _repair_command(action, host)  # Canonical command shown as a manual remedy.
+                command_line = _repair_command(action, host)
                 repair_log = logs / f"{host}-{action}.log"
                 print(f"准备宿主机依赖，日志 {repair_log}\n{shlex.join(command_line)}", flush=True)
-                if status := _repair_host(action, host, repair_log):
+                if status := _run_logged(command_line, repair_log):
                     raise RuntimeError(f"{host} {action} 失败（{status}），未开始容器准备，日志 {repair_log}")
                 attempted.add((action, host))
             log = logs / f"host-prepare-recheck-{len(attempted)}.log"
@@ -112,9 +108,11 @@ def prepare_hosts(config: dict, logs: Path, *, check_only: bool = False) -> dict
             return plans
 
     source = None
+    commands = []
     for role in roles:
         plan = plans[role]
         if plan["action"] == "reuse":
+            print(f"{role} {config[role]['host']} 复用容器 {config[role]['container']}", flush=True)
             continue
         if source is None:
             source = (_ROOT / "container_prepare.py").read_text(encoding="utf-8")
@@ -124,8 +122,7 @@ def prepare_hosts(config: dict, logs: Path, *, check_only: bool = False) -> dict
             # 沿用镜像大小估算；实际执行仍复查容器、镜像和可用空间。
             options["image_pull_min_free_bytes"] = budget
         action_log = logs / f"{role}-container-prepare.log"
-        print(f"{role} {host}/{options['container']} 复查并执行容器准备，日志 {action_log}", flush=True)
         transport = on_host(host, "python3", "-B", "-c", source, json.dumps(options))
-        if status := stream_prepare(transport, action_log):
-            raise RuntimeError(f"{role} 容器准备失败（{status}），日志 {action_log}")
+        commands.append(Command(role, host, action_log, transport))
+    run_commands("容器准备", commands)
     return plans

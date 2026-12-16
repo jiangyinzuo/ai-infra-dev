@@ -6,6 +6,7 @@ import subprocess
 from ipaddress import IPv4Address
 from typing import NamedTuple
 
+from .parallel import parallel_map
 from .remote_process import on_host
 from .topology import backend_roles
 
@@ -182,8 +183,7 @@ def deployment_networks(config: dict, *, preview: bool = False) -> tuple[Service
         return (service_network(config, roles[0], preview=preview),)
     if config["prefill"]["host"] == config["decode"]["host"]:
         raise ValueError("P 和 D 需要不同的 SSH 别名")
-    prefill = _preferred_network(config, "prefill", preview=preview)
-    decode = _preferred_network(config, "decode", preview=preview)
+    prefill, decode = parallel_map(lambda role: _preferred_network(config, role, preview=preview), roles)
     prefill, decode = _pair_routes(config, prefill, decode)
     if prefill.address == decode.address:
         raise ValueError(f"P 和 D 的 IPv4 地址相同：{prefill.address}")

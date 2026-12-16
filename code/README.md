@@ -21,6 +21,27 @@ python3 code/dev experiment run --config "$config" --worktree "$tree" --coordina
 
 每组日志位于实验目录下的 `<组名>/mindie-motor-coord.log` 或 `<组名>/example-proxy.log`。实际选择保存在 `deployment.yaml` 中。`--runtime-dir` 续跑和 `--evidence` 回看都沿用已保存的选择。
 
+### 观察准备进度
+
+`experiment run` 会先检查两台宿主机。检查通过后，P、D 并行拉取缺失的镜像、创建或恢复容器。网络探测、源码同步与固化、runtime 安装与编译、启动前的预检和 NPU 占用检查也分别在两端并行。每个阶段都要求两端通过，才会进入下一阶段。`parallel_start` 只控制后端服务的启动顺序。调度器等两个后端的健康检查都通过后再启动。
+
+控制端安装了 `rich>=13` 时，交互终端为 P、D 各显示一个日志窗口。标题显示角色、主机、当前任务和耗时。每个窗口滚动展示最新 6 行，终端较矮时会自动缩短。完整输出写入各自的日志。重定向输出、通过 systemd 运行或未安装 Rich 时，终端打印阶段摘要。失败时会展示该节点的日志路径和本次运行末尾最多 30 行。
+
+以下路径相对于终端打印的实验目录，`<角色>` 为 `prefill` 或 `decode`。单机部署使用 `server`。
+
+| 阶段 | 日志 |
+| --- | --- |
+| Ansible 宿主机检查 | `host-prepare.log` |
+| 拉取镜像、创建或恢复容器 | `<角色>-container-prepare.log`，直接复用运行中的容器时跳过 |
+| 同步、固化源码 | `<角色>-source-prepare.log` 和 `<角色>-source-freeze.log` |
+| 准备 runtime、编译扩展 | `setup-logs/<组名>/<角色>-prepare.log` |
+| 预检、检查 NPU | `<组名>/<角色>-preflight.log` 和 `<组名>/<角色>-devices.log` |
+| 后端服务 | `<组名>/<角色>.log` |
+
+可在另一个终端用 `tail -f` 查看任一日志。实验组的日志路径也会出现在 `python3 code/dev experiment status <实验目录>` 的 `log_paths` 中。
+
+### 测试服务
+
 启动后从 D 机向调度器发送一次短请求。下面使用该清单的示例地址，实际地址以本次 `deployment.yaml` 中的 `decode.address` 和 `proxy.port` 为准。
 
 ```bash

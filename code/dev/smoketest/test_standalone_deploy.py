@@ -132,7 +132,10 @@ def test_single_startup_checks_npus_then_hands_off_and_releases(deploy, config, 
     monkeypatch.setattr(deploy, "_check_devices", check_devices)
     monkeypatch.setattr(deploy, "launch", launch)
     monkeypatch.setattr(deploy, "close_process", lambda _process, role, _log: events.append(("stop", role)))
-    monkeypatch.setattr(deploy, "in_container", lambda host, container, *command: (host, container, *command))
+    def transport(host, container, *command):
+        return ["true"] if command[0] == "bash" else (host, container, *command)
+
+    monkeypatch.setattr(deploy, "in_container", transport)
     monkeypatch.setattr(deploy.subprocess, "run", run)
     with open(os.devnull) as stdin:
         monkeypatch.setattr(remote_process.sys, "stdin", stdin)
