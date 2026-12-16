@@ -67,7 +67,7 @@ python3 ~/ai-infra-dev/code/dev repo-update all
 
 只更新 `vllm-ascend-workspace/vllm-ascend` 时，将 `all` 换成 `vllm-ascend`。
 
-有 `--host` 时更新目标服务器。服务器须已有 `~/ai-infra-dev` Git 仓库。默认从本机推送缓存的 `origin/main` 和该提交可达的 annotated tag。`all` 还会传输 Ascend 指定的 vLLM 提交并对齐远端 worktree。加 `--pull-from-github` 时由目标服务器从 GitHub 更新。
+有 `--host` 时更新目标服务器。服务器须已有 `~/ai-infra-dev` Git 仓库。默认从本机推送缓存的 `origin/main` 和该提交可达的 annotated tag。`all` 还会传输 Ascend 指定的 vLLM 提交并对齐远端 worktree，同时在 `vllm-ascend` 中创建或更新指向最新日构建镜像提交的 `nightly-image` 分支。加 `--pull-from-github` 时由目标服务器从 GitHub 更新。
 
 ```bash
 python3 ~/ai-infra-dev/code/dev repo-update all --host suzhou-a3-130
@@ -79,7 +79,7 @@ python3 ~/ai-infra-dev/code/dev repo-update vllm-ascend --host suzhou-a3-130 --p
 | 路径 | 操作 |
 |---|---|
 | `vllm-workspace/vllm` | 首次克隆 vLLM，后续仅 fast-forward 更新 `main` |
-| `vllm-ascend-workspace/vllm-ascend` | 首次克隆 vLLM-Ascend，后续仅 fast-forward 更新 `main` |
+| `vllm-ascend-workspace/vllm-ascend` | 首次克隆 vLLM-Ascend，后续仅 fast-forward 更新 `main`；`all` 同时创建或更新 `nightly-image` 分支指向最新日构建镜像的源码提交 |
 | `vllm-ascend-workspace/vllm` | 创建或对齐 vLLM worktree，保持 detached HEAD，版本取自 `vllm-ascend-workspace/vllm-ascend/.github/vllm-main-verified.commit` |
 
 拉取、推送和 worktree 对齐命令会在执行前打印。

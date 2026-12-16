@@ -8,6 +8,7 @@ from typing import Literal, Optional
 
 from ssh_common.git_command import git, git_command
 from ssh_common.git_repositories import AI_INFRA_DEV, ASCEND, Repository, shell_path, update_repositories
+from ssh_common.nightly_images import latest_nightly_commit
 
 
 REMOTE_CODE = AI_INFRA_DEV.path / "code"
@@ -18,6 +19,11 @@ VLLM = Repository(
 )
 PIN_FILE = ".github/vllm-main-verified.commit"
 PIN_REF = "refs/ai-infra-dev/vllm-main-verified"
+NIGHTLY_BRANCH = "nightly-image"
+NIGHTLY_REF = "refs/ai-infra-dev/nightly-image"
+NIGHTLY_CHIP = "a5"
+NIGHTLY_OS = "openeuler"
+NIGHTLY_ARCH = "arm64"
 
 
 _WORKTREE = r"""
@@ -31,6 +37,22 @@ check_worktree() (
     [[ $base_git -ef $worktree_git ]] || fail "$worktree 不是 $base 的 worktree"
     [[ $(run_git -C "$worktree" rev-parse --abbrev-ref HEAD) = HEAD ]] ||
         fail "对齐 worktree 必须处于 detached HEAD：$worktree"
+)
+
+check_nightly_branch() (
+    ascend=$1 branch=$2
+    if ! is_checkout "$ascend" 2>/dev/null; then return; fi
+    porcelain=$(git -C "$ascend" worktree list --porcelain)
+    worktree=""
+    while IFS= read -r line; do
+        case $line in
+            "worktree "*) worktree=${line#"worktree "} ;;
+            "branch refs/heads/$branch")
+                fail "分支 $branch 正在被 worktree 检出，请先切换分支：$worktree"
+                ;;
+            "") worktree="" ;;
+        esac
+    done <<< "$porcelain"
 )
 
 align_worktree() (
@@ -53,6 +75,17 @@ align_worktree() (
     printf 'Ascend main：%s\n' "$(run_git -C "$ascend" rev-parse refs/heads/main)"
     printf '已对齐 %s 到 %s\n' "$worktree" "$commit"
 )
+
+update_nightly_branch() (
+    ascend=$1 branch=$2 commit=$3
+    check_nightly_branch "$ascend" "$branch"
+    if ! git -C "$ascend" cat-file -e "$commit^{commit}" 2>/dev/null; then
+        [[ $repo_update_mode = pull ]] || fail "远程 vLLM-Ascend 缺少 nightly 提交 $commit，请重新运行 repo-update all"
+        github_git -C "$ascend" fetch --no-tags origin "$commit"
+    fi
+    run_git -C "$ascend" branch -f "$branch" "$commit"
+    printf 'Ascend %s：%s\n' "$branch" "$(run_git -C "$ascend" rev-parse "refs/heads/$branch")"
+)
 """
 
 
@@ -67,6 +100,22 @@ def _pinned_vllm_refspec(vllm: Path, ascend: Path, ascend_tip: str) -> str:
     ).returncode:
         raise ValueError(f"本机 vLLM 缺少验证提交 {pin}。请先运行 repo-update all。")
     return f"+{pin}:{PIN_REF}"
+
+
+def _resolve_nightly_commit() -> str:
+    commit = latest_nightly_commit(NIGHTLY_CHIP, NIGHTLY_OS, arch=NIGHTLY_ARCH).strip()
+    if not re.fullmatch(r"[0-9a-fA-F]{40}", commit):
+        raise ValueError(f"nightly 镜像提交必须是完整的 40 位 Git SHA：{commit!r}")
+    return commit.lower()
+
+
+def _nightly_ascend_refspec(ascend: Path, commit: str) -> str:
+    if subprocess.run(
+        git_command(ascend, "cat-file", "-e", f"{commit}^{{commit}}"),
+        stderr=subprocess.DEVNULL, check=False,
+    ).returncode:
+        raise ValueError(f"本机 vLLM-Ascend 缺少 nightly 提交 {commit}。请先运行 repo-update all。")
+    return f"+{commit}:{NIGHTLY_REF}"
 
 
 def update(
@@ -84,9 +133,22 @@ def update(
 
     vllm = shell_path(destinations[VLLM])
     worktree = shell_path(destinations[ASCEND].with_name("vllm"))
+    nightly_commit = _resolve_nightly_commit()
+    nightly_branch = shlex.quote(NIGHTLY_BRANCH)
     return update_repositories(
         sources, host, pull_from_github=pull_from_github,
-        before=[_WORKTREE, f"check_worktree {vllm} {worktree}"],
-        after=[_WORKTREE, f"align_worktree {vllm} {ascend} {worktree} {shlex.quote(PIN_FILE)}"],
-        push_refs=lambda tips: {VLLM: _pinned_vllm_refspec(sources[VLLM], sources[ASCEND], tips[ASCEND])},
+        before=[
+            _WORKTREE,
+            f"check_worktree {vllm} {worktree}",
+            f"check_nightly_branch {ascend} {nightly_branch}",
+        ],
+        after=[
+            _WORKTREE,
+            f"align_worktree {vllm} {ascend} {worktree} {shlex.quote(PIN_FILE)}",
+            f"update_nightly_branch {ascend} {nightly_branch} {shlex.quote(nightly_commit)}",
+        ],
+        push_refs=lambda tips: {
+            VLLM: _pinned_vllm_refspec(sources[VLLM], sources[ASCEND], tips[ASCEND]),
+            ASCEND: _nightly_ascend_refspec(sources[ASCEND], nightly_commit),
+        },
     )

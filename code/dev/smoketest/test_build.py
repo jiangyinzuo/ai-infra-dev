@@ -800,7 +800,14 @@ def repo_upstream(monkeypatch, tmp_path, workspace_git):
 def test_repo_update_ascend_only_skips_vllm(
     builder, workspace_git, repo_upstream, tmp_path, monkeypatch, origin_url,
 ):
+    import repositories
+
     monkeypatch.setattr(builder.sys, "version_info", (3, 9, 0))
+    monkeypatch.setattr(
+        repositories,
+        "latest_nightly_commit",
+        lambda *a, **kw: pytest.fail("vllm-ascend 单独更新不应查询 nightly 镜像"),
+    )
     git = workspace_git
     upstream = repo_upstream("vllm-ascend")
     (tmp_path / "vllm-workspace/vllm").mkdir(parents=True)  # Would fail preflight for all.
@@ -816,33 +823,85 @@ def test_repo_update_ascend_only_skips_vllm(
     assert not (checkout.parent / "vllm").exists()
 
 
-def test_repo_update_all_aligns_vllm_worktree(builder, workspace_git, repo_upstream, tmp_path):
+def test_repo_update_all_aligns_vllm_worktree(
+    builder, workspace_git, repo_upstream, tmp_path, monkeypatch,
+):
+    import repositories
+
     git = workspace_git
     upstream = repo_upstream("vllm")
     verified = git(upstream, "rev-parse", "HEAD")
     git(upstream, "commit", "--allow-empty", "-qm", "new vllm main")
     ascend_origin = repo_upstream("vllm-ascend")
+    nightly_first = git(ascend_origin, "rev-parse", "HEAD")
     version_file = ascend_origin / ".github/vllm-main-verified.commit"
     version_file.parent.mkdir()
     version_file.write_text(verified + "\n")
     git(ascend_origin, "add", ".")
     git(ascend_origin, "commit", "-qm", "pin older vllm")
+    nightly_target = [nightly_first]
+    calls = []
+
+    def fake_nightly_commit(chip, os_name="openeuler", *, arch=None, **kwargs):
+        calls.append((chip, os_name, arch))
+        return nightly_target[0]
+
+    monkeypatch.setattr(repositories, "latest_nightly_commit", fake_nightly_commit)
     command = ["repo-update", "all"]
     assert builder.main(command) == 0
     base = tmp_path / "vllm-workspace/vllm"
+    ascend = tmp_path / "vllm-ascend-workspace/vllm-ascend"
     worktree = tmp_path / "vllm-ascend-workspace/vllm"
+    assert calls == [("a5", "openeuler", "arm64")]
     assert git(base, "rev-parse", "HEAD") == git(upstream, "rev-parse", "HEAD")
     assert git(worktree, "rev-parse", "HEAD") == verified
     assert git(worktree, "rev-parse", "--abbrev-ref", "HEAD") == "HEAD"
     assert git(worktree, "rev-parse", "--path-format=absolute", "--git-common-dir") == str(base / ".git")
+    assert git(ascend, "branch", "--show-current") == "main"
+    assert git(ascend, "rev-parse", "refs/heads/nightly-image") == nightly_first
 
     git(upstream, "commit", "--allow-empty", "-qm", "advance vllm main again")
     latest = git(upstream, "rev-parse", "HEAD")
     version_file.write_text(latest + "\n")
     git(ascend_origin, "commit", "-qam", "pin latest vllm")
+    nightly_second = git(ascend_origin, "rev-parse", "HEAD")
+    nightly_target[0] = nightly_second
     assert builder.main(command) == 0
     assert git(base, "rev-parse", "HEAD") == latest
     assert git(worktree, "rev-parse", "HEAD") == latest
+    assert git(ascend, "rev-parse", "refs/heads/nightly-image") == nightly_second
+
+
+def test_repo_update_all_rejects_checked_out_nightly_branch(
+    builder, workspace_git, repo_upstream, tmp_path, monkeypatch, capfd,
+):
+    import repositories
+
+    git = workspace_git
+    upstream = repo_upstream("vllm")
+    verified = git(upstream, "rev-parse", "HEAD")
+    ascend_origin = repo_upstream("vllm-ascend")
+    nightly_first = git(ascend_origin, "rev-parse", "HEAD")
+    version_file = ascend_origin / ".github/vllm-main-verified.commit"
+    version_file.parent.mkdir()
+    version_file.write_text(verified + "\n")
+    git(ascend_origin, "add", ".")
+    git(ascend_origin, "commit", "-qm", "pin vllm")
+    nightly_target = [nightly_first]
+    monkeypatch.setattr(repositories, "latest_nightly_commit", lambda *a, **kw: nightly_target[0])
+    assert builder.main(["repo-update", "all"]) == 0
+
+    ascend = tmp_path / "vllm-ascend-workspace/vllm-ascend"
+    checked_out = tmp_path / "vllm-ascend-workspace/nightly-wt"
+    git(ascend, "worktree", "add", "-q", str(checked_out), "nightly-image")
+    git(ascend_origin, "commit", "--allow-empty", "-qm", "advance ascend")
+    nightly_target[0] = git(ascend_origin, "rev-parse", "HEAD")
+    before_main = git(ascend, "rev-parse", "HEAD")
+    capfd.readouterr()
+    assert builder.main(["repo-update", "all"]) != 0
+    assert "分支 nightly-image 正在被 worktree 检出" in capfd.readouterr().err
+    assert git(ascend, "rev-parse", "HEAD") == before_main
+    assert git(ascend, "rev-parse", "refs/heads/nightly-image") == nightly_first
 
 
 @pytest.fixture
@@ -960,16 +1019,20 @@ def test_repo_update_push_preserves_remote_changes(builder, push_workspace, work
 def test_repo_update_all_aligns_remote_worktree(
     builder, workspace_git, repo_upstream, remote_git_home, monkeypatch, tmp_path, pull_from_github,
 ):
+    import repositories
+
     git = workspace_git
     vllm = repo_upstream("vllm")
     pinned = git(vllm, "rev-parse", "HEAD")
     git(vllm, "commit", "--allow-empty", "-qm", "advance vllm main")
     ascend = repo_upstream("vllm-ascend")
+    nightly_commit = git(ascend, "rev-parse", "HEAD")
     pin_file = ascend / ".github/vllm-main-verified.commit"
     pin_file.parent.mkdir()
     pin_file.write_text(pinned + "\n")
     git(ascend, "add", ".")
     git(ascend, "commit", "-qm", "pin an older vllm")
+    monkeypatch.setattr(repositories, "latest_nightly_commit", lambda *a, **kw: nightly_commit)
     remote_root = remote_git_home / "ai-infra-dev"
     git(remote_git_home, "init", "-q", str(remote_root))
     command = ["repo-update", "all", "--host", "suzhou-one"]
@@ -981,10 +1044,37 @@ def test_repo_update_all_aligns_remote_worktree(
 
     assert builder.main(command) == 0
     base = remote_root / "code/vllm-workspace/vllm"
+    remote_ascend = remote_root / "code/vllm-ascend-workspace/vllm-ascend"
     worktree = remote_root / "code/vllm-ascend-workspace/vllm"
     assert git(base, "rev-parse", "HEAD") == git(vllm, "rev-parse", "HEAD")
     assert git(worktree, "rev-parse", "HEAD") == pinned
     assert git(worktree, "rev-parse", "--abbrev-ref", "HEAD") == "HEAD"
     assert git(worktree, "rev-parse", "--path-format=absolute", "--git-common-dir") == str(base / ".git")
+    assert git(remote_ascend, "branch", "--show-current") == "main"
+    assert git(remote_ascend, "rev-parse", "refs/heads/nightly-image") == nightly_commit
     if pull_from_github:
         assert not (tmp_path / "vllm-workspace").exists()
+
+
+def test_repo_update_all_push_requires_local_nightly_commit(
+    builder, workspace_git, repo_upstream, remote_git_home, monkeypatch,
+):
+    import repositories
+
+    git = workspace_git
+    vllm = repo_upstream("vllm")
+    pinned = git(vllm, "rev-parse", "HEAD")
+    ascend = repo_upstream("vllm-ascend")
+    nightly_commit = git(ascend, "rev-parse", "HEAD")
+    pin_file = ascend / ".github/vllm-main-verified.commit"
+    pin_file.parent.mkdir()
+    pin_file.write_text(pinned + "\n")
+    git(ascend, "add", ".")
+    git(ascend, "commit", "-qm", "pin vllm")
+    monkeypatch.setattr(repositories, "latest_nightly_commit", lambda *a, **kw: nightly_commit)
+    assert builder.main(["repo-update", "all"]) == 0
+
+    missing_commit = "a" * 40
+    monkeypatch.setattr(repositories, "latest_nightly_commit", lambda *a, **kw: missing_commit)
+    with pytest.raises(ValueError, match=f"本机 vLLM-Ascend 缺少 nightly 提交 {missing_commit}"):
+        builder.main(["repo-update", "all", "--host", "suzhou-one"])

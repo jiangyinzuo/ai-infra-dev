@@ -49,7 +49,7 @@ def parse_args(argv=None):
     )
     targets = update.add_subparsers(dest="target", required=True)
     for name, summary in (
-        ("all", "更新主线并对齐 Ascend 所需的 vLLM worktree"),
+        ("all", "更新主线、对齐 Ascend 所需的 vLLM worktree 并更新 nightly-image 分支"),
         ("vllm-ascend", "更新 vLLM-Ascend 主线"),
     ):
         target = targets.add_parser(name, help=summary, description=summary)
