@@ -19,7 +19,8 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-from typing import NamedTuple
+from collections.abc import Callable
+from typing import NamedTuple, TextIO
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -148,20 +149,21 @@ def _select_idle_ids(label: str, available: list[str], count: int | None, *, aut
             return ",".join(ids)
 
 
-def _choose_npu_devices(devices: str | None, count: int | None) -> str:
+def choose_npu_devices(
+    devices: str | None, count: int | None, *, query: Callable[..., str], mask: str | None, output: TextIO
+) -> str:
     """Select only fully reported idle cards, returning global runtime device IDs.
 
     A busy or unreported sibling chip makes the entire card ineligible. No sudo,
     guessed card-to-device arithmetic, or fallback on missing metrics is used.
     """
     summary = load_npu_summary()
-    reported, mapping = summary.runtime_inventory(_run_smi)
+    reported, mapping = summary.runtime_inventory(query)
     if any(key not in reported for key in mapping.values()):
         raise RuntimeError("NPU metrics do not cover every mapped card/chip")
     idle = set(summary.idle_cards(reported.values()))
     visible = list(mapping)
     variable = device_visibility_variable("vllm-ascend")
-    mask = os.environ.get(variable)
     if mask is not None:
         visible = parse_npu_ids(mask, variable)
         if any(device not in mapping for device in visible):
@@ -173,7 +175,7 @@ def _choose_npu_devices(devices: str | None, count: int | None) -> str:
         card, chip = mapping[device]
         row = reported[(card, chip)]
         state = "idle/selectable" if device in available else "busy/unavailable"
-        print(f"Runtime={device} {summary.format_row(row)} [{state}]", file=sys.stderr)
+        print(f"Runtime={device} {summary.format_row(row)} [{state}]", file=output)
     if devices is None or devices == "auto":
         candidates = [str(device) for device in visible if device in available]
         devices = _select_idle_ids("NPU Runtime ID", candidates, count, automatic=devices == "auto")
@@ -182,7 +184,7 @@ def _choose_npu_devices(devices: str | None, count: int | None) -> str:
         raise ValueError(
             f"Selected devices are busy, unavailable, unknown, or outside {variable}"
         )
-    print("已选择 NPU devices: " + ",".join(map(str, chosen)), file=sys.stderr)
+    print("已选择 NPU devices: " + ",".join(map(str, chosen)), file=output)
     return ",".join(map(str, chosen))
 
 
@@ -361,4 +363,6 @@ def choose_devices(
     """Select idle visible devices only on the explicitly requested platform."""
     if device_visibility_variable(resource) == "CUDA_VISIBLE_DEVICES":
         return _choose_gpu_devices(devices, count)
-    return _choose_npu_devices(devices, count)
+    return choose_npu_devices(
+        devices, count, query=_run_smi, mask=os.environ.get(device_visibility_variable(resource)), output=sys.stderr
+    )

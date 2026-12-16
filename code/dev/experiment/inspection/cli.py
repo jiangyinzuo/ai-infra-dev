@@ -89,7 +89,7 @@ def _add_hosts(ctx: Context, report: Report, roles: tuple[str, ...]) -> None:
             "host": node["host"],
             "container": node["container"],
             "image": node.get("image"),
-            "devices": node.get("devices"),
+            "devices": (f"自动选择 {node['devices']} 张" if isinstance(node.get("devices"), int) else node.get("devices")),
             "address": node.get("address"),
         }
         if role in ctx.host_plans:

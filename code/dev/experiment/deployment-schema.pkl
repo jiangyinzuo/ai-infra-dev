@@ -40,7 +40,8 @@ class Node {
   // 可选：替代宿主机默认 HOME 的绝对路径（进入容器名 hash，避免与默认 HOME 容器冲突）。
   bindfs_home: String(startsWith("/"))?
   model: Text
-  devices: Listing<Int(this >= 0)>(!isEmpty, isDistinct)
+  // 正整数表示启动时自动选择的空闲设备数，列表按指定的 Runtime ID 和顺序使用。
+  devices: *Listing<Int(this >= 0)>(!isEmpty, isDistinct) | Positive
   port: Port
   rpc_port: Port?
   kv_port: Port?

@@ -114,7 +114,7 @@ def _worktrees(config: dict, manifest: Path, plan: _Plan) -> dict[tuple[str | No
     for _, group in plan.groups:
         settings = config["groups"][group]
         validate_vllm_serve_group({role: settings[role]["config"] for role in roles}, manifest, group,
-                                  {role: len(config[role]["devices"]) for role in roles})
+                                  {role: config[role]["devices"] for role in roles})
         # 只合并使用同一对 Ascend/Core 工作树的环境准备，各组仍分别校验自己的启动配置。
         worktrees.setdefault((ascend_worktree(config, group), core_worktree(config, group)), group)
     return worktrees

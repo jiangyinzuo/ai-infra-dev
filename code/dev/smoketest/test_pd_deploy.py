@@ -83,7 +83,8 @@ def test_tiny_hidevlab_recipe_runs_without_controller_snapshot(tmp_path, monkeyp
     assert [(service.role, service.host) for service in plan] == [
         ("prefill", "hidevlab-3-51"), ("decode", "hidevlab-4-52"), ("proxy", "hidevlab-4-52"),
     ]
-    assert [service.environment["ASCEND_RT_VISIBLE_DEVICES"] for service in plan] == ["0", "0", ""]
+    assert [service.auto_device_count for service in plan] == [1, 1, None]
+    assert [service.environment.get("ASCEND_RT_VISIBLE_DEVICES") for service in plan] == [None, None, ""]
     assert [yaml.safe_load(service.config_file)["tensor-parallel-size"] for service in plan[:2]] == [1, 1]
     assert values("--load-format") == ["dummy", "dummy"]
     assert values("--served-model-name") == ["tiny-glm-5.3", "tiny-glm-5.3"]
@@ -95,6 +96,67 @@ def test_tiny_hidevlab_recipe_runs_without_controller_snapshot(tmp_path, monkeyp
         "--prefill", "192.0.2.20:18301", "--decode", "192.0.2.21:18302", "--dispatch-mode", "cpcd",
     ]
     assert plan[-1].worktree is None and plan[-1].readiness.path == "/v1/models"
+
+@pytest.mark.parametrize("enough", [True, False])
+def test_tiny_auto_selection_uses_each_host_inventory_before_launch(tmp_path, monkeypatch, enough):
+    monkeypatch.syspath_prepend(str(ASCEND))
+    import deploy
+    from experiment.orchestration import run
+
+    manifest = EXPERIMENT / "deployment-a5-tiny-glm53-hidevlab-3-51-4-52.pkl"
+    config = load_manifest_offline(manifest, monkeypatch)
+    group = "tiny-glm53-pd"
+    run._worktrees(config, manifest, run._Plan([(1, group)], set(), 1, None, None, True))
+    plan = deploy.services(config, group, manifest.parent, dry_run=True)
+    mask = "ASCEND_RT_VISIBLE_DEVICES"
+    monkeypatch.setenv(mask, "99")  # 控制端的卡号不适用于远端。
+    barrier = Barrier(2)
+    launched = {}
+
+    def inventory(command, **kwargs):
+        host, *args = command
+        assert args == ["npu-smi", "info"]
+        barrier.wait(timeout=3)
+        report = """| NPU ID | Name | Health | NPU Util(%) |
+| 0 | Ascend950DT | OK |
+|   | NA | NA | 0 0 / 0 5000 / 98304 |
+| 1 | Ascend950DT | OK |
+|   | NA | NA | 0 0 / 0 4700 / 98304 |
+| NPU ID | Process id | Process name |
+"""
+        if host == config["decode"]["host"]:
+            report += "| 0 | 12345 | python3 | 301 |\n"
+            if not enough:
+                report += "| 1 | 67890 | worker | 1000 |\n"
+        return report
+
+    def launch(host, box, command, log, *, environment, service_id, **kwargs):
+        from dataclasses import replace
+        service = next(s for s in plan if s.name == log.stem)
+        assert service_id == deploy._service_id(replace(service, environment=environment))
+        launched[service.role] = environment[mask]
+        return object()
+
+    monkeypatch.setattr(deploy, "_preflight", lambda *args, **kwargs: None)
+    monkeypatch.setattr(deploy, "_service_control", lambda *_: "free")
+    monkeypatch.setattr(deploy, "on_host", lambda host, *args: [host, *args])
+    monkeypatch.setattr(deploy.subprocess, "check_output", inventory)
+    monkeypatch.setattr(deploy, "launch", launch)
+    monkeypatch.setattr(deploy, "wait_ready", lambda *args, **kwargs: monotonic())
+    monkeypatch.setattr(deploy, "close_process", lambda *_: None)
+    monkeypatch.setattr(deploy, "hold_until_closed", lambda *_: None)
+    monkeypatch.setattr(deploy, "collect_metrics", lambda *_: None)
+    if not enough:
+        with pytest.raises(RuntimeError, match="decode.*可选数量不足"):
+            deploy.deploy(plan, tmp_path, ready_file=tmp_path / "ready", parallel_start=True)
+        assert not launched
+        return
+    deploy.deploy(plan, tmp_path, ready_file=tmp_path / "ready", parallel_start=True)
+    assert launched == {"prefill": "0", "decode": "1", "proxy": ""}
+    record = json.loads((tmp_path / "launch.json").read_text())
+    assert {s["role"]: s["env"][mask] for s in record} == launched
+    assert "Runtime=0" in (tmp_path / "decode-devices.log").read_text()
+
 
 def test_devices_override_without_switching_to_dummy(tmp_path):
     result = _preview(tmp_path, "--devices", "0,2,3,5")
@@ -681,12 +743,11 @@ def test_deployment_reuses_matching_roles_and_refuses_unknown_listener(tmp_path,
 @pytest.mark.parametrize("health", ["OK", "Warning", "Critical"])
 @pytest.mark.parametrize("busy", [False, True])
 def test_deployment_checks_processes_without_rejecting_health_or_utilization(monkeypatch, tmp_path, health, busy):
-    from types import SimpleNamespace
-
     monkeypatch.syspath_prepend(str(ASCEND))
     import deploy
 
-    service = SimpleNamespace(role="decode", host="test-host", environment={"ASCEND_RT_VISIBLE_DEVICES": "1"})
+    service = deploy.Service("decode", "test-host", "c", "192.0.2.1", 1234, [],
+                             {"ASCEND_RT_VISIBLE_DEVICES": "1"}, tmp_path)
     table = "\n".join((
         "| NPU ID | Name | Health | NPU Util(%) |",
         f"| 1 | Ascend950DT | {health} | - |",

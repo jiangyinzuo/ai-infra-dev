@@ -161,9 +161,16 @@ def _service_facts(ctx: Context, role: str, entry: dict[str, Any], config: Path 
             facts['Coordinator'] = entry['coordinator']
         return facts
     node = ctx.config[role]
-    devices = (entry.get('env') or {}).get('ASCEND_RT_VISIBLE_DEVICES', ','.join(map(str, node['devices'])))
+    requested = node['devices']
+    devices = (entry.get('env') or {}).get('ASCEND_RT_VISIBLE_DEVICES')
+    if isinstance(requested, int) and (entry.get('auto_device_count') or devices is None):
+        devices, count = '启动时自动选择', requested
+    else:
+        if devices is None:
+            devices = ','.join(map(str, requested))
+        count = len(devices.split(',')) if devices else 0
     facts.update({'模型': entry['model'], 'Tokenizer': entry['model'], '设备 ID': devices,
-                  '设备数': len(devices.split(',')) if devices else 0, '镜像': node.get('image'),
+                  '设备数': count, '镜像': node.get('image'),
                   '服务解释器': str(entry.get('python') or '镜像 vllm')})
     if entry.get('config_file') and config is None:
         facts['配置输入'] = f"需提供记录的容器文件 {entry['config_file']}，归档未保存内容"

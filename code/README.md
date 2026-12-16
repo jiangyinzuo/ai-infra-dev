@@ -21,6 +21,12 @@ python3 code/dev experiment run --config "$config" --worktree "$tree" --coordina
 
 每组日志位于实验目录下的 `<组名>/mindie-motor-coord.log` 或 `<组名>/example-proxy.log`。实际选择保存在 `deployment.yaml` 中。`--runtime-dir` 续跑和 `--evidence` 回看都沿用已保存的选择。
 
+### 选择 NPU
+
+上面的 tiny GLM 清单为 P、D 分别设置了 `devices = 1`。每个部署组启动前，两端各自按宿主机 `npu-smi` 的报告顺序选择一张健康、利用率为零且没有可见进程的空闲卡。任一端空闲卡不足时，整组停止启动。`--npu-not-ready` 暂停后，续跑时才选卡。
+
+正整数表示自动选择的设备数，须匹配该角色的并行规模。要固定 Runtime ID，可写 `devices = new { 0 }`。`--allow-low-activity-processes` 仅放宽固定卡的进程检查。实际选中的 ID 会显示在终端，并写入 `<组名>/launch.json` 中的 `ASCEND_RT_VISIBLE_DEVICES` 和各端的 `<角色>-devices.log`。
+
 ### 观察准备进度
 
 `experiment run` 会先检查两台宿主机。检查通过后，P、D 并行拉取缺失的镜像、创建或恢复容器。网络探测、源码同步与固化、runtime 安装与编译、启动前的预检和 NPU 占用检查也分别在两端并行。每个阶段都要求两端通过，才会进入下一阶段。`parallel_start` 只控制后端服务的启动顺序。调度器等两个后端的健康检查都通过后再启动。

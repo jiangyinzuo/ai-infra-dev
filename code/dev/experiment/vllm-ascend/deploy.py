@@ -12,7 +12,7 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from math import prod
 from pathlib import Path
 from threading import Event
@@ -54,7 +54,7 @@ from experiment.vllm_serve_config_validate import (
     validate_vllm_serve_group,
 )
 from serve_config_v2.native import scenario_file
-from serve_resources import device_visibility_variable, load_npu_summary, parse_npu_ids
+from serve_resources import choose_npu_devices, device_visibility_variable, load_npu_summary, parse_npu_ids
 from tiny_random import read_tiny_preset, tiny_model_args
 
 _CACHE_DIRS = ("TRITON_CACHE_DIR", "PROMETHEUS_MULTIPROC_DIR")
@@ -82,6 +82,7 @@ class Service:
     core_commit: str | None = None
     coordinator: str | None = None
     readiness: Readiness = Readiness("/health")
+    auto_device_count: int | None = None
 
     @property
     def name(self) -> str:
@@ -198,7 +199,7 @@ def services(config, group, directory, *, tiny_random=None, devices=None, dry_ru
         if split:
             _sync_mooncake_topology(scenarios)
     selections = devices if devices is not None else {role: config[role]["devices"] for role in roles}
-    validate_vllm_serve_group(scenarios, directory, group, {role: len(selections[role]) for role in roles})
+    validate_vllm_serve_group(scenarios, directory, group, selections)
     networks = deployment_networks(config, preview=dry_run or prepare)
     direct_hosts = ("127.0.0.1", "localhost")
     if not prepare:
@@ -301,13 +302,13 @@ exec {shlex.join(entrypoint)} serve "$VLLM_TINY_MODEL_DIR" --tokenizer "$1" "${{
         command = [*prefix, *model_args, "--host", address, "--port", str(port)]
         if split:
             command.extend(["--data-parallel-address", address, "--data-parallel-rpc-port", str(node["rpc_port"])])
-        visible_devices = ",".join(map(str, selections[role]))
-        if devices is None:
-            environment.setdefault(_VISIBLE_DEVICES, visible_devices)
-        else:
-            environment[_VISIBLE_DEVICES] = visible_devices
+        selection = selections[role]
+        if devices is not None:
+            environment[_VISIBLE_DEVICES] = ",".join(map(str, selection))
             dp = str(scenarios[role]["data-parallel-size"])
             command.extend(["--data-parallel-size", dp, "--data-parallel-size-local", dp])
+        elif isinstance(selection, list):
+            environment.setdefault(_VISIBLE_DEVICES, ",".join(map(str, selection)))
         if split:
             transfer = scenarios[role]["kv-transfer-config"]
             # CLI 覆盖完整连接器配置，使 MultiConnector 的子端口随部署变化。
@@ -324,6 +325,7 @@ exec {shlex.join(entrypoint)} serve "$VLLM_TINY_MODEL_DIR" --tokenizer "$1" "${{
             role, node["host"], node["container"], address, port, command, environment, checkouts[role],
             config_file=config_file, temp_dirs=temp_dirs, preflight=preflight, commit=commit,
             worktree=checkout, python=python, core=core, core_commit=core_commit,
+            auto_device_count=selection if isinstance(selection, int) else None,
         )
 
     backends = {role: vllm(role, network) for role, network in zip(roles, networks, strict=True)}
@@ -443,12 +445,8 @@ def _service_control(service: Service, action: str, identity: str) -> str:
         raise error_type(f"{service.name} {service.url} 无法{label}：{detail}") from error
 
 
-def _check_devices(service: Service, *, log: Path, allow_low_activity_processes: bool = False) -> None:
-    ids = service.environment[_VISIBLE_DEVICES]
-    devices = parse_npu_ids(ids, _VISIBLE_DEVICES)
+def _check_devices(service: Service, *, log: Path, allow_low_activity_processes: bool = False) -> Service:
     with log.open("w", encoding="utf-8", buffering=1) as output:
-        print(f"{service.role} {service.host} 检查目标 NPU [{ids}] 的进程占用（宿主机 npu-smi）", file=output)
-
         def query(*args: str) -> str:
             result = subprocess.check_output(
                 on_host(service.host, "npu-smi", "info", *args),
@@ -458,19 +456,28 @@ def _check_devices(service: Service, *, log: Path, allow_low_activity_processes:
             return result
 
         try:
+            if service.auto_device_count is not None:
+                print(f"{service.role} {service.host} 自动选择 {service.auto_device_count} 张空闲 NPU", file=output)
+                ids = choose_npu_devices("auto", service.auto_device_count, query=query,
+                                         mask=service.environment.get(_VISIBLE_DEVICES), output=output)
+                return replace(service, environment={**service.environment, _VISIBLE_DEVICES: ids}, auto_device_count=None)
+            ids = service.environment[_VISIBLE_DEVICES]
+            devices = parse_npu_ids(ids, _VISIBLE_DEVICES)
+            print(f"{service.role} {service.host} 检查目标 NPU [{ids}] 的进程占用（宿主机 npu-smi）", file=output)
             for line in load_npu_summary().require_unoccupied_devices(
                 query, devices, allow_low_activity_processes=allow_low_activity_processes,
             ):
                 print(line, file=output)
-        except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+            return service
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
             print(error, file=output)
-            raise RuntimeError(f"{service.role} {service.host} 目标 NPU 不可用，未启动本组服务，日志 {log}") from error
+            raise RuntimeError(f"{service.role} {service.host} 目标 NPU 不可用，未启动本组服务，日志 {log}：{error}") from error
 
 
-def _check_backend_devices(states, logs, allow_low_activity_processes):
-    services = [service for service, _, reuse in states if service.role != "proxy" and not reuse]
+def _check_backend_devices(plan, reused, logs, allow_low_activity_processes):
+    services = [service for service in _backends(plan) if service.role not in reused]
     if not services:
-        return
+        return plan
     nodes = [(s.name, s.host, logs / f"{s.name}-devices.log") for s in services]
     with LogWindows("NPU 检查", nodes) as progress:
         with ThreadPoolExecutor(max_workers=len(services)) as pool:
@@ -481,6 +488,10 @@ def _check_backend_devices(states, logs, allow_low_activity_processes):
                                      allow_low_activity_processes=allow_low_activity_processes)
                 futures[future] = service
             _wait_for_batch(progress, futures)
+    selected = {s.role: future.result() for future, s in futures.items() if s.auto_device_count is not None}
+    for service in selected.values():
+        print(f"{service.role} {service.host} 自动选择 NPU Runtime ID {service.environment[_VISIBLE_DEVICES]}", flush=True)
+    return tuple(selected.get(s.role, s) for s in plan)
 
 
 def _wait_for_batch(progress, futures, startup=None):
@@ -503,23 +514,26 @@ def running_services(plan, logs, *, stop_at=None, parallel_start=False, allow_lo
     logs.mkdir(parents=True, exist_ok=True)
     print(f"本次部署日志在 {logs}", flush=True)
     processes = []
-    states = []
+    reused = {}
     probe_source = _probe_source(plan)
     with ExitStack() as cleanup:
         service_logs = {s.role: logs / f"{s.name}.log" for s in plan}
         with StartupTiming(logs, service_logs, parallel_start=parallel_start) as startup:
             for service in plan:
-                identity = _service_id(service)
-                status = _service_control(service, "inspect", identity)
-                if status not in {"free", identity}:
+                status = _service_control(service, "inspect", "")
+                # 自动选卡尚未确定设备 ID，不能接管端口上已有的服务。
+                if status != "free" and (service.auto_device_count is not None or status != _service_id(service)):
                     raise RuntimeError(f"{service.name} {service.url} 已占用，无法确认是当前组的服务")
-                reuse = status == identity
+                reuse = status != "free"
                 startup.services[service.role].reused = reuse
                 if require_fresh and reuse:
                     raise RuntimeError(f"{service.name} {service.url} 已运行；测量启动耗时需要新启动的服务")
-                states.append((service, identity, reuse))
+                if reuse:
+                    reused[service.role] = status
             # 先确认身份，再检查所有需要新启动的后端。不能把复用服务自己的 worker 当成冲突。
-            _check_backend_devices(states, logs, allow_low_activity_processes)
+            plan = _check_backend_devices(plan, reused, logs, allow_low_activity_processes)
+            _record_launch(plan, logs)
+            states = [(s, reused.get(s.role) or _service_id(s), s.role in reused) for s in plan]
 
             # 后端可并行初始化，调度器等所有后端就绪后才接收流量。
             if parallel_start:
@@ -573,8 +587,7 @@ def collect_metrics(plan, logs):
             subprocess.run(command, stdout=output, timeout=12, check=False)
 
 
-def deploy(plan, logs, *, ready_file=None, stop_at=None, parallel_start=False, allow_low_activity_processes=False, require_fresh=False):
-    logs.mkdir(parents=True, exist_ok=True)
+def _record_launch(plan, logs):
     launch_record = logs / "launch.json"
     pending = launch_record.with_suffix(".tmp")
     pending.write_text(json.dumps([
@@ -589,6 +602,11 @@ def deploy(plan, logs, *, ready_file=None, stop_at=None, parallel_start=False, a
         for s in plan
     ], indent=2) + "\n", encoding="utf-8")
     pending.replace(launch_record)
+
+
+def deploy(plan, logs, *, ready_file=None, stop_at=None, parallel_start=False, allow_low_activity_processes=False, require_fresh=False):
+    logs.mkdir(parents=True, exist_ok=True)
+    _record_launch(plan, logs)
     _preflight(plan, logs, stop_at=stop_at)
     with running_services(plan, logs, stop_at=stop_at, parallel_start=parallel_start,
                           allow_low_activity_processes=allow_low_activity_processes, require_fresh=require_fresh) as (processes, reused):
@@ -682,6 +700,8 @@ def main() -> int:
                 print(f"P/D 并行启动，两端就绪后启动 {plan[-1].name}")
             for service in plan:
                 print(f"{service.name}  {service.host}/{service.container}  {service.url}")
+                if service.auto_device_count is not None:
+                    print(f"  启动时自动选择 {service.auto_device_count} 张空闲 NPU")
                 if args.source_dirs and service.python:
                     print(f"  vLLM-Ascend：{service.worktree}\n  Python：{service.python}")
                 show_command(f"dry-run · {service.name}", service.command, host=service.host, container=service.container,

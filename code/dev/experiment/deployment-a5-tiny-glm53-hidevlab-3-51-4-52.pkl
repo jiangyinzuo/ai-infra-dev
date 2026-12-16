@@ -16,7 +16,7 @@ env {
 prefill {
   host = site.prefill.host
   model = site.prefill.model
-  devices = new { 0 }
+  devices = 1
   port = 18301
   rpc_port = 19660
   kv_port = 36000
@@ -24,7 +24,7 @@ prefill {
 decode {
   host = site.decode.host
   model = site.decode.model
-  devices = new { 0 }
+  devices = 1
   port = 18302
   rpc_port = 19661
   kv_port = 36100

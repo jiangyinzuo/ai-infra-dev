@@ -68,7 +68,7 @@ def _check_mooncake_topology(configs: Mapping[str, dict], sizes: Mapping[str, di
 
 
 def validate_vllm_serve_group(configs: Mapping[str, dict], source: Path | str, group: str,
-                              device_counts: Mapping[str, int] | None = None) -> None:
+                              devices: Mapping[str, int | list[int]] | None = None) -> None:
     """Validate card counts and, for P/D, any declared Mooncake topology metadata."""
     if not isinstance(configs, Mapping) or set(configs) not in ({"server"}, {"prefill", "decode"}):
         raise ValueError(f"{source} [{group}]: 必须提供 server 或同时提供 prefill 和 decode 配置")
@@ -79,8 +79,9 @@ def validate_vllm_serve_group(configs: Mapping[str, dict], source: Path | str, g
             requirement = "映射" if role == "server" else "非空映射"
             raise ValueError(f"{context}: 场景配置必须是{requirement}")
         sizes[role] = parallelism(config, context)
-    if device_counts is not None:
-        for role, count in device_counts.items():
+    if devices is not None:
+        for role, selection in devices.items():
+            count = len(selection) if isinstance(selection, list) else selection
             world_size = device_count(sizes[role])
             if world_size != count:
                 raise ValueError(f"{_context(source, group, role)}: TP×PP×PCP×DP={world_size}，但选择了 {count} 张 NPU")
