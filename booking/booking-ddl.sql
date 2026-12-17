@@ -1,4 +1,5 @@
--- sqlite3 booking.db < booking-ddl.sql
+-- sudo mkdir /var/lib/booking/booking.db && chmod 777 /var/lib/booking/booking.db
+-- sqlite3 /var/lib/booking/booking.db < booking-ddl.sql
 -- 1. 底层表（注意用 IS 而不是 =，这样非法时间导致 strftime 返回 NULL 时也会被 CHECK 拦住）
 CREATE TABLE IF NOT EXISTS booking (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
