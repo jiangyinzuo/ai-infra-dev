@@ -84,6 +84,8 @@ def test_tiny_hidevlab_recipe_runs_without_controller_snapshot(tmp_path, monkeyp
         ("prefill", "hidevlab-3-51"), ("decode", "hidevlab-4-52"), ("proxy", "hidevlab-4-52"),
     ]
     assert [service.auto_device_count for service in plan] == [1, 1, None]
+    assert config["skip-npu-util-check"] is True
+    assert [service.skip_npu_util_check for service in plan] == [True, True, False]
     assert [service.environment.get("ASCEND_RT_VISIBLE_DEVICES") for service in plan] == [None, None, ""]
     assert [yaml.safe_load(service.config_file)["tensor-parallel-size"] for service in plan[:2]] == [1, 1]
     assert values("--load-format") == ["dummy", "dummy"]
@@ -98,13 +100,15 @@ def test_tiny_hidevlab_recipe_runs_without_controller_snapshot(tmp_path, monkeyp
     assert plan[-1].worktree is None and plan[-1].readiness.path == "/v1/models"
 
 @pytest.mark.parametrize("enough", [True, False])
-def test_tiny_auto_selection_uses_each_host_inventory_before_launch(tmp_path, monkeypatch, enough):
+@pytest.mark.parametrize("skip_check", [False, True])
+def test_tiny_auto_selection_uses_each_host_inventory_before_launch(tmp_path, monkeypatch, enough, skip_check):
     monkeypatch.syspath_prepend(str(ASCEND))
     import deploy
     from experiment.orchestration import run
 
     manifest = EXPERIMENT / "deployment-a5-tiny-glm53-hidevlab-3-51-4-52.pkl"
     config = load_manifest_offline(manifest, monkeypatch)
+    config["skip-npu-util-check"] = skip_check
     group = "tiny-glm53-pd"
     run._worktrees(config, manifest, run._Plan([(1, group)], set(), 1, None, None, True))
     plan = deploy.services(config, group, manifest.parent, dry_run=True)
@@ -128,6 +132,8 @@ def test_tiny_auto_selection_uses_each_host_inventory_before_launch(tmp_path, mo
             report += "| 0 | 12345 | python3 | 301 |\n"
             if not enough:
                 report += "| 1 | 67890 | worker | 1000 |\n"
+        if skip_check:
+            report = report.replace("| NA | NA | 0 ", "| NA | NA | 100 ")
         return report
 
     def launch(host, box, command, log, *, environment, service_id, **kwargs):
@@ -146,16 +152,35 @@ def test_tiny_auto_selection_uses_each_host_inventory_before_launch(tmp_path, mo
     monkeypatch.setattr(deploy, "close_process", lambda *_: None)
     monkeypatch.setattr(deploy, "hold_until_closed", lambda *_: None)
     monkeypatch.setattr(deploy, "collect_metrics", lambda *_: None)
-    if not enough:
+    if not enough and not skip_check:
         with pytest.raises(RuntimeError, match="decode.*可选数量不足"):
             deploy.deploy(plan, tmp_path, ready_file=tmp_path / "ready", parallel_start=True)
         assert not launched
         return
     deploy.deploy(plan, tmp_path, ready_file=tmp_path / "ready", parallel_start=True)
-    assert launched == {"prefill": "0", "decode": "1", "proxy": ""}
+    assert launched == {"prefill": "0", "decode": "0" if skip_check else "1", "proxy": ""}
     record = json.loads((tmp_path / "launch.json").read_text())
     assert {s["role"]: s["env"][mask] for s in record} == launched
     assert "Runtime=0" in (tmp_path / "decode-devices.log").read_text()
+    if skip_check:
+        assert "已跳过 NPU 利用率和进程占用检查" in (tmp_path / "decode-devices.log").read_text()
+
+
+def test_deployment_npu_util_check_defaults_enabled(monkeypatch):
+    config = load_manifest_offline(A5_MANIFEST, monkeypatch)
+    assert config["skip-npu-util-check"] is False
+
+
+@pytest.mark.parametrize("selection", [2, [0, 1]])
+def test_skip_npu_util_check_preserves_parallel_card_count(tmp_path, monkeypatch, selection):
+    monkeypatch.syspath_prepend(str(ASCEND))
+    from deploy import services
+
+    manifest = EXPERIMENT / "deployment-a5-tiny-glm53-hidevlab-3-51-4-52.pkl"
+    config = load_manifest_offline(manifest, monkeypatch)
+    config["prefill"]["devices"] = selection
+    with pytest.raises(ValueError, match="TP×PP×PCP×DP=1，但选择了 2 张 NPU"):
+        services(config, "tiny-glm53-pd", manifest.parent, dry_run=True)
 
 
 def test_devices_override_without_switching_to_dummy(tmp_path):
@@ -449,6 +474,7 @@ def test_deployment_rejects_nonleaf_worktree_paths(tmp_path, monkeypatch, name):
     ('prefill { native_artifacts_dir = "relative" }', 'native_artifacts_dir'),
     ('prefill { repo_dir = "~/old-deploy" }', 'repo_dir'),
     ('parallel_start = "false"', 'parallel_start'),
+    ('`skip-npu-util-check` = "true"', 'skip-npu-util-check'),
     ('prefill { address = "127.0.0.1" }', '必须可供 P/D 节点互访'),
     ('proxy { port = 18200 }', 'Proxy 与 D 共用容器'),
     ('server { host = "single"; model = "/weights"; devices { 0 }; port = 10000 }',
@@ -742,28 +768,32 @@ def test_deployment_reuses_matching_roles_and_refuses_unknown_listener(tmp_path,
 
 @pytest.mark.parametrize("health", ["OK", "Warning", "Critical"])
 @pytest.mark.parametrize("busy", [False, True])
-def test_deployment_checks_processes_without_rejecting_health_or_utilization(monkeypatch, tmp_path, health, busy):
+@pytest.mark.parametrize("skip_check", [False, True])
+def test_deployment_checks_processes_without_rejecting_health_or_utilization(monkeypatch, tmp_path, health, busy, skip_check):
     monkeypatch.syspath_prepend(str(ASCEND))
     import deploy
 
     service = deploy.Service("decode", "test-host", "c", "192.0.2.1", 1234, [],
-                             {"ASCEND_RT_VISIBLE_DEVICES": "1"}, tmp_path)
+                             {"ASCEND_RT_VISIBLE_DEVICES": "1"}, tmp_path, skip_npu_util_check=skip_check)
     table = "\n".join((
         "| NPU ID | Name | Health | NPU Util(%) |",
         f"| 1 | Ascend950DT | {health} | - |",
-        "|   | NA | 0 | 0 | 37 0 / 0 5000 / 98304 |",
+        "|   | NA | 0 | 37 0 / 0 5000 / 98304 |",
         "| NPU ID | Process id | Process name |",
         "| 1 | 46428 | Worker |" if busy else "",
     ))
     monkeypatch.setattr(deploy.subprocess, "check_output", lambda *_args, **_kwargs: table)
     log = tmp_path / "decode-devices.log"
-    if busy:
+    if busy and not skip_check:
         with pytest.raises(RuntimeError, match="decode test-host.*目标 NPU 不可用"):
             deploy._check_devices(service, log=log)
         assert "已占用" in log.read_text()
     else:
         deploy._check_devices(service, log=log)
-        assert f"Runtime=1 NPU=1 Processes=0 Health={health}" in log.read_text()
+        if skip_check:
+            assert "已跳过 NPU 利用率和进程占用检查" in log.read_text()
+        else:
+            assert f"Runtime=1 NPU=1 Processes=0 Health={health}" in log.read_text()
 
 
 @pytest.mark.parametrize("fail_role", [None, "prefill", "decode", "busy-decode"])

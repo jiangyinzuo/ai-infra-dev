@@ -1,7 +1,7 @@
 """Local model selection and fail-closed accelerator occupancy checks.
 
-NPU IDs remain global ASCEND runtime IDs from ``npu-smi info -m``; an idle
-card requires all sibling chips to be idle. NVIDIA indices are nvidia-smi
+NPU IDs remain global ASCEND runtime IDs from ``npu-smi info -m``. By default,
+an idle card requires all sibling chips to be idle. NVIDIA indices are nvidia-smi
 indices, never CUDA ordinals; selected GPUs are returned as full UUIDs.
 Visibility masks restrict selection without renumbering it. Numeric CUDA masks
 require an existing CUDA_DEVICE_ORDER=PCI_BUS_ID; otherwise use UUID masks.
@@ -150,18 +150,20 @@ def _select_idle_ids(label: str, available: list[str], count: int | None, *, aut
 
 
 def choose_npu_devices(
-    devices: str | None, count: int | None, *, query: Callable[..., str], mask: str | None, output: TextIO
+    devices: str | None, count: int | None, *, query: Callable[..., str], mask: str | None, output: TextIO,
+    skip_npu_util_check: bool = False,
 ) -> str:
-    """Select only fully reported idle cards, returning global runtime device IDs.
+    """Select fully reported cards, returning global runtime device IDs.
 
-    A busy or unreported sibling chip makes the entire card ineligible. No sudo,
-    guessed card-to-device arithmetic, or fallback on missing metrics is used.
+    By default a busy sibling chip makes the entire card ineligible. Skipping
+    occupancy checks allows busy cards while retaining mapping and mask validation.
+    Missing metrics remain an error in either mode.
     """
     summary = load_npu_summary()
     reported, mapping = summary.runtime_inventory(query)
     if any(key not in reported for key in mapping.values()):
         raise RuntimeError("NPU metrics do not cover every mapped card/chip")
-    idle = set(summary.idle_cards(reported.values()))
+    idle = set(summary.idle_cards(reported.values())) if not skip_npu_util_check else set()
     visible = list(mapping)
     variable = device_visibility_variable("vllm-ascend")
     if mask is not None:
@@ -170,11 +172,15 @@ def choose_npu_devices(
             raise RuntimeError(
                 f"{variable} cannot be mapped to npu-smi global IDs"
             )
-    available = {device for device in visible if mapping[device][0] in idle}
+    available = {device for device in visible if skip_npu_util_check or mapping[device][0] in idle}
+    if skip_npu_util_check:
+        print("已跳过 NPU 利用率和进程占用检查，允许与已有任务共卡。请确认剩余 HBM 足够。", file=output)
     for device in visible:
         card, chip = mapping[device]
         row = reported[(card, chip)]
-        state = "idle/selectable" if device in available else "busy/unavailable"
+        state = "selectable/check-skipped" if skip_npu_util_check else (
+            "idle/selectable" if device in available else "busy/unavailable"
+        )
         print(f"Runtime={device} {summary.format_row(row)} [{state}]", file=output)
     if devices is None or devices == "auto":
         candidates = [str(device) for device in visible if device in available]

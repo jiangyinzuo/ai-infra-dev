@@ -40,7 +40,7 @@ class Node {
   // 可选：替代宿主机默认 HOME 的绝对路径（进入容器名 hash，避免与默认 HOME 容器冲突）。
   bindfs_home: String(startsWith("/"))?
   model: Text
-  // 正整数表示启动时自动选择的空闲设备数，列表按指定的 Runtime ID 和顺序使用。
+  // 正整数表示启动时自动选择的设备数（默认仅选空闲设备），列表按指定的 Runtime ID 和顺序使用。
   devices: *Listing<Int(this >= 0)>(!isEmpty, isDistinct) | Positive
   port: Port
   rpc_port: Port?
@@ -107,6 +107,8 @@ memcache_meta_service: MemcacheMetaService?
 served_model: Text
 // Optional dummy-weight preset JSON, resolved relative to the deployment manifest.
 tiny_random: Text?
+// 跳过 NPU 利用率和进程占用检查，允许与已有任务共卡。仍校验设备 ID、可见范围和并行卡数。
+`skip-npu-util-check`: Boolean = false
 // 自动选镜像时的目标平台与系统（通常在平台基类如 deployment-a5-common.pkl / deployment-a3.pkl 中声明）。
 npu_platform: NpuPlatform?
 image_os: ImageOs = "openeuler"

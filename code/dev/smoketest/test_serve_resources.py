@@ -1,4 +1,5 @@
 import importlib.util
+import io
 from pathlib import Path
 import subprocess
 import sys
@@ -104,6 +105,34 @@ def test_busy_sibling_blocks_whole_card(resources, monkeypatch):
     assert resources.choose_devices("auto", "vllm-ascend", 2) == "7,6"
     with pytest.raises(RuntimeError, match="可选数量不足"):
         resources.choose_devices("auto", "vllm-ascend", 3)
+
+
+@pytest.mark.parametrize("devices", ["auto", "3,2"])
+def test_skip_npu_util_check_allows_busy_devices_and_preserves_mask_order(resources, devices):
+    output = io.StringIO()
+    selected = resources.choose_npu_devices(
+        devices, 2, query=lambda *args: MAPPING if args else metrics(busy=True),
+        mask="3,2", output=output, skip_npu_util_check=True,
+    )
+    assert selected == "3,2"
+    assert "已跳过 NPU 利用率和进程占用检查" in output.getvalue()
+    assert "selectable/check-skipped" in output.getvalue()
+
+
+@pytest.mark.parametrize(("devices", "count", "mask", "error", "message"), [
+    ("auto", 3, "3,2", RuntimeError, "可选数量不足"),
+    ("6", None, "3,2", ValueError, "outside"),
+    ("99", None, None, ValueError, "unknown"),
+    ("auto", 1, "99", RuntimeError, "cannot be mapped"),
+    ("2,2", None, None, ValueError, "duplicate"),
+    ("auto", 1, "3,3", ValueError, "duplicate"),
+])
+def test_skip_npu_util_check_preserves_device_validation(resources, devices, count, mask, error, message):
+    with pytest.raises(error, match=message):
+        resources.choose_npu_devices(
+            devices, count, query=lambda *args: MAPPING if args else metrics(busy=True),
+            mask=mask, output=io.StringIO(), skip_npu_util_check=True,
+        )
 
 
 def test_machine_recipe_selects_model_and_four_devices_without_prompt(resources, monkeypatch):

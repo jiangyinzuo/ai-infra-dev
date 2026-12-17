@@ -6,6 +6,7 @@ import "../serve_config_v2/vllm-ascend/pd-hisparse/tiny-glm53/common.pkl" as tin
 vllm_ascend_worktree = "vllm-ascend-push-p-dcp-pcp-kvoffload-d-hisparse"
 runtime_dir = "~/ai-infra-dev-runtime-data/glm53-tiny-pd-hidevlab"
 tiny_random = "../tinyrandom_model/glm-5.3.json"
+`skip-npu-util-check` = true
 benchmark { tasks = new {} }
 env { ...site.env }
 

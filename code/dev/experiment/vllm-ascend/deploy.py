@@ -83,6 +83,7 @@ class Service:
     coordinator: str | None = None
     readiness: Readiness = Readiness("/health")
     auto_device_count: int | None = None
+    skip_npu_util_check: bool = False
 
     @property
     def name(self) -> str:
@@ -326,6 +327,7 @@ exec {shlex.join(entrypoint)} serve "$VLLM_TINY_MODEL_DIR" --tokenizer "$1" "${{
             config_file=config_file, temp_dirs=temp_dirs, preflight=preflight, commit=commit,
             worktree=checkout, python=python, core=core, core_commit=core_commit,
             auto_device_count=selection if isinstance(selection, int) else None,
+            skip_npu_util_check=config.get("skip-npu-util-check", False),
         )
 
     backends = {role: vllm(role, network) for role, network in zip(roles, networks, strict=True)}
@@ -457,11 +459,15 @@ def _check_devices(service: Service, *, log: Path, allow_low_activity_processes:
 
         try:
             if service.auto_device_count is not None:
-                print(f"{service.role} {service.host} 自动选择 {service.auto_device_count} 张空闲 NPU", file=output)
+                print(f"{service.role} {service.host} 自动选择 {service.auto_device_count} 张 NPU", file=output)
                 ids = choose_npu_devices("auto", service.auto_device_count, query=query,
-                                         mask=service.environment.get(_VISIBLE_DEVICES), output=output)
+                                         mask=service.environment.get(_VISIBLE_DEVICES), output=output,
+                                         skip_npu_util_check=service.skip_npu_util_check)
                 return replace(service, environment={**service.environment, _VISIBLE_DEVICES: ids}, auto_device_count=None)
             ids = service.environment[_VISIBLE_DEVICES]
+            if service.skip_npu_util_check:
+                choose_npu_devices(ids, None, query=query, mask=ids, output=output, skip_npu_util_check=True)
+                return service
             devices = parse_npu_ids(ids, _VISIBLE_DEVICES)
             print(f"{service.role} {service.host} 检查目标 NPU [{ids}] 的进程占用（宿主机 npu-smi）", file=output)
             for line in load_npu_summary().require_unoccupied_devices(
@@ -701,7 +707,10 @@ def main() -> int:
             for service in plan:
                 print(f"{service.name}  {service.host}/{service.container}  {service.url}")
                 if service.auto_device_count is not None:
-                    print(f"  启动时自动选择 {service.auto_device_count} 张空闲 NPU")
+                    selection = "NPU" if service.skip_npu_util_check else "空闲 NPU"
+                    print(f"  启动时自动选择 {service.auto_device_count} 张{selection}")
+                if service.skip_npu_util_check:
+                    print("  已启用 skip-npu-util-check，跳过 NPU 利用率和进程占用检查")
                 if args.source_dirs and service.python:
                     print(f"  vLLM-Ascend：{service.worktree}\n  Python：{service.python}")
                 show_command(f"dry-run · {service.name}", service.command, host=service.host, container=service.container,
