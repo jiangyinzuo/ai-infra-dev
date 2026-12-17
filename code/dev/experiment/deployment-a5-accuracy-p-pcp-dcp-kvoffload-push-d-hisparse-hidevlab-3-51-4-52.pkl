@@ -42,7 +42,10 @@ memcache_meta_service {
 groups {
   ["p-pcp2-dcp4-kvoffload-push-d-hisparse"] {
     prefill = prefillServe.serve
-    decode = decodeServe.serve
+    decode = (decodeServe.serve) {
+      // r333 镜像中 JIT 预热会使 HiSparse 的 Triton launcher 参数数量不匹配。
+      `kernel-config` { enable_jit_warmup = false }
+    }
   }
 }
 
