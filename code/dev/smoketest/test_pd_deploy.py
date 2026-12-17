@@ -104,6 +104,55 @@ def test_tiny_hidevlab_recipe_runs_without_controller_snapshot(tmp_path, monkeyp
     ]
     assert plan[-1].worktree is None and plan[-1].readiness.path == "/v1/models"
 
+
+@pytest.mark.parametrize("case", ["success", "http-error", "invalid-json", "empty-choices", "no-tokens", "startup-only"])
+def test_tiny_chat_checks_coordinator_before_ready(tmp_path, monkeypatch, case):
+    from contextlib import nullcontext
+
+    monkeypatch.syspath_prepend(str(ASCEND))
+    import deploy
+
+    manifest = EXPERIMENT / "deployment-a5-tiny-glm53-hidevlab-3-51-4-52.pkl"
+    config = load_manifest_offline(manifest, monkeypatch)
+    config["prefill"]["address"] = "192.0.2.20"
+    config["decode"]["address"] = "192.0.2.21"
+    plan = deploy.services(config, "tiny-glm53-pd", manifest.parent, dry_run=True)
+    ready = tmp_path / "ready"
+    requests = []
+
+    def curl(command, **kwargs):
+        host, container, executable, *args = command
+        assert (host, container, executable) == (plan[1].host, plan[1].container, "curl")
+        assert args[-1] == "http://192.0.2.21:18300/v1/chat/completions"
+        assert not ready.exists()
+        payload = json.loads(args[args.index("--data-binary") + 1])
+        assert payload["model"] == "tiny-glm-5.3" and payload["messages"][0]["role"] == "user"
+        requests.append(payload)
+        choice = {"message": {"role": "assistant", "content": ""}, "finish_reason": "length"}
+        body = json.dumps({
+            "choices": [] if case == "empty-choices" else [choice],
+            "usage": {"completion_tokens": 0 if case == "no-tokens" else 8},
+        }).encode()
+        if case == "invalid-json":
+            body = b"invalid JSON"
+        return subprocess.CompletedProcess(command, 22 if case == "http-error" else 0, body, b"")
+
+    monkeypatch.setattr(deploy, "_preflight", lambda *args, **kwargs: None)
+    monkeypatch.setattr(deploy, "running_services", lambda *args, **kwargs: nullcontext(([], [])))
+    monkeypatch.setattr(deploy, "in_container", lambda *args: args)
+    monkeypatch.setattr(deploy.subprocess, "run", curl)
+    monkeypatch.setattr(deploy, "hold_until_closed", lambda path, check: path.touch())
+    monkeypatch.setattr(deploy, "collect_metrics", lambda *_: None)
+    if case in ("success", "startup-only"):
+        deploy.deploy(plan, tmp_path, ready_file=ready, require_fresh=case == "startup-only")
+        assert ready.exists()
+    else:
+        with pytest.raises(RuntimeError, match="Chat Completions.*chat-smoke.log"):
+            deploy.deploy(plan, tmp_path, ready_file=ready)
+        assert not ready.exists()
+    assert len(requests) == (0 if case == "startup-only" else 1)
+
+
 @pytest.mark.parametrize("enough", [True, False])
 @pytest.mark.parametrize("skip_check", [False, True])
 def test_tiny_auto_selection_uses_each_host_inventory_before_launch(tmp_path, monkeypatch, enough, skip_check):
@@ -114,6 +163,7 @@ def test_tiny_auto_selection_uses_each_host_inventory_before_launch(tmp_path, mo
     manifest = EXPERIMENT / "deployment-a5-tiny-glm53-hidevlab-3-51-4-52.pkl"
     config = load_manifest_offline(manifest, monkeypatch)
     config["skip-npu-util-check"] = skip_check
+    config["chat_smoke_test"] = False
     group = "tiny-glm53-pd"
     run._worktrees(config, manifest, run._Plan([(1, group)], set(), 1, None, None, True))
     plan = deploy.services(config, group, manifest.parent, dry_run=True)
@@ -174,6 +224,7 @@ def test_tiny_auto_selection_uses_each_host_inventory_before_launch(tmp_path, mo
 def test_deployment_npu_util_check_defaults_enabled(monkeypatch):
     config = load_manifest_offline(A5_MANIFEST, monkeypatch)
     assert config["skip-npu-util-check"] is False
+    assert config["chat_smoke_test"] is False
 
 
 @pytest.mark.parametrize("selection", [2, [0, 1]])

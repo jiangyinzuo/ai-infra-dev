@@ -107,6 +107,8 @@ memcache_meta_service: MemcacheMetaService?
 served_model: Text
 // Optional dummy-weight preset JSON, resolved relative to the deployment manifest.
 tiny_random: Text?
+// 健康检查后向服务入口发一次 Chat Completions 请求，通过后才通知部署就绪。仅测启动耗时时跳过。
+chat_smoke_test: Boolean = false
 // 跳过 NPU 利用率和进程占用检查，允许与已有任务共卡。仍校验设备 ID、可见范围和并行卡数。
 `skip-npu-util-check`: Boolean = false
 // 自动选镜像时的目标平台与系统（通常在平台基类如 deployment-a5-common.pkl / deployment-a3.pkl 中声明）。

@@ -84,6 +84,7 @@ class Service:
     readiness: Readiness = Readiness("/health")
     auto_device_count: int | None = None
     skip_npu_util_check: bool = False
+    chat_smoke_model: str | None = None
 
     @property
     def name(self) -> str:
@@ -218,6 +219,9 @@ def services(config, group, directory, *, tiny_random=None, devices=None, dry_ru
     check = Path(__file__).with_name("runtime_check.py").read_text(encoding="utf-8") if worktree and not dry_run else ""
     preset = config.get("tiny_random") if tiny_random is None else read_tiny_preset(tiny_random)
     model_args = ["--served-model-name", config["served_model"]] if preset is None else _tiny_arguments(preset)
+    chat_smoke_model = None
+    if config.get("chat_smoke_test"):
+        chat_smoke_model = config["served_model"] if preset is None else preset["served_model_name"]
     model_mode = ["--tiny-model"] if preset is not None else []
     if prepare and not dry_run:
         print("读取容器 HOME 并解析部署源码路径", flush=True)
@@ -328,6 +332,7 @@ exec {shlex.join(entrypoint)} serve "$VLLM_TINY_MODEL_DIR" --tokenizer "$1" "${{
             worktree=checkout, python=python, core=core, core_commit=core_commit,
             auto_device_count=selection if isinstance(selection, int) else None,
             skip_npu_util_check=config.get("skip-npu-util-check", False),
+            chat_smoke_model=chat_smoke_model if not split else None,
         )
 
     backends = {role: vllm(role, network) for role, network in zip(roles, networks, strict=True)}
@@ -351,6 +356,7 @@ exec {shlex.join(entrypoint)} serve "$VLLM_TINY_MODEL_DIR" --tokenizer "$1" "${{
         {**no_proxy, **frontend.environment, _VISIBLE_DEVICES: ""}, decode.checkout,
         commit=commit, worktree=frontend.cwd, coordinator=name,
         readiness=coordinator.readiness, preflight=coordinator.preflight,
+        chat_smoke_model=chat_smoke_model,
     )
 
 
@@ -582,6 +588,45 @@ def running_services(plan, logs, *, stop_at=None, parallel_start=False, allow_lo
         yield processes, [(service, identity) for service, identity, reuse in states if reuse]
 
 
+def _chat_smoke_test(endpoint: Service, logs: Path, stop_at: float | None) -> None:
+    url = endpoint.url + "/v1/chat/completions"
+    log = logs / "chat-smoke.log"
+    # Give the tiny GLM tokenizer enough input to fill a 128-token KV block.
+    prompt = "Which word is repeated?" + " hello" * 160
+    payload = json.dumps({
+        "model": endpoint.chat_smoke_model, "messages": [{"role": "user", "content": prompt}],
+        "max_tokens": 8, "temperature": 0, "stream": False,
+    })
+    timeout = 60 if stop_at is None else min(60, stop_at - time.time())
+    if timeout <= 0:
+        raise TimeoutError("Chat Completions 测试前已到停机时间")
+    command = in_container(
+        endpoint.host, endpoint.container, "curl", "--noproxy", "*", "-sS", "--fail-with-body",
+        "--max-time", str(timeout), "-H", "Content-Type: application/json", "--data-binary", payload, url,
+    )
+    print(f"测试 Chat Completions {url}，日志 {log}", flush=True)
+    with log.open("wb") as output:
+        output.write(f"POST {url}\n{payload}\n".encode())
+        try:
+            result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout + 10)
+        except subprocess.TimeoutExpired as error:
+            output.write(b"Chat Completions timed out\n")
+            raise TimeoutError(f"Chat Completions 测试超时，日志 {log}") from error
+        output.write(result.stdout + b"\n" + result.stderr)
+    if result.returncode:
+        raise RuntimeError(f"Chat Completions 请求失败（{result.returncode}），日志 {log}")
+    # Dummy weights can generate special tokens or reasoning alone. Don't match the reply text.
+    try:
+        response = json.loads(result.stdout)
+        choice = response["choices"][0]
+        tokens = response["usage"]["completion_tokens"]
+        if choice["message"]["role"] != "assistant" or choice["finish_reason"] not in ("stop", "length") or tokens < 1:
+            raise ValueError("未正常生成回复")
+    except (ValueError, KeyError, IndexError, TypeError) as error:
+        raise RuntimeError(f"Chat Completions 响应异常（{error}），日志 {log}") from error
+    print(f"Chat Completions 测试通过，生成 {tokens} 个 token", flush=True)
+
+
 def collect_metrics(plan, logs):
     probe_source = _probe_source(plan)
     for service in _backends(plan):
@@ -617,6 +662,9 @@ def deploy(plan, logs, *, ready_file=None, stop_at=None, parallel_start=False, a
     with running_services(plan, logs, stop_at=stop_at, parallel_start=parallel_start,
                           allow_low_activity_processes=allow_low_activity_processes, require_fresh=require_fresh) as (processes, reused):
         endpoint = next(service for service in plan if service.role in {"proxy", "server"})
+        # --startup-only ends at group health and requests a fresh launch.
+        if endpoint.chat_smoke_model and not require_fresh:
+            _chat_smoke_test(endpoint, logs, stop_at)
         print(f"请求入口 {endpoint.url}/v1", flush=True)
 
         def check_active():
@@ -711,6 +759,8 @@ def main() -> int:
                     print(f"  启动时自动选择 {service.auto_device_count} 张{selection}")
                 if service.skip_npu_util_check:
                     print("  已启用 skip-npu-util-check，跳过 NPU 利用率和进程占用检查")
+                if service.chat_smoke_model and not args.require_fresh_start:
+                    print(f"  健康检查后测试 {service.url}/v1/chat/completions，模型 {service.chat_smoke_model}")
                 if args.source_dirs and service.python:
                     print(f"  vLLM-Ascend：{service.worktree}\n  Python：{service.python}")
                 show_command(f"dry-run · {service.name}", service.command, host=service.host, container=service.container,
