@@ -90,7 +90,8 @@ def test_tiny_hidevlab_recipe_runs_without_controller_snapshot(tmp_path, monkeyp
     for service in plan[:2]:
         options = yaml.safe_load(service.config_file)
         assert options["tensor-parallel-size"] == 1
-        assert options["gpu-memory-utilization"] == 0.1
+        # A shared hidevlab NPU reported 7.66 GiB free out of 91.75 GiB at worker startup.
+        assert 0 < options["gpu-memory-utilization"] * 91.75 <= 7.66
         assert options["kv-cache-memory-bytes"] == 256 * 1024**2
     assert values("--load-format") == ["dummy", "dummy"]
     assert values("--served-model-name") == ["tiny-glm-5.3", "tiny-glm-5.3"]

@@ -29,7 +29,7 @@ proxy { port = 18300 }
 local singleRank = (tiny.base) {
   `tensor-parallel-size` = 1
   // 共卡时降低启动所需的空闲 HBM 门槛，KVCache 仍按 tiny.base 固定为每卡 256 MiB。
-  `gpu-memory-utilization` = 0.1
+  `gpu-memory-utilization` = 0.05
   `no-enable-prefix-caching` = true
 }
 local transfer = (tiny.mooncake) { kv_load_failure_policy = "fail" }
