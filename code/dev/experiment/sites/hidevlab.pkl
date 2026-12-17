@@ -10,7 +10,9 @@ decode: Dynamic = new {
   model = modelPath
 }
 
-memcache_protocol = "device_uboe"
+// 当前 hidevlab 镜像的 MemCache 1.5 配置接口使用 device_urma。
+// 配合下面的 UBoE 环境变量后，device_urma 数据路径走 ETH Optical 参数面。
+memcache_protocol = "device_urma"
 env: Mapping<String, String> = new {
   ["ASCEND_GLOBAL_RESOURCE_CONFIG"] = #"{"comm_resource_config.protocol_desc":["uboe:device"]}"#
   // MemFabric 1.5 的 device_urma 需单独启用 UBoE，才能通过两台机器的 ETH 光口跨机传输。

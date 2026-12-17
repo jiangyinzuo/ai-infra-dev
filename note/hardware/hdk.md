@@ -1,7 +1,9 @@
 昇腾 DSA Ascend910 架构梳理 - hal3515的文章 - 知乎
 https://zhuanlan.zhihu.com/p/1978037417261946625
 
-## PD分离 + HiSparse A5用到的memfabric依赖HDK 26.3.0.B050
+## PD分离 + HiSparse A5用到的memfabric依赖HDK 26.3.0.B080+
+
+B060版本有参数面网口DOWN的问题。
 
 npu-smi info可以看HDK版本（Software Version）
 ```
@@ -37,7 +39,8 @@ npu-smi info可以看HDK版本（Software Version）
 memfabric 版本建议使用最新的日构建包
 日构建包地址： https://mirrors.huaweicloud.com/ascend/repos/pypi/nightly/
 
-memfabric 1.5.0.dev20261201+ https://github.com/vllm-project/vllm-ascend/commit/d2035a4e516547646d1d8c0135c0f44a7b235912
+memfabric 1.5.0.dev20261201+也行
+https://github.com/vllm-project/vllm-ascend/commit/d2035a4e516547646d1d8c0135c0f44a7b235912
 
 通过pip方式安装memfabric的话，会缺少libmf_hybm_accoffload.so。 需要手动进行编译 mfcli kernel install --soc-version A5
 
