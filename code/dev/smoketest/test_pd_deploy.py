@@ -87,7 +87,11 @@ def test_tiny_hidevlab_recipe_runs_without_controller_snapshot(tmp_path, monkeyp
     assert config["skip-npu-util-check"] is True
     assert [service.skip_npu_util_check for service in plan] == [True, True, False]
     assert [service.environment.get("ASCEND_RT_VISIBLE_DEVICES") for service in plan] == [None, None, ""]
-    assert [yaml.safe_load(service.config_file)["tensor-parallel-size"] for service in plan[:2]] == [1, 1]
+    for service in plan[:2]:
+        options = yaml.safe_load(service.config_file)
+        assert options["tensor-parallel-size"] == 1
+        assert options["gpu-memory-utilization"] == 0.1
+        assert options["kv-cache-memory-bytes"] == 256 * 1024**2
     assert values("--load-format") == ["dummy", "dummy"]
     assert values("--served-model-name") == ["tiny-glm-5.3", "tiny-glm-5.3"]
     assert [json.loads(value)["kv_role"] for value in values("--kv-transfer-config")] == ["kv_producer", "kv_consumer"]
