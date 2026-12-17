@@ -23,7 +23,9 @@ python3 code/dev experiment run --config "$config" --worktree "$tree" --coordina
 
 ### 选择 NPU
 
-上面的 tiny GLM 清单为 P、D 分别设置了 `devices = 1`。每个部署组启动前，两端各自按宿主机 `npu-smi` 的报告顺序选择一张健康、利用率为零且没有可见进程的空闲卡。任一端空闲卡不足时，整组停止启动。`--npu-not-ready` 暂停后，续跑时才选卡。
+上面的 tiny GLM 清单为 P、D 分别设置了 `devices = 1`，并开启了 `skip-npu-util-check`。两端各自通过宿主机的 `npu-smi info -m` 查询设备映射，按可见顺序选第一张卡。允许与其他进程共卡，vLLM 启动时仍会检查剩余 HBM。
+
+其他清单默认关闭 `skip-npu-util-check`。自动选卡时只选健康、利用率为零且没有可见进程的空闲卡。任一端空闲卡不足时，整组停止启动。`--npu-not-ready` 暂停后，续跑时才选卡。
 
 正整数表示自动选择的设备数，须匹配该角色的并行规模。要固定 Runtime ID，可写 `devices = new { 0 }`。`--allow-low-activity-processes` 仅放宽固定卡的进程检查。实际选中的 ID 会显示在终端，并写入 `<组名>/launch.json` 中的 `ASCEND_RT_VISIBLE_DEVICES` 和各端的 `<角色>-devices.log`。
 

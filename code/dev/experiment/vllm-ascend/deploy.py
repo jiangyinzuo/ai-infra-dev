@@ -456,8 +456,10 @@ def _service_control(service: Service, action: str, identity: str) -> str:
 def _check_devices(service: Service, *, log: Path, allow_low_activity_processes: bool = False) -> Service:
     with log.open("w", encoding="utf-8", buffering=1) as output:
         def query(*args: str) -> str:
+            command = ("npu-smi", "info", *args)
+            print(f"查询 {service.host} {shlex.join(command)}", file=output)
             result = subprocess.check_output(
-                on_host(service.host, "npu-smi", "info", *args),
+                on_host(service.host, *command),
                 stdin=subprocess.DEVNULL, stderr=output, text=True, timeout=20,
             )
             print(result, file=output)
@@ -481,6 +483,10 @@ def _check_devices(service: Service, *, log: Path, allow_low_activity_processes:
             ):
                 print(line, file=output)
             return service
+        except subprocess.TimeoutExpired as error:
+            message = f"{service.role} {service.host} 查询 NPU 信息超时（{error.timeout} 秒），未启动本组服务，日志 {log}"
+            print(message, file=output)
+            raise RuntimeError(message) from error
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
             print(error, file=output)
             raise RuntimeError(f"{service.role} {service.host} 目标 NPU 不可用，未启动本组服务，日志 {log}：{error}") from error

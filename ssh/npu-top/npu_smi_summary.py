@@ -218,16 +218,25 @@ def idle_cards(rows: Iterable[ChipUsage]) -> list[int]:
 
 
 def parse_mapping(text: str) -> dict[int, tuple[int, int]]:
-    """使用 -m 的逻辑 ID，不假定 A3 的物理卡号就是 runtime ID。"""
+    """A3 使用 Chip Logic ID，A5 的设备级映射使用 NPU ID。"""
     lines = [line.strip().strip("|").strip() for line in text.splitlines()]
     for i, line in enumerate(lines):
-        if "Chip Logic ID" in line and "NPU ID" in line:
+        if "NPU ID" in line and "Chip ID" in line:
             header = re.split(r"\s{2,}|\s*\|\s*", line)
             break
     else:
-        raise RuntimeError("npu-smi -m must report NPU ID, Chip ID and Chip Logic ID")
+        raise RuntimeError("npu-smi -m must report NPU ID and Chip ID")
+    # 仅接受已知的设备级表头，避免把缺少逻辑 ID 的多芯片卡误当成单个设备。
+    device_level = header == [
+        "NPU ID",
+        "Slot ID",
+        "Chip ID",
+        "Chip Phy-ID",
+        "Chip Name",
+    ]
     try:
-        card, chip, logic = map(header.index, ("NPU ID", "Chip ID", "Chip Logic ID"))
+        card, chip = header.index("NPU ID"), header.index("Chip ID")
+        logic = card if device_level else header.index("Chip Logic ID")
     except ValueError as exc:
         raise RuntimeError("Unrecognized npu-smi -m header") from exc
     mapping = {}

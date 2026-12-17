@@ -319,7 +319,8 @@ def _execute_groups(args: argparse.Namespace, config: dict, manifest: Path, plan
                 print(color(f"{index}. {group}", "1;94"), flush=True)
                 try:
                     # 断点续跑进入首组、或切换实验组时检查部署，同组测评共享服务。
-                    print(title(f"【run · 启动服务】检查 NPU 进程占用 · {group}"), flush=True)
+                    check = "查询 NPU 设备映射" if config.get("skip-npu-util-check") else "检查 NPU 进程占用"
+                    print(title(f"【run · 启动服务】{check} · {group}"), flush=True)
                     launch_options = ["--allow-low-activity-processes"] if args.allow_low_activity_processes else []
                     if args.startup_only:
                         launch_options.append("--require-fresh-start")

@@ -108,10 +108,14 @@ def test_busy_sibling_blocks_whole_card(resources, monkeypatch):
 
 
 @pytest.mark.parametrize("devices", ["auto", "3,2"])
-def test_skip_npu_util_check_allows_busy_devices_and_preserves_mask_order(resources, devices):
+def test_skip_npu_util_check_only_queries_mapping_and_preserves_mask_order(resources, devices):
+    def query(*args):
+        assert args == ("-m",)
+        return MAPPING
+
     output = io.StringIO()
     selected = resources.choose_npu_devices(
-        devices, 2, query=lambda *args: MAPPING if args else metrics(busy=True),
+        devices, 2, query=query,
         mask="3,2", output=output, skip_npu_util_check=True,
     )
     assert selected == "3,2"
@@ -217,6 +221,7 @@ def test_missing_process_visibility_is_not_idle(resources, monkeypatch):
     [
         "",
         "NPU ID  Chip ID\n8 0",
+        "NPU ID  Slot ID  Chip ID  Chip Phy-ID  Chip Name\n0 0 0 0 A5\n0 0 1 1 A5",
         MAPPING + "9 2 3 20 Ascend\n",
         MAPPING + "9 1 8 20 Ascend\n",
     ],

@@ -153,17 +153,19 @@ def choose_npu_devices(
     devices: str | None, count: int | None, *, query: Callable[..., str], mask: str | None, output: TextIO,
     skip_npu_util_check: bool = False,
 ) -> str:
-    """Select fully reported cards, returning global runtime device IDs.
+    """Select global runtime device IDs in inventory or visibility-mask order.
 
-    By default a busy sibling chip makes the entire card ineligible. Skipping
-    occupancy checks allows busy cards while retaining mapping and mask validation.
-    Missing metrics remain an error in either mode.
+    By default a busy sibling chip makes the entire card ineligible. When
+    sharing is allowed, only query the ID mapping, without collecting metrics.
     """
     summary = load_npu_summary()
-    reported, mapping = summary.runtime_inventory(query)
-    if any(key not in reported for key in mapping.values()):
-        raise RuntimeError("NPU metrics do not cover every mapped card/chip")
-    idle = set(summary.idle_cards(reported.values())) if not skip_npu_util_check else set()
+    if skip_npu_util_check:
+        mapping = summary.parse_mapping(query("-m"))
+        reported = None
+    else:
+        reported, mapping = summary.runtime_inventory(query)
+        if any(key not in reported for key in mapping.values()):
+            raise RuntimeError("NPU metrics do not cover every mapped card/chip")
     visible = list(mapping)
     variable = device_visibility_variable("vllm-ascend")
     if mask is not None:
@@ -172,16 +174,19 @@ def choose_npu_devices(
             raise RuntimeError(
                 f"{variable} cannot be mapped to npu-smi global IDs"
             )
-    available = {device for device in visible if skip_npu_util_check or mapping[device][0] in idle}
-    if skip_npu_util_check:
+    if reported is None:
+        available = set(visible)
         print("已跳过 NPU 利用率和进程占用检查，允许与已有任务共卡。请确认剩余 HBM 足够。", file=output)
-    for device in visible:
-        card, chip = mapping[device]
-        row = reported[(card, chip)]
-        state = "selectable/check-skipped" if skip_npu_util_check else (
-            "idle/selectable" if device in available else "busy/unavailable"
-        )
-        print(f"Runtime={device} {summary.format_row(row)} [{state}]", file=output)
+        for device in visible:
+            card, chip = mapping[device]
+            print(f"Runtime={device} NPU={card} Chip={chip} [selectable/check-skipped]", file=output)
+    else:
+        idle = set(summary.idle_cards(reported.values()))
+        available = {device for device in visible if mapping[device][0] in idle}
+        for device in visible:
+            row = reported[mapping[device]]
+            state = "idle/selectable" if device in available else "busy/unavailable"
+            print(f"Runtime={device} {summary.format_row(row)} [{state}]", file=output)
     if devices is None or devices == "auto":
         candidates = [str(device) for device in visible if device in available]
         devices = _select_idle_ids("NPU Runtime ID", candidates, count, automatic=devices == "auto")

@@ -17,6 +17,10 @@ ASCEND = EXPERIMENT / "vllm-ascend"
 A5_MANIFEST = EXPERIMENT / "deployment-a5-128-129.pkl"
 PERF_MANIFEST = EXPERIMENT / "deployment-a5-perf-128-129.pkl"
 GPQA_SOURCE = Path("ais_bench/datasets/gpqa/gpqa_diamond.csv")
+A5_MAPPING = """NPU ID  Slot ID  Chip ID  Chip Phy-ID  Chip Name
+0 0 0 0 Ascend950DT
+1 1 0 1 Ascend950DT
+"""
 
 
 def _preview(tmp_path, *options):
@@ -174,8 +178,11 @@ def test_tiny_auto_selection_uses_each_host_inventory_before_launch(tmp_path, mo
 
     def inventory(command, **kwargs):
         host, *args = command
-        assert args == ["npu-smi", "info"]
         barrier.wait(timeout=3)
+        if skip_check:
+            assert args == ["npu-smi", "info", "-m"]
+            return A5_MAPPING
+        assert args == ["npu-smi", "info"]
         report = """| NPU ID | Name | Health | NPU Util(%) |
 | 0 | Ascend950DT | OK |
 |   | NA | NA | 0 0 / 0 5000 / 98304 |
@@ -187,8 +194,6 @@ def test_tiny_auto_selection_uses_each_host_inventory_before_launch(tmp_path, mo
             report += "| 0 | 12345 | python3 | 301 |\n"
             if not enough:
                 report += "| 1 | 67890 | worker | 1000 |\n"
-        if skip_check:
-            report = report.replace("| NA | NA | 0 ", "| NA | NA | 100 ")
         return report
 
     def launch(host, box, command, log, *, environment, service_id, **kwargs):
@@ -219,6 +224,24 @@ def test_tiny_auto_selection_uses_each_host_inventory_before_launch(tmp_path, mo
     assert "Runtime=0" in (tmp_path / "decode-devices.log").read_text()
     if skip_check:
         assert "已跳过 NPU 利用率和进程占用检查" in (tmp_path / "decode-devices.log").read_text()
+
+
+def test_npu_mapping_timeout_stops_auto_selection(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(ASCEND))
+    import deploy
+
+    service = deploy.Service("decode", "test-host", "c", "192.0.2.1", 1234, [], {}, tmp_path,
+                             auto_device_count=1, skip_npu_util_check=True)
+
+    def timeout(command, **kwargs):
+        assert command[-1] == "npu-smi info -m"
+        raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+
+    monkeypatch.setattr(deploy.subprocess, "check_output", timeout)
+    log = tmp_path / "decode-devices.log"
+    with pytest.raises(RuntimeError, match="decode test-host 查询 NPU 信息超时"):
+        deploy._check_devices(service, log=log)
+    assert "npu-smi info -m" in log.read_text()
 
 
 def test_deployment_npu_util_check_defaults_enabled(monkeypatch):
@@ -838,7 +861,12 @@ def test_deployment_checks_processes_without_rejecting_health_or_utilization(mon
         "| NPU ID | Process id | Process name |",
         "| 1 | 46428 | Worker |" if busy else "",
     ))
-    monkeypatch.setattr(deploy.subprocess, "check_output", lambda *_args, **_kwargs: table)
+
+    def inventory(command, **kwargs):
+        assert command[-1] == ("npu-smi info -m" if skip_check else "npu-smi info")
+        return A5_MAPPING if skip_check else table
+
+    monkeypatch.setattr(deploy.subprocess, "check_output", inventory)
     log = tmp_path / "decode-devices.log"
     if busy and not skip_check:
         with pytest.raises(RuntimeError, match="decode test-host.*目标 NPU 不可用"):
