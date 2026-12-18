@@ -1,0 +1,44 @@
+services:
+  node-exporter:
+    image: quay.io/prometheus/node-exporter:v1.9.1
+    container_name: ai-infra-dev-node-exporter
+    restart: unless-stopped
+    network_mode: host
+    pid: host
+    volumes:
+      - /sys:/host/sys:ro
+    command:
+      - --path.sysfs=/host/sys
+      - --web.listen-address=${NODE_EXPORTER_ADDR:?Set NODE_EXPORTER_ADDR to the host IP and port}
+      - --collector.disable-defaults
+      - --collector.netdev
+      - --collector.netclass
+      - --collector.infiniband
+
+  prometheus:
+    image: m.daocloud.io/docker.io/prom/prometheus:v3.5.0
+    container_name: ai-infra-dev-prometheus
+    restart: unless-stopped
+    network_mode: host
+    ports: !reset []
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --web.listen-address=127.0.0.1:19090
+    volumes:
+      - ${OBSERVABILITY_STATE_DIR:-${HOME}/ai-infra-dev-runtime-data/observability}/prometheus-data:/prometheus
+
+  grafana:
+    image: m.daocloud.io/docker.io/grafana/grafana:11.5.2
+    container_name: ai-infra-dev-grafana
+    restart: unless-stopped
+    network_mode: host
+    ports: !reset []
+    environment:
+      GF_SERVER_HTTP_ADDR: 127.0.0.1
+      GF_SERVER_HTTP_PORT: "13000"
+      PROMETHEUS_URL: http://127.0.0.1:19090
+    volumes:
+      - ${OBSERVABILITY_STATE_DIR:-${HOME}/ai-infra-dev-runtime-data/observability}/grafana-data:/var/lib/grafana
+
+volumes: !reset {}
