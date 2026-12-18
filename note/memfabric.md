@@ -1,4 +1,4 @@
-MemFabric的通信方式
+## MemFabric的通信方式
 
 | 配置值 | 通信方式 | 适用场景 |
 |---|---|---|---|
@@ -19,3 +19,7 @@ flowchart LR
     C --> D
     C --> E
 ```
+
+## Memfabric的GVA （Global Virtual Address）软件统一编址
+
+

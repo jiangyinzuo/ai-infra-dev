@@ -1,6 +1,12 @@
+# HiSparse
+
 https://docs.vllm.ai/en/v0.30.0/design/hisparse/
 
 vllm/vllm:docs/design/hisparse.md
+
+问题：使用稀疏注意力后，计算量减了，但decode节点仍然保存大量KV。
+
+稀疏注意力在解码时只读取 Top-K 个 token 的 KV，其实没必要把完整的 KV 历史都留在宝贵的 GPU 显存（HBM）里，可以将完整历史放在 CPU Host Memory，GPU 只保留一个小型的“热”缓存，按需取用。
 
 针对稀疏注意力模型（如DSA）的KVCache offload。
 
@@ -15,12 +21,6 @@ vllm/vllm:docs/design/hisparse.md
 index cache仍然全部存在HBM
 
 节省的容量可以换取更大的decode并发。
-
-# HiSparse
-
-问题：使用稀疏注意力后，计算量减了，但decode节点仍然保存大量KV。
-
-稀疏注意力在解码时只读取 Top-K 个 token 的 KV，其实没必要把完整的 KV 历史都留在宝贵的 GPU 显存（HBM）里，可以将完整历史放在 CPU Host Memory，GPU 只保留一个小型的“热”缓存，按需取用。
 
 ### 主要组件与工作方式
 
@@ -76,3 +76,14 @@ flowchart LR
     DR -->|"Resident hit"| ATT
     DH -->|"Hot hit 或回填完成"| ATT
 ```
+
+## HiSparse的查找流程
+
+1. Decode阶段，Sparse Indexer 给出了一批要参加 Attention 的 token_index（请求内的第几个 token）
+
+2. Resolver kernel: 输入token_index, page = token_index // block_size
+
+### HiSparse Hot和Resident的寻址方式
+
+Resident：页级缓存。整块保留/驱逐。
+Hot：行级缓存。（单Token Top-K行）Tag/LRU + 页表两级间接寻址
