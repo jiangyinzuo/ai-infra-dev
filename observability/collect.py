@@ -235,6 +235,8 @@ def _register_run(routes, jobs, listener, output):
     plan = {stage.id: stage for stage in stages(benchmark)} if "tasks" in benchmark else {}
     hosts = {f"{role}_host": config[role]["host"] for role in backend_roles(config)}
     site = config[client_role(config)]["host"].partition("-")[0]
+    if site == "hidevlab":
+        site = "Hidevlab"
     for group in config["groups"]:
         group_dir = output / group
         live = group == current_group and (group_dir / "launch.json").is_file()

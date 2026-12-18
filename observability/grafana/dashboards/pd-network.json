@@ -1,0 +1,47 @@
+{
+  "uid": "pd-network",
+  "title": "Hidevlab P/D Network and KV Cache",
+  "tags": ["Hidevlab", "vllm", "network", "kv-cache"],
+  "schemaVersion": 39,
+  "time": {"from": "now-1h", "to": "now"},
+  "refresh": "15s",
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Data network interface traffic (MiB/s)",
+      "description": "Host NIC counters. Decode RX can help observe P-to-D link activity, but includes unrelated traffic and is not an exact KV payload rate.",
+      "gridPos": {"x": 0, "y": 0, "w": 24, "h": 9},
+      "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
+      "fieldConfig": {"defaults": {"unit": "MiB/s", "min": 0}},
+      "targets": [
+        {"refId": "A", "expr": "rate(node_network_receive_bytes_total{job=\"node\",device=\"data0.172\"}[1m]) / 1024 / 1024", "legendFormat": "{{site}} / {{instance}} RX"},
+        {"refId": "B", "expr": "rate(node_network_transmit_bytes_total{job=\"node\",device=\"data0.172\"}[1m]) / 1024 / 1024", "legendFormat": "{{site}} / {{instance}} TX"}
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Mooncake recorded transfer bytes",
+      "description": "Existing connector histogram. The current transfer path does not update it, so it may remain zero.",
+      "gridPos": {"x": 0, "y": 9, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
+      "fieldConfig": {"defaults": {"unit": "bytes"}},
+      "targets": [
+        {"refId": "A", "expr": "sum by(site, instance, role) (rate(vllm:mooncake_bytes_transferred_sum{job=\"vllm\"}[1m]))", "legendFormat": "{{site}} / {{instance}} {{role}}"}
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Decode HiSparse Host-to-NPU restore rate",
+      "description": "Existing vLLM metric for restoring KV from host memory to NPU. This is not P-to-D network traffic.",
+      "gridPos": {"x": 12, "y": 9, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
+      "fieldConfig": {"defaults": {"unit": "MiB/s"}},
+      "targets": [
+        {"refId": "A", "expr": "sum by(site, instance) (rate(vllm:hisparse_host_to_device_bytes_total{job=\"vllm\",role=\"decode\"}[1m])) / 1024 / 1024", "legendFormat": "{{site}} / {{instance}} Host → NPU"}
+      ]
+    }
+  ]
+}

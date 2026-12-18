@@ -2,14 +2,19 @@ services:
   prometheus:
     image: prom/prometheus
     ports: ["127.0.0.1:9090:9090"]
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
     volumes:
       - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - prometheus-data:/prometheus
-      - ${OBSERVABILITY_STATE_DIR:-${HOME}/ai-infra-dev-runtime-data/observability}:/etc/prometheus/targets:ro
+      - ./targets:/etc/prometheus/targets:ro
+      - ${OBSERVABILITY_STATE_DIR:-${HOME}/ai-infra-dev-runtime-data/observability}:/etc/prometheus/runtime-targets:ro
 
   grafana:
     image: grafana/grafana
     ports: ["127.0.0.1:3000:3000"]
+    environment:
+      PROMETHEUS_URL: http://prometheus:9090
     volumes:
       - grafana-data:/var/lib/grafana
       - ./grafana/provisioning/datasources/prometheus.yaml:/etc/grafana/provisioning/datasources/pd-prometheus.yaml:ro

@@ -1,7 +1,7 @@
 apiVersion: 1
 
 providers:
-  - name: pd-observability
+  - name: inference-observability
     type: file
     allowUiUpdates: false
     options:

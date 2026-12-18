@@ -1,0 +1,10 @@
+[
+  {
+    "targets": ["172.27.5.151:18301"],
+    "labels": {"site": "Hidevlab", "instance": "hidevlab-3-51", "role": "prefill"}
+  },
+  {
+    "targets": ["172.27.5.152:18302"],
+    "labels": {"site": "Hidevlab", "instance": "hidevlab-4-52", "role": "decode"}
+  }
+]
