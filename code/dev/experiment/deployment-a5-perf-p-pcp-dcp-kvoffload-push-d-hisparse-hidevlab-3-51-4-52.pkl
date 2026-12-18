@@ -1,5 +1,4 @@
-amends "deployment-a5-common.pkl"
-import "sites/hidevlab.pkl" as site
+amends "a5-perf-hidevlab-common.pkl"
 import "../serve_config_v2/vllm-ascend/pd-hisparse/p-pcp-dcp-kvoffload-d-hisparse/prefill.pkl" as prefillServe
 import "../serve_config_v2/vllm-ascend/pd-hisparse/p-pcp-dcp-kvoffload-d-hisparse/decode.pkl" as decodeServe
 
@@ -10,42 +9,9 @@ required_op_symbols {
   "aclnnKvQuantSparseFlashAttentionVllm"
 }
 
-env {
-  ...site.env
-  ["PYTHONHASHSEED"] = "0"
-}
-
-prefill {
-  ...site.prefill
-  port = 18301
-  rpc_port = 19660
-  kv_port = 36000
-}
-decode {
-  ...site.decode
-  port = 18302
-  rpc_port = 19661
-  kv_port = 36100
-}
-proxy { port = 18300 }
-
-// Each concurrency point uses 32K input tokens, 1K generated tokens, and the shared 64-request dataset.
-memcache_meta_service {
-  role = "prefill"
-  local_service {
-    protocol = site.memcache_protocol
-    dram_size_gib = 20
-  }
-  ports = new { 18650; 18651; 18652 }
-}
-
 groups {
   ["p-pcp2-dcp4-kvoffload-push-d-hisparse"] {
     prefill = prefillServe.serve
     decode = decodeServe.serve
   }
-}
-
-benchmark {
-  tasks = super.tasks.toList().filter((task) -> task.name == "perf").toListing()
 }

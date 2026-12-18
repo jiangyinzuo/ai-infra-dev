@@ -1,0 +1,39 @@
+amends "deployment-a5-common.pkl"
+import "sites/hidevlab.pkl" as site
+
+// Shared HideVLab A5 settings for the GLM-5.3 performance comparisons.
+runtime_dir = "~/ai-infra-dev-runtime-data/glm53-perf-hidevlab"
+
+env {
+  ...site.env
+  ["PYTHONHASHSEED"] = "0"
+}
+
+prefill {
+  ...site.prefill
+  port = 18301
+  rpc_port = 19660
+  kv_port = 36000
+}
+decode {
+  ...site.decode
+  port = 18302
+  rpc_port = 19661
+  kv_port = 36100
+}
+proxy { port = 18300 }
+
+// Keep one MetaService alive while the benchmark runner switches groups.
+memcache_meta_service {
+  role = "prefill"
+  local_service {
+    protocol = site.memcache_protocol
+    dram_size_gib = 20
+  }
+  ports = new { 18650; 18651; 18652 }
+}
+
+// The default plan defines the six concurrency points and shared AISBench setup.
+benchmark {
+  tasks = super.tasks.toList().filter((task) -> task.name == "perf").toListing()
+}
