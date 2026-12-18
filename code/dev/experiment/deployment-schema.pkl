@@ -13,18 +13,49 @@ typealias NpuPlatform = "a2" | "a3" | "a5"
 typealias ImageOs = "openeuler" | "ubuntu"
 
 
-class MemcacheLocalService {
-  protocol: Name
-  dram_size_gib: Positive
-  world_size: Positive = 256
+typealias MemcachePort = Int(this >= 1025, this <= 65535)
+typealias MemcacheConfKey = Text(!contains("\n"), !contains("\r"))
+typealias MemcacheConfValue = String(!contains("\n"), !contains("\r")) | Int | Float | Boolean
+
+class MemcachePorts {
+  meta: MemcachePort
+  config_store: MemcachePort
+  metrics: MemcachePort
 }
 
 class MemcacheMetaService {
   role: String(matches(Regex("^(prefill|decode)$")))
-  // Specify a container config file or have prepare generate both service configs.
+  // Specify an existing container config file, or configure `mmc-local.conf` (and optional `mmc-meta.conf`)
+  // to have experiment run render both files. `{address}` is substituted at runtime with the resolved node IP.
   config: Text(startsWith("/"))?
-  local_service: MemcacheLocalService?
-  ports: Listing<Port>(!isEmpty, isDistinct)
+  ports: MemcachePorts(Set(meta, config_store, metrics).length == 3)
+  setup: Text? = "source /usr/local/Ascend/ascend-toolkit/set_env.sh"
+  command: Listing<Text>(!isEmpty) = new {
+    "python3"
+    "-c"
+    "from memcache_hybrid import MetaService; MetaService.main()"
+  }
+  env: Mapping<Text, String>(!containsKey("MMC_META_CONFIG_PATH")) = new {
+    ["ASCEND_RT_VISIBLE_DEVICES"] = ""
+  }
+  `mmc-meta.conf`: Mapping<MemcacheConfKey, MemcacheConfValue>? = if (config == null) new Mapping<MemcacheConfKey, MemcacheConfValue> {
+    ["ock.mmc.meta_service_url"] = "tcp://{address}:\(ports.meta)"
+    ["ock.mmc.meta_service.config_store_url"] = "tcp://{address}:\(ports.config_store)"
+    ["ock.mmc.meta_service.metrics_url"] = "http://{address}:\(ports.metrics)"
+    ["ock.mmc.log_level"] = "info"
+  } else null
+  `mmc-local.conf`: Mapping<MemcacheConfKey, MemcacheConfValue>(
+    containsKey("ock.mmc.local_service.protocol"),
+    containsKey("ock.mmc.local_service.dram.size")
+  )? = Null(new Mapping<MemcacheConfKey, MemcacheConfValue> {
+    ["ock.mmc.meta_service_url"] = "tcp://{address}:\(ports.meta)"
+    ["ock.mmc.local_service.config_store_url"] = "tcp://{address}:\(ports.config_store)"
+    ["ock.mmc.local_service.world_size"] = 256
+    ["ock.mmc.local_service.hbm.size"] = "0GB"
+    ["ock.mmc.local_service.max.hbm.size"] = "0GB"
+    ["ock.mmc.local_service.storage.enabled"] = false
+    ["ock.mmc.log_level"] = "info"
+  })
   startup_timeout_seconds: Positive = 30
 }
 
@@ -103,7 +134,10 @@ groups: Mapping<Name, Group>(!isEmpty) = new {
   }
 }
 benchmark: Benchmark
-memcache_meta_service: MemcacheMetaService?
+memcache_meta_service: MemcacheMetaService(
+  (config != null) != (`mmc-local.conf` != null),
+  config == null || `mmc-meta.conf` == null
+)?
 served_model: Text
 // Optional dummy-weight preset JSON, resolved relative to the deployment manifest.
 tiny_random: Text?

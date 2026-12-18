@@ -306,8 +306,11 @@ def _execute_groups(args: argparse.Namespace, config: dict, manifest: Path, plan
             print(f"无法登记 Prometheus 采集目标：{error}", file=sys.stderr, flush=True)
         deadline.check()
         checkouts = {role: checkout_path(Path(config[role]["home"])) for role in backend_roles(config)}
+        source_manifest = source.get("source_manifest")
+        config_dir = Path(source_manifest).expanduser().resolve().parent if source_manifest else logs
         with hold_memcache_meta_service(config, [group for _, group in plan.groups], checkouts, logs,
-                                        directory=logs, check=deadline.check) as memcache:
+                                        directory=config_dir, check=deadline.check) as memcache:
+            background = (memcache,) if memcache is not None else ()
             for index, group in plan.groups:
                 deadline.check()
                 require_controller_revision(source["ai_infra_dev_commit"])
@@ -324,8 +327,10 @@ def _execute_groups(args: argparse.Namespace, config: dict, manifest: Path, plan
                     launch_options = ["--allow-low-activity-processes"] if args.allow_low_activity_processes else []
                     if args.startup_only:
                         launch_options.append("--require-fresh-start")
-                    with hold_script(_deploy_command(config, manifest, group, source, *launch_options), check=deadline.check) as process:
-                        active = (process, memcache) if memcache is not None else (process,)
+                    hold_options = {"active": background} if background else {}
+                    with hold_script(_deploy_command(config, manifest, group, source, *launch_options),
+                                     check=deadline.check, **hold_options) as process:
+                        active = (process, *background)
                         if plan.serve_only:
                             print(title(f"【服务就绪】启动计时 {group_logs / 'startup.json'}"), flush=True)
                             if not args.startup_only:

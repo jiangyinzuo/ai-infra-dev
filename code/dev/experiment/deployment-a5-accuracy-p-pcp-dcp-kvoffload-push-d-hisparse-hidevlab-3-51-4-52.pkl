@@ -32,11 +32,16 @@ proxy { port = 18300 }
 // experiment 生成 MMC_LOCAL_CONFIG_PATH，并管理本次实验独立的 MetaService。
 memcache_meta_service {
   role = "prefill"
-  local_service {
-    protocol = site.memcache_protocol
-    dram_size_gib = 20
+  ports {
+    meta = 18650
+    config_store = 18651
+    metrics = 18652
   }
-  ports = new { 18650; 18651; 18652 }
+  `mmc-local.conf` {
+    ["ock.mmc.local_service.protocol"] = site.memcache_protocol
+    ["ock.mmc.local_service.dram.size"] = "20GB"
+    ["ock.mmc.local_service.max.dram.size"] = "20GB"
+  }
 }
 
 groups {

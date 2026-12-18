@@ -202,6 +202,8 @@ def _log_paths(source: RunSource) -> dict[str, str | list[str]]:
             paths["startup"] = str(startup.absolute())
         if (log := group.parent / "host-prepare.log").is_file():
             paths["host_prepare"] = str(log.absolute())
+        if (log := group.parent / "memcache-meta.log").is_file():
+            paths["memcache_meta"] = str(log.absolute())
         setup = group.parent / "setup-logs" / group.name
         services = launch_services(group) if (group / "launch.json").is_file() else {}
         for role in ("server", "prefill", "decode", "proxy"):

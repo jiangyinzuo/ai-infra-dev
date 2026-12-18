@@ -245,8 +245,28 @@ def test_shared_pool_writes_config_on_each_selected_client(tmp_path):
               'decode': {'host': 'd', 'container': 'd-box', 'address': '192.0.2.2', 'home': str(tmp_path / 'd')},
               'groups': {'pool': {role: {'config': connector} for role in ('prefill', 'decode')},
                          'other': {role: {'config': {}} for role in ('prefill', 'decode')}},
-              'memcache_meta_service': {'role': 'prefill', 'ports': [1500, 1501, 1502],
-                    'local_service': {'protocol': 'host_tcp', 'world_size': 8, 'dram_size_gib': 2}}}
+              'memcache_meta_service': {
+                  'role': 'prefill',
+                  'ports': {'meta': 1500, 'config_store': 1501, 'metrics': 1502},
+                  'setup': 'source /usr/local/Ascend/ascend-toolkit/set_env.sh',
+                  'command': ['python3', '-c', 'from memcache_hybrid import MetaService; MetaService.main()'],
+                  'env': {'ASCEND_RT_VISIBLE_DEVICES': ''},
+                  'startup_timeout_seconds': 30,
+                  'mmc-meta.conf': {
+                      'ock.mmc.meta_service_url': 'tcp://{address}:1500',
+                      'ock.mmc.meta_service.config_store_url': 'tcp://{address}:1501',
+                      'ock.mmc.meta_service.metrics_url': 'http://{address}:1502',
+                      'ock.mmc.log_level': 'info',
+                  },
+                  'mmc-local.conf': {
+                      'ock.mmc.meta_service_url': 'tcp://{address}:1500',
+                      'ock.mmc.local_service.config_store_url': 'tcp://{address}:1501',
+                      'ock.mmc.local_service.protocol': 'host_tcp',
+                      'ock.mmc.local_service.world_size': 8,
+                      'ock.mmc.local_service.dram.size': '2GB',
+                      'ock.mmc.local_service.max.dram.size': '2GB',
+                  },
+              }}
     other = Report()
     memcache.build(_context(tmp_path, config, ['other']), other)
     assert not other.commands
@@ -262,3 +282,65 @@ def test_shared_pool_writes_config_on_each_selected_client(tmp_path):
         assert 'tcp://192.0.2.1:1500' in path.read_text()
         assert any(c.host == config[role]['host'] and str(path) in c.argv for c in report.commands)
     assert 'http://192.0.2.1:1502' in Path(pool.environment['MMC_META_CONFIG_PATH']).read_text()
+
+
+def test_inspect_memcache_renders_heredoc_conf_and_ready_status(tmp_path):
+    from experiment.inspection.adapters import memcache
+    from experiment.inspection.report import Report
+
+    connector = {'kv_connector': 'AscendStoreConnector', 'kv_connector_extra_config': {'backend': 'memcache'}}
+    config = {
+        'runtime_dir': '~/runtime',
+        'prefill': {'host': 'p', 'container': 'p-box', 'address': '192.0.2.1', 'home': str(tmp_path / 'p')},
+        'decode': {'host': 'd', 'container': 'd-box', 'address': '192.0.2.2', 'home': str(tmp_path / 'd')},
+        'groups': {'pool': {'prefill': {'config': connector}, 'decode': {'config': {}}}},
+        'memcache_meta_service': {
+            'role': 'prefill',
+            'ports': {'meta': 18650, 'config_store': 18651, 'metrics': 18652},
+            'setup': 'source /usr/local/Ascend/ascend-toolkit/set_env.sh',
+            'command': ['python3', '-c', 'from memcache_hybrid import MetaService; MetaService.main()'],
+            'env': {'ASCEND_RT_VISIBLE_DEVICES': ''},
+            'startup_timeout_seconds': 30,
+            'mmc-meta.conf': {
+                'ock.mmc.meta_service_url': 'tcp://{address}:18650',
+                'ock.mmc.meta_service.config_store_url': 'tcp://{address}:18651',
+                'ock.mmc.meta_service.metrics_url': 'http://{address}:18652',
+                'ock.mmc.log_level': 'debug',
+            },
+            'mmc-local.conf': {
+                'ock.mmc.meta_service_url': 'tcp://{address}:18650',
+                'ock.mmc.local_service.config_store_url': 'tcp://{address}:18651',
+                'ock.mmc.local_service.protocol': 'device_urma',
+                'ock.mmc.local_service.dram.size': '20GB',
+                'ock.mmc.local_service.max.dram.size': '20GB',
+                'ock.mmc.local_service.storage.enabled': False,
+            },
+        },
+    }
+    preview = Report()
+    memcache.build(_context(tmp_path, config, ['pool']), preview)
+    prep = [cmd for cmd in preview.commands if cmd.phase == 'preparation']
+    assert len(prep) == 2
+    assert all(cmd.bash and "cat <<'EOF' >" in cmd.bash for cmd in prep)
+    assert all("'" not in (cmd.bash or '').replace("<<'EOF'", '') for cmd in prep)
+    for cmd in prep:
+        subprocess.run(cmd.argv, check=True, timeout=3)
+    meta_text = Path(config['memcache_meta_service']['config']).read_text()
+    assert 'ock.mmc.log_level = debug' in meta_text
+    assert 'ock.mmc.meta_service_url = tcp://127.0.0.1:18650' in meta_text
+    local_text = Path(config['prefill']['env']['MMC_LOCAL_CONFIG_PATH']).read_text()
+    assert 'ock.mmc.local_service.storage.enabled = false' in local_text
+
+    (tmp_path / 'memcache-meta-launch.json').write_text(json.dumps({
+        'role': 'prefill', 'host': 'p', 'container': 'p-box',
+        'command': ['bash', '-ec', 'source /usr/local/Ascend/ascend-toolkit/set_env.sh && exec python3 -c "from memcache_hybrid import MetaService; MetaService.main()"'],
+        'env': {'ASCEND_RT_VISIBLE_DEVICES': '', 'MMC_META_CONFIG_PATH': '/task/mmc-meta.conf'},
+        'config': '/task/mmc-meta.conf', 'ports': {'meta': 18650, 'config_store': 18651, 'metrics': 18652},
+        'address': '127.0.0.1', 'status': 'ready', 'ready_seconds': 1.25,
+    }))
+    actual = Report()
+    memcache.build(_context(tmp_path, config, ['pool'], actual=True), actual)
+    [service_cmd] = [cmd for cmd in actual.commands if cmd.phase == 'service']
+    assert service_cmd.status == '启动后已观测到端口就绪'
+    assert service_cmd.facts['就绪耗时'] == '1.2s'
+

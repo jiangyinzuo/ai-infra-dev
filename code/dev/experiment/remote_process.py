@@ -12,6 +12,7 @@ import tempfile
 import time
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager, nullcontext, suppress
+from dataclasses import dataclass
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -227,17 +228,34 @@ def interrupt_on_signal(signum, frame):
     raise KeyboardInterrupt
 
 
+@dataclass(frozen=True)
+class ActiveProcess:
+    """A monitored background process with a human-readable label and optional log path."""
+
+    process: subprocess.Popen[bytes]
+    name: str
+    log: Path | None = None
+
+
 def _script_name(process: subprocess.Popen[bytes]) -> str:
     return next(arg for arg in process.args[1:] if not str(arg).startswith("-"))
 
 
-def _check_scripts(active: Sequence[subprocess.Popen[bytes]]) -> None:
-    for process in active:
+def _check_scripts(active: Sequence[subprocess.Popen[bytes] | ActiveProcess]) -> None:
+    for item in active:
+        if isinstance(item, ActiveProcess):
+            process, name, log = item.process, item.name, item.log
+        else:
+            process, name, log = item, _script_name(item), None
         if (code := process.poll()) is not None:
-            raise RuntimeError(f"{_script_name(process)} 已退出（{code}）")
+            suffix = f"，日志 {log}" if log is not None else ""
+            raise RuntimeError(f"{name} 已退出（{code}）{suffix}")
 
 
-def wait_for_shutdown(active: Sequence[subprocess.Popen[bytes]], check: Callable[[], None]) -> None:
+def wait_for_shutdown(
+    active: Sequence[subprocess.Popen[bytes] | ActiveProcess],
+    check: Callable[[], None],
+) -> None:
     """Hold a ready deployment until a child exits, the deadline fires, or the user stops it."""
     while True:
         check()
@@ -260,7 +278,7 @@ def _finish_script(process: subprocess.Popen[bytes]) -> None:
 
 @contextmanager
 def hold_script(
-    command: list[str], *, active: Sequence[subprocess.Popen[bytes]] = (),
+    command: list[str], *, active: Sequence[subprocess.Popen[bytes] | ActiveProcess] = (),
     check: Callable[[], None] | None = None,
 ) -> Iterator[subprocess.Popen[bytes]]:
     """等待子脚本创建就绪文件，关闭其 stdin 后等待回收。"""
@@ -289,7 +307,7 @@ def hold_script(
             raise subprocess.CalledProcessError(process.returncode, command)
 
 
-def run_script(command: list[str], *, active: Sequence[subprocess.Popen[bytes]],
+def run_script(command: list[str], *, active: Sequence[subprocess.Popen[bytes] | ActiveProcess],
                check: Callable[[], None] | None = None) -> int:
     if check is not None:
         check()

@@ -10,11 +10,16 @@ env { ["PYTHONHASHSEED"] = "0" }
 // Its lifetime must span group changes so pooled prefixes survive vLLM restarts.
 memcache_meta_service {
   role = "prefill"
-  local_service {
-    protocol = "device_urma"
-    dram_size_gib = 20
+  ports {
+    meta = 18650
+    config_store = 18651
+    metrics = 18652
   }
-  ports = new { 18650; 18651; 18652 }
+  `mmc-local.conf` {
+    ["ock.mmc.local_service.protocol"] = "device_urma"
+    ["ock.mmc.local_service.dram.size"] = "20GB"
+    ["ock.mmc.local_service.max.dram.size"] = "20GB"
+  }
   startup_timeout_seconds = 30
 }
 groups {
