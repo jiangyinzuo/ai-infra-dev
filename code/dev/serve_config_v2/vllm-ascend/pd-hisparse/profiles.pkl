@@ -1,0 +1,67 @@
+import "../model_loader.pkl"
+
+// 芯片与权重相关的基础 Profile（不含并行度、不含特性 Connector 组合）。
+// 某芯片某实验组有特例调优时，在清单中通过 Pkl amend 局部覆盖即可，不往 Profile 塞特性分支。
+class Profile {
+  kvCacheDtype: String
+  maxNumSeqs: Int(this > 0)
+  transferProtocol: String? = null
+  decodeEnforceEager: Boolean? = null
+  decodeAdditionalConfig: Dynamic? = null
+  hisparseDeviceBufferSize: Int(this > 0)? = null
+}
+
+local function baseServe(profile: Profile): Dynamic = (model_loader.nfsModelLoader) {
+  quantization = "ascend"
+  `kv-cache-dtype` = profile.kvCacheDtype
+  `no-enable-prefix-caching` = true
+  `enable-expert-parallel` = true
+  `api-server-count` = 1
+  `max-model-len` = 73728
+  `max-num-batched-tokens` = 8192
+  `max-num-seqs` = profile.maxNumSeqs
+  `gpu-memory-utilization` = 0.9
+  `reasoning-parser` = "glm47"
+  `block-size` = 128
+  `cp-kv-cache-interleave-size` = 128
+  `attention-config` { indexer_kv_dtype = profile.kvCacheDtype }
+}
+
+function prefillBase(profile: Profile): Dynamic = (baseServe(profile)) {
+  `enforce-eager` = true
+}
+
+function decodeBase(profile: Profile): Dynamic = (baseServe(profile)) {
+  when (profile.decodeEnforceEager != null) {
+    `enforce-eager` = profile.decodeEnforceEager
+  }
+  `compilation-config` { cudagraph_mode = "FULL_DECODE_ONLY" }
+  when (profile.decodeAdditionalConfig != null) {
+    `additional-config` = profile.decodeAdditionalConfig
+  }
+}
+
+function hisparseConfig(profile: Profile, eagerHostMirror: Boolean): Dynamic = new {
+  when (profile.hisparseDeviceBufferSize != null) {
+    device_buffer_size = profile.hisparseDeviceBufferSize
+  }
+  when (eagerHostMirror) {
+    eager_host_mirror = true
+  }
+}
+
+// A5：8 卡 GLM-5.3 MXFP4（W4A4C8），FP8 KV。
+a5: Profile = new {
+  kvCacheDtype = "fp8"
+  maxNumSeqs = 20
+}
+
+// A3：16 卡 GLM-5.3 W8A8C8，INT8 KV，SDMA 跨机传输。
+a3: Profile = new {
+  kvCacheDtype = "int8"
+  maxNumSeqs = 12
+  transferProtocol = "sdma"
+  decodeEnforceEager = false
+  decodeAdditionalConfig = new Dynamic { enable_fused_mc2 = 1 }
+  hisparseDeviceBufferSize = 2048
+}

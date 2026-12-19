@@ -1,0 +1,170 @@
+module Deployment
+
+import "../../aisbench/plan-schema.pkl" as plan
+
+typealias Name = String(matches(Regex("[A-Za-z0-9][A-Za-z0-9_.-]*")))
+typealias Text = String(!isEmpty)
+typealias Port = Int(this >= 1, this <= 65535)
+typealias Positive = Int(this > 0)
+typealias Worktree = String(!isBlank, this != ".", this != "..", this != ".git", !contains("/"), !contains("\\"))
+typealias ImageUrl = String(matches(Regex("[A-Za-z0-9][A-Za-z0-9_.-]*((:[0-9]+)?(/[A-Za-z0-9_][A-Za-z0-9_.-]*)+)?")))
+typealias ImageTag = String(matches(Regex("[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}")))
+typealias NpuPlatform = "a2" | "a3" | "a5"
+typealias ImageOs = "openeuler" | "ubuntu"
+
+
+typealias MemcachePort = Int(this >= 1025, this <= 65535)
+typealias MemcacheConfKey = Text(!contains("\n"), !contains("\r"))
+typealias MemcacheConfValue = String(!contains("\n"), !contains("\r")) | Int | Float | Boolean
+
+class MemcachePorts {
+  meta: MemcachePort
+  config_store: MemcachePort
+  metrics: MemcachePort
+}
+
+class MemcacheMetaService {
+  role: String(matches(Regex("^(prefill|decode)$")))
+  // Specify an existing container config file, or configure `mmc-local.conf` (and optional `mmc-meta.conf`)
+  // to have experiment run render both files. `{address}` is substituted at runtime with the resolved node IP.
+  config: Text(startsWith("/"))?
+  ports: MemcachePorts(Set(meta, config_store, metrics).length == 3)
+  setup: Text? = "source /usr/local/Ascend/ascend-toolkit/set_env.sh"
+  command: Listing<Text>(!isEmpty) = new {
+    "python3"
+    "-c"
+    "from memcache_hybrid import MetaService; MetaService.main()"
+  }
+  env: Mapping<Text, String>(!containsKey("MMC_META_CONFIG_PATH")) = new {
+    ["ASCEND_RT_VISIBLE_DEVICES"] = ""
+  }
+  `mmc-meta.conf`: Mapping<MemcacheConfKey, MemcacheConfValue>? = if (config == null) new Mapping<MemcacheConfKey, MemcacheConfValue> {
+    ["ock.mmc.meta_service_url"] = "tcp://{address}:\(ports.meta)"
+    ["ock.mmc.meta_service.config_store_url"] = "tcp://{address}:\(ports.config_store)"
+    ["ock.mmc.meta_service.metrics_url"] = "http://{address}:\(ports.metrics)"
+    ["ock.mmc.log_level"] = "info"
+  } else null
+  `mmc-local.conf`: Mapping<MemcacheConfKey, MemcacheConfValue>(
+    containsKey("ock.mmc.local_service.protocol"),
+    containsKey("ock.mmc.local_service.dram.size")
+  )? = Null(new Mapping<MemcacheConfKey, MemcacheConfValue> {
+    ["ock.mmc.meta_service_url"] = "tcp://{address}:\(ports.meta)"
+    ["ock.mmc.local_service.config_store_url"] = "tcp://{address}:\(ports.config_store)"
+    ["ock.mmc.local_service.world_size"] = 256
+    ["ock.mmc.local_service.hbm.size"] = "0GB"
+    ["ock.mmc.local_service.max.hbm.size"] = "0GB"
+    ["ock.mmc.local_service.storage.enabled"] = false
+    ["ock.mmc.log_level"] = "info"
+  })
+  startup_timeout_seconds: Positive = 30
+}
+
+class Node {
+  host: Name
+  // 容器名不支持自定义，由 ssh_common.container.container_name 按配置自动计算：
+  // jiangyinzuo-(no)bindfs-<镜像简写>-<6位hash>-v1（SWR/Harbor 归一化为同一镜像）。
+  // 省略 image_url 时，按宿主机外网分组自动选择 SWR 或 Harbor。
+  image_url: ImageUrl?
+  // 可选：仅需固定特定/私有镜像时填写；留空则由 worktree 自动选择兼容 nightly 镜像。
+  image_tag: ImageTag?
+  image_pull_min_free_bytes: Positive?
+  // 可选：替代宿主机默认 HOME 的绝对路径（进入容器名 hash，避免与默认 HOME 容器冲突）。
+  bindfs_home: String(startsWith("/"))?
+  model: Text
+  // 正整数表示启动时自动选择的设备数（默认仅选空闲设备），列表按指定的 Runtime ID 和顺序使用。
+  devices: *Listing<Int(this >= 0)>(!isEmpty, isDistinct) | Positive
+  port: Port
+  rpc_port: Port?
+  kv_port: Port?
+  address: Text?
+  home: Text?
+  native_artifacts_dir: String(startsWith("/") || startsWith("~/"))?
+  env: Mapping<String, String>
+}
+
+class Proxy {
+  port: Port
+}
+
+class ProxyCommand {
+  command: Listing<Text>(!isEmpty)
+}
+
+class Group {
+  server: Dynamic? = Null(new Dynamic {})
+  prefill: Dynamic? = Null(new Dynamic {})
+  decode: Dynamic? = Null(new Dynamic {})
+  vllm_ascend_worktree: Worktree?
+  vllm_worktree: Worktree?
+  proxy: ProxyCommand?
+}
+
+// AISBench config/preparer files must live in ai-infra-dev and follow its pinned commit; runs do not copy script snapshots.
+class Benchmark {
+  tasks: plan.Tasks
+  tokenizer_path: Text?
+  dataset_cache: Text?
+  // Reusable raw datasets live outside per-run aisbench-inputs caches.
+  dataset_source_dir: Text?
+}
+
+// Ordered engine and benchmark adapters. Each adds native preparation/service/measurement steps;
+// the shared renderer sorts phases/groups and does not branch on engine or benchmark names.
+class Reproducibility {
+  adapters: Listing<Text> = new {
+    "experiment.inspection.adapters.memcache:build"
+    "experiment.inspection.adapters.vllm_ascend:build"
+    "experiment.inspection.adapters.aisbench:build"
+  }
+}
+
+reproducibility: Reproducibility = new {}
+// A role stays absent until amended with `server { ... }` or its P/D equivalent.
+server: Node? = Null(new Node {})
+prefill: Node? = Null(new Node {})
+decode: Node? = Null(new Node {})
+proxy: Proxy? = Null(new Proxy {})
+// P/D 调度器由 experiment/coordinators.py 注册。默认 mindie-motor-coord，可改为 example-proxy。
+coordinator: Text?
+// 新组用 ["名称"] { ... } 继承顶层 worktree；显式 null 才改用镜像内安装。
+groups: Mapping<Name, Group>(!isEmpty) = new {
+  default = (_) -> new Group {
+    vllm_ascend_worktree = module.vllm_ascend_worktree
+    vllm_worktree = module.vllm_worktree
+  }
+}
+benchmark: Benchmark
+memcache_meta_service: MemcacheMetaService(
+  (config != null) != (`mmc-local.conf` != null),
+  config == null || `mmc-meta.conf` == null
+)?
+served_model: Text
+// Optional dummy-weight preset JSON, resolved relative to the deployment manifest.
+tiny_random: Text?
+// 健康检查后向服务入口发一次 Chat Completions 请求，通过后才通知部署就绪。仅测启动耗时时跳过。
+chat_smoke_test: Boolean = false
+// 跳过 NPU 利用率和进程占用检查，允许与已有任务共卡。仍校验设备 ID、可见范围和并行卡数。
+`skip-npu-util-check`: Boolean = false
+// 自动选镜像时的目标平台与系统（通常在 platforms/a5-pd.pkl 或 platforms/a3-pd.pkl 中声明）。
+npu_platform: NpuPlatform?
+image_os: ImageOs = "openeuler"
+// 可选固定镜像 tag（留空则自动按 worktree 匹配兼容的 OBS nightly 镜像）：
+//   1. 自动选择要求所有硬约束一致（ACLNN 算子源码、Dockerfile、requirements.txt、pyproject 构建依赖；
+//      复用容器 vLLM Core 时还要求 .github/vllm-main-verified.commit 一致）；暂不支持修改自定义算子的 worktree。
+//   2. 多部署组强制共用同一镜像；优先选目标宿主机已缓存（需下载次数最少）的镜像，其次选最新。
+//   3. vllm_ascend_worktree = null（测镜像内置插件）时必须显式指定 image_tag。
+image_tag: ImageTag?
+parallel_start: Boolean = false
+env: Mapping<String, String>
+setup: String?
+// 绝对路径按原值使用；~/ 和相对路径以各端的 HOME 为基准。
+runtime_dir: Text = "~/ai-infra-dev-runtime-data"
+required_op_symbols: Listing<Text>
+// 容器内 ~/ai-infra-dev/code/vllm-ascend-workspace/ 下的工作树目录名；
+// 为 null 时使用镜像内置 vLLM-Ascend，且必须显式指定 image_tag。
+vllm_ascend_worktree: Worktree?
+// 为 null 时复用容器镜像内的 vLLM Core（自动选镜像会校验 .github/vllm-main-verified.commit 一致）。
+vllm_worktree: Worktree?
+
+// Omitting null here would erase a group's explicit choice to use the image's Core.
+function render(config: module): String = new JsonRenderer { omitNullProperties = false }.renderDocument(config)

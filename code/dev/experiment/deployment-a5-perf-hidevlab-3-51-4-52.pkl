@@ -1,7 +1,0 @@
-amends "deployment-a5-perf.pkl"
-import "sites/hidevlab.pkl" as site
-
-env { ...site.env }
-prefill { ...site.prefill }
-decode { ...site.decode }
-memcache_meta_service { `mmc-local.conf` { ["ock.mmc.local_service.protocol"] = site.memcache_protocol } }

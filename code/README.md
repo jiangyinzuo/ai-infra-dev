@@ -3,13 +3,22 @@
 在干净的 `ai-infra-dev` 工作区中，用同一份清单预览和运行实验。以下命令在仓库根目录执行。
 
 ```bash
-config=code/dev/experiment/deployment-a5-tiny-glm53-hidevlab-3-51-4-52.pkl
+config=code/dev/experiment/configs/manifests/a5-hidevlab/tiny-glm53.pkl
 tree=vllm-ascend-push-p-dcp-pcp-kvoffload-d-hisparse
 python3 code/dev experiment inspect --config "$config" --worktree "$tree"
 python3 code/dev experiment run --config "$config" --worktree "$tree"
 ```
 
-`--worktree` 接受 `code/vllm-ascend-workspace/` 下的目录名，在自动选择镜像之前覆盖清单及各组的 `vllm_ascend_worktree`。省略参数时沿用清单。
+`--worktree` 接受 `code/vllm-ascend-workspace/` 下的目录名，在自动选择镜像之前指定本次实验使用的 `vllm_ascend_worktree`。内置 P/D 清单不写死工作树，运行时通过 `--worktree` 指定（支持 bash 补全）。
+
+多组对比清单（如 `configs/manifests/a5-hidevlab/perf.pkl`、`accuracy.pkl` 和 `a5-lianqiuhu/perf-*.pkl`）内置单 DCP（`dcp-2/4/8`）、单 KVOffload（`kvoffload`）与 PCP+DCP+KVOffload（`pcp2-dcp4-kvoffload`）积木，可用 `--group` 重复指定或逗号分隔自由挑选 1~N 组对比：
+
+```bash
+python3 code/dev experiment run \
+  --config code/dev/experiment/configs/manifests/a5-hidevlab/perf.pkl \
+  --worktree "$tree" \
+  --group kvoffload --group dcp-4 --group pcp2-dcp4-kvoffload
+```
 
 新 P/D 实验默认用 `mindie-motor-coord`，在 D 容器内通过 `python3 -m coord` 启动。调度器沿用 `proxy.port`，需要能通过 HTTP 访问 P 和 D。镜像缺少 Motor 启动入口时，预检会报错。可显式切换到源码中的示例调度器。
 

@@ -1,0 +1,5 @@
+amends "../../groups/a3-hisparse.pkl"
+import "../../sites/suzhou-a3.pkl" as site
+
+prefill { ...site.prefill }
+decode { ...site.decode }

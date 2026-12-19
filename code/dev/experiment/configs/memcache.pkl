@@ -1,0 +1,18 @@
+import "schema.pkl"
+
+// 可复用的 MemCache MetaService 池化积木（基于 schema 构造，保留全部 mmc-meta/mmc-local 默认键）。
+pool: schema.MemcacheMetaService = forPool("device_urma", "20GB")
+
+function forPool(protocol: String, dramSize: String): schema.MemcacheMetaService = new {
+  role = "prefill"
+  ports {
+    meta = 18650
+    config_store = 18651
+    metrics = 18652
+  }
+  `mmc-local.conf` {
+    ["ock.mmc.local_service.protocol"] = protocol
+    ["ock.mmc.local_service.dram.size"] = dramSize
+    ["ock.mmc.local_service.max.dram.size"] = dramSize
+  }
+}

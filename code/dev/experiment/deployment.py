@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import yaml
+
 from aisbench.plan import stages
 from pkl_config import evaluate
 from tiny_random import read_tiny_preset
@@ -13,6 +14,18 @@ from .coordinators import DEFAULT_COORDINATOR, EXAMPLE_PROXY, get_coordinator
 from .image_selection import BuildIterator, HostProber, resolve_deployment_images
 from .network import deployment_networks
 from .topology import backend_roles
+
+SCHEMA_PATH = Path(__file__).with_name("configs") / "schema.pkl"
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+def _tiny_preset_path(directory: Path, value: str) -> Path:
+    if value.startswith("repo:"):
+        relative = Path(value.removeprefix("repo:"))
+        if relative.is_absolute() or ".." in relative.parts:
+            raise ValueError(f"无效的 repo tiny_random 路径：{value}")
+        return (_REPO_ROOT / relative).resolve()
+    return (directory / value).resolve()
 
 
 def load_deployment(
@@ -28,7 +41,7 @@ def load_deployment(
     if path.suffix != ".pkl":
         raise ValueError(f"部署清单须为 .pkl：{path}")
     manifest = path.expanduser().resolve()
-    config = evaluate(manifest, Path(__file__).with_name("deployment-schema.pkl"))
+    config = evaluate(manifest, SCHEMA_PATH)
     try:
         # Pkl 已把继承值展开到每组。选镜像、同步与冻结源码前统一覆盖。
         if worktree is not None:
@@ -45,7 +58,7 @@ def load_deployment(
                     group["coordinator"] = EXAMPLE_PROXY
         _check_deployment(config, manifest.parent)
         if preset := config.pop("tiny_random"):
-            config["tiny_random"] = read_tiny_preset(manifest.parent / preset)
+            config["tiny_random"] = read_tiny_preset(_tiny_preset_path(manifest.parent, preset))
             config["served_model"] = config["tiny_random"]["served_model_name"]
         resolve_deployment_images(
             config,

@@ -1,6 +1,0 @@
-import "common.pkl"
-
-serve = common.decode(2, 4, true)
-
-// 单独调试时，pkl eval --format yaml 只输出 vLLM 启动参数。
-output { value = serve }

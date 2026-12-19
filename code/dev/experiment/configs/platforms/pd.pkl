@@ -1,0 +1,19 @@
+amends "base.pkl"
+
+// Ascend 双机 P/D 默认端口与基础算子符号（vllm_ascend_worktree 为高频变动参数，通过 --worktree 指定）。
+parallel_start = true
+required_op_symbols {
+  "aclnnAddRmsNormBias"
+  "aclnnAddRmsNormBiasGetWorkspaceSize"
+}
+prefill {
+  port = 18100
+  rpc_port = 19550
+  kv_port = 23600
+}
+decode {
+  port = 18200
+  rpc_port = 19551
+  kv_port = 23700
+}
+proxy { port = 18000 }

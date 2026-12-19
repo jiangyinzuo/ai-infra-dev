@@ -1,3 +1,0 @@
-amends "prefill-dcp1.pkl"
-
-serve { `decode-context-parallel-size` = 16 }

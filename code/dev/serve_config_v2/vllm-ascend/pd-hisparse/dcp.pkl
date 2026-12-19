@@ -1,0 +1,53 @@
+import "connectors.pkl"
+import "profiles.pkl"
+
+// 单 DCP 特性配方（P 端开启 DCP + MemCache 预取，D 端开启 HiSparse；芯片无关）。
+local function mooncakeTopology(tp: Int(this > 0), dp: Int(this > 0)): Dynamic = new {
+  prefill { tp_size = tp; dp_size = dp; pcp_size = 1; pp_size = 1 }
+  decode { tp_size = tp; dp_size = dp; dcp_size = 1 }
+}
+
+function prefill(
+  profile: profiles.Profile,
+  tp: Int(this > 0),
+  dp: Int(this > 0),
+  dcpSize: Int(this > 0),
+): Dynamic = (profiles.prefillBase(profile)) {
+  `tensor-parallel-size` = tp
+  `data-parallel-size` = dp
+  `decode-context-parallel-size` = dcpSize
+  `kv-transfer-config` = connectors.multi(
+    "kv_producer",
+    List(
+      connectors.mooncake(profile.transferProtocol, false, mooncakeTopology(tp, dp)),
+      connectors.ascendStore(false),
+    ),
+  )
+}
+
+function decode(
+  profile: profiles.Profile,
+  tp: Int(this > 0),
+  dp: Int(this > 0),
+): Dynamic = (profiles.decodeBase(profile)) {
+  `tensor-parallel-size` = tp
+  `data-parallel-size` = dp
+  `attention-config` { hisparse_config = profiles.hisparseConfig(profile, false) }
+  `kv-transfer-config` = connectors.multi(
+    "kv_consumer",
+    List(
+      connectors.hiSparse(64),
+      connectors.mooncake(profile.transferProtocol, false, mooncakeTopology(tp, dp)),
+    ),
+  )
+}
+
+function group(
+  profile: profiles.Profile,
+  tp: Int(this > 0),
+  dp: Int(this > 0),
+  dcpSize: Int(this > 0),
+): Dynamic = new {
+  prefill = module.prefill(profile, tp, dp, dcpSize)
+  decode = module.decode(profile, tp, dp)
+}

@@ -344,8 +344,8 @@ def _unify_group_requirements(
         ascend_wt, core_wt = _group_worktrees(config, group)
         if ascend_wt is None:
             raise ValueError(
-                f"部署组 {group} 的 vllm_ascend_worktree 为 null（使用镜像内置 vLLM-Ascend），"
-                "必须显式指定 image_tag"
+                f"部署组 {group} 未指定 vllm_ascend_worktree：请通过 --worktree 指定工作树"
+                "（若要使用镜像内置 vLLM-Ascend，必须显式指定 image_tag）"
             )
         if ascend_wt not in worktree_commits:
             worktree_commits[ascend_wt] = _read_worktree_head(workspace / ascend_wt, tracked_files)

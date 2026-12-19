@@ -385,6 +385,26 @@ def test_experiment_completion(tmp_path):
             "mindie-motor-coord",
         ]
     assert set(complete(tmp_path, [*inspect, "--config", "site"])) == {"site configs", "site deployment.pkl"}
+    # 空输入和按 manifests 子路径/文件名补全内置清单，同时保留 ./ 等自定义路径补全。
+    manifests_root = SSH.parent / "code/dev/experiment/configs/manifests"
+    empty_configs = complete(tmp_path, [*run, "--config", ""])
+    assert str(manifests_root / "a5-hidevlab/perf.pkl") in empty_configs
+    assert str(manifests_root / "a3/suzhou-hisparse-133-135.pkl") in empty_configs
+    assert "site deployment.pkl" not in empty_configs
+    assert complete(tmp_path, [*run, "--config", "a5-h"]) == [
+        str(manifests_root / "a5-hidevlab/accuracy.pkl"),
+        str(manifests_root / "a5-hidevlab/perf.pkl"),
+        str(manifests_root / "a5-hidevlab/tiny-glm53.pkl"),
+    ]
+    assert complete(tmp_path, [*inspect, "--config", "tiny"]) == [
+        str(manifests_root / "a5-hidevlab/tiny-glm53.pkl"),
+    ]
+    assert complete(tmp_path, [*run, "--config", "./site"]) == ["./site deployment.pkl", "./site configs"]
+    assert complete(tmp_path, ["python3", "code/dev", "experiment", "run", "--config", "a5-h"], cwd=SSH.parent) == [
+        "code/dev/experiment/configs/manifests/a5-hidevlab/accuracy.pkl",
+        "code/dev/experiment/configs/manifests/a5-hidevlab/perf.pkl",
+        "code/dev/experiment/configs/manifests/a5-hidevlab/tiny-glm53.pkl",
+    ]
     assert complete(tmp_path, [*run, "--step", "2", "--se"]) == ["--serve-only"]
     return_time = [*experiment, "return-time"]
     assert complete(tmp_path, [*return_time, "prev"]) == ["previous results"]

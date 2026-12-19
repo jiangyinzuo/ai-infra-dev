@@ -185,6 +185,59 @@ _complete_ascend_worktrees() {
     compopt -o filenames 2>/dev/null || true
 }
 
+_complete_experiment_manifests() {
+    local current=${COMP_WORDS[COMP_CWORD]}
+    local base=${_cli_completion_command:-${COMP_WORDS[0]}} manifests_dir file rel name item existing
+    local -a manifest_matches=() local_matches=()
+    local has_space=0 seen
+    base=${base%/}
+    [[ $base != '~/'* ]] || base=$HOME/${base:2}
+    base=${base%/__main__.py}
+    if [[ $base == . ]]; then
+        manifests_dir=experiment/configs/manifests
+    else
+        manifests_dir=$base/experiment/configs/manifests
+    fi
+    COMPREPLY=()
+    if [[ -d $manifests_dir && $current != /* && $current != ./* && $current != ../* && $current != '~/'* ]]; then
+        while IFS= read -r -d '' file; do
+            rel=${file#"$manifests_dir"/}
+            name=${file##*/}
+            if [[ -z $current || ( $current == "$manifests_dir"* && $file == "$current"* ) || $rel == "$current"* || $name == "$current"* ]]; then
+                manifest_matches+=("$file")
+                [[ $file != *[[:space:]]* ]] || has_space=1
+            fi
+        done < <(find "$manifests_dir" -type f -name '*.pkl' -print0 2>/dev/null | LC_ALL=C sort -z)
+    fi
+    if ((${#manifest_matches[@]} > 0)) && [[ -z $current || $current == "$manifests_dir" || $current == "$manifests_dir/"* ]]; then
+        COMPREPLY=("${manifest_matches[@]}")
+        if ((has_space)); then
+            compopt -o filenames 2>/dev/null || true
+        else
+            compopt +o filenames 2>/dev/null || true
+        fi
+        return
+    fi
+    COMPREPLY=("${manifest_matches[@]}")
+    mapfile -t local_matches < <(compgen -f -X '!*.pkl' -- "$current"; compgen -d -- "$current")
+    for item in "${local_matches[@]}"; do
+        [[ -n $item ]] || continue
+        seen=0
+        for existing in "${COMPREPLY[@]}"; do
+            if [[ $existing == "$item" ]]; then
+                seen=1
+                break
+            fi
+        done
+        ((seen)) || COMPREPLY+=("$item")
+    done
+    if ((${#local_matches[@]} == 0 && ${#manifest_matches[@]} > 0 && !has_space)); then
+        compopt +o filenames 2>/dev/null || true
+    else
+        compopt -o filenames 2>/dev/null || true
+    fi
+}
+
 _build_complete() {
     local start=${_cli_completion_start:-1} current=${COMP_WORDS[COMP_CWORD]}
     local resource=${COMP_WORDS[start]:-} previous=${COMP_WORDS[COMP_CWORD-1]}
@@ -247,10 +300,7 @@ _build_complete() {
             return
         fi
         case $previous in
-            --config)
-                mapfile -t COMPREPLY < <(compgen -f -X '!*.pkl' -- "$current"; compgen -d -- "$current")
-                compopt -o filenames 2>/dev/null || true
-                ;;
+            --config) _complete_experiment_manifests ;;
             --worktree) _complete_ascend_worktrees ;;
             --coordinator) _complete_values example-proxy mindie-motor-coord ;;
             --evidence|--runtime-dir|--reuse) _complete_directories ;;

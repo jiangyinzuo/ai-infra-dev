@@ -1,0 +1,52 @@
+// P/D、HiSparse 与 MemCache 池化共用的 Connector 构造积木。
+
+// 保留调用方指定的顺序，父子 Connector 使用相同的 kv_role。
+function multi(role: "kv_producer" | "kv_consumer", children: List<Dynamic>): Dynamic = new {
+  kv_connector = "MultiConnector"
+  kv_role = role
+  kv_connector_extra_config {
+    connectors = children.map((child) -> (child) { kv_role = role })
+  }
+}
+
+function hiSparse(hostPoolGib: Int(this > 0)): Dynamic = new {
+  kv_connector = "HiSparseConnector"
+  kv_connector_extra_config {
+    host_pool_gib = hostPoolGib
+    transfer_backend = "memfabric"
+  }
+}
+
+function ascendStore(kvOffload: Boolean): Dynamic = new {
+  kv_connector = "AscendStoreConnector"
+  kv_connector_extra_config {
+    backend = "memcache"
+    lookup_rpc_port = "520"
+    // use_layerwise=true 实现预取掩盖 I/O；启用 kvOffload 时按 3 块共享缓冲复用显存。
+    use_layerwise = true
+    when (kvOffload) {
+      layerwise_num_shared_buffers = 3
+      layerwise_independent_layers = List(0)
+    }
+  }
+}
+
+function mooncake(
+  protocol: String?,
+  useLayerwise: Boolean,
+  topology: Dynamic?,
+): Dynamic = new {
+  kv_connector = "MooncakeConnectorV2"
+  kv_connector_extra_config {
+    transfer_backend = "memfabric"
+    when (protocol != null) {
+      memfabric_transfer_protocol = protocol
+    }
+    when (useLayerwise) {
+      use_layerwise = true
+    }
+    when (topology != null) {
+      ...topology
+    }
+  }
+}

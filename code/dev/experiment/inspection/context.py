@@ -8,6 +8,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
+from ssh_common.remote import REPO_ROOT
+
+from ..cli import parse_groups
 from ..deployment import load_deployment, load_snapshot
 from ..directories import experiment_directory
 from ..network import deployment_networks
@@ -17,7 +20,6 @@ from ..records import read_object
 from ..remote_process import checkout_path, container_home
 from ..topology import backend_roles
 from .report import ScriptReference
-from ssh_common.remote import REPO_ROOT
 
 
 @dataclass
@@ -98,11 +100,11 @@ class Context:
             if overrides:
                 raise ValueError("--evidence 仅展示已有实验，请用 --config 预览其他工作树或调度器")
             context = cls._from_evidence(evidence.expanduser().resolve())
-        if groups:
-            missing = [group for group in groups if group not in context.groups]
+        if requested := parse_groups(groups):
+            missing = [group for group in requested if group not in context.groups]
             if missing:
                 raise ValueError(f"所选实验组不存在或没有证据：{', '.join(missing)}")
-            context.groups = tuple(group for group in context.groups if group in groups)
+            context.groups = tuple(group for group in context.groups if group in requested)
         if not context.groups:
             raise ValueError("没有可检查的实验组")
         return context

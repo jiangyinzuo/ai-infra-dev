@@ -3,7 +3,23 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Sequence
 from pathlib import Path
+
+
+def parse_groups(raw: str | Sequence[str] | None) -> list[str]:
+    if raw is None:
+        return []
+    entries = [raw] if isinstance(raw, str) else list(raw)
+    result: list[str] = []
+    for entry in entries:
+        for item in entry.split(","):
+            name = item.strip()
+            if not name:
+                raise ValueError("--group 不能为空")
+            if name not in result:
+                result.append(name)
+    return result
 
 
 def worktree_name(value: str) -> str:
@@ -36,8 +52,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "镜像与容器名规则\n"
-            "  省略 image_tag 时按本机 worktree 硬约束自动选兼容 nightly（宿主机已有最少下载 > 最新）；\n"
-            "  vllm_ascend_worktree = null 时须显式指定 image_tag。容器名按配置自动计算，不可自定义。\n"
+            "  省略 image_tag 时按 --worktree（或清单中的 vllm_ascend_worktree）硬约束自动选兼容 nightly（宿主机已有最少下载 > 最新）；\n"
+            "  内置 P/D 清单不写死工作树，未传 --worktree 且未设 vllm_ascend_worktree 时须显式指定 image_tag。容器名按配置自动计算，不可自定义。\n"
             "\n"
             "AISBench 原生参数\n"
             "  用 experiment inspect --config FILE.pkl 查看自动选中的镜像、容器、宿主机检查结果、\n"
@@ -48,11 +64,12 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         ),
     )
     options = run.add_argument_group("实验编排参数")
-    source = options.add_mutually_exclusive_group()
-    source.add_argument("--config", type=Path, metavar="FILE.pkl", help="部署清单，需要控制端 Pkl CLI（https://pkl-lang.org/）")
+    source = options.add_mutually_exclusive_group(required=True)
+    source.add_argument("--config", type=Path, metavar="FILE.pkl",
+                        help="部署清单（内置入口见 code/dev/experiment/configs/manifests/，也支持自定义 .pkl；需要控制端 Pkl CLI：https://pkl-lang.org/）")
     source.add_argument("--runtime-dir", type=Path, metavar="DIR", help="继续已暂停的 runtime；本机工作区须干净且提交号匹配")
     add_deployment_arguments(options)
-    options.add_argument("--group", help="仅处理指定的部署组")
+    options.add_argument("--group", action="append", help="仅处理指定的部署组，可重复或用逗号分隔以自由组合对比")
     options.add_argument("--npu-not-ready", action="store_true", help="完成幂等准备后暂停；之后用打印的 --runtime-dir 命令继续")
     serving = options.add_mutually_exclusive_group()
     serving.add_argument("--serve-only", action="store_true", help="跳过测评并运行服务直到停止")
@@ -82,11 +99,11 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         "--config",
         type=Path,
         metavar="FILE.pkl",
-        help="连 SSH 只读预检并预览 Pkl 清单（自动选镜像、算容器名、检查宿主机与运行中容器；需要 Pkl CLI）",
+        help="连 SSH 只读预检并预览 Pkl 清单（内置入口见 code/dev/experiment/configs/manifests/，也支持自定义 .pkl；自动选镜像、算容器名、检查宿主机与运行中容器；需要 Pkl CLI）",
     )
     inputs.add_argument("--evidence", type=Path, metavar="DIR", help="离线读取实验目录的解析清单和证据，无需 SSH 或 Pkl CLI")
     add_deployment_arguments(inspect)
-    inspect.add_argument("--group", action="append", help="筛选实验组，可重复指定")
+    inspect.add_argument("--group", action="append", help="筛选实验组，可重复或用逗号分隔")
     inspect.set_defaults(command_parser=inspect)
 
 

@@ -1,0 +1,9 @@
+amends "../platforms/a5-pd.pkl"
+import "../../../serve_config_v2/vllm-ascend/pd-hisparse/profiles.pkl" as profiles
+import "../../../serve_config_v2/vllm-ascend/pd-hisparse/baseline.pkl" as baseline
+
+// A5 无池化对照组（p-dcp-d vs p-dcp-d-hisparse），不含主机信息。
+groups {
+  ["p-dcp-d"] { ...baseline.plain(profiles.a5, 2, 4) }
+  ["p-dcp-d-hisparse"] { ...baseline.hisparse(profiles.a5, 2, 4, 2, false) }
+}

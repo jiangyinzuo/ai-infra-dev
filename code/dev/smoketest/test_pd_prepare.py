@@ -15,18 +15,19 @@ from conftest import load_manifest_offline
 DEV = Path(__file__).resolve().parents[1]
 EXPERIMENT = DEV / "experiment"
 INSTALLER = EXPERIMENT / "vllm-ascend/runtime_prepare.py"
-MANIFEST = EXPERIMENT / "deployment-suzhou-a3-team1-133-135.pkl"
+MANIFESTS = EXPERIMENT / "configs/manifests"
+MANIFEST = MANIFESTS / "a3/suzhou-hisparse-133-135.pkl"
 
 
 @pytest.mark.parametrize(("manifest", "hosts", "use_swr"), [
-    (MANIFEST.name, ("suzhou-a3-team1-133", "suzhou-a3-team1-135"), False),
-    ("deployment-xiaoqiaoling-a3-24-25.pkl", ("xiaoqiaoling-a3-24", "xiaoqiaoling-a3-25"), False),
-    ("deployment-a5-128-129.pkl", ("lianqiuhu-a5-128", "lianqiuhu-a5-129"), False),
-    ("deployment-126-127.pkl", ("lianqiuhu-a5-126", "lianqiuhu-a5-127"), False),
-    ("deployment-a5-perf-hidevlab-3-51-4-52.pkl", ("hidevlab-3-51", "hidevlab-4-52"), True),
+    ("a3/suzhou-hisparse-133-135.pkl", ("suzhou-a3-team1-133", "suzhou-a3-team1-135"), False),
+    ("a3/xiaoqiaoling-hisparse-24-25.pkl", ("xiaoqiaoling-a3-24", "xiaoqiaoling-a3-25"), False),
+    ("a5-lianqiuhu/hisparse-128-129.pkl", ("lianqiuhu-a5-128", "lianqiuhu-a5-129"), False),
+    ("a5-lianqiuhu/hisparse-126-127.pkl", ("lianqiuhu-a5-126", "lianqiuhu-a5-127"), False),
+    ("a5-hidevlab/perf.pkl", ("hidevlab-3-51", "hidevlab-4-52"), True),
 ])
 def test_manifest_routes_swr_or_harbor_and_computes_deterministic_container_names(monkeypatch, manifest, hosts, use_swr):
-    config = load_manifest_offline(EXPERIMENT / manifest, monkeypatch, tag="test-auto")
+    config = load_manifest_offline(MANIFESTS / manifest, monkeypatch, tag="test-auto")
     repository = ("swr.cn-north-12.myhuaweicloud.com/atlas_inference/vllm-ascend" if use_swr
                   else "harbor.computing.lab.rnd.huawei.com/hisecr/vllm-ascend")
     for role, host in zip(("prefill", "decode"), hosts, strict=True):
@@ -35,7 +36,7 @@ def test_manifest_routes_swr_or_harbor_and_computes_deterministic_container_name
         assert node["image"] == f"{repository}:test-auto"
         assert node["container"].startswith("jiangyinzuo-bindfs-test-auto-")
         assert node["container"].endswith("-v1")
-    if manifest == MANIFEST.name:
+    if MANIFESTS / manifest == MANIFEST:
         # suzhou-133 指定了 bindfs_home，容器名 hash 必须与默认 HOME 的 decode 节点区分。
         assert config["prefill"]["container"] != config["decode"]["container"]
     else:
@@ -102,7 +103,7 @@ def test_run_creates_one_runtime_and_resumes_without_a_repo_snapshot(tmp_path, m
     from experiment.cli import add_arguments
     from experiment.orchestration import host_prepare, run, source_prepare
 
-    manifest = EXPERIMENT / "deployment-a5-perf-128-129.pkl"
+    manifest = MANIFESTS / "a5-lianqiuhu/perf-128-129.pkl"
     config = load_manifest_offline(manifest, monkeypatch)
     config["runtime_dir"] = str(tmp_path / "experiments")
     config["benchmark"]["tasks"] = []
@@ -739,7 +740,7 @@ def test_run_reuse_checks_the_selected_archive_before_installing_runtime(
     task = next(item for item in config["benchmark"]["tasks"] if item["name"] == "accuracy")
     task["name"] = "diamond"
     label = "accuracy-diamond"
-    accuracy_config = EXPERIMENT / task["config"]
+    accuracy_config = benchmark.task_config_path(EXPERIMENT, task["config"])
     dataset = b",,,,,,,Question?,Right,Wrong1,Wrong2,Wrong3\n"
     cache = tmp_path / "cache"
     source_dataset = cache / "ais_bench/datasets/gpqa/gpqa_diamond.csv"
@@ -826,3 +827,54 @@ def test_run_reuse_checks_the_selected_archive_before_installing_runtime(
         with pytest.raises(ValueError, match=diagnostic):
             run.execute(args, parser)
         assert not runtime_commands
+
+
+def test_run_supports_multiple_groups_in_manifest_order_and_roundtrips_resume_command(tmp_path, monkeypatch):
+    import argparse
+
+    monkeypatch.syspath_prepend(str(DEV))
+    from experiment.cli import add_arguments
+    from experiment.orchestration import run
+
+    manifest = MANIFESTS / "a5-hidevlab/perf.pkl"
+    config = load_manifest_offline(manifest, monkeypatch)
+    parser = argparse.ArgumentParser()
+    add_arguments(parser)
+
+    # 支持重复 --group 与逗号分隔混合，去重后按清单顺序保留 step 编号。
+    args = parser.parse_args([
+        "run", "--config", str(manifest),
+        "--group", "pcp2-dcp4-kvoffload,dcp-4",
+        "--group", "kvoffload",
+        "--group", "dcp-4",
+    ])
+    plan = run._plan(args, config, {})
+    assert plan.groups == [(2, "dcp-4"), (4, "kvoffload"), (5, "pcp2-dcp4-kvoffload")]
+
+    command = run._run_command(args, "--runtime-dir", tmp_path / "run")
+    group_flags = [command[i + 1] for i, token in enumerate(command) if token == "--group"]
+    assert group_flags == ["pcp2-dcp4-kvoffload", "dcp-4", "kvoffload"]
+
+    # --runtime-dir 恢复保存的多组选项；显式传入子集可进一步缩小范围。
+    resumed = parser.parse_args(["run", "--runtime-dir", str(tmp_path / "run")])
+    source = {"groups": ["dcp-4", "kvoffload", "pcp2-dcp4-kvoffload"], "stage_ids": sorted(plan.stage_ids),
+              "run_options": run._options(args)}
+    run._restore_options(resumed, source)
+    assert run._plan(resumed, config, source).groups == [(2, "dcp-4"), (4, "kvoffload"), (5, "pcp2-dcp4-kvoffload")]
+
+    narrowed = parser.parse_args(["run", "--runtime-dir", str(tmp_path / "run"), "--group", "kvoffload"])
+    run._restore_options(narrowed, source)
+    assert run._plan(narrowed, config, source).groups == [(4, "kvoffload")]
+
+    # --serve-only 与 --reuse 拒绝多组。
+    serve_multi = parser.parse_args(["run", "--config", str(manifest), "--group", "dcp-4,kvoffload", "--serve-only"])
+    with pytest.raises(ValueError, match="选择一个部署组"):
+        run._plan(serve_multi, config, {})
+
+    accuracy_config = load_manifest_offline(MANIFESTS / "a5-hidevlab/accuracy.pkl", monkeypatch)
+    reuse_multi = parser.parse_args([
+        "run", "--config", str(MANIFESTS / "a5-hidevlab/accuracy.pkl"),
+        "--group", "dcp-4", "--group", "kvoffload", "--stage", "accuracy", "--reuse", str(tmp_path),
+    ])
+    with pytest.raises(ValueError, match="--reuse 需要指定 --group"):
+        run._plan(reuse_multi, accuracy_config, {})

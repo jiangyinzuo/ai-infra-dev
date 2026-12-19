@@ -1,0 +1,5 @@
+amends "../../groups/a3-hisparse.pkl"
+import "../../sites/xiaoqiaoling-a3.pkl" as site
+
+prefill { ...site.node(24) }
+decode { ...site.node(25) }

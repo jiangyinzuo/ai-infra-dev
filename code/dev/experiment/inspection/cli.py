@@ -6,9 +6,10 @@ import argparse
 import hashlib
 import sys
 
-from aisbench.plan import numbered_stages, stages
 from ssh_common.remote import REPO_ROOT
 from ssh_common.terminal import title
+
+from aisbench.plan import numbered_stages, stages
 
 from ..cli import deployment_overrides
 from ..topology import backend_roles
@@ -74,11 +75,12 @@ def _add_control_steps(ctx: Context, report: Report, overrides: dict[str, str]) 
         report.add_command(Command("orchestration", "experiment run", [*entry, "--runtime-dir", str(runtime)],
                                    status="准备完成，可继续启动服务"))
     elif source_manifest is not None and source_manifest.is_file():
-        selections = [()] if ctx.groups == tuple(ctx.config["groups"]) else [("--group", group) for group in ctx.groups]
+        flags = () if ctx.groups == tuple(ctx.config["groups"]) else tuple(
+            word for group in ctx.groups for word in ("--group", group)
+        )
         options = [word for key, value in overrides.items() for word in (f"--{key}", value)]
-        for flags in selections:
-            report.add_command(Command("orchestration", "experiment run",
-                                       [*entry, "--config", str(source_manifest), *options, *flags]))
+        report.add_command(Command("orchestration", "experiment run",
+                                   [*entry, "--config", str(source_manifest), *options, *flags]))
 
 
 def _add_hosts(ctx: Context, report: Report, roles: tuple[str, ...]) -> None:

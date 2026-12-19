@@ -14,8 +14,8 @@ from conftest import load_manifest_offline
 DEV = Path(__file__).resolve().parents[1]
 EXPERIMENT = DEV / "experiment"
 ASCEND = EXPERIMENT / "vllm-ascend"
-A5_MANIFEST = EXPERIMENT / "deployment-a5-128-129.pkl"
-PERF_MANIFEST = EXPERIMENT / "deployment-a5-perf-128-129.pkl"
+A5_MANIFEST = EXPERIMENT / "configs/manifests/a5-lianqiuhu/hisparse-128-129.pkl"
+PERF_MANIFEST = EXPERIMENT / "configs/manifests/a5-lianqiuhu/perf-128-129.pkl"
 GPQA_SOURCE = Path("ais_bench/datasets/gpqa/gpqa_diamond.csv")
 A5_MAPPING = """NPU ID  Slot ID  Chip ID  Chip Phy-ID  Chip Name
 0 0 0 0 Ascend950DT
@@ -73,7 +73,7 @@ def test_tiny_hidevlab_recipe_runs_without_controller_snapshot(tmp_path, monkeyp
     monkeypatch.syspath_prepend(str(ASCEND))
     from deploy import services
 
-    manifest = EXPERIMENT / "deployment-a5-tiny-glm53-hidevlab-3-51-4-52.pkl"
+    manifest = EXPERIMENT / "configs/manifests/a5-hidevlab/tiny-glm53.pkl"
     config = load_manifest_offline(manifest, monkeypatch)
     group = "tiny-glm53-pd"
     for role, address in (("prefill", "192.0.2.20"), ("decode", "192.0.2.21")):
@@ -116,7 +116,7 @@ def test_tiny_chat_checks_coordinator_before_ready(tmp_path, monkeypatch, case):
     monkeypatch.syspath_prepend(str(ASCEND))
     import deploy
 
-    manifest = EXPERIMENT / "deployment-a5-tiny-glm53-hidevlab-3-51-4-52.pkl"
+    manifest = EXPERIMENT / "configs/manifests/a5-hidevlab/tiny-glm53.pkl"
     config = load_manifest_offline(manifest, monkeypatch)
     config["prefill"]["address"] = "192.0.2.20"
     config["decode"]["address"] = "192.0.2.21"
@@ -164,7 +164,7 @@ def test_tiny_auto_selection_uses_each_host_inventory_before_launch(tmp_path, mo
     import deploy
     from experiment.orchestration import run
 
-    manifest = EXPERIMENT / "deployment-a5-tiny-glm53-hidevlab-3-51-4-52.pkl"
+    manifest = EXPERIMENT / "configs/manifests/a5-hidevlab/tiny-glm53.pkl"
     config = load_manifest_offline(manifest, monkeypatch)
     config["skip-npu-util-check"] = skip_check
     config["chat_smoke_test"] = False
@@ -255,7 +255,7 @@ def test_skip_npu_util_check_preserves_parallel_card_count(tmp_path, monkeypatch
     monkeypatch.syspath_prepend(str(ASCEND))
     from deploy import services
 
-    manifest = EXPERIMENT / "deployment-a5-tiny-glm53-hidevlab-3-51-4-52.pkl"
+    manifest = EXPERIMENT / "configs/manifests/a5-hidevlab/tiny-glm53.pkl"
     config = load_manifest_offline(manifest, monkeypatch)
     config["prefill"]["devices"] = selection
     with pytest.raises(ValueError, match="TP×PP×PCP×DP=1，但选择了 2 张 NPU"):
@@ -522,7 +522,7 @@ def test_run_rejects_legacy_authored_formats(tmp_path, extension):
 def test_run_explains_missing_pkl_before_provisioning(tmp_path):
     output = tmp_path / "ai-infra-dev-runtime-data"
     result = subprocess.run(
-        [sys.executable, "-B", str(DEV), "experiment", "run"],
+        [sys.executable, "-B", str(DEV), "experiment", "run", "--config", str(A5_MANIFEST)],
         env={**os.environ, "HOME": str(tmp_path), "PATH": str(tmp_path)}, capture_output=True, text=True, timeout=5, check=False,
     )
     assert result.returncode == 2 and "控制端 PATH 中未找到 pkl" in result.stderr
@@ -564,7 +564,7 @@ def test_deployment_rejects_nonleaf_worktree_paths(tmp_path, monkeypatch, name):
     ('groups { ["p-dcp-d"] { server { `tensor-parallel-size` = 8 } } }', '服务配置必须与部署角色一致'),
     ('prefill { env { ["HCCL_SOCKET_IFNAME"] = "" } }', 'prefill 请设置单一网卡名'),
     ('vllm_worktree = "../core"', 'vllm_worktree'),
-    ('vllm_worktree = "vllm-ascend-p-dcp-d-hisparse-v2"', 'vllm_worktree 需要与 vllm_ascend_worktree 分别指定不同目录'),
+    ('vllm_ascend_worktree = "wt"\nvllm_worktree = "wt"', 'vllm_worktree 需要与 vllm_ascend_worktree 分别指定不同目录'),
     ('groups { ["p-dcp-d"] { prefill { `decode-context-parallel-size` = 3 } } }', '必须能被 DCP=3 整除'),
     ('prefill { model = read("env:HOME").text }', 'resource allowlist'),
 ])
@@ -704,10 +704,10 @@ def test_cli_help_links_to_pkl_without_requiring_it(tmp_path, options):
     ([], "{run,return-time,status,inspect}"),
     (["--dry-run"], "{run,return-time,status,inspect}"),
     (["prepare"], "invalid choice"),
-    (["run", "--dry-run"], "--dry-run"),
-    (["run", "--check"], "--check"),
+    (["run", "--config", str(A5_MANIFEST), "--dry-run"], "--dry-run"),
+    (["run", "--config", str(A5_MANIFEST), "--check"], "--check"),
     (["inspect", "--config", str(A5_MANIFEST), "--probe"], "--probe"),
-    (["run", "--output", "/tmp/old"], "--output"),
+    (["run", "--config", str(A5_MANIFEST), "--output", "/tmp/old"], "--output"),
     (["return-time", "--output", "/tmp/old"], "--output"),
 ])
 def test_experiment_requires_an_explicit_action_and_rejects_old_options(options, diagnostic):
@@ -892,7 +892,7 @@ def test_parallel_deployment_launches_both_backends_before_probing(tmp_path, mon
         def poll(self):
             return 1 if self.role == fail_role else None
 
-    config = load_manifest_offline(EXPERIMENT / "deployment-126-127.pkl", monkeypatch)
+    config = load_manifest_offline(EXPERIMENT / "configs/manifests/a5-lianqiuhu/hisparse-126-127.pkl", monkeypatch)
     config["coordinator"] = "example-proxy"
     plan = deploy.services(config, "p-dcp-d-hisparse", EXPERIMENT, dry_run=True)
     events = []
@@ -1227,7 +1227,7 @@ def test_gpqa_reuses_successes_and_checks_native_artifacts(tmp_path, monkeypatch
     group = "p-dcp-d-hisparse"
     dataset = benchmark.dataset_cache(config, tmp_path) / GPQA_SOURCE
     config["benchmark"]["gpqa_inputs"] = {label: str(dataset)}
-    config_file = (EXPERIMENT / task["config"]).resolve()
+    config_file = benchmark.task_config_path(EXPERIMENT, task["config"])
     benchmark.configure_inputs(config, EXPERIMENT, {label})
     manifest.write_text(yaml.safe_dump(config, sort_keys=False))
     dataset.parent.mkdir(parents=True)
@@ -1367,7 +1367,7 @@ def test_a3_deployment_uses_sdma_with_matched_int8_scenarios(monkeypatch):
     monkeypatch.syspath_prepend(str(ASCEND))
     import deploy
 
-    config = load_manifest_offline(EXPERIMENT / "deployment-suzhou-a3-team1-133-135.pkl", monkeypatch)
+    config = load_manifest_offline(EXPERIMENT / "configs/manifests/a3/suzhou-hisparse-133-135.pkl", monkeypatch)
     a5 = load_manifest_offline(A5_MANIFEST, monkeypatch)
     config["coordinator"] = a5["coordinator"] = "example-proxy"
     launches = []
@@ -1406,7 +1406,7 @@ def test_a3_deployment_uses_sdma_with_matched_int8_scenarios(monkeypatch):
 def test_a3_device_override_requires_cards_for_effective_tp(tmp_path):
     manifest = tmp_path / "a3.pkl"
     manifest.write_text(
-        f'amends "{(EXPERIMENT / "deployment-suzhou-a3-team1-133-135.pkl").as_uri()}"\n'
+        f'amends "{(EXPERIMENT / "configs/manifests/a3/suzhou-hisparse-133-135.pkl").as_uri()}"\n'
         'image_tag = "test-a3"\n'
     )
     result = subprocess.run(

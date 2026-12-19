@@ -1,0 +1,54 @@
+import "connectors.pkl"
+import "profiles.pkl"
+
+// 无池化 P/D 对照配方（纯 Mooncake，或 P-DCP + D-HiSparse；芯片无关）。
+
+function plain(
+  profile: profiles.Profile,
+  tp: Int(this > 0),
+  dp: Int(this > 0),
+): Dynamic = new {
+  prefill = (profiles.prefillBase(profile)) {
+    `tensor-parallel-size` = tp
+    `data-parallel-size` = dp
+    `kv-transfer-config` = (connectors.mooncake(profile.transferProtocol, false, null)) {
+      kv_role = "kv_producer"
+    }
+  }
+  decode = (profiles.decodeBase(profile)) {
+    `tensor-parallel-size` = tp
+    `data-parallel-size` = dp
+    `kv-transfer-config` = (connectors.mooncake(profile.transferProtocol, false, null)) {
+      kv_role = "kv_consumer"
+    }
+  }
+}
+
+function hisparse(
+  profile: profiles.Profile,
+  tp: Int(this > 0),
+  dp: Int(this > 0),
+  prefillDcp: Int(this > 0),
+  eagerHostMirror: Boolean,
+): Dynamic = new {
+  prefill = (profiles.prefillBase(profile)) {
+    `tensor-parallel-size` = tp
+    `data-parallel-size` = dp
+    `decode-context-parallel-size` = prefillDcp
+    `kv-transfer-config` = (connectors.mooncake(profile.transferProtocol, false, null)) {
+      kv_role = "kv_producer"
+    }
+  }
+  decode = (profiles.decodeBase(profile)) {
+    `tensor-parallel-size` = tp
+    `data-parallel-size` = dp
+    `attention-config` { hisparse_config = profiles.hisparseConfig(profile, eagerHostMirror) }
+    `kv-transfer-config` = connectors.multi(
+      "kv_consumer",
+      List(
+        connectors.hiSparse(64),
+        connectors.mooncake(profile.transferProtocol, false, null),
+      ),
+    )
+  }
+}

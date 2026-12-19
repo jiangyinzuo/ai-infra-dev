@@ -339,7 +339,7 @@ def test_null_worktree_requires_explicit_image_tag(tmp_path):
     from experiment.image_selection import resolve_deployment_images
 
     cfg = _pd_config(worktree=None)
-    with pytest.raises(ValueError, match="vllm_ascend_worktree 为 null.*必须显式指定 image_tag"):
+    with pytest.raises(ValueError, match=r"未指定 vllm_ascend_worktree.*--worktree.*必须显式指定 image_tag"):
         resolve_deployment_images(
             cfg, tmp_path / "dep.pkl", workspace=tmp_path,
             host_prober=lambda _: pytest.fail("must not probe"),
@@ -380,19 +380,23 @@ def test_auto_fetches_missing_remote_commit_and_unshallows_if_needed(tmp_path):
 def test_all_checked_in_manifests_evaluate_cleanly_without_container_field():
     from pkl_config import evaluate
 
-    schema = EXPERIMENT / "deployment-schema.pkl"
-    manifests = sorted(
-        p for p in EXPERIMENT.glob("deployment-*.pkl")
-        if p.name not in {"deployment-schema.pkl", "deployment-common.pkl", "deployment-a5-common.pkl",
-                          "deployment-a5.pkl", "deployment-a5-perf.pkl", "deployment-a3.pkl"}
-    )
+    schema = EXPERIMENT / "configs/schema.pkl"
+    manifests_root = EXPERIMENT / "configs/manifests"
+    manifests = sorted(manifests_root.rglob("*.pkl"))
     assert manifests
     for manifest in manifests:
+        for line in manifest.read_text(encoding="utf-8").splitlines():
+            if line.startswith("amends "):
+                target = (manifest.parent / line.split('"', 2)[1]).resolve()
+                assert not target.is_relative_to(manifests_root.resolve()), (
+                    f"{manifest} 不应继承同级叶子清单 {target}"
+                )
         data = evaluate(manifest, schema)
+        assert data["vllm_ascend_worktree"] is None
         for role in ("server", "prefill", "decode"):
             if data[role] is not None:
                 assert "container" not in data[role]
-        if manifest.name == "deployment-xiaoqiaoling-a3-29-startup.pkl":
+        if manifest.name == "xiaoqiaoling-29-startup.pkl":
             assert data["server"]["image_tag"] == "v0.34.0rc1-a3"
         else:
             assert data["image_tag"] is None

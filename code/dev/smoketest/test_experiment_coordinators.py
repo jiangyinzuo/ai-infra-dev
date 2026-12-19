@@ -11,7 +11,7 @@ import yaml
 
 DEV = Path(__file__).resolve().parents[1]
 EXPERIMENT = DEV / "experiment"
-BASE = EXPERIMENT / "deployment-a5-128-129.pkl"
+BASE = EXPERIMENT / "configs/manifests/a5-lianqiuhu/hisparse-128-129.pkl"
 GROUP = "p-dcp-d"
 
 
@@ -41,7 +41,7 @@ def test_run_overrides_all_worktrees_before_image_selection_and_pins_snapshot(
 
     with manifest.open("a") as file:
         file.write('coordinator = "example-proxy"\n')
-    assert deploy.load_deployment(manifest)["coordinator"] == "example-proxy"
+    assert deploy.load_deployment(manifest, worktree="fixture-tree")["coordinator"] == "example-proxy"
     with manifest.open("a") as file:
         file.write('''groups {
   ["p-dcp-d"] { vllm_ascend_worktree = "group-tree"; vllm_worktree = "core-tree" }
@@ -129,11 +129,11 @@ def test_cli_rejects_invalid_overrides(deploy, flags):
     parser = argparse.ArgumentParser()
     add_arguments(parser)
     with pytest.raises(SystemExit):
-        parser.parse_args(["run", *flags])
+        parser.parse_args(["run", "--config", "dummy.pkl", *flags])
 
 
 def test_coordinator_rejected_for_standalone_deployments(deploy):
-    manifest = EXPERIMENT / "deployment-xiaoqiaoling-a3-29-startup.pkl"
+    manifest = EXPERIMENT / "configs/manifests/a3/xiaoqiaoling-29-startup.pkl"
     with pytest.raises(ValueError, match="coordinator 仅适用于 P/D"):
         deploy.load_deployment(manifest, coordinator="mindie-motor-coord")
 
@@ -230,7 +230,7 @@ def test_inspect_and_status_keep_current_and_historical_logs(deploy, manifest, t
     from experiment.orchestration.run_source import RunSource
     from experiment.orchestration.status import _log_paths
 
-    config = deploy.load_deployment(manifest, coordinator=name)
+    config = deploy.load_deployment(manifest, worktree="fixture-tree", coordinator=name)
     if not name:
         del config["coordinator"]
     config["benchmark"]["tasks"] = []

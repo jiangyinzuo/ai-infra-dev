@@ -41,7 +41,7 @@ def test_perf_plan_renders_proxy_steps_and_handles_absent_containers(monkeypatch
     from experiment.inspection import cli, context
     from experiment.orchestration import host_prepare
 
-    manifest = DEV / "experiment/deployment-a5-perf-126-129.pkl"
+    manifest = DEV / "experiment/configs/manifests/a5-lianqiuhu/perf-126-129.pkl"
     config = load_manifest_offline(manifest, monkeypatch)
     monkeypatch.setattr(context, "load_deployment", lambda _: config)
     monkeypatch.setattr(context, "controller_revision", lambda: {"ai_infra_dev_commit": "f" * 40})
@@ -54,7 +54,7 @@ def test_perf_plan_renders_proxy_steps_and_handles_absent_containers(monkeypatch
         },
     )
 
-    args = SimpleNamespace(config=manifest, evidence=None, group=["kvoffload"])
+    args = SimpleNamespace(config=manifest, evidence=None, group=["kvoffload,pcp2-dcp4-kvoffload"])
     assert cli.inspect_experiment(args) == 0
     output = capsys.readouterr().out
     assert "mindie-motor-coord" in output and "--dispatch-mode cdp" in output
@@ -62,6 +62,8 @@ def test_perf_plan_renders_proxy_steps_and_handles_absent_containers(monkeypatch
     assert "# step 19–24\n" in output
     assert "for batch_size in 1 8 16 32 48 64; do" in output
     assert "Step 19: kvoffload/perf-c01" in output
+    assert "Step 25: pcp2-dcp4-kvoffload/perf-c01" in output
+    assert "--group kvoffload --group pcp2-dcp4-kvoffload" in output
     assert "尚未创建，run 时将拉取镜像并创建" in output
     assert "尚未创建（宿主机已有镜像），run 时将直接创建" in output
     assert "目标容器尚未运行" in output

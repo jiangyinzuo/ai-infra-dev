@@ -7,7 +7,7 @@ import pytest
 
 DEV = Path(__file__).resolve().parents[1]
 SCHEMA = DEV / "aisbench/plan-schema.pkl"
-MANIFEST = DEV / "experiment/deployment-a5-128-129.pkl"
+MANIFEST = DEV / "experiment/configs/manifests/a5-lianqiuhu/hisparse-128-129.pkl"
 
 
 def preview(plan, *extra):

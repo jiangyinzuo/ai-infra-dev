@@ -1,0 +1,7 @@
+// 练秋湖 A5 集群站点配置。
+modelPath = "/mnt/share/weights/GLM-5.3-w4a4c8-mxfp4"
+
+function node(id: Int): Dynamic = new {
+  host = "lianqiuhu-a5-\(id)"
+  model = modelPath
+}

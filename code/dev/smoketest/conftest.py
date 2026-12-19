@@ -13,6 +13,7 @@ def load_manifest_offline(
     monkeypatch,
     *,
     tag: str = "nightly-ci-main-a5-openeuler-cann9.3.0_20261203200000-20261210-r283",
+    worktree: str | None = "test-worktree",
 ) -> dict:
     """Load a checked-in deployment .pkl without touching OBS or SSH."""
     monkeypatch.syspath_prepend(str(DEV))
@@ -42,4 +43,4 @@ def load_manifest_offline(
         }
 
     monkeypatch.setattr(deployment, "resolve_deployment_images", stub_resolve)
-    return deployment.load_deployment(manifest)
+    return deployment.load_deployment(manifest, worktree=worktree)

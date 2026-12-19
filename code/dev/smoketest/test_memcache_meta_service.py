@@ -10,7 +10,8 @@ from conftest import load_manifest_offline
 
 DEV = Path(__file__).resolve().parents[1]
 EXPERIMENT = DEV / "experiment"
-PERF_MANIFEST = EXPERIMENT / "deployment-a5-perf-128-129.pkl"
+SCHEMA = EXPERIMENT / "configs/schema.pkl"
+PERF_MANIFEST = EXPERIMENT / "configs/manifests/a5-lianqiuhu/perf-128-129.pkl"
 
 _DEFAULT_SETUP = "source /usr/local/Ascend/ascend-toolkit/set_env.sh"
 _DEFAULT_COMMAND = ["python3", "-c", "from memcache_hybrid import MetaService; MetaService.main()"]
@@ -165,6 +166,7 @@ def test_perf_manifest_declares_all_memcache_configs_in_pkl(monkeypatch):
         "startup_timeout_seconds": 30,
     }
     assert managed_memcache_meta_service(config, ["kvoffload"], PERF_MANIFEST.parent) == service
+    assert managed_memcache_meta_service(config, ["dcp-4", "pcp2-dcp4-kvoffload"], PERF_MANIFEST.parent) == service
 
 
 @pytest.mark.parametrize(("name", "snippet"), [
@@ -181,12 +183,12 @@ def test_pkl_schema_enforces_memcache_constraints(monkeypatch, tmp_path, name, s
 
     manifest = tmp_path / f"{name}.pkl"
     manifest.write_text(
-        f'amends "{(EXPERIMENT / "deployment-a5-perf-128-129.pkl").resolve()}"\n'
+        f'amends "{PERF_MANIFEST.resolve()}"\n'
         f"memcache_meta_service {{\n  {snippet}\n}}\n",
         encoding="utf-8",
     )
     with pytest.raises(ValueError, match="Pkl 求值失败"):
-        evaluate(manifest, EXPERIMENT / "deployment-schema.pkl")
+        evaluate(manifest, SCHEMA)
 
 
 @pytest.mark.parametrize(("selection", "clients", "address"), [

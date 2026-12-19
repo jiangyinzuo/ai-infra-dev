@@ -14,11 +14,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
-from aisbench.plan import numbered_stages, stages
-from aisbench.summary import SUMMARY_NAME, write_summary
 from ssh_common.terminal import color, title
 
-from ..cli import deployment_overrides
+from aisbench.plan import numbered_stages, stages
+from aisbench.summary import SUMMARY_NAME, write_summary
+
+from ..cli import deployment_overrides, parse_groups
 from ..deployment import ascend_worktree, core_worktree, load_deployment, load_snapshot
 from ..directories import experiment_directory, new_id
 from ..memcache_meta_service import (
@@ -73,10 +74,13 @@ class _Plan:
 def _plan(args: argparse.Namespace, config: dict, source: dict) -> _Plan:
     groups = list(config["groups"])
     available = source.get("groups", groups)
-    if args.group and args.group not in available:
-        raise ValueError(f"本次实验未准备部署组：{args.group}" if source else f"未知部署组：{args.group}")
+    requested = parse_groups(args.group)
+    missing = [group for group in requested if group not in available]
+    if missing:
+        label = "本次实验未准备部署组" if source else "未知部署组"
+        raise ValueError(f"{label}：{', '.join(missing)}")
     selected = [(index, group) for index, group in enumerate(groups, 1)
-                if group in available and (args.group is None or group == args.group)]
+                if group in available and (not requested or group in requested)]
     measurements = stages(config["benchmark"])
     serve_only = args.serve_only or args.startup_only or not measurements
     if serve_only:
@@ -100,9 +104,9 @@ def _plan(args: argparse.Namespace, config: dict, source: dict) -> _Plan:
         raise ValueError("所选测评不在已准备的范围内，请按所需测评开启新实验")
     previous = None
     if args.reuse is not None:
-        if not args.group or not any(s.id == args.stage and benchmark.full_gpqa_stage(s) for s in measurements):
-            raise ValueError("--reuse 需要指定 --group 和可复用的 GPQA --stage")
-        previous = args.reuse.expanduser().resolve() / args.group
+        if len(requested) != 1 or not any(s.id == args.stage and benchmark.full_gpqa_stage(s) for s in measurements):
+            raise ValueError("--reuse 需要指定 --group（仅限一个）和可复用的 GPQA --stage")
+        previous = args.reuse.expanduser().resolve() / requested[0]
         if not (previous / "aisbench-results.tar.gz").is_file():
             raise ValueError(f"未找到 GPQA 续跑归档：{previous / 'aisbench-results.tar.gz'}")
     return _Plan(selected, stage_ids, step, args.stage, previous, False)
@@ -144,7 +148,15 @@ def _measurement_command(manifest: Path, group: str, plan: _Plan, *options: str 
 
 
 def _options(args: argparse.Namespace) -> dict:
-    selected = {key: value for key in _RUN_OPTIONS if (value := getattr(args, key)) is not None and value is not False}
+    selected: dict = {}
+    for key in _RUN_OPTIONS:
+        value = getattr(args, key)
+        if key == "group":
+            if groups := parse_groups(value):
+                selected[key] = groups
+            continue
+        if value is not None and value is not False:
+            selected[key] = value
     if args.reuse is not None:
         selected["reuse"] = str(args.reuse.expanduser().resolve())
     return selected
@@ -156,16 +168,21 @@ def _restore_options(args: argparse.Namespace, source: dict) -> None:
             continue
         if key in ("serve_only", "startup_only") and (args.serve_only or args.startup_only):
             continue
-        if getattr(args, key) in (None, False):
+        if getattr(args, key) in (None, False, []):
             setattr(args, key, Path(value) if key == "reuse" else value)
 
 
 def _run_command(args: argparse.Namespace, option: str, path: Path) -> list[str]:
     command = [sys.executable, "-EP", "-B", str(ROOT.parent), "experiment", "run", option, str(path)]
     for key, value in _options(args).items():
-        command.append("--" + key.replace("_", "-"))
-        if value is not True:
-            command.append(str(value))
+        flag = "--" + key.replace("_", "-")
+        if isinstance(value, list):
+            for item in value:
+                command.extend([flag, str(item)])
+        elif value is True:
+            command.append(flag)
+        else:
+            command.extend([flag, str(value)])
     if args.return_at is not None:
         command.extend(["--return-at", args.return_at.isoformat()])
     return command
@@ -384,7 +401,7 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         config = load_snapshot(manifest)
         run_id = source["runtime_id"]
     else:
-        manifest = (args.config or ROOT / "deployment-a5-128-129.pkl").expanduser().resolve()
+        manifest = args.config.expanduser().resolve()
         try:
             config = load_deployment(manifest, **overrides)
         except (OSError, ValueError) as error:

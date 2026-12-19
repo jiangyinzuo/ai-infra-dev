@@ -1,0 +1,7 @@
+amends "../../groups/a5-pool.pkl"
+import "../../benchmarks.pkl"
+import "../../sites/lianqiuhu-a5.pkl" as site
+
+prefill { ...site.node(128) }
+decode { ...site.node(129) }
+benchmark { tasks = benchmarks.perfTasks }

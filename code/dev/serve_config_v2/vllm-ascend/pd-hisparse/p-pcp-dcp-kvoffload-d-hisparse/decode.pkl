@@ -1,6 +1,0 @@
-import "common.pkl"
-
-serve = common.decode
-
-// 本配置在 8 张 D 卡上运行，TP2 × DP4，HiSparse 管理 host KVCache。
-output { value = serve }

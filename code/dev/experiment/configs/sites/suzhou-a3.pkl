@@ -1,0 +1,12 @@
+// 苏州 A3 集群站点配置（133 做 P、135 做 D，含 bindfs_home 区分）。
+modelPath = "/mnt/weight/GLM-5.3-0day-W8A8C8-A3"
+
+prefill: Dynamic = new {
+  host = "suzhou-a3-team1-133"
+  bindfs_home = "/home/jiangyinzuo-a3-pd"
+  model = modelPath
+}
+decode: Dynamic = new {
+  host = "suzhou-a3-team1-135"
+  model = modelPath
+}

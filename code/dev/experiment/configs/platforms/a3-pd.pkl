@@ -1,0 +1,16 @@
+amends "pd.pkl"
+
+// A3 双机 16 卡硬件与运行基线（不含实验组与主机）。
+npu_platform = "a3"
+runtime_dir = "~/ai-infra-dev-runtime-data/glm53-a3-hisparse-pd"
+env { ["HCCL_BUFFSIZE"] = "200" }
+local imagePullBudget = 36000000000
+local npuIds = new Listing { 0; 1; 2; 3; 4; 5; 6; 7; 8; 9; 10; 11; 12; 13; 14; 15 }
+prefill {
+  image_pull_min_free_bytes = imagePullBudget
+  devices = npuIds
+}
+decode {
+  image_pull_min_free_bytes = imagePullBudget
+  devices = npuIds
+}

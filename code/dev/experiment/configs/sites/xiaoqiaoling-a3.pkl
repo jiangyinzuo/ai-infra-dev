@@ -1,0 +1,7 @@
+// 小桥岭 A3 集群站点配置。
+modelPath = "/mnt/weight/GLM-5.3-w8a8c8"
+
+function node(id: Int): Dynamic = new {
+  host = "xiaoqiaoling-a3-\(id)"
+  model = modelPath
+}
