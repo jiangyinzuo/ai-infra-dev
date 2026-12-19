@@ -29,11 +29,11 @@ def worktree_name(value: str) -> str:
 
 
 def add_deployment_arguments(parser) -> None:
-    from .coordinators import COORDINATORS, DEFAULT_COORDINATOR
+    from .coordinators import COORDINATOR_NAMES, DEFAULT_COORDINATOR
 
     parser.add_argument("--worktree", type=worktree_name, metavar="NAME",
                         help="覆盖 Pkl 顶层及所有组的 vllm_ascend_worktree，填 code/vllm-ascend-workspace/ 下的目录名")
-    parser.add_argument("--coordinator", choices=tuple(COORDINATORS),
+    parser.add_argument("--coordinator", choices=COORDINATOR_NAMES,
                         help=f"覆盖 P/D 调度器类型，默认 {DEFAULT_COORDINATOR}")
 
 
@@ -66,7 +66,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     options = run.add_argument_group("实验编排参数")
     source = options.add_mutually_exclusive_group(required=True)
     source.add_argument("--config", type=Path, metavar="FILE.pkl",
-                        help="部署清单（内置入口见 code/dev/experiment/configs/manifests/，也支持自定义 .pkl；需要控制端 Pkl CLI：https://pkl-lang.org/）")
+                        help="部署清单（内置入口见 code/dev/configs/experiment/manifests/，也支持自定义 .pkl；需要控制端 Pkl CLI：https://pkl-lang.org/）")
     source.add_argument("--runtime-dir", type=Path, metavar="DIR", help="继续已暂停的 runtime；本机工作区须干净且提交号匹配")
     add_deployment_arguments(options)
     options.add_argument("--group", action="append", help="仅处理指定的部署组，可重复或用逗号分隔以自由组合对比")
@@ -99,7 +99,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         "--config",
         type=Path,
         metavar="FILE.pkl",
-        help="连 SSH 只读预检并预览 Pkl 清单（内置入口见 code/dev/experiment/configs/manifests/，也支持自定义 .pkl；自动选镜像、算容器名、检查宿主机与运行中容器；需要 Pkl CLI）",
+        help="连 SSH 只读预检并预览 Pkl 清单（内置入口见 code/dev/configs/experiment/manifests/，也支持自定义 .pkl；自动选镜像、算容器名、检查宿主机与运行中容器；需要 Pkl CLI）",
     )
     inputs.add_argument("--evidence", type=Path, metavar="DIR", help="离线读取实验目录的解析清单和证据，无需 SSH 或 Pkl CLI")
     add_deployment_arguments(inspect)

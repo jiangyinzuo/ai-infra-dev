@@ -15,7 +15,7 @@ from conftest import load_manifest_offline
 DEV = Path(__file__).resolve().parents[1]
 EXPERIMENT = DEV / "experiment"
 INSTALLER = EXPERIMENT / "vllm-ascend/runtime_prepare.py"
-MANIFESTS = EXPERIMENT / "configs/manifests"
+MANIFESTS = DEV / "configs/experiment/manifests"
 MANIFEST = MANIFESTS / "a3/suzhou-hisparse-133-135.pkl"
 
 

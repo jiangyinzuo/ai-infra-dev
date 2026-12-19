@@ -21,7 +21,13 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from experiment.cli import add_deployment_arguments, deployment_overrides
-from experiment.coordinators import CoordinatorContext, Readiness, get_coordinator
+from experiment.coordinators import (
+    CoordinatorContext,
+    Readiness,
+    build_coordinator,
+    coordinator_readiness,
+    coordinator_spec,
+)
 from experiment.deployment import (
     ascend_worktree,
     coordinator_name,
@@ -53,7 +59,7 @@ from experiment.topology import backend_roles, client_role, endpoint_port
 from experiment.vllm_serve_config_validate import (
     validate_vllm_serve_group,
 )
-from serve_config_v2.native import scenario_file
+from serve_config.native import scenario_file
 from serve_resources import choose_npu_devices, device_visibility_variable, load_npu_summary, parse_npu_ids
 from tiny_random import read_tiny_preset, tiny_model_args
 
@@ -343,9 +349,9 @@ exec {shlex.join(entrypoint)} serve "$VLLM_TINY_MODEL_DIR" --tokenizer "$1" "${{
     decode = backends[decoder_role]
     proxy_port = endpoint_port(config)
     name = coordinator_name(config, group)
-    coordinator = get_coordinator(name)
+    spec = coordinator_spec(config, name)
     custom = (selected.get("proxy") or {}).get("command")
-    frontend = coordinator.build(CoordinatorContext(
+    frontend = build_coordinator(spec, CoordinatorContext(
         prefill=prefill, decode=decode, port=proxy_port,
         layerwise=_uses_layerwise_mooncake(scenarios["decode"]["kv-transfer-config"]),
         decode_worktree=decode.worktree, frozen_sources=source_dirs is not None,
@@ -355,7 +361,7 @@ exec {shlex.join(entrypoint)} serve "$VLLM_TINY_MODEL_DIR" --tokenizer "$1" "${{
         "proxy", decode.host, decode.container, decode.address, proxy_port, frontend.command,
         {**no_proxy, **frontend.environment, _VISIBLE_DEVICES: ""}, decode.checkout,
         commit=commit, worktree=frontend.cwd, coordinator=name,
-        readiness=coordinator.readiness, preflight=coordinator.preflight,
+        readiness=coordinator_readiness(spec), preflight=tuple(spec.get("preflight") or ()),
         chat_smoke_model=chat_smoke_model,
     )
 

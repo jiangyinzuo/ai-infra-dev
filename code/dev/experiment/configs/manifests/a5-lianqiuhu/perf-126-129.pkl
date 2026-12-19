@@ -1,8 +1,0 @@
-// P 使用 129（Ascend950PR），D 使用 126（Ascend950DT）。
-amends "../../groups/a5-pool.pkl"
-import "../../benchmarks.pkl"
-import "../../sites/lianqiuhu-a5.pkl" as site
-
-prefill { ...site.node(129) }
-decode { ...site.node(126) }
-benchmark { tasks = benchmarks.perfTasks }

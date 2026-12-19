@@ -3,7 +3,7 @@
 import json
 from pathlib import Path
 
-from .coordinators import COORDINATORS
+from .coordinators import COORDINATOR_NAMES
 
 
 def launch_services(directory: Path) -> dict[str, dict]:
@@ -20,11 +20,11 @@ def service_log_path(directory: Path, role: str, entry: dict, suffix: str = ".lo
     if role != "proxy":
         return path
     name = entry.get("coordinator")
-    if isinstance(name, str) and name in COORDINATORS:
+    if isinstance(name, str) and name in COORDINATOR_NAMES:
         return directory / f"{name}{suffix}"
     # Paused preparations have no launch.json yet.
     if not path.is_file():
-        for name in COORDINATORS:
+        for name in COORDINATOR_NAMES:
             candidate = directory / f"{name}{suffix}"
             if candidate.is_file():
                 return candidate

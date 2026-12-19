@@ -1,0 +1,21 @@
+amends "../platforms/a3-pd.pkl"
+import "../../vllm-ascend/pd-hisparse/profiles.pkl" as profiles
+import "../../vllm-ascend/pd-hisparse/baseline.pkl" as baseline
+
+// A3 双机 HiSparse 对照组（D 端开启 HiSparse，对比 P 端 DCP 1 vs 16），不含主机信息。
+required_op_symbols {
+  "aclnnHisparseResolveResidency"
+  "aclnnKvQuantSparseFlashAttentionVllm"
+}
+
+local function a3Hisparse(dcpSize: Int): Dynamic = (baseline.hisparse(profiles.a3, 16, 1, dcpSize, true)) {
+  decode {
+    `decode-context-parallel-size` = 1
+    `kv-transfer-config` { kv_load_failure_policy = "fail" }
+  }
+}
+
+groups {
+  ["p-dcp1-d-hisparse"] { ...a3Hisparse(1) }
+  ["p-dcp16-d-hisparse"] { ...a3Hisparse(16) }
+}

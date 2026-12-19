@@ -1,0 +1,8 @@
+// P 使用 129（Ascend950PR），D 使用 127（Ascend950DT）。
+amends "../../groups/a5-pool.pkl"
+import "../../../aisbench/default-plan.pkl" as defaultPlan
+import "../../sites/lianqiuhu-a5.pkl" as site
+
+prefill { ...site.node(129) }
+decode { ...site.node(127) }
+benchmark { tasks = defaultPlan.perfTasks }

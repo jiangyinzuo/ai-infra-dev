@@ -1,0 +1,24 @@
+amends "../schema.pkl"
+
+import "../../aisbench/default-plan.pkl" as defaultPlan
+
+// 所有 Ascend 实验共用的引擎环境与默认测评计划（适用于单机与 P/D）。
+served_model = "glm"
+setup = #"""
+  set -e
+  source /usr/local/Ascend/ascend-toolkit/set_env.sh
+  # CANN_VERSION 可能不含补丁后缀，使用 toolkit 脚本导出的实际安装目录。
+  source "${ASCEND_HOME_PATH:?toolkit 未设置 ASCEND_HOME_PATH}/share/info/ascendnpu-ir/bin/set_env.sh"
+  source /usr/local/Ascend/nnal/atb/set_env.sh --cxx_abi="${ATB_CXX_ABI:-1}"
+  """#
+env {
+  ["VLLM_USE_V2_MODEL_RUNNER"] = "1"
+  ["HF_HUB_OFFLINE"] = "1"
+  ["PYTORCH_NPU_ALLOC_CONF"] = "expandable_segments:True"
+  ["TASK_QUEUE_ENABLE"] = "1"
+  ["HCCL_OP_EXPANSION_MODE"] = "AIV"
+}
+benchmark {
+  dataset_source_dir = "/mnt/share/datasets/gpqa_diamond"
+  tasks = defaultPlan.tasks
+}

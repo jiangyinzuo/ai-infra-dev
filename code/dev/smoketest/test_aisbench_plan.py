@@ -6,8 +6,8 @@ from pathlib import Path
 import pytest
 
 DEV = Path(__file__).resolve().parents[1]
-SCHEMA = DEV / "aisbench/plan-schema.pkl"
-MANIFEST = DEV / "experiment/configs/manifests/a5-lianqiuhu/hisparse-128-129.pkl"
+SCHEMA = DEV / "configs/aisbench/plan-schema.pkl"
+MANIFEST = DEV / "configs/experiment/manifests/a5-lianqiuhu/hisparse-128-129.pkl"
 
 
 def preview(plan, *extra):

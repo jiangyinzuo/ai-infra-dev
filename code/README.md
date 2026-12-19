@@ -3,7 +3,7 @@
 在干净的 `ai-infra-dev` 工作区中，用同一份清单预览和运行实验。以下命令在仓库根目录执行。
 
 ```bash
-config=code/dev/experiment/configs/manifests/a5-hidevlab/tiny-glm53.pkl
+config=code/dev/configs/experiment/manifests/a5-hidevlab/tiny-glm53.pkl
 tree=vllm-ascend-push-p-dcp-pcp-kvoffload-d-hisparse
 python3 code/dev experiment inspect --config "$config" --worktree "$tree"
 python3 code/dev experiment run --config "$config" --worktree "$tree"
@@ -15,7 +15,7 @@ python3 code/dev experiment run --config "$config" --worktree "$tree"
 
 ```bash
 python3 code/dev experiment run \
-  --config code/dev/experiment/configs/manifests/a5-hidevlab/perf.pkl \
+  --config code/dev/configs/experiment/manifests/a5-hidevlab/perf.pkl \
   --worktree "$tree" \
   --group kvoffload --group dcp-4 --group pcp2-dcp4-kvoffload
 ```

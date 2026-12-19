@@ -52,6 +52,18 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--dry-run", action="store_true", help="仅打印命令")
 
 
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+def _task_path(directory: Path, value: str) -> Path:
+    if value.startswith("repo:"):
+        relative = Path(value.removeprefix("repo:"))
+        if relative.is_absolute() or ".." in relative.parts:
+            raise ValueError(f"无效的 repo 任务路径：{value}")
+        return (_REPO_ROOT / relative).resolve()
+    return (directory / Path(value).expanduser()).resolve()
+
+
 def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     directory = Path.cwd()
     try:
@@ -84,7 +96,7 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     group_dir = output / args.group
     commands = [
         (stage.id, build_command(
-            stage, (directory / Path(stage.config).expanduser()).resolve(), address=args.host_ip, port=args.host_port,
+            stage, _task_path(directory, stage.config), address=args.host_ip, port=args.host_port,
             model_name=args.model_name, tokenizer_path=args.path, work_dir=group_dir / stage.id,
         ))
         for stage in jobs

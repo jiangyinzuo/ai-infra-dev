@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-from serve_config_v2.native import scenario_file
+from serve_config.native import scenario_file
 
 if TYPE_CHECKING:
     from .remote_process import ActiveProcess

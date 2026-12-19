@@ -185,32 +185,32 @@ _complete_ascend_worktrees() {
     compopt -o filenames 2>/dev/null || true
 }
 
-_complete_experiment_manifests() {
-    local current=${COMP_WORDS[COMP_CWORD]}
-    local base=${_cli_completion_command:-${COMP_WORDS[0]}} manifests_dir file rel name item existing
-    local -a manifest_matches=() local_matches=()
+_complete_config_tree() {
+    local subdir=$1 current=${COMP_WORDS[COMP_CWORD]}
+    local base=${_cli_completion_command:-${COMP_WORDS[0]}} root_dir file rel name item existing
+    local -a config_matches=() local_matches=()
     local has_space=0 seen
     base=${base%/}
     [[ $base != '~/'* ]] || base=$HOME/${base:2}
     base=${base%/__main__.py}
     if [[ $base == . ]]; then
-        manifests_dir=experiment/configs/manifests
+        root_dir=$subdir
     else
-        manifests_dir=$base/experiment/configs/manifests
+        root_dir=$base/$subdir
     fi
     COMPREPLY=()
-    if [[ -d $manifests_dir && $current != /* && $current != ./* && $current != ../* && $current != '~/'* ]]; then
+    if [[ -d $root_dir && $current != /* && $current != ./* && $current != ../* && $current != '~/'* ]]; then
         while IFS= read -r -d '' file; do
-            rel=${file#"$manifests_dir"/}
+            rel=${file#"$root_dir"/}
             name=${file##*/}
-            if [[ -z $current || ( $current == "$manifests_dir"* && $file == "$current"* ) || $rel == "$current"* || $name == "$current"* ]]; then
-                manifest_matches+=("$file")
+            if [[ -z $current || ( $current == "$root_dir"* && $file == "$current"* ) || $rel == "$current"* || $name == "$current"* ]]; then
+                config_matches+=("$file")
                 [[ $file != *[[:space:]]* ]] || has_space=1
             fi
-        done < <(find "$manifests_dir" -type f -name '*.pkl' -print0 2>/dev/null | LC_ALL=C sort -z)
+        done < <(find "$root_dir" -type f -name '*.pkl' -print0 2>/dev/null | LC_ALL=C sort -z)
     fi
-    if ((${#manifest_matches[@]} > 0)) && [[ -z $current || $current == "$manifests_dir" || $current == "$manifests_dir/"* ]]; then
-        COMPREPLY=("${manifest_matches[@]}")
+    if ((${#config_matches[@]} > 0)) && [[ -z $current || $current == "$root_dir" || $current == "$root_dir/"* ]]; then
+        COMPREPLY=("${config_matches[@]}")
         if ((has_space)); then
             compopt -o filenames 2>/dev/null || true
         else
@@ -218,7 +218,7 @@ _complete_experiment_manifests() {
         fi
         return
     fi
-    COMPREPLY=("${manifest_matches[@]}")
+    COMPREPLY=("${config_matches[@]}")
     mapfile -t local_matches < <(compgen -f -X '!*.pkl' -- "$current"; compgen -d -- "$current")
     for item in "${local_matches[@]}"; do
         [[ -n $item ]] || continue
@@ -231,7 +231,7 @@ _complete_experiment_manifests() {
         done
         ((seen)) || COMPREPLY+=("$item")
     done
-    if ((${#local_matches[@]} == 0 && ${#manifest_matches[@]} > 0 && !has_space)); then
+    if ((${#local_matches[@]} == 0 && ${#config_matches[@]} > 0 && !has_space)); then
         compopt +o filenames 2>/dev/null || true
     else
         compopt -o filenames 2>/dev/null || true
@@ -267,8 +267,7 @@ _build_complete() {
         if ((COMP_CWORD == start + 1)); then
             _complete_values -h --help -- prepare run summary
         elif [[ $previous == --plan ]]; then
-            mapfile -t COMPREPLY < <(compgen -f -X '!*.pkl' -- "$current"; compgen -d -- "$current")
-            compopt -o filenames 2>/dev/null || true
+            _complete_config_tree configs/aisbench
         elif [[ $action == -- || $previous == --output || $previous == --dataset-cache || $previous == --path || $previous == --source || $previous == --model || $previous == --*-config || ( $previous == "$action" && $action != run && $current != -* ) ]]; then
             mapfile -t COMPREPLY < <(compgen -f -- "$current")
             compopt -o filenames 2>/dev/null || true
@@ -300,7 +299,7 @@ _build_complete() {
             return
         fi
         case $previous in
-            --config) _complete_experiment_manifests ;;
+            --config) _complete_config_tree configs/experiment/manifests ;;
             --worktree) _complete_ascend_worktrees ;;
             --coordinator) _complete_values example-proxy mindie-motor-coord ;;
             --evidence|--runtime-dir|--reuse) _complete_directories ;;
@@ -325,11 +324,7 @@ _build_complete() {
             vllm-dev) _complete_values -h --help install ;;
         esac
     elif [[ ( $resource == vllm || $resource == vllm-ascend ) && ${COMP_WORDS[start+1]:-} == serve && $previous == --config ]]; then
-        local candidate
-        while IFS= read -r candidate; do
-            [[ $candidate == *.pkl || -d $candidate ]] && COMPREPLY+=("$candidate")
-        done < <(compgen -f -- "$current")
-        compopt -o filenames +o default +o bashdefault 2>/dev/null || true
+        _complete_config_tree "configs/$resource"
     else
         case $previous in
             --host) _ssh_usg_complete "$HOME/.ssh/config" ;;

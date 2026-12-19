@@ -145,9 +145,9 @@ def test_machine_recipe_selects_model_and_four_devices_without_prompt(resources,
     monkeypatch.setitem(sys.modules, "serve_resources", resources)
     from local_pd import role_devices
     from serve import select_resources
-    from serve_config_v2 import read_recipe, recipe_from_mapping
+    from serve_config import read_recipe, recipe_from_mapping
 
-    path = dev / "serve_config_v2/vllm-ascend/pd-hisparse/tiny-glm53/pd-single-machine-xiaoqiaoling-a5-125.pkl"
+    path = dev / "configs/vllm-ascend/pd-hisparse/tiny-glm53/pd-single-machine-xiaoqiaoling-a5-125.pkl"
     recipe = read_recipe(path)
     args = SimpleNamespace(resource="vllm-ascend", model=None, devices=None)
     monkeypatch.setattr("builtins.input", lambda _: pytest.fail("unexpected interactive selection"))

@@ -225,13 +225,13 @@ def test_forwarded_gpu_recipe_preserves_model_selection(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "path", [str(DEV), *sys.path])
     import local_pd
     from serve import launch_config, select_resources
-    from serve_config_v2 import recipe_from_mapping
+    from serve_config import recipe_from_mapping
 
     cli = runpy.run_path(str(DEV / "__main__.py"))
-    recipe = DEV / "serve_config_v2/vllm/pd/glm-5.3-hisparse-pd-push.pkl"
+    recipe = DEV / "configs/vllm/pd/glm-5.3-hisparse-pd-push.pkl"
     args, _ = cli["parse_args"](["vllm", "serve", "--config", str(recipe), "--devices", "GPU-Z,GPU-A"])
     forwarded, _ = cli["parse_args"](shlex.split(cli["remote_command"](args))[3:])
-    monkeypatch.setattr("serve_config_v2.read_recipe", lambda _: pytest.fail("Pkl evaluation on the target"))
+    monkeypatch.setattr("serve_config.read_recipe", lambda _: pytest.fail("Pkl evaluation on the target"))
     monkeypatch.setattr("serve_resources.choose_devices", lambda devices, resource, count: devices)
     # The target needs only its native proxy and the evaluated recipe transported by the controller.
     monkeypatch.setattr(local_pd, "ROOT", tmp_path)

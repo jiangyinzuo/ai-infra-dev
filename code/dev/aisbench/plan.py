@@ -137,4 +137,4 @@ def read_plan(path: Path) -> dict:
 
     if path.suffix != ".pkl":
         raise ValueError(f"测评计划须为 .pkl：{path}")
-    return evaluate(path, Path(__file__).with_name("plan-schema.pkl"))
+    return evaluate(path, Path(__file__).resolve().parents[1] / "configs/aisbench/plan-schema.pkl")

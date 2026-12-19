@@ -1,0 +1,7 @@
+amends "../../groups/a3-hisparse.pkl"
+import "../../../aisbench/default-plan.pkl" as defaultPlan
+import "../../sites/xiaoqiaoling-a3.pkl" as site
+
+prefill { ...site.node(25) }
+decode { ...site.node(29) }
+benchmark { tasks = defaultPlan.accuracyTasks }

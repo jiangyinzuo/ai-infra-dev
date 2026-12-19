@@ -1,0 +1,21 @@
+amends "plan-schema.pkl"
+
+// python3 code/dev aisbench run --plan code/dev/configs/aisbench/default-plan.pkl --host-port 8000 --model-name MODEL --path TOKENIZER --output RESULTS
+// config 和 preparer 使用 repo: 路径（独立 aisbench run 与跨目录 experiment 清单共用）。
+tasks {
+  for (n in List(1, 8, 16, 32, 48, 64)) {
+    new {
+      name = "perf"
+      config = "repo:code/dev/aisbench/perf/config.py"
+      preparer = "repo:code/dev/aisbench/perf/preparer.py"
+      aisbench_args { "--mode"; "perf"; "--batch-size"; "\(n)"; "--num-prompts"; "\(n)" }
+    }
+  }
+  new {
+    name = "accuracy"
+    config = "repo:code/dev/aisbench/gpqa/config.py"
+    preparer = "repo:code/dev/aisbench/gpqa/preparer.py"
+    source = "train.jsonl"
+    aisbench_args { "--mode"; "all"; "--dump-eval-details" }
+  }
+}

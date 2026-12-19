@@ -10,8 +10,8 @@ from conftest import load_manifest_offline
 
 DEV = Path(__file__).resolve().parents[1]
 EXPERIMENT = DEV / "experiment"
-SCHEMA = EXPERIMENT / "configs/schema.pkl"
-PERF_MANIFEST = EXPERIMENT / "configs/manifests/a5-lianqiuhu/perf-128-129.pkl"
+SCHEMA = DEV / "configs/experiment/schema.pkl"
+PERF_MANIFEST = DEV / "configs/experiment/manifests/a5-lianqiuhu/perf-128-129.pkl"
 
 _DEFAULT_SETUP = "source /usr/local/Ascend/ascend-toolkit/set_env.sh"
 _DEFAULT_COMMAND = ["python3", "-c", "from memcache_hybrid import MetaService; MetaService.main()"]

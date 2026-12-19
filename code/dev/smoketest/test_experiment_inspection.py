@@ -41,7 +41,7 @@ def test_perf_plan_renders_proxy_steps_and_handles_absent_containers(monkeypatch
     from experiment.inspection import cli, context
     from experiment.orchestration import host_prepare
 
-    manifest = DEV / "experiment/configs/manifests/a5-lianqiuhu/perf-126-129.pkl"
+    manifest = DEV / "configs/experiment/manifests/a5-lianqiuhu/perf-126-129.pkl"
     config = load_manifest_offline(manifest, monkeypatch)
     monkeypatch.setattr(context, "load_deployment", lambda _: config)
     monkeypatch.setattr(context, "controller_revision", lambda: {"ai_infra_dev_commit": "f" * 40})

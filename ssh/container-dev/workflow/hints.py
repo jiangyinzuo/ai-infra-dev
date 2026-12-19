@@ -131,9 +131,11 @@ def show_dev(args, *, resource=None):
     recipe = ["--config", str(config)] if config is not None else []
     resource = resource or getattr(args, "resource", None)
     resource = resource if resource in ("vllm", "vllm-ascend") else "vllm-ascend"
-    launch_source = recipe or [
-        "--config", str(dev / "serve_config_v2" / resource / "single/qwen3.5-0.8b.pkl")
-    ]
+    default_recipe = {
+        "vllm": dev / "configs/vllm/single/deepseek-v3.2-hisparse.pkl",
+        "vllm-ascend": dev / "configs/vllm-ascend/single/glm53-w4a4c8-mxfp4-tp8.pkl",
+    }[resource]
+    launch_source = recipe or ["--config", str(default_recipe)]
     title = "vLLM GPU Dev" if resource == "vllm" else "vLLM Ascend Dev"
     print("  " + color(title, "1;35", stream), file=stream)
     if getattr(args, "command", None) == "containers":

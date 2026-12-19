@@ -45,8 +45,8 @@ def stop(state, timeout=30):
 
 
 def launch_config(resource, directory, recipe):
-    from serve_config_v2 import PDRecipe
-    from serve_config_v2.native import render_scenario
+    from serve_config import PDRecipe
+    from serve_config.native import render_scenario
 
     if recipe.platform is not None:
         expected = "vllm" if recipe.platform == "cuda" else "vllm-ascend"
@@ -351,7 +351,7 @@ def show_service_logs(directory, resource):
 
 def execute(args):
     action = "log" if getattr(args, "print_log", False) else args.serve_action
-    from serve_config_v2 import read_recipe, recipe_from_mapping
+    from serve_config import read_recipe, recipe_from_mapping
 
     recipe = None
     if getattr(args, "rendered_config", None) is not None:

@@ -1,0 +1,7 @@
+amends "../../groups/a5-pool.pkl"
+import "../../../aisbench/default-plan.pkl" as defaultPlan
+import "../../sites/lianqiuhu-a5.pkl" as site
+
+prefill { ...site.node(126) }
+decode { ...site.node(127) }
+benchmark { tasks = defaultPlan.perfTasks }

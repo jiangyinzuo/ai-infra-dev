@@ -284,7 +284,7 @@ def test_ascend_serve_config_completion(tmp_path, action):
 @pytest.mark.parametrize("resource", ["vllm", "vllm-ascend"])
 def test_serve_config_path_completion(tmp_path, resource):
     dev = tmp_path / "code/dev"
-    recipes = dev / "serve_config_v2" / resource / "single"
+    recipes = dev / "configs" / resource / "single"
     recipes.mkdir(parents=True)
     (recipes / "small model.pkl").touch()
     (recipes / "small model.yaml").touch()
@@ -386,7 +386,7 @@ def test_experiment_completion(tmp_path):
         ]
     assert set(complete(tmp_path, [*inspect, "--config", "site"])) == {"site configs", "site deployment.pkl"}
     # 空输入和按 manifests 子路径/文件名补全内置清单，同时保留 ./ 等自定义路径补全。
-    manifests_root = SSH.parent / "code/dev/experiment/configs/manifests"
+    manifests_root = SSH.parent / "code/dev/configs/experiment/manifests"
     empty_configs = complete(tmp_path, [*run, "--config", ""])
     assert str(manifests_root / "a5-hidevlab/perf.pkl") in empty_configs
     assert str(manifests_root / "a3/suzhou-hisparse-133-135.pkl") in empty_configs
@@ -401,9 +401,9 @@ def test_experiment_completion(tmp_path):
     ]
     assert complete(tmp_path, [*run, "--config", "./site"]) == ["./site deployment.pkl", "./site configs"]
     assert complete(tmp_path, ["python3", "code/dev", "experiment", "run", "--config", "a5-h"], cwd=SSH.parent) == [
-        "code/dev/experiment/configs/manifests/a5-hidevlab/accuracy.pkl",
-        "code/dev/experiment/configs/manifests/a5-hidevlab/perf.pkl",
-        "code/dev/experiment/configs/manifests/a5-hidevlab/tiny-glm53.pkl",
+        "code/dev/configs/experiment/manifests/a5-hidevlab/accuracy.pkl",
+        "code/dev/configs/experiment/manifests/a5-hidevlab/perf.pkl",
+        "code/dev/configs/experiment/manifests/a5-hidevlab/tiny-glm53.pkl",
     ]
     assert complete(tmp_path, [*run, "--step", "2", "--se"]) == ["--serve-only"]
     return_time = [*experiment, "return-time"]

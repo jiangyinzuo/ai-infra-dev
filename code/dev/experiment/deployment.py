@@ -10,12 +10,12 @@ from aisbench.plan import stages
 from pkl_config import evaluate
 from tiny_random import read_tiny_preset
 
-from .coordinators import DEFAULT_COORDINATOR, EXAMPLE_PROXY, get_coordinator
+from .coordinators import DEFAULT_COORDINATOR, EXAMPLE_PROXY, coordinator_spec
 from .image_selection import BuildIterator, HostProber, resolve_deployment_images
 from .network import deployment_networks
 from .topology import backend_roles
 
-SCHEMA_PATH = Path(__file__).with_name("configs") / "schema.pkl"
+SCHEMA_PATH = Path(__file__).resolve().parents[1] / "configs/experiment/schema.pkl"
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
@@ -108,6 +108,7 @@ def _check_deployment(config: dict, directory: Path) -> None:
     if standalone:
         if config.pop("coordinator", None) is not None:
             raise ValueError("coordinator 仅适用于 P/D 部署")
+        config.pop("coordinators", None)
         if config.get("memcache_meta_service") is not None:
             raise ValueError("memcache_meta_service 需要 P/D 部署")
     else:
@@ -129,8 +130,8 @@ def _check_deployment(config: dict, directory: Path) -> None:
             raise ValueError(f"{name} 的 vllm_worktree 需要与 vllm_ascend_worktree 分别指定不同目录")
         if not standalone:
             kind = coordinator_name(config, name)
-            coordinator = get_coordinator(kind)
-            if coordinator.requires_worktree and ascend is None and group["proxy"] is None:
+            spec = coordinator_spec(config, kind)
+            if spec.get("requires_worktree") and ascend is None and group["proxy"] is None:
                 raise ValueError(f"{name} 的 {kind} 需要 proxy.command 或 vllm_ascend_worktree")
     validate_memcache_meta_service(config, directory)
 

@@ -46,7 +46,7 @@ def test_dev_hints_only_for_containers_and_use_created_name(monkeypatch, capsys)
     assert f"{sync} --worktree '<NAME>'\n" in output
     assert f"python3 {dev} vllm-ascend install --host suzhou-one" in output
     assert f"python3 {dev} vllm-ascend install --compile-ops" in output
-    config = dev / "serve_config_v2/vllm-ascend/single/qwen3.5-0.8b.pkl"
+    config = dev / "configs/vllm-ascend/single/glm53-w4a4c8-mxfp4-tp8.pkl"
     assert f"python3 {dev} vllm-ascend serve --config {config} --host suzhou-one" in output
     assert f"python3 {dev} vllm-ascend serve stop" in output
     assert f"python3 {dev} vllm-dev install" in output
@@ -75,7 +75,8 @@ def test_dev_serve_hints_preserve_explicit_resource(monkeypatch, capsys):
     for resource in ("vllm", "vllm-ascend"):
         hints.show_dev(SimpleNamespace(resource=resource, host="localhost"))
         output = capsys.readouterr().err
-        config = dev / "serve_config_v2" / resource / "single/qwen3.5-0.8b.pkl"
+        default_name = "deepseek-v3.2-hisparse.pkl" if resource == "vllm" else "glm53-w4a4c8-mxfp4-tp8.pkl"
+        config = dev / "configs" / resource / "single" / default_name
         assert f"python3 {dev} {resource} serve --config {config}" in output
         assert f"python3 {dev} {resource} serve stop" in output
         other = "vllm-ascend" if resource == "vllm" else "vllm"

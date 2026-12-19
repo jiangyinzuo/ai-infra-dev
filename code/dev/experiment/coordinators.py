@@ -1,18 +1,21 @@
-"""Build the command and readiness check for each P/D coordinator."""
+"""Render the launch command and readiness probe for a P/D coordinator from Pkl specs."""
 
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
+
+from pkl_config import evaluate
 
 EXAMPLE_PROXY = "example-proxy"
 MINDIE_MOTOR_COORD = "mindie-motor-coord"
-# vLLM-Ascend 从 PR #24319 引入 mindie-motor-coord 运行时依赖。
-# 多实例高并发调度时预期性能优于 example-proxy，默认采用 Motor。
 DEFAULT_COORDINATOR = MINDIE_MOTOR_COORD
+COORDINATOR_NAMES = (EXAMPLE_PROXY, MINDIE_MOTOR_COORD)
+COORDINATOR_CONFIG = Path(__file__).resolve().parents[1] / "configs/coordinator.pkl"
 
 
 class Endpoint(Protocol):
@@ -47,44 +50,6 @@ class Readiness:
     check_body: Callable[[bytes], bool] | None = None
 
 
-@dataclass(frozen=True)
-class Coordinator:
-    build: Callable[[CoordinatorContext], CoordinatorLaunch]
-    readiness: Readiness
-    requires_worktree: bool = False
-    preflight: tuple[str, ...] = ()
-
-
-def _example_proxy(ctx: CoordinatorContext) -> CoordinatorLaunch:
-    cwd = None
-    if ctx.custom_command:
-        command = ctx.custom_command
-    else:
-        if ctx.decode_worktree is None:
-            raise ValueError("example-proxy 需要 vllm_ascend_worktree 或 proxy.command")
-        file = ("load_balance_proxy_layerwise_server_example.py" if ctx.layerwise
-                else "load_balance_proxy_server_example.py")
-        script = ctx.decode_worktree / "examples/disaggregated_prefill_v1" / file
-        command = ["python3", str(script)]
-        if ctx.frozen_sources:
-            cwd = ctx.decode_worktree
-    return CoordinatorLaunch([
-        *command, "--host", ctx.decode.address, "--port", str(ctx.port),
-        "--prefiller-hosts", ctx.prefill.address, "--prefiller-ports", str(ctx.prefill.port),
-        "--decoder-hosts", ctx.decode.address, "--decoder-ports", str(ctx.decode.port),
-    ], cwd=cwd)
-
-
-def _mindie_motor_coord(ctx: CoordinatorContext) -> CoordinatorLaunch:
-    # Layerwise Mooncake needs concurrent dispatch with callbacks to the Coordinator on D.
-    return CoordinatorLaunch([
-        "python3", "-m", "coord", "--host", ctx.decode.address, "--port", str(ctx.port),
-        "--prefill", f"{ctx.prefill.address}:{ctx.prefill.port}",
-        "--decode", f"{ctx.decode.address}:{ctx.decode.port}",
-        "--dispatch-mode", "cdp" if ctx.layerwise else "cpcd",
-    ], environment={"POD_IP": ctx.decode.address} if ctx.layerwise else {})
-
-
 def _mindie_motor_ready(body: bytes) -> bool:
     # /v1/models can answer after a model is discovered on just one side.
     try:
@@ -94,21 +59,63 @@ def _mindie_motor_ready(body: bytes) -> bool:
         return False
 
 
-COORDINATORS = {
-    EXAMPLE_PROXY: Coordinator(_example_proxy, Readiness("/healthcheck"), requires_worktree=True),
-    MINDIE_MOTOR_COORD: Coordinator(
-        _mindie_motor_coord, Readiness("/v1/models", _mindie_motor_ready),
-        preflight=(
-            "bash", "-ec",
-            "python3 -m coord --help >/dev/null || { "
-            "echo '请使用带有 mindie-motor-coord 独立启动入口的镜像，或选择 --coordinator example-proxy' >&2; exit 1; }",
-        ),
-    ),
+_READINESS_CHECKS: dict[str, Callable[[bytes], bool] | None] = {
+    "http_ok": None,
+    "motor_models": _mindie_motor_ready,
 }
 
 
-def get_coordinator(name: str) -> Coordinator:
-    try:
-        return COORDINATORS[name]
-    except KeyError as error:
-        raise ValueError(f"未知 Coordinator 类型 {name}，可选类型为 {', '.join(COORDINATORS)}") from error
+@lru_cache(maxsize=1)
+def _default_specs() -> dict[str, dict[str, Any]]:
+    return evaluate(COORDINATOR_CONFIG, COORDINATOR_CONFIG)["coordinators"]
+
+
+def coordinator_spec(config: Mapping[str, Any], name: str) -> Mapping[str, Any]:
+    specs = config.get("coordinators")
+    if isinstance(specs, Mapping) and name in specs:
+        return specs[name]
+    defaults = _default_specs()
+    if name in defaults:
+        return defaults[name]
+    available = ", ".join(specs if isinstance(specs, Mapping) else defaults)
+    raise ValueError(f"未知 Coordinator 类型 {name}，可选类型为 {available}")
+
+
+def coordinator_readiness(spec: Mapping[str, Any]) -> Readiness:
+    check = spec.get("readiness_check", "http_ok")
+    if check not in _READINESS_CHECKS:
+        raise ValueError(f"未知 Coordinator 就绪检查类型：{check}")
+    return Readiness(spec["readiness_path"], _READINESS_CHECKS[check])
+
+
+def _substitute(template: str, values: Mapping[str, str]) -> str:
+    rendered = template
+    for key, value in values.items():
+        rendered = rendered.replace("{" + key + "}", value)
+    return rendered
+
+
+def build_coordinator(spec: Mapping[str, Any], ctx: CoordinatorContext) -> CoordinatorLaunch:
+    values = {
+        "decode_address": ctx.decode.address,
+        "port": str(ctx.port),
+        "prefill_address": ctx.prefill.address,
+        "prefill_port": str(ctx.prefill.port),
+        "decode_port": str(ctx.decode.port),
+    }
+    cwd = None
+    if ctx.custom_command and (template_args := spec.get("custom_args")):
+        command = [*ctx.custom_command, *(_substitute(arg, values) for arg in template_args)]
+    else:
+        script_rel = (spec.get("layerwise_script") or spec.get("script")) if ctx.layerwise else spec.get("script")
+        if script_rel:
+            if ctx.decode_worktree is None:
+                raise ValueError(f"{spec['name']} 需要 vllm_ascend_worktree 或 proxy.command")
+            values["script"] = str(ctx.decode_worktree / script_rel)
+            if ctx.frozen_sources:
+                cwd = ctx.decode_worktree
+        template = (spec.get("layerwise_command") or spec["command"]) if ctx.layerwise else spec["command"]
+        command = [_substitute(arg, values) for arg in template]
+    env_template = {**(spec.get("env") or {}), **(spec.get("layerwise_env") or {} if ctx.layerwise else {})}
+    environment = {key: _substitute(val, values) for key, val in env_template.items()}
+    return CoordinatorLaunch(command, cwd=cwd, environment=environment)

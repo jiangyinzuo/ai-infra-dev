@@ -11,7 +11,7 @@ import yaml
 
 DEV = Path(__file__).resolve().parents[1]
 EXPERIMENT = DEV / "experiment"
-BASE = EXPERIMENT / "configs/manifests/a5-lianqiuhu/hisparse-128-129.pkl"
+BASE = DEV / "configs/experiment/manifests/a5-lianqiuhu/hisparse-128-129.pkl"
 GROUP = "p-dcp-d"
 
 
@@ -133,7 +133,7 @@ def test_cli_rejects_invalid_overrides(deploy, flags):
 
 
 def test_coordinator_rejected_for_standalone_deployments(deploy):
-    manifest = EXPERIMENT / "configs/manifests/a3/xiaoqiaoling-29-startup.pkl"
+    manifest = DEV / "configs/experiment/manifests/a3/xiaoqiaoling-29-startup.pkl"
     with pytest.raises(ValueError, match="coordinator 仅适用于 P/D"):
         deploy.load_deployment(manifest, coordinator="mindie-motor-coord")
 
@@ -250,3 +250,21 @@ def test_inspect_and_status_keep_current_and_historical_logs(deploy, manifest, t
     entry = next(step for step in build_plan(ctx).ordered_commands() if step.component == GROUP + "/proxy")
     assert entry.log == log
     assert _log_paths(RunSource(None, None, group_dir=root))["proxy"] == str(log)
+
+
+def test_coordinator_spec_comes_from_pkl_and_supports_manifest_amendments(deploy, manifest):
+    with manifest.open("a") as file:
+        file.write('''coordinators {
+  ["mindie-motor-coord"] {
+    env { ["MOTOR_EXTRA"] = "from-{decode_address}" }
+    command { "--custom-flag"; "enabled" }
+  }
+}
+''')
+    config = deploy.load_deployment(manifest)
+    assert set(config["coordinators"]) == {"mindie-motor-coord", "example-proxy"}
+    _, _, motor = deploy.services(config, GROUP, manifest.parent, dry_run=True)
+    assert motor.command[-2:] == ["--custom-flag", "enabled"]
+    assert motor.environment["MOTOR_EXTRA"] == "from-192.0.2.11"
+    assert motor.readiness.path == "/v1/models"
+    assert motor.preflight[0] == "bash"

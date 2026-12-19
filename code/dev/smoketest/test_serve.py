@@ -106,7 +106,7 @@ def test_ascend_runtime_directories_manage_independent_services(service_environm
             words = shlex.split(cli["remote_command"](args))
         forwarded, _ = cli["parse_args"](words[3:])
         with monkeypatch.context() as target:
-            target.setattr("serve_config_v2.read_recipe", lambda path: pytest.fail("Pkl invoked on target"))
+            target.setattr("serve_config.read_recipe", lambda path: pytest.fail("Pkl invoked on target"))
             return service.execute(forwarded)
 
     states = []
@@ -192,7 +192,7 @@ env: Mapping<String, String> = new { ["TEST_ROLE_ENV"] = "some 'quoted' value" }
         words = shlex.split(cli["remote_command"](args))
         args, _ = cli["parse_args"](words[3:])
         recipe.unlink()
-        monkeypatch.setattr("serve_config_v2.read_recipe", lambda path: pytest.fail("Pkl invoked on target"))
+        monkeypatch.setattr("serve_config.read_recipe", lambda path: pytest.fail("Pkl invoked on target"))
 
     (tmp_path / "vllm").write_text(
         "#!" + sys.executable + "\nimport os,sys,time\n"

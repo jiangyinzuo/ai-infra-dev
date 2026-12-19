@@ -380,8 +380,8 @@ def test_auto_fetches_missing_remote_commit_and_unshallows_if_needed(tmp_path):
 def test_all_checked_in_manifests_evaluate_cleanly_without_container_field():
     from pkl_config import evaluate
 
-    schema = EXPERIMENT / "configs/schema.pkl"
-    manifests_root = EXPERIMENT / "configs/manifests"
+    schema = DEV / "configs/experiment/schema.pkl"
+    manifests_root = DEV / "configs/experiment/manifests"
     manifests = sorted(manifests_root.rglob("*.pkl"))
     assert manifests
     for manifest in manifests:

@@ -1,0 +1,97 @@
+module Coordinator
+
+typealias Name = "mindie-motor-coord" | "example-proxy"
+typealias Text = String(!isEmpty)
+typealias ReadinessCheck = "http_ok" | "motor_models"
+
+class CoordinatorSpec {
+  name: Name
+  // 占位符由控制器在启动前替换：{decode_address} / {port} / {prefill_address} / {prefill_port} / {decode_port} / {script}
+  command: Listing<Text>(!isEmpty)
+  layerwise_command: Listing<Text>(!isEmpty)? = null
+  // 当实验组通过 proxy.command 指定自定义启动入口时，追加这些端点参数。
+  custom_args: Listing<Text> = new {}
+  env: Mapping<Text, String> = new {}
+  layerwise_env: Mapping<Text, String> = new {}
+  // 相对 vllm_ascend_worktree 的脚本路径（仅需要工作树脚本的调度器填写）。
+  script: Text(!startsWith("/"))? = null
+  layerwise_script: Text(!startsWith("/"))? = null
+  readiness_path: Text(startsWith("/"))
+  readiness_check: ReadinessCheck = "http_ok"
+  preflight: Listing<Text> = new {}
+  requires_worktree: Boolean = false
+}
+
+local function motorCommand(dispatchMode: String): Listing<Text> = new {
+  "python3"
+  "-m"
+  "coord"
+  "--host"
+  "{decode_address}"
+  "--port"
+  "{port}"
+  "--prefill"
+  "{prefill_address}:{prefill_port}"
+  "--decode"
+  "{decode_address}:{decode_port}"
+  "--dispatch-mode"
+  dispatchMode
+}
+
+// vLLM-Ascend 从 PR #24319 引入 mindie-motor-coord 运行时依赖。
+// 多实例高并发调度时预期性能优于 example-proxy，默认采用 Motor。
+// Layerwise Mooncake 需要启用 concurrent dispatch（cdp）并注入 POD_IP 供回调。
+mindieMotorCoord: CoordinatorSpec = new {
+  name = "mindie-motor-coord"
+  command = motorCommand("cpcd")
+  layerwise_command = motorCommand("cdp")
+  layerwise_env {
+    ["POD_IP"] = "{decode_address}"
+  }
+  readiness_path = "/v1/models"
+  readiness_check = "motor_models"
+  preflight {
+    "bash"
+    "-ec"
+    "python3 -m coord --help >/dev/null || { echo '请使用带有 mindie-motor-coord 独立启动入口的镜像，或选择 --coordinator example-proxy' >&2; exit 1; }"
+  }
+}
+
+exampleProxy: CoordinatorSpec = new {
+  name = "example-proxy"
+  script = "examples/disaggregated_prefill_v1/load_balance_proxy_server_example.py"
+  layerwise_script = "examples/disaggregated_prefill_v1/load_balance_proxy_layerwise_server_example.py"
+  custom_args {
+    "--host"
+    "{decode_address}"
+    "--port"
+    "{port}"
+    "--prefiller-hosts"
+    "{prefill_address}"
+    "--prefiller-ports"
+    "{prefill_port}"
+    "--decoder-hosts"
+    "{decode_address}"
+    "--decoder-ports"
+    "{decode_port}"
+  }
+  command {
+    "python3"
+    "{script}"
+    ...custom_args
+  }
+  readiness_path = "/healthcheck"
+  requires_worktree = true
+}
+
+byName: Mapping<Name, CoordinatorSpec> = new {
+  ["mindie-motor-coord"] = mindieMotorCoord
+  ["example-proxy"] = exampleProxy
+}
+
+defaultCoordinator: Name = "mindie-motor-coord"
+
+function render(cfg: module): String = new JsonRenderer { omitNullProperties = false }.renderDocument(new Dynamic {
+  default_coordinator = cfg.defaultCoordinator
+  coordinators = cfg.byName
+})

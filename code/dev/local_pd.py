@@ -13,8 +13,8 @@ import sys
 import tempfile
 import time
 
-from serve_config_v2.native import render_scenario
-from serve_config_v2.parallelism import device_count, parallelism
+from serve_config.native import render_scenario
+from serve_config.parallelism import device_count, parallelism
 from serve_resources import device_visibility_variable, parse_npu_ids
 from tiny_random import tiny_model_args
 

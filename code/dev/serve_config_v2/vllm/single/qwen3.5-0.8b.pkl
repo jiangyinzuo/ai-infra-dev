@@ -1,3 +1,0 @@
-amends "../../common/qwen3.5-0.8b.pkl"
-
-platform = "cuda"

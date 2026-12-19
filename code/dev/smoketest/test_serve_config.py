@@ -9,20 +9,19 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 
-GPU_PD = ROOT / "serve_config_v2/vllm/pd"
+GPU_PD = ROOT / "configs/vllm/pd"
 
 
 @pytest.mark.parametrize(("backend", "stem", "count"), [
-    ("vllm", "qwen3.5-0.8b", 1), ("vllm-ascend", "qwen3.5-0.8b", 1),
     ("vllm", "deepseek-v3.2-hisparse", 1), ("vllm", "deepseek-v3.2-dp2-ep1", 2),
     ("vllm", "qwen3-next-kv-groups", 1),
 ])
 def test_single_recipe_targets_its_backend(tmp_path, backend, stem, count):
     import yaml
     from serve import launch_config
-    from serve_config_v2 import read_recipe, recipe_from_mapping
+    from serve_config import read_recipe, recipe_from_mapping
 
-    recipe = read_recipe(ROOT / "serve_config_v2" / backend / "single" / (stem + ".pkl"))
+    recipe = read_recipe(ROOT / "configs" / backend / "single" / (stem + ".pkl"))
     target = recipe_from_mapping(json.loads(json.dumps(vars(recipe))))
     assert target.device_count == count
     _, _, native_yaml = launch_config(backend, tmp_path, target)
@@ -45,9 +44,9 @@ def test_single_recipe_targets_its_backend(tmp_path, backend, stem, count):
 
 
 def test_ascend_glm_mxfp4_tp8_preserves_native_launch_config():
-    from serve_config_v2 import read_recipe
+    from serve_config import read_recipe
 
-    recipe = read_recipe(ROOT / "serve_config_v2/vllm-ascend/single/glm53-w4a4c8-mxfp4-tp8.pkl")
+    recipe = read_recipe(ROOT / "configs/vllm-ascend/single/glm53-w4a4c8-mxfp4-tp8.pkl")
     assert recipe.device_count == 8
     assert recipe.env == {
         "HCCL_OP_EXPANSION_MODE": "AIV",
@@ -92,9 +91,9 @@ def test_ascend_glm_mxfp4_tp8_preserves_native_launch_config():
 ])
 def test_tiny_glm53_single_host_pd_teaching_recipe(tmp_path, name, kv_dtype, protocol):
     from serve import launch_config
-    from serve_config_v2 import read_recipe
+    from serve_config import read_recipe
 
-    path = ROOT / "serve_config_v2/vllm-ascend/pd-hisparse/tiny-glm53" / name
+    path = ROOT / "configs/vllm-ascend/pd-hisparse/tiny-glm53" / name
     recipe = read_recipe(path)
     _, _, rendered = launch_config("vllm-ascend", tmp_path, recipe)
     assert recipe.device_count == 4
@@ -126,7 +125,7 @@ def test_tiny_glm53_single_host_pd_teaching_recipe(tmp_path, name, kv_dtype, pro
 @pytest.mark.parametrize("devices", [0, -1, 2, True, "4", [], [0, 1], [0, 1, 2, 2],
                                      [0, 1, 2, -1], [0, 1, True, 3], [0, 1, "2", 3]])
 def test_invalid_recipe_devices_rejected(devices):
-    from serve_config_v2 import recipe_from_mapping
+    from serve_config import recipe_from_mapping
 
     with pytest.raises(ValueError, match="devices"):
         recipe_from_mapping({"serve": {"tensor-parallel-size": 4}, "env": {}, "devices": devices})
@@ -136,7 +135,7 @@ def test_invalid_recipe_devices_rejected(devices):
     ("4", 4), ("List(3, 1, 2, 0)", [3, 1, 2, 0]), ("new Listing { 3; 1; 2; 0 }", [3, 1, 2, 0]),
 ])
 def test_pkl_devices_survive_remote_forwarding(tmp_path, setting, expected):
-    from serve_config_v2 import read_recipe, recipe_from_mapping
+    from serve_config import read_recipe, recipe_from_mapping
 
     path = tmp_path / "role.pkl"
     path.write_text(f"devices = {setting}\nserve: Dynamic = new {{ `tensor-parallel-size` = 4 }}\n")
@@ -146,8 +145,8 @@ def test_pkl_devices_survive_remote_forwarding(tmp_path, setting, expected):
 
 
 @pytest.mark.parametrize(("resource", "recipe", "count", "default_model"), [
-    ("vllm-ascend", ROOT / "serve_config_v2/vllm-ascend/pd-hisparse/tiny-glm53/pd.pkl", 4, None),
-    ("vllm-ascend", ROOT / "serve_config_v2/vllm-ascend/pd-hisparse/tiny-glm53/pd-single-machine-xiaoqiaoling-a5-125.pkl",
+    ("vllm-ascend", ROOT / "configs/vllm-ascend/pd-hisparse/tiny-glm53/pd.pkl", 4, None),
+    ("vllm-ascend", ROOT / "configs/vllm-ascend/pd-hisparse/tiny-glm53/pd-single-machine-xiaoqiaoling-a5-125.pkl",
      4, "/mnt/weight/GLM-5.3-BF16"),
     ("vllm", GPU_PD / "deepseek-v3.2-hisparse-pd.pkl", 2, "deepseek-ai/DeepSeek-V3.2"),
 ])
@@ -155,13 +154,13 @@ def test_forwarded_local_pd_needs_only_resolved_recipe(tmp_path, monkeypatch, re
     import runpy
     import shlex
     from serve import launch_config
-    from serve_config_v2 import recipe_from_mapping
+    from serve_config import recipe_from_mapping
 
     monkeypatch.setattr(sys, "path", sys.path.copy())
     cli = runpy.run_path(str(ROOT / "__main__.py"))
     args, _ = cli["parse_args"]([resource, "serve", "--config", str(recipe)])
     forwarded, _ = cli["parse_args"](shlex.split(cli["remote_command"](args))[3:])
-    monkeypatch.setattr("serve_config_v2.read_recipe", lambda _: pytest.fail("target attempted Pkl evaluation"))
+    monkeypatch.setattr("serve_config.read_recipe", lambda _: pytest.fail("target attempted Pkl evaluation"))
     parsed = recipe_from_mapping(forwarded.rendered_config)
     _, _, resolved = launch_config(forwarded.resource, tmp_path, parsed)
     assert parsed.device_count == count
@@ -181,7 +180,7 @@ def test_forwarded_local_pd_needs_only_resolved_recipe(tmp_path, monkeypatch, re
     ("glm-5.3-hisparse-pd-mooncake.pkl", "pull", True, True),
 ])
 def test_gpu_pd_recipe(filename, mode, hisparse, mooncake):
-    from serve_config_v2 import read_recipe
+    from serve_config import read_recipe
 
     recipe = read_recipe(GPU_PD / filename)
     assert (recipe.platform, recipe.device_count) == ("cuda", 2)
@@ -259,7 +258,7 @@ def test_gpu_pd_recipe(filename, mode, hisparse, mooncake):
 
 def test_gpu_pd_roles_preserve_tiny_preset_quantization(tmp_path):
     from local_pd import gpu_role_command
-    from serve_config_v2 import read_recipe
+    from serve_config import read_recipe
 
     recipe = read_recipe(GPU_PD / "glm-5.3-hisparse-pd-push.pkl")
     quantization = {"quant_method": "custom"}

@@ -14,8 +14,8 @@ from conftest import load_manifest_offline
 DEV = Path(__file__).resolve().parents[1]
 EXPERIMENT = DEV / "experiment"
 ASCEND = EXPERIMENT / "vllm-ascend"
-A5_MANIFEST = EXPERIMENT / "configs/manifests/a5-lianqiuhu/hisparse-128-129.pkl"
-PERF_MANIFEST = EXPERIMENT / "configs/manifests/a5-lianqiuhu/perf-128-129.pkl"
+A5_MANIFEST = DEV / "configs/experiment/manifests/a5-lianqiuhu/hisparse-128-129.pkl"
+PERF_MANIFEST = DEV / "configs/experiment/manifests/a5-lianqiuhu/perf-128-129.pkl"
 GPQA_SOURCE = Path("ais_bench/datasets/gpqa/gpqa_diamond.csv")
 A5_MAPPING = """NPU ID  Slot ID  Chip ID  Chip Phy-ID  Chip Name
 0 0 0 0 Ascend950DT
@@ -73,7 +73,7 @@ def test_tiny_hidevlab_recipe_runs_without_controller_snapshot(tmp_path, monkeyp
     monkeypatch.syspath_prepend(str(ASCEND))
     from deploy import services
 
-    manifest = EXPERIMENT / "configs/manifests/a5-hidevlab/tiny-glm53.pkl"
+    manifest = DEV / "configs/experiment/manifests/a5-hidevlab/tiny-glm53.pkl"
     config = load_manifest_offline(manifest, monkeypatch)
     group = "tiny-glm53-pd"
     for role, address in (("prefill", "192.0.2.20"), ("decode", "192.0.2.21")):
@@ -116,7 +116,7 @@ def test_tiny_chat_checks_coordinator_before_ready(tmp_path, monkeypatch, case):
     monkeypatch.syspath_prepend(str(ASCEND))
     import deploy
 
-    manifest = EXPERIMENT / "configs/manifests/a5-hidevlab/tiny-glm53.pkl"
+    manifest = DEV / "configs/experiment/manifests/a5-hidevlab/tiny-glm53.pkl"
     config = load_manifest_offline(manifest, monkeypatch)
     config["prefill"]["address"] = "192.0.2.20"
     config["decode"]["address"] = "192.0.2.21"
@@ -164,7 +164,7 @@ def test_tiny_auto_selection_uses_each_host_inventory_before_launch(tmp_path, mo
     import deploy
     from experiment.orchestration import run
 
-    manifest = EXPERIMENT / "configs/manifests/a5-hidevlab/tiny-glm53.pkl"
+    manifest = DEV / "configs/experiment/manifests/a5-hidevlab/tiny-glm53.pkl"
     config = load_manifest_offline(manifest, monkeypatch)
     config["skip-npu-util-check"] = skip_check
     config["chat_smoke_test"] = False
@@ -255,7 +255,7 @@ def test_skip_npu_util_check_preserves_parallel_card_count(tmp_path, monkeypatch
     monkeypatch.syspath_prepend(str(ASCEND))
     from deploy import services
 
-    manifest = EXPERIMENT / "configs/manifests/a5-hidevlab/tiny-glm53.pkl"
+    manifest = DEV / "configs/experiment/manifests/a5-hidevlab/tiny-glm53.pkl"
     config = load_manifest_offline(manifest, monkeypatch)
     config["prefill"]["devices"] = selection
     with pytest.raises(ValueError, match="TP×PP×PCP×DP=1，但选择了 2 张 NPU"):
@@ -892,7 +892,7 @@ def test_parallel_deployment_launches_both_backends_before_probing(tmp_path, mon
         def poll(self):
             return 1 if self.role == fail_role else None
 
-    config = load_manifest_offline(EXPERIMENT / "configs/manifests/a5-lianqiuhu/hisparse-126-127.pkl", monkeypatch)
+    config = load_manifest_offline(DEV / "configs/experiment/manifests/a5-lianqiuhu/hisparse-126-127.pkl", monkeypatch)
     config["coordinator"] = "example-proxy"
     plan = deploy.services(config, "p-dcp-d-hisparse", EXPERIMENT, dry_run=True)
     events = []
@@ -1367,7 +1367,7 @@ def test_a3_deployment_uses_sdma_with_matched_int8_scenarios(monkeypatch):
     monkeypatch.syspath_prepend(str(ASCEND))
     import deploy
 
-    config = load_manifest_offline(EXPERIMENT / "configs/manifests/a3/suzhou-hisparse-133-135.pkl", monkeypatch)
+    config = load_manifest_offline(DEV / "configs/experiment/manifests/a3/suzhou-hisparse-133-135.pkl", monkeypatch)
     a5 = load_manifest_offline(A5_MANIFEST, monkeypatch)
     config["coordinator"] = a5["coordinator"] = "example-proxy"
     launches = []
@@ -1406,7 +1406,7 @@ def test_a3_deployment_uses_sdma_with_matched_int8_scenarios(monkeypatch):
 def test_a3_device_override_requires_cards_for_effective_tp(tmp_path):
     manifest = tmp_path / "a3.pkl"
     manifest.write_text(
-        f'amends "{(EXPERIMENT / "configs/manifests/a3/suzhou-hisparse-133-135.pkl").as_uri()}"\n'
+        f'amends "{(DEV / "configs/experiment/manifests/a3/suzhou-hisparse-133-135.pkl").as_uri()}"\n'
         'image_tag = "test-a3"\n'
     )
     result = subprocess.run(

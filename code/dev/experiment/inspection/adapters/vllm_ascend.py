@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from serve_config_v2.native import render_scenario
+from serve_config.native import render_scenario
 from ssh_common.remote import REPO_ROOT
 
 from ...deployment import ascend_worktree, core_worktree

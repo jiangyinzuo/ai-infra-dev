@@ -1,0 +1,66 @@
+module Memcache
+
+typealias Text = String(!isEmpty)
+typealias Positive = Int(this > 0)
+typealias MemcachePort = Int(this >= 1025, this <= 65535)
+typealias MemcacheConfKey = Text(!contains("\n"), !contains("\r"))
+typealias MemcacheConfValue = String(!contains("\n"), !contains("\r")) | Int | Float | Boolean
+
+class MemcachePorts {
+  meta: MemcachePort
+  config_store: MemcachePort
+  metrics: MemcachePort
+}
+
+class MemcacheMetaService {
+  role: String(matches(Regex("^(prefill|decode)$")))
+  // Specify an existing container config file, or configure `mmc-local.conf` (and optional `mmc-meta.conf`)
+  // to have experiment run render both files. `{address}` is substituted at runtime with the resolved node IP.
+  config: Text(startsWith("/"))?
+  ports: MemcachePorts(Set(meta, config_store, metrics).length == 3)
+  setup: Text? = "source /usr/local/Ascend/ascend-toolkit/set_env.sh"
+  command: Listing<Text>(!isEmpty) = new {
+    "python3"
+    "-c"
+    "from memcache_hybrid import MetaService; MetaService.main()"
+  }
+  env: Mapping<Text, String>(!containsKey("MMC_META_CONFIG_PATH")) = new {
+    ["ASCEND_RT_VISIBLE_DEVICES"] = ""
+  }
+  `mmc-meta.conf`: Mapping<MemcacheConfKey, MemcacheConfValue>? = if (config == null) new Mapping<MemcacheConfKey, MemcacheConfValue> {
+    ["ock.mmc.meta_service_url"] = "tcp://{address}:\(ports.meta)"
+    ["ock.mmc.meta_service.config_store_url"] = "tcp://{address}:\(ports.config_store)"
+    ["ock.mmc.meta_service.metrics_url"] = "http://{address}:\(ports.metrics)"
+    ["ock.mmc.log_level"] = "info"
+  } else null
+  `mmc-local.conf`: Mapping<MemcacheConfKey, MemcacheConfValue>(
+    containsKey("ock.mmc.local_service.protocol"),
+    containsKey("ock.mmc.local_service.dram.size")
+  )? = Null(new Mapping<MemcacheConfKey, MemcacheConfValue> {
+    ["ock.mmc.meta_service_url"] = "tcp://{address}:\(ports.meta)"
+    ["ock.mmc.local_service.config_store_url"] = "tcp://{address}:\(ports.config_store)"
+    ["ock.mmc.local_service.world_size"] = 256
+    ["ock.mmc.local_service.hbm.size"] = "0GB"
+    ["ock.mmc.local_service.max.hbm.size"] = "0GB"
+    ["ock.mmc.local_service.storage.enabled"] = false
+    ["ock.mmc.log_level"] = "info"
+  })
+  startup_timeout_seconds: Positive = 30
+}
+
+// 可复用的 MemCache MetaService 池化积木（保留全部 mmc-meta/mmc-local 默认键）。
+pool: MemcacheMetaService = forPool("device_urma", "20GB")
+
+function forPool(protocol: String, dramSize: String): MemcacheMetaService = new {
+  role = "prefill"
+  ports {
+    meta = 18650
+    config_store = 18651
+    metrics = 18652
+  }
+  `mmc-local.conf` {
+    ["ock.mmc.local_service.protocol"] = protocol
+    ["ock.mmc.local_service.dram.size"] = dramSize
+    ["ock.mmc.local_service.max.dram.size"] = dramSize
+  }
+}

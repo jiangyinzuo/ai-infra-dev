@@ -1,0 +1,34 @@
+amends "../../platforms/a5-pd.pkl"
+import "../../sites/hidevlab.pkl" as site
+import "../../../vllm-ascend/pd-hisparse/tiny-glm53/common.pkl" as tiny
+
+// HideVLab A5 随机权重最小 P/D 冒烟测试（每端 1 卡，允许共卡，启动后执行 chat smoke；通过 --worktree 指定分支）。
+runtime_dir = "~/ai-infra-dev-runtime-data/glm53-tiny-pd-hidevlab"
+tiny_random = "repo:code/dev/tinyrandom_model/glm-5.3.json"
+chat_smoke_test = true
+`skip-npu-util-check` = true
+benchmark { tasks = new {} }
+env { ...site.env }
+
+prefill {
+  ...site.prefill
+  devices = 1
+}
+decode {
+  ...site.decode
+  devices = 1
+}
+proxy { port = site.proxyPort }
+
+local singleRank = (tiny.base) {
+  `tensor-parallel-size` = 1
+  `gpu-memory-utilization` = 0.05
+  `no-enable-prefix-caching` = true
+}
+local transfer = (tiny.mooncake) { kv_load_failure_policy = "fail" }
+groups {
+  ["tiny-glm53-pd"] {
+    prefill = (singleRank) { `kv-transfer-config` = (transfer) { kv_role = "kv_producer" } }
+    decode = (singleRank) { `kv-transfer-config` = (transfer) { kv_role = "kv_consumer" } }
+  }
+}
