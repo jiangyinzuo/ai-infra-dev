@@ -23,6 +23,9 @@ export type Config = typeof defaultDims & {
   model: Model
   corpus: Corpus
   split: boolean
+  kvPool: boolean
+  layerwise: boolean
+  layers: number
   recompute: 'ignore' | 'mla' | 'linear'
   tokens: number
   vocabSize: number
@@ -40,7 +43,7 @@ export type Config = typeof defaultDims & {
   decodeSP: boolean
 }
 
-export type Stage = Pick<Config, 'model' | 'corpus' | 'qHeads' | 'kvHeads' | 'tokens' | 'vocabSize' | 'tp' | 'pcp' | 'dcp' | 'interleave' | 'sp'> & {
+export type Stage = Pick<Config, 'model' | 'corpus' | 'qHeads' | 'kvHeads' | 'tokens' | 'vocabSize' | 'tp' | 'pcp' | 'dcp' | 'interleave' | 'sp' | 'layers'> & {
   side: Side
   plan: ReturnType<typeof promptPlan>
   dims: ReturnType<typeof dimensions>
@@ -108,8 +111,9 @@ export function promptPlan({ split, tokens, recompute }: Config) {
 // 两端使用相同模型。分离时各自配置并行度和 KV 的 interleave size。
 export function stages(config: Config): Stage[] {
   const { tp, pcp, dcp, qHeads, kvHeads, interleave, model } = config
+  const layers = Math.max(1, Math.min(3, Math.round(config.layers || 1)))
   const plan = promptPlan(config)
-  const shared = { qHeads, kvHeads, plan, corpus:config.corpus, vocabSize:config.vocabSize, model, dims: dimensions(config) }
+  const shared = { qHeads, kvHeads, plan, corpus:config.corpus, vocabSize:config.vocabSize, model, layers, dims: dimensions(config) }
   const prefill: Stage = { ...shared, tokens:plan.prefill, sp: config.sp && tp > 1, tp, pcp, dcp, interleave, side: config.split ? 'P' : 'R' }
   if (!config.split) return [prefill]
   const decode: Stage = {

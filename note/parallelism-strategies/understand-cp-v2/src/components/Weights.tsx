@@ -1,3 +1,4 @@
+import type { CSSProperties } from 'react'
 import type { Stage, Rank, Weight, WeightName } from '../core/layout.ts'
 import * as L from '../core/layout.ts'
 import { ownerText, rangeText, sequence, widthOf, within } from '../format.ts'
@@ -67,16 +68,80 @@ export function WeightTile({ r, name, caption }: { r: Rank; name: WeightName; ca
     <span className="dims">{weightDimensions(w)}</span><span>{caption}</span></span>
 }
 
-export function WeightRows({ s, r, inspect }: { s: Stage; r: Rank; inspect: () => void }) {
+function StackedWeightMatrix({
+  w,
+  layers,
+  activeLayer,
+  active = false,
+  global = false,
+  mini = false,
+}: {
+  w: Weight
+  layers: number
+  activeLayer?: number
+  active?: boolean
+  global?: boolean
+  mini?: boolean
+}) {
+  if (layers <= 1) return <WeightMatrix w={w} global={global} mini={mini} />
+  // Render back-to-front (L_{N-1} behind top-right -> L0 front bottom-left) as real stacked matrix layers.
+  const indicesBackToFront = sequence(layers, i => layers - 1 - i)
+  const stepPx = mini ? 3.5 : 6
+  return (
+    <span
+      className={`weight-stack${mini ? ' weight-stack-mini' : ' weight-stack-detail'}`}
+      style={{ '--layers': layers, '--stack-step': `${stepPx}px` } as CSSProperties}
+    >
+      {indicesBackToFront.map(l => {
+        const isCurrent = active && activeLayer === l
+        const isDimmed = active && activeLayer !== undefined && activeLayer !== l
+        const cls = [
+          'stack-slice',
+          `stack-l${l}`,
+          isCurrent ? 'stack-slice-active' : '',
+          isDimmed ? 'stack-slice-dim' : '',
+        ].filter(Boolean).join(' ')
+        return (
+          <span
+            key={l}
+            className={cls}
+            data-layer={l}
+            style={{ '--l': l } as CSSProperties}
+          >
+            <WeightMatrix w={w} global={global} mini={mini} />
+          </span>
+        )
+      })}
+    </span>
+  )
+}
+
+export function WeightRows({ s, r, inspect, activeWeights, activeLayer }: {
+  s: Stage; r: Rank; inspect: () => void; activeWeights?: ReadonlySet<WeightName>; activeLayer?: number
+}) {
   const weights = r.weights.filter(w => used(s,w))
   const split = weights.findIndex(w => w.axis === 'head')
   const lines = split < 0 ? [weights] : [weights.slice(0,split), weights.slice(split)]
+  const dimOthers = !!activeWeights && activeWeights.size > 0
   return <div className="weight-group">
     {lines.map((line,i) => <div key={i} className="weight-line">
-      {line.map(w => <button key={w.name} className="small-w" onClick={inspect} data-inspect={`${s.side}-${r.id}`}
-        title={`${s.side}${r.id} · ${w.name} · ${weightMeaning(w)} · ${weightDimensions(w)}`}>
-        <WeightMatrix w={w} global mini/><span>{nameOf(w)}</span>
-      </button>)}
+      {line.map(w => {
+        const active = !!activeWeights?.has(w.name)
+        const cls = active ? 'small-w weight-active' : dimOthers ? 'small-w weight-dim' : 'small-w'
+        const layerSuffix = s.layers > 1
+          ? ` · 共 ${s.layers} 层叠层权重${active && activeLayer !== undefined ? `（当前计算 L${activeLayer}）` : ''}`
+          : ''
+        return <button key={w.name} className={cls} onClick={inspect} data-inspect={`${s.side}-${r.id}`}
+          title={`${s.side}${r.id} · ${w.name} · ${weightMeaning(w)} · ${weightDimensions(w)}${layerSuffix}`}>
+          <StackedWeightMatrix w={w} layers={s.layers} activeLayer={activeLayer} active={active} global mini/>
+          <span className="w-name-row">
+            {nameOf(w)}
+            {s.layers > 1 && active && activeLayer !== undefined && (
+              <em className={`w-layer-pill l${activeLayer}`}>L{activeLayer}</em>
+            )}
+          </span>
+        </button>
+      })}
     </div>)}
   </div>
 }
@@ -126,9 +191,13 @@ export function Weights({ stage, rank }: { stage: Stage; rank: Rank }) {
     <p id="members">{groupDescription(stage, rank)}</p>
     <div id="matrices" ref={ref} className={model === 'mla' ? 'mla-weights' : ''}>
       {rank.weights.map(w => <div key={w.name} className={used(stage,w) ? 'mat' : 'mat inactive'} data-weight={w.name}>
-        <div className="mat-title"><b>{nameOf(w)}</b>{w.phase && <small>{w.phase === 'P' ? 'Prefill' : 'Decode'}{!used(stage,w) && ' 备用'}</small>}</div>
-        <WeightMatrix w={w} global/>
-        <span className="dims">本卡 {weightDimensions(w)}</span>
+        <div className="mat-title">
+          <b>{nameOf(w)}</b>
+          {stage.layers > 1 && <em className="mat-layers-badge">×{stage.layers} 层</em>}
+          {w.phase && <small>{w.phase === 'P' ? 'Prefill' : 'Decode'}{!used(stage,w) && ' 备用'}</small>}
+        </div>
+        <StackedWeightMatrix w={w} layers={stage.layers} global/>
+        <span className="dims">本卡 {weightDimensions(w)}{stage.layers > 1 ? ` × ${stage.layers} 层` : ''}</span>
         {w.axis !== 'full' && <small>全局 {weightDimensions(w,true)}</small>}
         <small>{weightMeaning(w)}</small>
       </div>)}

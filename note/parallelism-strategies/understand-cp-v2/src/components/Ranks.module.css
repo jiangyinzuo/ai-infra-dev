@@ -70,3 +70,243 @@
 .handoff tbody th { color: var(--navy); }
 .tail { padding: 2px 6px; color: #075c49; border-color: #83b6a9; font-weight: 600; }
 .tail[aria-pressed="true"] { color: white; background: var(--navy); }
+
+.player {
+  position: sticky;
+  top: 0;
+  z-index: 12;
+  display: grid;
+  gap: 7px;
+  padding: 10px 21px;
+  border-top: 1px solid #dde6ee;
+  border-bottom: 1px solid #d2dde8;
+  background: #fafcff;
+  box-shadow: 0 3px 10px #1837520d;
+}
+
+.playerTop {
+  display: flex;
+  align-items: center;
+  gap: 10px 14px;
+  flex-wrap: wrap;
+}
+
+.playerNav {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.stepBtn {
+  height: 31px;
+  padding: 0 11px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--navy);
+  border-color: #bfd0e2;
+  background: white;
+}
+
+.stepBtnPrimary {
+  color: white;
+  background: #2358b4;
+  border-color: #1f4ea1;
+}
+
+.stepBtnPrimary:hover:not(:disabled) {
+  color: white;
+  background: #1a4796;
+  border-color: #163d82;
+}
+
+.stepCounter {
+  min-width: 62px;
+  text-align: center;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.playerHeading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 320px;
+}
+
+.playerHeading strong {
+  font-size: 15px;
+  color: var(--navy);
+  line-height: 1.35;
+}
+
+.phaseBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  flex: none;
+}
+
+.phaseInit { --p: #54677a; background: #e8eef4; color: #364b5e; }
+.phasePrefill { --p: #294e7e; background: #e6effb; color: #1f487a; }
+.phaseHandoff { --p: #008368; background: #e4f6f1; color: #056450; }
+.phaseReplay { --p: #0a7a64; background: #e6f5f2; color: #075f4d; }
+.phaseDecode { --p: #6b46a8; background: #efe9fa; color: #56328f; }
+.phaseDone { --p: #0b7a5e; background: #dff4ec; color: #065a44; }
+
+.playerActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.actionBtn {
+  height: 29px;
+  padding: 0 10px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.actionBtn[aria-pressed="true"] {
+  color: white;
+  background: var(--navy);
+  border-color: var(--navy);
+}
+
+.timeline {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.segment {
+  flex: 1 1 0;
+  height: 8px;
+  min-width: 8px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: #dde5ee;
+  transition: background-color 140ms ease, transform 140ms ease;
+}
+
+.segment:hover {
+  background: color-mix(in srgb, var(--p) 55%, white);
+  transform: scaleY(1.25);
+}
+
+.segGap {
+  margin-left: 7px;
+}
+
+.segPast {
+  background: color-mix(in srgb, var(--p) 46%, white);
+}
+
+.segCurrent {
+  background: var(--p);
+  height: 10px;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--p) 22%, transparent);
+}
+
+.segOverview {
+  background: color-mix(in srgb, var(--p) 28%, #e4ebf2);
+}
+
+.playerFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 16px;
+  flex-wrap: wrap;
+}
+
+.stepDesc {
+  display: flex;
+  align-items: center;
+  gap: 6px 8px;
+  flex-wrap: wrap;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: #253b50;
+}
+
+.inlineJump {
+  padding: 1px 8px;
+  font-size: 12.5px;
+  color: var(--q);
+  border-color: #b7cceb;
+  background: #f2f7ff;
+}
+
+.producedChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 8px;
+  border-radius: 4px;
+  background: #e4f7f0;
+  border: 1px solid #7fc3ae;
+  color: #055945;
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.producedChip small {
+  font-weight: 500;
+  color: #236d5a;
+}
+
+.stateLegend {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  margin-right: 6px;
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.stateLegend > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.swatchLive,
+.swatchPartial,
+.swatchReleased,
+.swatchEmpty {
+  display: inline-block;
+  width: 12px;
+  height: 10px;
+  border-radius: 2px;
+}
+
+.swatchLive {
+  background: var(--q);
+}
+
+.swatchPartial {
+  background: color-mix(in srgb, var(--q) 42%, white);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--q) 52%, white);
+}
+
+.swatchReleased {
+  background: repeating-linear-gradient(
+    -45deg,
+    color-mix(in srgb, var(--q) 32%, white) 0 2.5px,
+    color-mix(in srgb, var(--q) 8%, white) 2.5px 5px
+  );
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--q) 34%, transparent);
+}
+
+.swatchEmpty {
+  background: #edf1f5;
+}

@@ -4,7 +4,7 @@ import { corpusLength, defaultVocabSize, poemLength, sampleTokens, type TokenInp
 
 const initial: Config = {
   ...defaultDims, model:'mla', corpus:'jiu', qHeads:8, kvHeads:1, tokens:16, vocabSize:defaultVocabSize, split:true,
-  recompute:'mla', tp:2, pcp:2, dcp:4, sp:false, interleave:2,
+  kvPool:false, layerwise:false, layers:1, recompute:'mla', tp:2, pcp:2, dcp:4, sp:false, interleave:2,
   decodeTP:2, decodePCP:1, decodeDCP:1, decodeSP:false, decodeInterleave:2,
 }
 
@@ -96,6 +96,12 @@ export function update(state: State, action: Action): State {
   }
   if (c.tp === 1) c.sp = false
   if (c.decodeTP === 1) c.decodeSP = false
+  if ('layerwise' in changes && changes.layerwise && !('layers' in changes) && c.layers < 2) {
+    c.layers = 2
+  }
+  if ('layers' in changes && Number.isFinite(c.layers)) {
+    c.layers = bound(Math.round(c.layers), 1, 3)
+  }
   const next = { ...state, config:c, notice, example:'' }
   if (validate(c)) return next
   if (c.vocabSize !== state.input.size || c.corpus !== state.input.corpus) next.input = sampleTokens(c.vocabSize,c.corpus)

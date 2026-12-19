@@ -1,7 +1,19 @@
-import { Fragment, useState, type CSSProperties, type ReactNode } from 'react'
+import { Fragment, useEffect, useState, type CSSProperties, type ReactNode } from 'react'
 import { copiesPerKV, countInRange, hasInput, inputStage, kvHeadForQuery, rankLayout, spSize, trace, type Group, type Stage, type Rank } from '../core/layout.ts'
 import { sequenceLayout } from '../features/sequence.ts'
 import { transferLimit, transferParts, transferSourcesDiffer, type TransferMode, type TransferPart } from '../features/transfer.ts'
+import {
+  buildForwardSteps,
+  buildStepFlights,
+  cacheTrackName,
+  poolTrackName,
+  resolveCellPhase,
+  resolvePoolCellPhase,
+  type CellPhase,
+  type ForwardStep,
+  type RankTrackKind,
+} from '../features/forward.ts'
+import { poolCellTooltip, poolReadersAt, poolStoreSummary, poolWriterTag, poolWritersAt } from '../features/kvPool.ts'
 import { corpusLength, corpusVerses } from '../core/tokens.ts'
 import { embeddingOwner, vocabShard } from '../features/embedding.ts'
 import { indices, pageSize, rangeText, sequence, within } from '../format.ts'
@@ -10,6 +22,8 @@ import { Grid, embedColor, padColor, useMatrixScale } from './Matrix.tsx'
 import { NumberBox, TokenPosition } from './NumberInputs.tsx'
 import { WeightRows } from './Weights.tsx'
 import { Parallelism } from './Parallelism.tsx'
+import { ForwardPlayer } from './ForwardPlayer.tsx'
+import { BlockFlightOverlay } from './BlockFlightOverlay.tsx'
 import styles from './Ranks.module.css'
 
 type View = { stages: Stage[]; state: State; dispatch: Dispatch }
@@ -74,10 +88,9 @@ function Poem({ state, dispatch, visible }: { state: State; dispatch: Dispatch; 
         <option value="jiu">李白《将进酒》</option>
         <option value="tao">《桃花源记》第一段</option>
       </select></label>
-      <span>每字或标点算一个 token。两段文本共用同一套模拟 ID，同字同 ID。</span>
-      {lines.length > 1 && <span>点字切换显示范围。当前显示位置 {rangeText([visible[0],visible.at(-1)!+1])}，共 {tokens} 个位置参与计算。</span>}
-      {tokens < corpusLength(corpus) && <button onClick={() => dispatch({ type:'configure', changes:{ tokens:corpusLength(corpus) } })}>{corpus === 'jiu' ? '使用全文' : '使用整段'}（{corpusLength(corpus)} 个 token）</button>}
-      {input.edited && <><button onClick={() => dispatch({ type:'restore-ids' })}>恢复原文</button><span>□ 表示示例文本以外的词条</span></>}
+      {lines.length > 1 && <span>显示 {rangeText([visible[0],visible.at(-1)!+1])} / {tokens}</span>}
+      {tokens < corpusLength(corpus) && <button onClick={() => dispatch({ type:'configure', changes:{ tokens:corpusLength(corpus) } })}>{corpus === 'jiu' ? '使用全文' : '使用整段'}（{corpusLength(corpus)}）</button>}
+      {input.edited && <button onClick={() => dispatch({ type:'restore-ids' })}>恢复原文</button>}
     </div>
     <div className={styles.verses} style={{ gridTemplateRows:`repeat(${Math.ceil(lines.length/3)}, auto)` }}>
       {lines.map(([start,end]) => <div key={start} className={start === visible[0] ? styles.currentVerse : styles.verse}>
@@ -95,9 +108,28 @@ function Poem({ state, dispatch, visible }: { state: State; dispatch: Dispatch; 
   </div>
 }
 
-type StageView = { s: Stage; state: State; dispatch: Dispatch; visible: number[]; source?: { p:Stage; mode:TransferMode } }
+type StageView = {
+  s: Stage
+  state: State
+  dispatch: Dispatch
+  visible: number[]
+  source?: { p: Stage; mode: TransferMode }
+  activeStep?: ForwardStep
+}
 
-function Tracks({ s, r, state, dispatch, visible, source }: StageView & { r: Rank }) {
+function isLivePhase(phase: CellPhase) {
+  return (
+    phase === 'active' ||
+    phase === 'resident' ||
+    phase === 'reading' ||
+    phase === 'partial' ||
+    phase === 'reducing' ||
+    phase === 'receiving' ||
+    phase === 'receiving-partial'
+  )
+}
+
+function Tracks({ s, r, state, dispatch, visible, source, activeStep }: StageView & { r: Rank }) {
   const { head, token } = state
   const { prompt,prefix,truncated } = s.plan
   const mla = s.model === 'mla'
@@ -107,12 +139,13 @@ function Tracks({ s, r, state, dispatch, visible, source }: StageView & { r: Ran
   const shard = vocabShard(s,r.p,r.t)
   const positions = indices([0,prompt])
 
-  function track(style:'embed'|'q'|'kv'|'cache'|'x'|'y'|'x0', label:ReactNode, text:string, part?:TransferPart) {
+  function track(style:RankTrackKind, label:ReactNode, text:string, part?:TransferPart, layerIdx = 0) {
     const cache = style === 'cache'
     const hidden = style === 'x' || style === 'y'
-    const match = style === 'q' ? within(head,r.q) : style === 'kv' || cache ? within(kv,part?.heads ?? r.kv) : true
+    const match = style === 'q' || style === 'o' ? within(head,r.q) : style === 'kv' || cache ? within(kv,part?.heads ?? r.kv) : true
+    const kvPool = state.config.kvPool
     // KVCache 由 DCP 决定落点。单 token 投影、SP 层间行和查表各自有独立的归属。
-    function active(i:number) {
+    function baseActive(i:number) {
       if (cache) return (s.side !== 'P' || i < s.tokens) && countInRange(s,r,i,i+1,true) > 0
       if (!hasInput(s,i)) return false
       if (style === 'embed') {
@@ -122,42 +155,120 @@ function Tracks({ s, r, state, dispatch, visible, source }: StageView & { r: Ran
       if (s.side === 'D' || i === prompt) return hidden ? decodeRow : r.projectNext
       return hidden ? layerRows.has(i) : countInRange(s,r,i,i+1,false) > 0
     }
+    function expandedActive(i:number) {
+      if ((style !== 'x' && style !== 'y') || !s.sp) return baseActive(i)
+      if (!hasInput(s,i)) return false
+      if (s.side === 'D' || i === prompt) return r.projectNext
+      return countInRange(s,r,i,i+1,false) > 0
+    }
+    function stateAt(i:number) {
+      return resolveCellPhase(activeStep,s,r,state.input,style,i,baseActive(i),expandedActive(i),layerIdx)
+    }
     const empty = s.side === 'D' && !cache && prefix === prompt
     function cell(i:number) {
-      const on = active(i)
+      const baseOn = baseActive(i)
+      const { phase, spGathered } = stateAt(i)
+      const on = isLivePhase(phase)
+      const released = phase === 'released'
       const local = on && s.side === 'D' && i === prefix && i < prompt
       const skipped = s.side === 'P' && i >= s.tokens
-      const from = part && on && i < prefix ? 'P'+part.sourceAt(i) : ''
-      const action = skipped ? 'P 不计算，留给 D' : from ? '复用 '+from+' 的 KVCache' :
-        local ? (cache ? 'D 本地写入 KVCache' : truncated ? 'D 首次计算' : 'D 重算') : on ? '有' : '无'
+      const fromPool = cache && kvPool && s.side === 'D' && on && i < prefix
+      const from = !fromPool && part && on && i < prefix ? 'P'+part.sourceAt(i) : ''
+      const cellTag = fromPool ? '池' : from || (local && cache ? 'D' : '')
+      const reserveTag = cache && s.side === 'D' && baseOn && (((Boolean(part) || kvPool) && i < prefix) || (i === prefix && i < prompt))
+      const action = skipped ? 'P 不计算，留给 D' :
+        released ? '已消费并释放' :
+        phase === 'temp-gather' ? 'DCP AllGather 临时前缀' :
+        phase === 'clearing' || phase === 'clearing-solid' ? 'ReduceScatter 移交给目标卡' :
+        !on ? (activeStep ? '尚未计算' : '无') :
+        phase === 'partial' || phase === 'receiving-partial' ? '局部和（待归约）' :
+        phase === 'reducing' ? '平移叠加求和' :
+        spGathered ? (style === 'kv' ? '经 PCP AllGather 从同列其他卡收集' : '经 TP AllGather 从同组其他卡收集') :
+        fromPool ? `从池化 Store L${layerIdx} 读取` :
+        from ? '复用 '+from+' 的 KVCache' :
+        local ? (cache ? 'D 本地写入 KVCache' : truncated ? 'D 首次计算' : 'D 重算') :
+        phase === 'reading' ? '读取中' : '有'
       const title = `${s.side}${r.id} · ${text} · 位置 ${i}「${state.input.characters[i]}」 · ID ${state.input.ids[i]} · ${action}`
+      const phaseCls =
+        phase === 'partial' ? 'partial' :
+        phase === 'reducing' ? 'reducing' :
+        phase === 'receiving' ? 'receiving' :
+        phase === 'receiving-partial' ? 'receiving-partial' :
+        phase === 'clearing' ? 'clearing' :
+        phase === 'clearing-solid' ? 'clearing-solid' :
+        phase === 'temp-gather' ? 'temp-gather' :
+        phase === 'active' ? 'step-new' :
+        phase === 'reading' ? 'step-reading' : ''
+      const classes = [
+        i === prompt ? '' : 'tok',
+        on ? 'on' : '',
+        released ? 'released' : '',
+        phaseCls,
+        spGathered ? 'sp-gathered' : '',
+        on && match && token === i ? 'focus' : '',
+      ].filter(Boolean).join(' ')
       return <button key={i} tabIndex={-1} data-pos={i} title={title} aria-label={title}
-        data-source={from || undefined} data-local-replay={local || undefined} data-p-skipped={skipped || undefined}
-        className={`${i === prompt ? '' : 'tok'}${on ? ' on' : ''}${on && match && token === i ? ' focus' : ''}`}
-        onClick={() => dispatch({ type:'token', value:i })}>{from || (local && cache ? 'D' : '')}</button>
+        data-source={fromPool ? 'POOL' : from || undefined} data-local-replay={local || undefined} data-p-skipped={skipped || undefined}
+        data-tag-slot={reserveTag || undefined}
+        className={classes}
+        onClick={() => dispatch({ type:'token', value:i })}>{cellTag}</button>
     }
-    return <div className={`data-row ${style}`} key={part?.heads[0] ?? style}>
+    let liveCount = 0
+    let rowNew = false
+    let rowReading = false
+    for (const i of positions) {
+      const { phase } = stateAt(i)
+      if (isLivePhase(phase) || phase === 'temp-gather') liveCount++
+      if (phase === 'active' || phase === 'reducing' || phase === 'receiving' || phase === 'receiving-partial' || phase === 'temp-gather') rowNew = true
+      if (phase === 'reading') rowReading = true
+    }
+    if (s.side !== 'P') {
+      const nextState = stateAt(prompt)
+      if (nextState.phase === 'active' || nextState.phase === 'reducing' || nextState.phase === 'receiving' || nextState.phase === 'receiving-partial') rowNew = true
+      if (nextState.phase === 'reading') rowReading = true
+    }
+    const trackAnchor = cache ? cacheTrackName(layerIdx) : style
+    const anchorKey = `${s.side}-${r.id}-${trackAnchor}`
+    const multiLayerCls = cache && s.layers > 1 ? ` layer-lane layer-lane-${layerIdx}${activeStep?.layer === layerIdx ? ' layer-lane-cur' : ''}` : ''
+    const rowClass = `data-row ${style}${multiLayerCls}${rowNew ? ' row-active' : rowReading ? ' row-reading' : ''}`
+    const rowKey = `${part?.heads[0] ?? style}-l${layerIdx}`
+    return <div className={rowClass} key={rowKey} data-anchor={part && part !== parts[0] ? undefined : anchorKey}>
       <span className="row-label" title={text}>{label}</span>
-      <div className="blocks">{empty ? <span className="empty-caption">历史位置已在 P 端计算</span> : visible.map(cell)}</div>
-      <span className="count">{positions.filter(active).length}</span>
+      <div className="blocks">{empty ? <span className="empty-caption">{activeStep && activeStep.handoff === 'pending' ? '历史位置由 P 端计算' : '历史位置已在 P 端计算'}</span> : visible.map(cell)}</div>
+      <span className={`count${activeStep && liveCount === 0 ? ' count-zero' : ''}`}>{liveCount}</span>
       <span className="next-cell">{s.side !== 'P' && cell(prompt)}</span>
     </div>
   }
   const qLabel = 'Q 头 ' + rangeText(r.q)
   const kvLabel = mla ? '压缩 KV' : 'KV 头 '+rangeText(r.kv)
   const parts = source ? transferParts(source.p,s,r,source.mode) : [undefined]
+  const stStep = activeStep?.stages[s.side]
+  const spExpandedNow = Boolean(s.sp && (stStep?.prefill.spExpanded || stStep?.replay.spExpanded || stStep?.decode.spExpanded))
+  const yPreScatter = Boolean(s.sp && (
+    (stStep?.prefill.yExpanded && stStep?.prefill.y === 'partial') ||
+    (stStep?.replay.yExpanded && stStep?.replay.y === 'partial') ||
+    (stStep?.decode.yExpanded && stStep?.decode.y === 'partial')
+  ))
   return <div className="tracks">
     {track('embed','Embedding 查表','Token ID 命中本卡词表分片')}
     {s.sp && track('x0','X₀ 首层输入 hidden states','词嵌入经过首层 RMSNorm 得到的 hidden states')}
-    {track('x',<>{inputLabel}{s.sp && <small>AllGather 前</small>}</>,
-      s.sp ? '后续 SP 层 AllGather 前的本卡输入 hidden states' : '本卡输入 hidden states')}
+    {track('x',<>{inputLabel}{s.sp && <small>{spExpandedNow ? 'AllGather 后' : 'AllGather 前'}</small>}</>,
+      s.sp ? (spExpandedNow ? 'TP AllGather 后本卡临时补齐的输入 hidden states' : '后续 SP 层 AllGather 前的本卡输入 hidden states') : '本卡输入 hidden states')}
     {track('q',qLabel,qLabel)}
     {track('kv',kvLabel,kvLabel)}
-    {parts.map(part => {
-      const label = mla ? 'KVCache · C, K_R' : 'KVCache · KV 头 '+rangeText(part?.heads ?? r.kv)
-      return track('cache',mla ? <>KVCache · C, K<sub>R</sub></> : label,label,part)
-    })}
-    {track('y',<>{outputLabel}{s.sp && <small>ReduceScatter 后</small>}</>,
+    {sequence(s.layers, layerIdx =>
+      parts.map(part => {
+        const prefixTag = s.layers > 1 ? <span className={`layer-tag l${layerIdx}`}>L{layerIdx}</span> : null
+        const textPrefix = s.layers > 1 ? `L${layerIdx} · ` : ''
+        const labelText = textPrefix + (mla ? 'KVCache · C, K_R' : 'KVCache · KV 头 ' + rangeText(part?.heads ?? r.kv))
+        const labelNode = mla
+          ? <>{prefixTag}KVCache · C, K<sub>R</sub></>
+          : <>{prefixTag}KVCache · KV 头 {rangeText(part?.heads ?? r.kv)}</>
+        return track('cache', labelNode, labelText, part, layerIdx)
+      }),
+    )}
+    {track('o','O 注意力输出','O 注意力输出 · Q 头 '+rangeText(r.q))}
+    {track('y',<>{outputLabel}{s.sp && <small>{yPreScatter ? 'ReduceScatter 前' : 'ReduceScatter 后'}</small>}</>,
       s.sp ? 'ReduceScatter 后的本卡输出 hidden states' : s.tp === 1 ? '输出投影后的 hidden states' : 'AllReduce 后的本卡输出 hidden states')}
   </div>
 }
@@ -167,7 +278,7 @@ export function pageRanks(s: Stage, state: State) {
   return sequence(Math.min(s.tp*s.pcp-lo,pageSize),i => lo+i)
 }
 
-function EmbeddingShard({ s,r,state }: { s:Stage; r:Rank; state:State }) {
+function EmbeddingShard({ s,r,state,active }: { s:Stage; r:Rank; state:State; active?:boolean }) {
   const { width,start,valid } = vocabShard(s,r.p,r.t)
   const id = state.input.ids[state.token]
   const hit = hasInput(s,state.token) && id >= start && id < start+valid
@@ -194,7 +305,7 @@ function EmbeddingShard({ s,r,state }: { s:Stage; r:Rank; state:State }) {
     }
   }
   const page = at(hit ? Math.floor((id-start)/rowsPerPage) : 0)
-  return <div className={hit ? 'vocab hit' : 'vocab'} data-start={start} data-valid={valid}>
+  return <div className={`vocab${hit ? ' hit' : ''}${active ? ' vocab-active' : ''}`} data-start={start} data-valid={valid}>
     <Grid {...page}/>
     <span>{span}</span>
     {hit && <b>「{state.input.character(id)}」{id}</b>}
@@ -202,13 +313,17 @@ function EmbeddingShard({ s,r,state }: { s:Stage; r:Rank; state:State }) {
   </div>
 }
 
-function RankGroup({ s, state, dispatch, visible, source }: StageView) {
+function RankGroup({ s, state, dispatch, visible, source, activeStep }: StageView) {
   const { prompt,prefix,truncated } = s.plan
   const n = s.tp*s.pcp
   const page = state.pages[s.side]
   const ids = pageRanks(s,state)
   const setPage = (v:number) => dispatch({ type:'select', side:s.side, id:(v-1)*pageSize })
   const title = { P:'Prefill', D:'Decode', R:'Prefill 与 Decode 混部' }[s.side]
+  const stageStep = activeStep?.stages[s.side]
+  const activeWeights = stageStep && stageStep.activeWeights.length > 0 ? new Set(stageStep.activeWeights) : undefined
+  const pendingNext = Boolean(activeStep && !activeStep.nextTokenReady)
+  const justGenerated = Boolean(activeStep && activeStep.justSampledNext)
   function pos(i:number) {
     const next = i === prompt
     const id = state.input.ids[i]
@@ -216,11 +331,12 @@ function RankGroup({ s, state, dispatch, visible, source }: StageView) {
     const replay = s.side === 'D' && i === prefix && !next
     const skipped = s.side === 'P' && i >= s.tokens
     const note = skipped ? '留给 D' : replay ? (truncated ? 'D 计算' : 'D 重算') : ''
-    const title = `位置 ${i}「${state.input.characters[i]}」，Token ID ${id}${history ? '，复用前缀 KVCache' : note ? '，'+note : ''}`
+    const nextPrefix = next ? (pendingNext ? '待生成 ' : justGenerated ? '新生成 ' : '下一步 ') : ''
+    const title = `位置 ${i}「${state.input.characters[i]}」，Token ID ${id}${history ? '，复用前缀 KVCache' : note ? '，'+note : next && pendingNext ? '，尚未采样生成' : next && justGenerated ? '，刚刚采样生成' : ''}`
     return <button key={i} data-pos={i} title={title} aria-label={title}
-      className={`tok-number${i === state.token ? ' focus' : ''}${skipped ? ' skipped' : ''}${replay ? ' replay' : ''}`}
+      className={`tok-number${i === state.token ? ' focus' : ''}${skipped ? ' skipped' : ''}${replay ? ' replay' : ''}${next && pendingNext ? ' pending-next' : ''}${next && justGenerated ? ' just-generated' : ''}`}
       onClick={() => dispatch({ type:'token',value:i })}>
-      <b>{state.input.characters[i]}</b><span>{next && '下一步 '}{i}</span><small>{id}</small>
+      <b>{state.input.characters[i]}</b><span>{nextPrefix}{i}</span><small>{id}</small>
       {note && <em className="token-note">{note}</em>}
     </button>
   }
@@ -257,79 +373,219 @@ function RankGroup({ s, state, dispatch, visible, source }: StageView) {
           aria-label={`查看 ${s.side}${id} 的权重和分工`}>
           <b>{s.side}{id}</b><small>PCP {r.p} · TP {r.t}</small><small>DCP 通信组 {r.group} · 分片 {r.shard}</small>
         </button></div>
-        <EmbeddingShard s={s} r={r} state={state}/>
-        <WeightRows s={s} r={r} inspect={inspect}/>
-        <Tracks s={s} r={r} state={state} dispatch={dispatch} visible={visible} source={source}/>
+        <EmbeddingShard s={s} r={r} state={state} active={Boolean(stageStep?.embedActive)}/>
+        <WeightRows s={s} r={r} inspect={inspect} activeWeights={activeWeights} activeLayer={activeStep?.layer}/>
+        <Tracks s={s} r={r} state={state} dispatch={dispatch} visible={visible} source={source} activeStep={activeStep}/>
       </div>
     })}
   </>
 }
 
-function Handoff({ plan,state,dispatch }: { plan:Stage['plan']; state:State; dispatch:Dispatch }) {
-  const { mode,prompt,last,prefill,prefix,truncated } = plan
+function LinearHandoff({ plan,state,dispatch }: { plan:Stage['plan']; state:State; dispatch:Dispatch }) {
+  const { prompt,last,prefill,prefix } = plan
   const { input,config } = state
   const tail = <button className={styles.tail} aria-pressed={state.token === last}
     title={`追踪最后一个 prompt token，Token ID ${input.ids[last]}`}
     onClick={() => dispatch({ type:'token',value:last })}>位置 {last}「{input.characters[last]}」</button>
-  const sample = <span>采样首个生成 token（位置 {prompt}）</span>
-  if (truncated) return <div className={styles.replay} aria-label="P/D 交接" aria-live="polite">
+  return <div className={styles.replay} aria-label="混合模型 P/D 交接">
     <div className={styles.replayFlow}>
-      <b>P 只计算位置 {rangeText([0,prefill])}（{prefill} / {prompt} 个 token）</b>
+      <b>P 计算 {rangeText([0,prefill])}</b>
       <strong>末位留给 D</strong>
-      <span>→</span><span>D 首步计算 {tail}</span><span>→</span>{sample}
+      <span>→</span><span>D 首步计算 {tail}</span><span>→</span><span>采样位置 {prompt}</span>
     </div>
     <table className={styles.handoff} aria-label="混合模型各层的交接与更新">
-      <thead><tr>
-        <th scope="col">混合模型</th>
-        <th scope="col">P 传给 D 的前缀</th>
-        <th scope="col">D 处理位置 {last}「{input.characters[last]}」</th>
-      </tr></thead>
       <tbody>
         <tr>
           <th scope="row">{config.model.toUpperCase()} 层</th>
-          <td className="cache">位置 {rangeText([0,prefix])} 的 KVCache，共 {prefix} 行</td>
-          <td>在位置 {last} 写入本地 KV，当前查询可见 {prompt} 行</td>
+          <td className="cache">前缀 KVCache {rangeText([0,prefix])}（{prefix} 行）</td>
+          <td>位置 {last} 写本地 KV，可见 {prompt} 行</td>
         </tr>
         <tr>
           <th scope="row">线性注意力层</th>
-          <td>处理完前 {prefix} 个 token 的递归状态 <b>S<sub>{prefix}</sub></b></td>
-          <td><b>S<sub>{prompt}</sub> = F(S<sub>{prefix}</sub>, x<sub>{last}</sub>)</b>，末位只更新一次</td>
+          <td>递归状态 <b>S<sub>{prefix}</sub></b></td>
+          <td><b>S<sub>{prompt}</sub> = F(S<sub>{prefix}</sub>, x<sub>{last}</sub>)</b></td>
         </tr>
       </tbody>
     </table>
-    <span>若 P 传来 S<sub>{prompt}</sub>，D 再输入「{input.characters[last]}」就会重复更新。逐卡矩阵和 KVCache 行对应 {config.model.toUpperCase()} 层。</span>
   </div>
-  return <div className={styles.replay} aria-label="P/D 交接" aria-live="polite">
-    <div className={styles.replayFlow}>
-      <b>Prompt 共 {prompt} 个 token</b>
-      <span>P 计算位置 <b>{rangeText([0,prefill])}</b>（{prefill} 个）</span>
-      <span>→</span>
-      <span className="cache">{prefix ? <>D 复用前 {prefix} 行 KVCache</> : 'D 无可复用前缀'}</span>
-      {mode !== 'ignore' && <><span>→</span><span>D 重算 {tail}</span><span>→</span>{sample}</>}
+}
+
+function PoolLane({
+  stages,
+  state,
+  dispatch,
+  visible,
+  activeStep,
+}: {
+  stages: Stage[]
+  state: State
+  dispatch: Dispatch
+  visible: number[]
+  activeStep?: ForwardStep
+}) {
+  const [writerStage, decodeStage] = stages
+  const readerStage = decodeStage ?? writerStage
+  const plan = writerStage.plan
+  const numLayers = writerStage.layers
+  const { layerwise } = state.config
+  const summary = poolStoreSummary(stages)
+  const positions = indices([0, plan.prompt])
+
+  let anyLive = false
+  let anyWriting = false
+  let anyReading = false
+  for (let l = 0; l < numLayers; l++) {
+    for (const i of positions) {
+      const phase = resolvePoolCellPhase(activeStep, plan, i, l)
+      if (isLivePhase(phase)) anyLive = true
+      if (phase === 'receiving' || phase === 'active') anyWriting = true
+      if (phase === 'reading') anyReading = true
+    }
+  }
+
+  const laneClass = [
+    'pool-lane',
+    anyWriting ? 'pool-lane-writing' : anyReading ? 'pool-lane-reading' : activeStep && !anyLive ? 'pool-lane-pending' : '',
+  ].filter(Boolean).join(' ')
+
+  const nextTitle = `KV 池化 Store · 位置 ${plan.prompt}「${state.input.characters[plan.prompt]}」 · Decode 新 token 默认暂存本地 HBM（save_decode_cache=false），凑满整块后可异步写池`
+
+  return (
+    <div className={laneClass} id="pool-lane" aria-label="KV 池化 Store 共享通道">
+      <div className="pool-meta">
+        <div className="pool-head">
+          <span className="stage-badge POOL">POOL</span>
+          <strong>KV 池化 Store</strong>
+          <small>AscendStore · {layerwise ? 'use_layerwise=True' : 'use_layerwise=False'}</small>
+        </div>
+        <div className="pool-notes">
+          <span>{summary.dedupBadge}</span>
+          <span>{summary.shardingBadge}</span>
+        </div>
+      </div>
+      <div className="tracks">
+        {sequence(numLayers, layerIdx => {
+          let liveCount = 0
+          let rowNew = false
+          let rowReading = false
+          for (const i of positions) {
+            const phase = resolvePoolCellPhase(activeStep, plan, i, layerIdx)
+            if (isLivePhase(phase)) liveCount++
+            if (phase === 'receiving' || phase === 'active') rowNew = true
+            if (phase === 'reading') rowReading = true
+          }
+          const multiCls = numLayers > 1 ? ` layer-lane layer-lane-${layerIdx}${activeStep?.layer === layerIdx ? ' layer-lane-cur' : ''}` : ''
+          const rowClass = `data-row pool${multiCls}${rowNew ? ' row-active' : rowReading ? ' row-reading' : ''}`
+          const anchor = `POOL-0-${poolTrackName(layerIdx)}`
+          return (
+            <div className={rowClass} key={layerIdx} data-anchor={anchor}>
+              <span className="row-label" title={`${numLayers > 1 ? `L${layerIdx} · ` : ''}${summary.keySpec} · ${summary.dedupBadge}`}>
+                {numLayers > 1 && <span className={`layer-tag l${layerIdx}`}>L{layerIdx}</span>}
+                池化 KVCache
+                {layerIdx === 0 && <small>{summary.keySpec}</small>}
+              </span>
+              <div className="blocks">
+                {visible.map(i => {
+                  const phase = resolvePoolCellPhase(activeStep, plan, i, layerIdx)
+                  const on = isLivePhase(phase)
+                  const skipped = i >= plan.prefill
+                  const writers = poolWritersAt(writerStage, i)
+                  const readers = poolReadersAt(readerStage, i)
+                  const tag = on ? poolWriterTag(writerStage, writers) : ''
+                  const layerTitlePrefix = numLayers > 1 ? `[L${layerIdx}] ` : ''
+                  const title = skipped
+                    ? `${layerTitlePrefix}KV 池化 Store · 位置 ${i}「${state.input.characters[i]}」 · 末位留给 D 本地计算，不经 P 写池`
+                    : `${layerTitlePrefix}${poolCellTooltip(writerStage, readerStage, i, state.input.characters[i], writers, readers, phase)}`
+                  const phaseCls =
+                    phase === 'receiving' ? 'receiving' :
+                    phase === 'reading' ? 'step-reading' :
+                    phase === 'active' ? 'step-new' : ''
+                  const classes = [
+                    'tok',
+                    on ? 'on' : '',
+                    phaseCls,
+                    on && state.token === i ? 'focus' : '',
+                  ].filter(Boolean).join(' ')
+                  return (
+                    <button
+                      key={i}
+                      tabIndex={-1}
+                      data-pos={i}
+                      data-writer={tag || undefined}
+                      data-p-skipped={skipped || undefined}
+                      data-tag-slot={!skipped || undefined}
+                      title={title}
+                      aria-label={title}
+                      className={classes}
+                      onClick={() => dispatch({ type: 'token', value: i })}
+                    >
+                      {tag}
+                    </button>
+                  )
+                })}
+              </div>
+              <span className={`count${activeStep && liveCount === 0 ? ' count-zero' : ''}`}>{liveCount}</span>
+              <span className="next-cell">
+                <button
+                  tabIndex={-1}
+                  data-pos={plan.prompt}
+                  title={nextTitle}
+                  aria-label={nextTitle}
+                  className="pool-next-slot"
+                  onClick={() => dispatch({ type: 'token', value: plan.prompt })}
+                />
+              </span>
+            </div>
+          )
+        })}
+      </div>
     </div>
-    {mode === 'ignore' ? <span>简化视图把整个 prompt 当作已就绪的历史，省略 D 对末位 {tail} 的处理。</span> :
-      <span>
-        {mode === 'linear' && '单 token 请求不截短 P 输入。此处只展示空前缀，省略递归状态交接。'}
-        D 需要末位的 logits 才能采样。{prefix > 0 && '即使末行 KV 随物理块一起到达，D 也只复用前缀。'}
-      </span>}
-  </div>
+  )
 }
 
 export function Ranks(props: View) {
   const { stages, state, dispatch } = props
-  const { tokens, model, recompute } = state.config
+  const { tokens, model, recompute, kvPool, layerwise, layers } = state.config
   const [choice,setChoice] = useState<TransferMode | 'off'>('push')
+  const [playback,setPlayback] = useState({ index:0, id:'init', overview:false })
+  const [animPaused,setAnimPaused] = useState(false)
+  const [animNonce,setAnimNonce] = useState(0)
+  const steps = buildForwardSteps(stages,state.input,kvPool,layerwise)
+  useEffect(() => {
+    if (state.example) {
+      setPlayback({ index:0, id:'init', overview:false })
+      setAnimNonce(n => n + 1)
+    }
+  }, [state.example])
+  const matched = steps.findIndex(item => item.id === playback.id)
+  const stepIndex = matched >= 0 ? matched : Math.min(playback.index, steps.length - 1)
+  const activeStep = playback.overview ? undefined : steps[stepIndex]
+  const goToStep = (index:number) => {
+    const clamped = Math.max(0, Math.min(index, steps.length - 1))
+    setPlayback({ index:clamped, id:steps[clamped].id, overview:false })
+    setAnimNonce(n => n + 1)
+  }
   const [prefill,decode] = stages
   const { prefix,truncated } = prefill.plan
   const limit = decode ? transferLimit(prefill,decode) : ''
-  const differs = decode && !limit && transferSourcesDiffer(prefill,decode)
+  const differs = decode && !kvPool && !layerwise && !limit && transferSourcesDiffer(prefill,decode)
   const mode = differs ? choice : 'push'
-  const source = decode && prefix > 0 && mode !== 'off' && !limit ? { p:prefill, mode } : undefined
+  const source = decode && !kvPool && prefix > 0 && mode !== 'off' && !limit ? { p:prefill, mode } : undefined
   // 仅截取逐卡图的可见列。并行分片、通信和行数统计始终使用整个请求。
   const position = Math.min(state.token,tokens-1)
   const [start,end] = corpusVerses(state.config.corpus).find(range => within(position,range))!
   const visible = indices([start,Math.min(tokens,end)])
   const ref = useMatrixScale('ranks')
+  const flights = buildStepFlights(activeStep, stages, state.input, visible, mode === 'off' ? 'push' : mode)
+  const hasAnim = Boolean(activeStep?.commOp)
+  const layoutKey = `${activeStep?.id ?? 'overview'}-${kvPool ? 'pool' : 'p2p'}-${layerwise ? 'lw' : 'bulk'}-L${layers}-${stages.map(s => `${s.side}${s.tp}x${s.pcp}x${s.dcp}${s.sp ? 's' : ''}`).join('-')}-${state.pages.P}-${state.pages.D}-${state.pages.R}-${recompute}-${mode}-${visible[0]}-${visible.at(-1)}`
+  const connectClass = activeStep
+    ? activeStep.handoff === 'active'
+      ? 'connect connect-active'
+      : activeStep.handoff === 'pending'
+        ? 'connect connect-pending'
+        : 'connect'
+    : 'connect'
   return <section className="board" aria-label="各 rank 存储与计算位置">
       <div className="chart-bar">
         <h2>逐卡分布</h2>
@@ -337,45 +593,118 @@ export function Ranks(props: View) {
           <span><i className="embed"/>词表 E</span><span><i className="x"/>{inputLabel}</span>
           <span><i className="q"/>Q 投影</span><span><i className="kv"/>{model === 'mla' ? '压缩 KV 投影' : 'K / V 投影'}</span>
           <span><i className="cache"/>KVCache</span>
+          {kvPool && <span><i className="pool"/>池化 Store</span>}
+          <span><i className="o"/>O 注意力输出</span>
           <span><i className="y"/>{outputLabel}</span>
         </div>
-        {decode && <div className="protocol-switches">
-          {differs && <div className="transfer-switch" role="radiogroup" aria-label="KVCache 来源">
+        <div className="protocol-switches">
+          <div className="pool-switch" role="radiogroup" aria-label="KV 池化 Store 开关">
+            <span>KV 池化 Store</span>
+            {([false, true] as const).map(enabled => <label key={String(enabled)}>
+              <input
+                type="radio"
+                name="kvPool"
+                value={enabled ? 'on' : 'off'}
+                checked={kvPool === enabled}
+                onChange={() => {
+                  dispatch({ type: 'configure', changes: { kvPool: enabled } })
+                  setAnimNonce(n => n + 1)
+                }}
+              />
+              {enabled ? '开启' : '关闭'}
+            </label>)}
+          </div>
+          <div
+            className="layerwise-switch"
+            role="radiogroup"
+            aria-label="use_layerwise 逐层流水开关"
+            title="False：整步算完后批量传输（wait_for_save）；True：逐层流水传输（池化用 AscendStore save_kv_layer / wait_for_layer_load，P/D 非池化用 MooncakeLayerwise Push）"
+          >
+            <span>use_layerwise</span>
+            {([false, true] as const).map(enabled => <label key={String(enabled)}>
+              <input
+                type="radio"
+                name="layerwise"
+                value={enabled ? 'true' : 'false'}
+                checked={layerwise === enabled}
+                onChange={() => {
+                  dispatch({ type: 'configure', changes: { layerwise: enabled } })
+                  setAnimNonce(n => n + 1)
+                }}
+              />
+              {enabled ? 'True · 逐层' : 'False · 批量'}
+            </label>)}
+          </div>
+          <div className="layers-switch" role="radiogroup" aria-label="展示层数">
+            <span>层数</span>
+            {([1, 2, 3] as const).map(n => <label key={n}>
+              <input
+                type="radio"
+                name="layers"
+                value={n}
+                checked={layers === n}
+                onChange={() => {
+                  dispatch({ type: 'configure', changes: { layers: n } })
+                  setAnimNonce(n => n + 1)
+                }}
+              />
+              {n} 层
+            </label>)}
+          </div>
+          {decode && differs && <div className="transfer-switch" role="radiogroup" aria-label="KVCache 来源">
             KVCache 来源
             {(['off','push','pull'] as const).map(value => <label key={value}>
               <input type="radio" name="transfer" value={value} checked={mode === value} onChange={() => setChoice(value)}/>
               {{off:'隐藏',push:'Push',pull:'Pull'}[value]}
             </label>)}
           </div>}
-          <div className="recompute-switch" role="radiogroup" aria-label="P/D 最后一个 prompt token 的处理">
+          {decode && <div className="recompute-switch" role="radiogroup" aria-label="P/D 最后一个 prompt token 的处理">
             <span>最后一个 prompt token</span>
             {(['ignore','mla','linear'] as const).map(value => <label key={value}>
               <input type="radio" name="recompute" value={value} checked={recompute === value} onChange={() => dispatch({ type:'configure',changes:{ recompute:value } })}/>
               {{ignore:'不考虑重算',mla:'常规 '+model.toUpperCase(),linear:'线性注意力'}[value]}
             </label>)}
-          </div>
-        </div>}
+          </div>}
+        </div>
       </div>
-      <p className="xy-key"><b className="x">X</b> 代表 hidden states，是 Attention 的输入。<b className="y">Y</b> 是输出投影汇总后的 hidden states。
-        {stages.some(s => s.sp) ? '开启 SP 时，首层 X₀ 在 TP 组内复制。后续连续 SP 层显示 AllGather 前的 X 和 ReduceScatter 后的 Y。' :
-          '同一 TP 通信组的各卡持有相同的 X 和 Y。'}<br/>
-        <b className="embed">E</b> 是 {state.config.vocabSize} × {state.config.hidden} 的词表权重。点击分片可翻页，深色为选中 ID，灰色为填充。下图数字为并行坐标或分片号，「全」表示组内全部坐标。</p>
       <Poem state={state} dispatch={dispatch} visible={visible}/>
-      {decode && <Handoff plan={prefill.plan} state={state} dispatch={dispatch}/>}
-      <div className="canvas" id="ranks" ref={ref} style={{ '--n':visible.length } as CSSProperties}>
+      {decode && truncated && <LinearHandoff plan={prefill.plan} state={state} dispatch={dispatch}/>}
+      <ForwardPlayer
+        steps={steps}
+        stepIndex={stepIndex}
+        overview={playback.overview}
+        visible={visible}
+        hasAnim={hasAnim}
+        animPaused={animPaused}
+        onStep={goToStep}
+        onReset={() => goToStep(0)}
+        onToggleOverview={() => setPlayback(prev => ({ ...prev, overview:!prev.overview }))}
+        onTogglePause={() => setAnimPaused(p => !p)}
+        onReplay={() => { setAnimPaused(false); setAnimNonce(n => n + 1) }}
+        onJumpToken={pos => dispatch({ type:'token', value:pos })}
+      />
+      <div className={`canvas${animPaused ? ' anim-paused' : ''}`} id="ranks" ref={ref} data-anim={animNonce % 2} style={{ '--n':visible.length } as CSSProperties}>
         {stages.map((s,i) => <Fragment key={s.side}>
-          {i > 0 && <div className="connect">↓<span><b>{truncated ? '前缀 KVCache 与递归状态交接' : 'KVCache 交接'}</b>　{limit || <>
-            {source && <>P 卡号表示复用来源。{!differs ? '本次请求的 Push 和 Pull 来源相同。' :
-              mode === 'push' ? 'Push 按接收卡选择 P 端副本。' : 'Pull 按请求轮换副本，图中取本批第一个请求。'}</>}
-            {mode === 'off' && differs && '已隐藏 P 卡号。'}
-            {prefix < tokens && <>D 在位置 {prefix} 本地写入 KV。下方 KVCache 行数包含这次写入。</>}
-          </>}</span></div>}
-          <RankGroup s={s} state={state} dispatch={dispatch} visible={visible} source={s.side === 'D' ? source : undefined}/>
+          {i > 0 && (kvPool
+            ? <PoolLane stages={stages} state={state} dispatch={dispatch} visible={visible} activeStep={activeStep}/>
+            : <div className={connectClass}>↓<span><b>{layerwise ? 'P → D Layerwise Push（MooncakeLayerwiseConnector 逐层推送）' : truncated ? '前缀 KVCache 与递归状态交接' : 'KVCache 交接'}</b>{limit ? <>　{limit}</> : <>
+                {source && <>　绿格 P 卡号为复用来源{layerwise ? '（逐层 Push）' : differs ? (mode === 'push' ? '（Push 按接收卡选择）' : '（Pull 按请求轮换）') : ''}</>}
+                {prefix < tokens && <> · 位置 {prefix} 由 D 本地写入</>}
+              </>}</span></div>)}
+          <RankGroup s={s} state={state} dispatch={dispatch} visible={visible} source={s.side === 'D' ? source : undefined} activeStep={activeStep}/>
         </Fragment>)}
+        {kvPool && !decode && <PoolLane stages={stages} state={state} dispatch={dispatch} visible={visible} activeStep={activeStep}/>}
+        <BlockFlightOverlay
+          containerRef={ref}
+          flights={flights}
+          opLabel={activeStep?.commOp?.label}
+          paused={animPaused}
+          replayKey={animNonce}
+          layoutKey={layoutKey}
+        />
       </div>
       <div className="guide" id="guide">
-        {state.token === tokens ? '正在查看新增的 Decode 位置。' : '点击任一格追踪 token，点击卡号切换 rank。'}
-        {' '}白点{source && '或深绿色格'}标出所选位置和头的归属。行数统计各行在整个 prompt 中的有效位置。右侧单列显示位置 {tokens} 的下一步输入。
+        点击格子追踪 token，点击卡号切换 rank；白点标记当前追踪位置与 Q 头。
       </div>
     </section>
 }

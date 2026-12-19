@@ -3,7 +3,7 @@ import { corpusLength, defaultVocabSize, minVocabSize } from '../core/tokens.ts'
 import { defaultExample, examples, type Dispatch, type State } from '../state.ts'
 import styles from './Controls.module.css'
 
-type NumberKey = Exclude<keyof Config,'model'|'corpus'|'split'|'sp'|'decodeSP'|'recompute'>
+type NumberKey = Exclude<keyof Config,'model'|'corpus'|'split'|'kvPool'|'layerwise'|'layers'|'sp'|'decodeSP'|'recompute'>
 const models: Model[] = ['mla','gqa','mqa','mha']
 
 export function Controls({ state, dispatch, error, explain, children }: {

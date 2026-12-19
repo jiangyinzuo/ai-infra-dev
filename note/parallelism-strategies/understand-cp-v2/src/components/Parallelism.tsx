@@ -1,4 +1,4 @@
-import { cachePosition, copiesPerKV, headOwners, kvCopiesInTP, projectionRows, rankLayout, type Stage } from '../core/layout.ts'
+import { cachePosition, headOwners, projectionRows, rankLayout, type Stage } from '../core/layout.ts'
 import { sequenceLayout } from '../features/sequence.ts'
 import { sequence } from '../format.ts'
 import type { Dispatch, State } from '../state.ts'
@@ -37,37 +37,28 @@ export function Parallelism({ s,state,visible,dispatch }: {
     return <div className={`data-row ${style}`}>
       <span className="row-label">{title}</span>
       <div className="blocks">
-        {history > 0 && <span className="empty-caption" style={{ gridColumn:'span '+history }}>前缀已在 P 端计算</span>}
+        {history > 0 && <span className="empty-caption" style={{ gridColumn:'span '+history }}>前缀在 P 端计算</span>}
         {visible.slice(history).map(item)}
       </div>
       <span>{axis}</span>
       <span className="next-cell">{s.side !== 'P' && item(prompt)}</span>
     </div>
   }
-  const copies = copiesPerKV(s)
-  const tpCopies = kvCopiesInTP(s)
-  const kvNote = s.model === 'mla'
-    ? `MLA 各 Q 头共享压缩 KV，每个位置的 KVCache 存 ${copies} 份，${copies === 1 ? '无重复' : '有重复'}。`
-    : tpCopies > 1
-      ? `KV heads ${s.kvHeads} < TP ${s.tp}，组内每个 KV 头在 ${tpCopies} 张卡上重复存储。`
-      : `KV heads ${s.kvHeads} ≥ TP ${s.tp}，组内 KV 头不重复。`
   return <div className={styles.map} aria-label={s.side+' 端并行切分'}>
     <div className={styles.head}>
-      <b className={styles.title}>TP 按 Q 头切分对应的投影权重</b>
+      <b className={styles.title}>TP 按 Q 头切分</b>
       <div className="q">
         <span>Q 头<br/>TP 坐标</span>
         {sequence(s.qHeads,h => cell(h,headOwners(h,s.qHeads,s.tp)[0],'TP 坐标',true))}
       </div>
-      <span className="kv">{kvNote}</span>
     </div>
     <div className={styles.positions}>
       <div className={styles.title}>
-        <b>PCP、SP、DCP 按 token 位置切分（序列维）</b>
-        <span>同一列对应同一个位置，计算和存储可以分属不同的卡。</span>
+        <b>PCP / SP / DCP 按位置切分</b>
       </div>
-      {strip('kv',s.side === 'D' ? 'PCP 分配 Decode 计算' : 'PCP 分配 Prefill 计算','PCP',pcp)}
-      {strip('x',s.sp ? 'SP 在 PCP 行内切分 X / Y' : 'SP 关闭，层间 X / Y 复制','TP',sp)}
-      {strip('cache',s.dcp > 1 ? 'DCP 交错切分 KVCache 行' : 'DCP 未切分 KVCache','分片',i => cachePosition(i,s.dcp,s.interleave).shard)}
+      {strip('kv',s.side === 'D' ? 'PCP Decode 计算' : 'PCP Prefill 计算','PCP',pcp)}
+      {strip('x',s.sp ? 'SP 切分 X / Y' : 'SP 关闭（X / Y 复制）','TP',sp)}
+      {strip('cache',s.dcp > 1 ? 'DCP 切分 KVCache' : 'DCP 未切分','分片',i => cachePosition(i,s.dcp,s.interleave).shard)}
     </div>
   </div>
 }

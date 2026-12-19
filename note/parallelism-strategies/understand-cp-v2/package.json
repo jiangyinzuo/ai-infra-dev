@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "test": "node --test src/features/*.test.ts",
     "build": "tsc --noEmit && vite build"
   },
   "dependencies": {
