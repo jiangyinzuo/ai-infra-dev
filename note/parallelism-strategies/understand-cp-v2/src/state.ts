@@ -12,12 +12,12 @@ type Example = { title: string; config: Partial<Config>; token?: number; head?: 
 
 export const defaultExample = 'full'
 export const examples: Record<string, Example> = {
-  full: { title:'MLA · 四路分片', config:{} },
+  full: { title:'MLA · dcp_size=4', config:{} },
   poem: { title:'《将进酒》全文 · MLA', config:{ corpus:'jiu',tokens:poemLength }, token:5 },
   sp: { title:'MLA · TP + SP + PCP', config:{ sp:true, decodeSP:true }, token:12, head:1 },
-  pcp: { title:'MLA · 两组副本', config:{ dcp:2 } },
-  grid: { title:'MLA · Decode 跨 TP 和 PCP', config:{ decodePCP:2, decodeDCP:4 } },
-  asymmetric: { title:'MLA · P/D 不同分组', config:{ decodeTP:4, decodePCP:2, decodeDCP:2, decodeInterleave:4 } },
+  pcp: { title:'MLA · 2× dcp_group (dcp_size=2)', config:{ dcp:2 } },
+  grid: { title:'MLA · Decode 跨 tp_group / pcp_group', config:{ decodePCP:2, decodeDCP:4 } },
+  asymmetric: { title:'MLA · 异构 P/D 并行', config:{ decodeTP:4, decodePCP:2, decodeDCP:2, decodeInterleave:4 } },
   long: { title:'MLA · 32 tokens', config:{ tokens:32, interleave:4, decodeInterleave:4 }, token:17 },
   gqa: { title:'GQA · KV 头复制', config:{ model:'gqa', tp:4, decodeTP:4, dcp:1, qHeads:16, kvHeads:2 }, head:6, token:5 },
   mha: { title:'MHA · 均分头', config:{ model:'mha', dcp:1, kvHeads:8, split:false } },

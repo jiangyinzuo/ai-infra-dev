@@ -274,4 +274,63 @@ describe('forward step machine & KV Pooling invariants across all presets', () =
     const s3 = update(s2, { type: 'configure', changes: { layers: 0 } })
     assert.equal(s3.config.layers, 1)
   })
+
+  it('SP-zone operators (Post-Attn Norm, MoE/FFN, L>0 Input Norm, Exit AllGather) animate strictly on SP shards', () => {
+    const base = preset('sp')
+    const cfg = { ...base.config, layers: 2 }
+    const stages = buildStages(cfg)
+    const steps = buildForwardSteps(stages, base.input, false, false)
+    const visible = indices([0, cfg.tokens])
+
+    const l0Norm = steps.find(s => s.id === 'p-l0-sp-post-norm')!
+    const l0Mlp = steps.find(s => s.id === 'p-l0-sp-mlp')!
+    const l1InNorm = steps.find(s => s.id === 'p-l1-x')!
+    const l1Exit = steps.find(s => s.id === 'p-l1-sp-exit')!
+    const dReplayExit = steps.find(s => s.id === 'd-replay-l1-sp-exit')!
+    const dDecodeNorm = steps.find(s => s.id === 'd-l1-sp-post-norm')!
+    const dDecodeExit = steps.find(s => s.id === 'd-l1-sp-exit')!
+
+    assert.ok(l0Norm && l0Mlp && l1InNorm && l1Exit && dReplayExit && dDecodeNorm && dDecodeExit)
+    // Pure SP operators have inPlaceOp formulas and ZERO cross-rank flights
+    for (const s of [l0Norm, l0Mlp, l1InNorm, dDecodeNorm]) {
+      assert.ok(s.inPlaceOp && s.inPlaceOp.formula.includes('='))
+      assert.equal(s.commOp, undefined)
+      assert.equal(buildStepFlights(s, stages, base.input, visible, 'push').length, 0)
+    }
+    assert.equal(l0Norm.inPlaceOp!.formula, "Y' = RMSNorm(Y + Res)")
+    assert.equal(l0Mlp.inPlaceOp!.formula, "Y'' = MoE(Y')")
+    assert.equal(l1InNorm.inPlaceOp!.formula, "X' = RMSNorm(Y'' + Res)")
+
+    // On P0 (tp_rank 0, owns tokens 0..3) vs P1 (tp_rank 1, owns tokens 12..15):
+    const p0 = rankLayout(stages[0], 0)
+    const p1 = rankLayout(stages[0], 1)
+    assert.equal(resolveCellPhase(l0Norm, stages[0], p0, base.input, 'y', 0, true, true).phase, 'in-place')
+    assert.equal(resolveCellPhase(l0Norm, stages[0], p0, base.input, 'y', 12, false, true).phase, 'empty')
+    assert.equal(resolveCellPhase(l0Norm, stages[0], p1, base.input, 'y', 12, true, true).phase, 'in-place')
+    assert.equal(resolveCellPhase(l0Norm, stages[0], p1, base.input, 'y', 0, false, true).phase, 'empty')
+
+    // Last-layer exit performs TP AllGather on track y across tp_group
+    const exitFlights = buildStepFlights(l1Exit, stages, base.input, visible, 'push')
+    assert.ok(exitFlights.length > 0)
+    for (const f of exitFlights) {
+      assert.equal(f.fromTrack, 'y')
+      assert.equal(f.toTrack, 'y')
+    }
+    // D Replay unlocks nextTokenReady on final SP exit step rather than before SP operators
+    const dReplayY = steps.find(s => s.id === 'd-replay-y-l1')!
+    assert.equal(dReplayY.nextTokenReady, false)
+    assert.equal(dReplayExit.nextTokenReady, true)
+    assert.equal(dReplayExit.justSampledNext, true)
+
+    // Decode SP only activates D0 (tp_rank 0), D1 (tp_rank 1) stays empty during SP Post-Attn Norm
+    const d0 = rankLayout(stages[1], 0)
+    const d1 = rankLayout(stages[1], 1)
+    assert.equal(resolveCellPhase(dDecodeNorm, stages[1], d0, base.input, 'y', 16, true, true).phase, 'in-place')
+    assert.equal(resolveCellPhase(dDecodeNorm, stages[1], d1, base.input, 'y', 16, false, true).phase, 'empty')
+    const dExitFlights = buildStepFlights(dDecodeExit, stages, base.input, visible, 'push')
+    assert.equal(dExitFlights.length, 1)
+    assert.equal(dExitFlights[0].fromRank, 0)
+    assert.equal(dExitFlights[0].toRank, 1)
+    assert.equal(dExitFlights[0].toTrack, 'y')
+  })
 })

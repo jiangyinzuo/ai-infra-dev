@@ -10,6 +10,8 @@ import { Weights } from './components/Weights.tsx'
 import { Attention } from './components/Attention.tsx'
 import { MatrixViewer } from './components/Matrix.tsx'
 import { Proof, Notes } from './components/Formulas.tsx'
+import { MarkdownNotes } from './components/MarkdownNotes.tsx'
+import { KvPoolDetail } from './components/KvPoolDetail.tsx'
 import './style.css'
 
 function App() {
@@ -33,6 +35,8 @@ function App() {
       <div id="visual">
         <Follow {...props} pickRank={!shown.includes('ranks') && (shown.includes('weights') || shown.includes('attention'))}/>
         {shown.includes('ranks') && <Ranks {...props}/>}
+        {shown.includes('kvPool') && <KvPoolDetail stages={sides} state={state} dispatch={dispatch}/>}
+        {shown.includes('studyNotes') && <MarkdownNotes/>}
         {shown.includes('embedding') && <TokenEmbedding s={inputStage(sides,token)} state={state} dispatch={dispatch}/>}
         {shown.includes('weights') && <Weights stage={stage} rank={rank}/>}
         {shown.includes('attention') && <Attention {...props}/>}

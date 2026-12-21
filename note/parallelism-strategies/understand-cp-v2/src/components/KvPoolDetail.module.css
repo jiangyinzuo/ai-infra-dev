@@ -1,0 +1,97 @@
+.toggleBtn {
+  margin-left: auto;
+  height: 30px;
+  padding: 0 11px;
+  font-size: 13px;
+  font-weight: 600;
+  border-color: #d8b566;
+  background: #fdf6e3;
+  color: #7d5200;
+}
+
+.toggleBtn:hover {
+  background: #f9ebc5;
+  border-color: var(--pool);
+  color: #5f3d00;
+}
+
+.toggleBtnOn {
+  background: var(--pool);
+  border-color: var(--pool);
+  color: #fff;
+}
+
+.toggleBtnOn:hover {
+  background: #875900;
+  border-color: #875900;
+  color: #fff;
+}
+
+.keyBox {
+  margin-top: 12px;
+  padding: 10px 14px;
+  border-radius: 7px;
+  background: #fdf9ef;
+  border: 1px solid #e9d7a8;
+  display: grid;
+  gap: 6px;
+}
+
+.keyHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  color: #6c5220;
+}
+
+.keyHead b {
+  color: #5f3d00;
+}
+
+.keyString {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 0;
+  padding: 7px 11px;
+  border-radius: 5px;
+  background: #fffdf8;
+  border: 1px solid #e6dfd0;
+  color: #243447;
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 12.5px;
+  line-height: 1.65;
+  overflow-x: auto;
+}
+
+.segModel { color: #1c54b2; font-weight: 600; }
+.segDcp { color: #007a5e; font-weight: 700; }
+.segHead { color: #9c6200; font-weight: 700; }
+.segLayer { color: #6f3fa6; font-weight: 700; }
+.segMeta { color: #54677a; }
+.segHash { color: #b4325c; font-weight: 600; }
+
+.facts {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px 24px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid #e9edf2;
+  font-size: 13.5px;
+}
+
+.facts b {
+  display: block;
+  margin-bottom: 3px;
+  color: var(--navy);
+}
+
+.facts p {
+  margin: 0;
+  color: var(--muted);
+  line-height: 1.6;
+}

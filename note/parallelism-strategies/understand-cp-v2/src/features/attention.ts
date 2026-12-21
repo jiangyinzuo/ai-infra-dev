@@ -6,7 +6,7 @@ export function tokenRows(stage: Stage, rank: Rank, decode: boolean): Range[] {
   return rank.projectNext ? [[stage.tokens, stage.tokens + 1]] : []
 }
 
-// 单头，单个查询位置。rows 只数当前块或 KV 分片可见的行。
+// 单头，单个查询位置。rows 只数当前块或 dcp_rank 可见的行。
 // 每一对操作数对应打分公式中的一项，Softmax 在列维上归一化，不改变形状。
 export function attention(stage: Stage, rows: number, absorbed: boolean) {
   const d = stage.dims

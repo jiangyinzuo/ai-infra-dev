@@ -2,10 +2,10 @@
  * 单个注意力层的逻辑布局。可在浏览器或 Node 中单独运行，无 DOM 依赖。
  *
  * 约定
- *   tp、pcp、dcp 是并行度，p、t 是一张卡的 PCP / TP 坐标。
+ *   tp、pcp、dcp 是并行度，p、t 是一张卡的 pcp_rank / tp_rank。
  *   qHeads 是模型的 Q 头总数，kvHeads 是显式 K/V 头数，MLA 用 1 条共享潜向量。
  *   config.tokens 是原始 prompt 长度。stage.tokens 是 P 实算长度或 D 本步计算前的历史长度。
- *   interleave 是连续分给同一分片的行数。
+ *   interleave 是连续分给同一 dcp_rank 的行数（cp_kv_cache_interleave_size）。
  *   所有编号从 0 开始。范围 [start, end) 不含 end。
  *
  * 例子
@@ -153,7 +153,7 @@ export function gqaHeads(config: Config) {
   return 2 // 无可用分组时保留示例值，由 validate 解释约束。
 }
 
-// 本图只画等宽头切分，同一 DCP 组内的卡必须拥有相同的 KV 头范围。
+// 本图只画等宽头切分，同一 dcp_group 内的卡必须拥有相同的 KV 头范围。
 // 这是一项布局检查。具体后端的支持边界另由 backendNotes 标注。
 export function validate(config: Config) {
   if (!Number.isInteger(config.vocabSize) || config.vocabSize < minVocabSize || config.vocabSize > limits.vocabSize) {
@@ -200,7 +200,7 @@ export function validate(config: Config) {
     }
     const tpPerGroup = dcp > pcp ? dcp / pcp : 1
     if (kvCopiesInTP(stage) % tpPerGroup !== 0) {
-      return side + '的 DCP 通信组跨越了不同 KV 头。组内 KV 头应一致，请减小 DCP 或 KV heads。'
+      return side + '的 dcp_group 跨越了不同 KV 头。同一 dcp_group 内 KV 头应一致，请减小 dcp_size 或 KV heads。'
     }
   }
   return ''
@@ -227,13 +227,13 @@ export function dcpCoordinate({ tp, pcp, dcp }: Stage, p: number, t: number) {
   return { group: 0, shard: rank }
 }
 
-// 同一 TP 坐标跨 PCP 构组时，相邻成员相隔 TP 张卡。其余情况按连续 rank 构组。
+// 同一 tp_rank 跨 pcp_group 构组时，相邻成员相隔 TP 张卡。其余情况按连续 rank 构组。
 export function dcpMembers({ tp, pcp, dcp }: Stage, { id, shard }: Rank) {
   const step = pcp > 1 && dcp === pcp ? tp : 1
   return rankSeries(id - shard * step, step, dcp)
 }
 
-// Decode 做局部 Attention 时所需的 Q 头。PCP 行间已有相同的头，只汇集不同 TP 坐标。
+// Decode 做局部 Attention 时所需的 Q 头。不同 pcp_rank 已有相同的头，只汇集不同 tp_rank。
 // 对应 common_cp.py 的 _dcp_all_gather_fragments。合并后回到本卡的 TP 头范围。
 export function decodeAttentionHeads({ tp, pcp, dcp, qHeads }: Stage, t: number): Range {
   const distinctTP = Math.max(1, dcp / pcp)
@@ -242,7 +242,7 @@ export function decodeAttentionHeads({ tp, pcp, dcp, qHeads }: Stage, t: number)
   return [firstTP * width, (firstTP + distinctTP) * width]
 }
 
-// 固定 p 的一行是 TP 通信组，固定 t 的一列是 PCP 通信组。
+// 固定 pcp_rank 的一行是 tp_group，固定 tp_rank 的一列是 pcp_group。
 // DCP 跨整个网格时，先在行内交换不同头，再在列内收齐其余 PCP 行的贡献。
 export function attentionGroups(stage: Stage, rank: Rank) {
   const { tp, pcp, dcp } = stage
@@ -266,7 +266,7 @@ export function headRange(heads: number, tp: number, t: number): Range {
   return [head, head + 1]
 }
 
-// 逆映射：给定一个头，找出所有持有它的 TP 坐标。
+// 逆映射：给定一个头，找出所有持有它的 tp_rank。
 export function headOwners(head: number, heads: number, tp: number): Range {
   if (heads >= tp) {
     const t = Math.floor(head / (heads / tp))
@@ -280,7 +280,7 @@ export function kvHeadForQuery(q: number, qHeads: number, kvHeads: number) {
   return Math.floor(q / (qHeads / kvHeads))
 }
 
-// 同一 TP 组中，每个 KV 头由几张卡持有。
+// 同一 tp_group 中，每个 KV 头由几张卡持有。
 export function kvCopiesInTP({ tp, kvHeads }: Stage) {
   return Math.max(1, tp / kvHeads)
 }
@@ -379,7 +379,7 @@ export function cachePosition(token: number, dcp: number, interleave: number) {
   return { stripe, shard, local }
 }
 
-// 求分片 shard 在前 n 行里持有多少行。避免为长序列创建逐 token 数组。
+// 求 dcp_rank = shard 在前 n 行里持有多少行。避免为长序列创建逐 token 数组。
 export function cacheRows(n: number, dcp: number, interleave: number, shard: number) {
   const stripes = Math.floor(n / interleave)
   const fullRounds = Math.floor(stripes / dcp)
@@ -388,7 +388,7 @@ export function cacheRows(n: number, dcp: number, interleave: number, shard: num
   return whole * interleave + (shard === leftover ? n % interleave : 0)
 }
 
-// 分片的第 i 个连续区间。只按需取样，长序列也无需生成逐行列表。
+// 指定 dcp_rank 的第 i 个连续区间。只按需取样，长序列也无需生成逐行列表。
 export function shardRanges(stage: Stage, shard: number, end: number) {
   const { dcp, interleave } = stage
   const width = dcp === 1 ? end : interleave
@@ -467,7 +467,7 @@ export function cacheOwners(stage: Stage, token: number, kvHead: number) {
   return rankSeries(shard, 1, 1)
 }
 
-// 计算某位置的 PCP 坐标区间。调用方选择当前参与计算的 P、D 或混部实例。
+// 计算某位置的 pcp_rank 区间。调用方选择当前参与计算的 P、D 或混部实例。
 export function projectionRows({ tokens, pcp, dcp }: Stage, token:number): Range {
   return token < tokens ? prefillOwners(tokens,pcp,dcp,token) : [0,dcp > 1 ? pcp : 1]
 }

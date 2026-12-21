@@ -152,21 +152,21 @@ function shapeName(stage: Stage) {
 
 export function decodeDescription(stage: Stage, rank: Rank) {
   if (stage.side === 'P') return `D 复用 ${stage.plan.prefix} 行前缀 KVCache，从位置 ${stage.plan.prefix} 开始计算。Q 和权重留在 P 端。`
-  if (!rank.projectNext) return '本次请求交给 PCP 0 计算。本卡同步新增的 KV，保留完整历史副本。'
+  if (!rank.projectNext) return '本次请求交给 pcp_rank 0 计算。本卡同步新增的 KV，保留完整历史副本。'
   const answer = `投影位置 ${stage.tokens} 的 Q 和${shapeName(stage)}。`
   if (stage.dcp === 1) return answer + '本卡读取本地历史，追加当前行。'
   const heads = L.decodeAttentionHeads(stage, rank.t)
   const local = rangeText(rank.q)
-  const needQ = stage.dcp > stage.pcp ? `汇集 Q 头 ${rangeText(heads)}` : `各分片已有 Q 头 ${local}`
+  const needQ = stage.dcp > stage.pcp ? `汇集 Q 头 ${rangeText(heads)}` : `各 dcp_rank 已有 Q 头 ${local}`
   return answer + needQ + `，按 LSE 合并后本卡得到 Q 头 ${local} 的结果。` +
-    (rank.cacheNext ? '本卡追加新行。' : '新行存到该 DCP 通信组的其他卡。')
+    (rank.cacheNext ? '本卡追加新行。' : '新行存到该 dcp_group 的其他卡。')
 }
 
 export function groupDescription(stage: Stage, rank: Rank) {
   const group = L.dcpMembers(stage, rank)
   const members = ownerText(group, stage.side)
-  if (stage.dcp === 1) return `DCP 通信组只有 ${members}，本卡保留完整的 KVCache。`
-  return `DCP 通信组成员按分片编号排列为 ${members}。各卡分担同一份历史 KV 的不同位置。`
+  if (stage.dcp === 1) return `dcp_group 只有 ${members}，本卡保留完整的 KVCache。`
+  return `dcp_group 成员按 dcp_rank 排列为 ${members}。各卡分担同一份历史 KV 的不同位置。`
 }
 
 
@@ -175,17 +175,17 @@ export function Weights({ stage, rank }: { stage: Stage; rank: Rank }) {
   const { side, tokens, dcp, interleave, model } = stage
   const usage = { P: '本轮 Prefill 直接用 W_KVB 展开 K 和 V。', D: '本轮 Decode 使用 W_UK_T 和 W_UV，保留的 W_KVB 可供本地 Prefill 使用。', R: 'Prefill 直接用 W_KVB，Decode 使用 W_UK_T 和 W_UV。' }
   const text = side === 'D' ? `D 从 P 复用 ${stage.plan.prefix} 行前缀 KVCache。${stage.plan.mode === 'ignore' ? '' : 'D 首步处理最后一个 prompt token。'}` :
-    rank.projected === 0 ? '输入很短，这个 PCP 坐标没有分到有效 token。权重仍驻留在本卡。' :
+    rank.projected === 0 ? '输入很短，这个 pcp_rank 没有分到有效 token。权重仍驻留在本卡。' :
     `本卡处理位置 ${rank.ranges.map(rangeText).join(' 和 ')}，共 ${rank.projected} 行，投影 Q 头 ${rangeText(rank.q)} 及${stage.model === 'mla' ? '共享潜向量' : ' KV 头 ' + rangeText(rank.kv)}。`
   const locations = dcp === 1 ? '保留全部历史位置' :
-    `每轮 ${dcp} 片，每片最多 ${interleave} 行。本卡留第 ${rank.shard} 片`
+    `每轮 ${dcp} 个 dcp_rank，每个 dcp_rank 连续最多 ${interleave} 行（interleave_size）。本卡为 dcp_rank ${rank.shard}`
   const kvLabel = stage.model === 'mla' ? '共享的 C 和 K_R' : 'KV 头 ' + rangeText(rank.kv)
   const rows = tokens ? `${locations}。${kvLabel} 在本卡保留 ${rank.cached} / ${tokens} 行。` : '首步前没有可复用的前缀。'
 
   return <section className="detail" id="weights" aria-label="所选 rank 的权重切分和计算范围">
     <div className="detail-heading">
       <h2 id="detail-title">{side}{rank.id} 的权重与分工</h2>
-      <span id="coordinate">PCP {rank.p} · TP {rank.t} · DCP 通信组 {rank.group} · 组内分片 {rank.shard}</span>
+      <span id="coordinate">pcp_rank {rank.p} · tp_rank {rank.t} · dcp_group {rank.group} · dcp_rank {rank.shard}</span>
       <span id="convention">Y = XW，色块标出本卡持有的部分，下方数字为本卡形状</span>
     </div>
     <p id="members">{groupDescription(stage, rank)}</p>

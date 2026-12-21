@@ -122,10 +122,13 @@ export function buildStepFlights(
       break
     }
 
-    case 'tp-allgather-sp': {
+    case 'tp-allgather-sp':
+    case 'tp-allgather-y': {
       const isDecode = op.domain !== 'prefill'
       const effStage = isDecode ? stepAt(s, targetPositions[0]) : s
       const pRows = isDecode ? (s.dcp > 1 ? s.pcp : 1) : s.pcp
+      const track: TrackKind = op.kind === 'tp-allgather-y' ? 'y' : 'x'
+      const color = op.kind === 'tp-allgather-y' ? 'var(--y)' : 'var(--x)'
       for (let p = 0; p < pRows; p++) {
         const layout = sequenceLayout(effStage, rankLayout(effStage, rankId(p, 0, s.tp)), isDecode)
         for (const pos of targetPositions) {
@@ -136,17 +139,17 @@ export function buildStepFlights(
             if (t === srcT) continue
             const dstRank = rankId(p, t, s.tp)
             flights.push({
-              id: `sp-ag-${pos}-${srcRank}-${dstRank}`,
+              id: `${op.kind}-${pos}-${srcRank}-${dstRank}`,
               kind: 'copy',
               fromSide: s.side,
               fromRank: srcRank,
-              fromTrack: 'x',
+              fromTrack: track,
               toSide: s.side,
               toRank: dstRank,
-              toTrack: 'x',
+              toTrack: track,
               pos,
-              fromColor: 'var(--x)',
-              toColor: 'var(--x)',
+              fromColor: color,
+              toColor: color,
             })
           }
         }

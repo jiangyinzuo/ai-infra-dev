@@ -46,24 +46,24 @@ function EmbeddingGroups({ s,path,pos,char }: { s:Stage; path:Path; pos:number; 
   }
   return <div className="embedding-groups">
     <div className="matrix-flow">
-      <table aria-label="Embedding 各通信组对所选位置的贡献">
+      <table aria-label="Embedding 各 parallel group 对所选位置的贡献">
         <thead><tr>
           <th>位置 {pos}「{char}」</th>
           {columns.map(({group},t) => <th key={t} scope="col">
-            TP {t}{s.pcp > 1 && <span>PCP 通信组 {ownerText(group,s.side)}</span>}
+            tp_rank {t}{s.pcp > 1 && <span>pcp_group {ownerText(group,s.side)}</span>}
           </th>)}
         </tr></thead>
         <tbody>
           {sequence(s.pcp,i => <tr key={i}>
-            <th scope="row">PCP {i} 查表贡献</th>
+            <th scope="row">pcp_rank {i} 查表贡献</th>
             {columns.map(({group},t) => <td key={t}>{vector(group.at(i),group.at(i) === owner.rank)}</td>)}
           </tr>)}
           {s.pcp > 1 && <tr className="scatter">
-            <th scope="row">↓ PCP ReduceScatter<span>位置 {pos} 分回 PCP {p}</span></th>
-            {columns.map(({receiver,hit},t) => <td key={t}><div>↓ 列内求和</div>{vector(receiver,hit)}</td>)}
+            <th scope="row">↓ PCP ReduceScatter<span>位置 {pos} 分回 pcp_rank {p}</span></th>
+            {columns.map(({receiver,hit},t) => <td key={t}><div>↓ pcp_group 求和</div>{vector(receiver,hit)}</td>)}
           </tr>}
           {s.tp > 1 && <tr className="reduce">
-            <th scope="row">↔ TP AllReduce<span>PCP {p} 行内求和</span></th>
+            <th scope="row">↔ TP AllReduce<span>pcp_rank {p} tp_group 求和</span></th>
             {columns.map(({receiver},t) => <td key={t}>{vector(receiver,true)}</td>)}
           </tr>}
         </tbody>
@@ -71,8 +71,8 @@ function EmbeddingGroups({ s,path,pos,char }: { s:Stage; path:Path; pos:number; 
     </div>
     <div className="group-reading">
       <b>沿位置 {pos} 追踪一个 1 × {width} 向量</b>
-      {s.pcp > 1 && <p>每列是一个 PCP 通信组。列内先汇集 Token ID，再把查表结果求和，按原来的 token 分工分发。</p>}
-      {s.tp > 1 && <p>每行是一个 TP 通信组。{names} 负责位置 {rowLabel(positions)}，逐行求和后各卡都得到位置 {pos} 的完整词向量。</p>}
+      {s.pcp > 1 && <p>每列是一个 pcp_group。组内先汇集 Token ID，再把查表结果求和，按原来的 token 分工分发。</p>}
+      {s.tp > 1 && <p>每行是一个 tp_group。{names} 负责位置 {rowLabel(positions)}，逐行求和后各卡都得到位置 {pos} 的完整词向量。</p>}
       <p>仅 {code(owner.rank)} 命中 ID {id}。其他卡在这个位置贡献零向量，仍参与组内通信。</p>
     </div>
   </div>
@@ -115,7 +115,7 @@ export function TokenEmbedding({ s,state,dispatch }: { s:Stage; state:State; dis
       </h2>
       <span>{s.side === 'R' ? '混部' : s.side + ' 端'} · {promptTail ? '处理最后一个 prompt token' : pos === s.tokens ? 'Decode' : 'Prefill'}</span>
     </div>
-    <p>位置 <b>{pos}</b> 归 PCP 坐标 <b>{p}</b> 处理，Token ID <b className="embed">{id}</b> 命中 <b>{code(owner.rank)}</b> 的词表分片，片内行号为 <b>{owner.local}</b>。
+    <p>位置 <b>{pos}</b> 归 pcp_rank <b>{p}</b> 处理，Token ID <b className="embed">{id}</b> 命中 <b>{code(owner.rank)}</b> 的 vocab shard，local index 为 <b>{owner.local}</b>。
       {copies > 1 && <>本次有 {copies} 份相同输入，下面跟踪其中一份。</>}
       深色标记该位置的贡献，浅灰表示零，灰蓝色表示填充。</p>
     <div ref={ref}>
@@ -124,7 +124,7 @@ export function TokenEmbedding({ s,state,dispatch }: { s:Stage; state:State; dis
       {s.pcp > 1 && <Step title="PCP AllGather Token ID" participants={columnLabel}
         picture={<><Peers terms={chunks.map((chunk,i) => ids(columns.map(c => code(c.group.at(i))).join('、'),chunk))}/>
           <Op label="各列分别拼接">⟶</Op>{ids('每卡的 ID',gathered)}</>}>
-        {rowNames} 持有位置 {pos} 的 Token ID。每个 PCP 通信组都按 PCP 坐标拼接整批 ID。
+        {rowNames} 持有位置 {pos} 的 Token ID。每个 pcp_group 都按 pcp_rank 拼接整批 ID。
         {s.tp > 1 && <>同一行各卡的 ID 相同，左图将这些副本画在一起。各列独立通信。</>}
         {gathered.includes(null) && <>短的一侧补到 {width} 行，横线表示填充。</>}
       </Step>}
@@ -136,7 +136,7 @@ export function TokenEmbedding({ s,state,dispatch }: { s:Stage; state:State; dis
                 cols={cols} color={embedColor} headRows={s.pcp} {...gatheredRows}
                 bands={contributions(gathered,pos,o => o.rank === group.at(i))}
                 caption={group.at(i) === owner.rank ? `E[${id}]` : '选中行是零向量'}/>)}/>
-              <Op label={`TP ${t} 列求和分行`}>⟶</Op>
+              <Op label={`tp_rank ${t} 列求和分行`}>⟶</Op>
               <Tensor name={code(receiver)} rows={width} cols={cols} color={embedColor}
                 {...localRows} bands={contributions(local,pos,o => o.t === t)}
                 caption={hit ? `收到 E[${id}]` : '选中行是零向量'}/>
@@ -144,8 +144,8 @@ export function TokenEmbedding({ s,state,dispatch }: { s:Stage; state:State; dis
           </div>}
         formula={tex`h_{0,${pos}}=E[${id},:]=E_{\mathrm{${code(owner.rank)}}}[${owner.local},:]`}>
         ID {id} 落在 {code(owner.rank)} 的词表范围 [{start}, {start+shardSize})，由它提供 E[{id}, :]。
-        {s.pcp > 1 && <>每列独立将 {gathered.length} × {cols} 的矩阵归约并按行切分，各卡收到 {width} × {cols}。图中每列只展开分给 PCP {p} 的那一段。</>}
-        {s.pcp > 1 && s.tp > 1 && <>先按 PCP 分行，TP AllReduce 只需处理本行的 {n} 个有效位置。</>}
+        {s.pcp > 1 && <>每个 pcp_group 独立将 {gathered.length} × {cols} 的矩阵归约并按行切分，各卡收到 {width} × {cols}。图中每列只展开分给 pcp_rank {p} 的那一段。</>}
+        {s.pcp > 1 && s.tp > 1 && <>先按 pcp_rank 分行，TP AllReduce 只需处理本行的 {n} 个有效位置。</>}
         {width > n && <>只看其中 {n} 个有效位置。</>}
       </Step>
       <Step title={s.tp > 1 ? 'TP · AllReduce → 首层 RMSNorm' : '首层 RMSNorm'} participants={rowNames}
@@ -157,7 +157,7 @@ export function TokenEmbedding({ s,state,dispatch }: { s:Stage; state:State; dis
         formula={tex`X_{0,i}=\gamma\odot\frac{h_{0,i}}{\sqrt{\frac{1}{${cols}}\sum_{j=0}^{${cols-1}}h_{0,i,j}^2+\varepsilon}}`}>
         {s.tp > 1 && <>{rowNames} 对齐位置 {rowLabel(positions)} 后逐行求和。位置 {pos} 的向量由 {code(target)} 提供，AllReduce 后组内各卡都得到 E[{id}, :]。</>}
         每张卡沿 hidden 维逐行做 RMSNorm，γ 为缩放权重，ε 用于数值稳定。
-        {s.sp && <>这里的 X₀ 在 TP 组内复制。后续连续 SP 层的 X 由上一层输出与 residual 相加后归一化，再按行 AllGather。</>}
+        {s.sp && <>这里的 X₀ 在 tp_group 内复制。后续连续 SP 层的 X 由上一层输出与 residual 相加后归一化，再按行 AllGather。</>}
       </Step>
     </div>
   </section>

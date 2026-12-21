@@ -51,7 +51,7 @@ export function poolKeyHeadGroups(s: Stage): number {
 /**
  * Exact write-sharding rule from `KVCacheStoreSendingThread.block_write_sharding` & `dcp_write_layout`:
  * - With `dcp > 1` and `put_step == tp` (MLA/MQA): block ownership rotates across the
- *   `(tp * pcp) / dcp` DCP replica groups so every `@dcp_rank` shard key has exactly ONE writer.
+ *   `(tp * pcp) / dcp` DCP replica groups so every `@dcp:{dcp_rank}` key has exactly ONE writer.
  * - With `dcp == 1`: blocks rotate across `pcp * put_step` replicas within each KV head group.
  */
 export function poolWriteSharding(s: Stage, r: Rank): PoolWriteSharding {
@@ -130,7 +130,7 @@ export function poolCellTooltip(
   const readerNames = readers.length <= 4
     ? readers.map(r => `${readerStage.side}${r.id}`).join('、')
     : `${readerStage.side}${readers[0].id} 等 ${readers.length} 卡`
-  const keyInfo = writerStage.dcp > 1 ? `@dcp_rank:${shard}` : '逻辑块 Key'
+  const keyInfo = writerStage.dcp > 1 ? `@dcp:${shard}` : 'Block Hash Key'
   const statusText =
     phase === 'empty'
       ? '尚未写入池化 Store'
@@ -158,19 +158,19 @@ export function poolStoreSummary(stages: Stage[]): PoolStoreSummary {
     writer.model === 'mla' || writer.model === 'mqa'
       ? hbmCopies > 1
         ? `${writer.model.toUpperCase()} 去重：${hbmCopies}× HBM 副本 → 池存 1 份（put_step=${putStep}）`
-        : `${writer.model.toUpperCase()} 全分片无副本：每分片写 1 份（put_step=${putStep}）`
+        : `${writer.model.toUpperCase()} 无副本（dcp_size=${pDcp}）：每个 dcp_rank 写 1 份（put_step=${putStep}）`
       : putStep > 1
-        ? `${writer.model.toUpperCase()} 按 ${kvGroups} 组 KV 头去重（put_step=${putStep}，${hbmCopies}×→1×）`
-        : `${writer.model.toUpperCase()} 按 ${kvGroups} 组 TP 头分片${writer.pcp > 1 ? `，PCP=${writer.pcp} 轮换去重` : ''}`
+        ? `${writer.model.toUpperCase()} 按 head_or_tp_rank=0..${kvGroups - 1} 去重（put_step=${putStep}，${hbmCopies}×→1×）`
+        : `${writer.model.toUpperCase()} 按 head_or_tp_rank=0..${kvGroups - 1} 写入${writer.pcp > 1 ? `（pcp_size=${writer.pcp} 轮换去重）` : ''}`
 
   const shardingBadge =
     pDcp > 1
       ? dcpMismatch
-        ? `P 按 DCP ${pDcp} 分片写入，D（DCP ${dDcp}）按逻辑块读取`
-        : `按 @dcp_rank:0..${pDcp - 1} 分片 Key 存储`
+        ? `P 按 dcp_size=${pDcp}（@dcp:0..${pDcp - 1}）写入，D（dcp_size=${dDcp}）按逻辑 Block 读取`
+        : `按 @dcp:0..${pDcp - 1} 存储（dcp_size=${pDcp}）`
       : decode && tpMismatch
-        ? `跨 TP 共享池（P TP=${writer.tp} → D TP=${decode.tp}）`
-        : '按 Block Hash 统一 Key 存储'
+        ? `跨 TP 共享池（P tp_size=${writer.tp} → D tp_size=${decode.tp}）`
+        : '按 Block Hash PoolKey 存储'
 
   const headPart = kvGroups === 1 ? 'head=0' : `head=0..${kvGroups - 1}`
   const dcpPart = pDcp > 1 ? `, dcp=0..${pDcp - 1}` : ''

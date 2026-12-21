@@ -1,5 +1,7 @@
 export const chapters = {
   ranks: '逐卡分布',
+  kvPool: 'KV 池化 Store',
+  studyNotes: '其他手写笔记',
   embedding: 'Embedding 与首层输入',
   weights: '权重与分工',
   attention: 'Attention 计算与通信',

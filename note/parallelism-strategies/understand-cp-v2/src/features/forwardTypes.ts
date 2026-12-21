@@ -40,6 +40,7 @@ export type CellPhase =
   | 'clearing'
   | 'clearing-solid'
   | 'temp-gather'
+  | 'in-place'
 
 export type EmbedLayoutMode = 'shard' | 'pcp-scattered' | 'pcp-row'
 export type StepPhase = 'init' | 'prefill' | 'handoff' | 'replay' | 'decode' | 'done'
@@ -48,6 +49,7 @@ export type CommOpKind =
   | 'pcp-reducescatter-embed'
   | 'tp-allreduce-embed'
   | 'tp-allgather-sp'
+  | 'tp-allgather-y'
   | 'pcp-allgather-kv'
   | 'dcp-allgather-prefix'
   | 'tp-allreduce-y'
@@ -59,6 +61,17 @@ export type CommOpKind =
   | 'decode-alltoall'
   | 'decode-pcp-lse'
   | 'decode-lse-local'
+
+export interface InPlaceOpAnnotation {
+  side: Side
+  domain: 'prefill' | 'replay' | 'decode'
+  track: 'x' | 'y'
+  /** Concise math expression rendered beside active SP blocks, e.g. "Y' = RMSNorm(Y + Res)". */
+  formula: string
+  /** Optional compact badge prefix, e.g. "SP". */
+  tag?: string
+  color: string
+}
 
 export interface StepCommOp {
   kind: CommOpKind
@@ -146,6 +159,8 @@ export interface ForwardStep {
   /** Per-layer Pool Store lane states (length = layerCount when kvPool is enabled). */
   poolLayers?: PoolStepState[]
   commOp?: StepCommOp
+  /** In-place operator annotation (e.g. SP RMSNorm / MoE / FFN) shown right beside active blocks without cross-rank flights. */
+  inPlaceOp?: InPlaceOpAnnotation
   handoff: 'pending' | 'active' | 'done'
   nextTokenReady: boolean
   justSampledNext: boolean

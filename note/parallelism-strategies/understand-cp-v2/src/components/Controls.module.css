@@ -64,8 +64,10 @@
 .status { padding: 11px 0 13px; border-top: 1px solid #f3e1c6; color: #855214; font-size: 14px; }
 .status[id="error"] { color: #b2352b; border-color: #f2d7d4; }
 
-.dimensions { padding: 9px 0 12px; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; }
-.dimensions summary { color: var(--q); }
-.dimSummary { color: var(--muted); }
-.dimensions .parallel { flex-wrap: wrap; gap: 10px 18px; margin-top: 10px; }
-.dimensions p { margin-top: 8px; }
+.dimensions { padding: 10px 0 12px; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; }
+.dimSummary { color: var(--muted); font-size: 12.5px; }
+.dimensions .parallel { flex-wrap: wrap; gap: 10px 16px; }
+.dimensions .parallel > b { color: var(--navy); font-size: 14px; }
+.dimensions p { margin-top: 7px; font-size: 12.5px; }
+
+.notes { margin-top: 0; padding: 10px 0 14px; border-top: 1px solid var(--line); }

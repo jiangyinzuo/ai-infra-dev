@@ -1,6 +1,7 @@
 import { backendNotes, dimensions, limits, spSize, type Config, type Model } from '../core/layout.ts'
 import { corpusLength, defaultVocabSize, minVocabSize } from '../core/tokens.ts'
 import { defaultExample, examples, type Dispatch, type State } from '../state.ts'
+import { MarkdownNotes } from './MarkdownNotes.tsx'
 import styles from './Controls.module.css'
 
 type NumberKey = Exclude<keyof Config,'model'|'corpus'|'split'|'kvPool'|'layerwise'|'layers'|'sp'|'decodeSP'|'recompute'>
@@ -30,13 +31,13 @@ export function Controls({ state, dispatch, error, explain, children }: {
     return <div id={decode ? 'dConfig' : undefined} className={decode ? `${styles.parallel} ${styles.decode}` : styles.parallel} role="group" aria-labelledby={label}>
       <b id={label}>{decode ? 'Decode' : c.split ? 'Prefill' : '混部'}</b>
       {field(decode ? 'decodeTP' : 'tp','TP')}
-      <label className={styles.spControl} title={available ? 'Sequence Parallelism，复用 TP 通信组切分 token 行' : 'SP 需要 TP 大于 1'}>
+      <label className={styles.spControl} title={available ? 'Sequence Parallelism，复用 tp_group 切分 token 行' : 'SP 需要 TP 大于 1'}>
         <input id={id} type="checkbox" checked={c[id]} disabled={!available} onChange={e => change({ [id]:e.target.checked })}/>
         SP = {spSize(c[id],tp)}
       </label>
       {field(decode ? 'decodePCP' : 'pcp','PCP')}
       {field(decode ? 'decodeDCP' : 'dcp','DCP')}
-      {field(decode ? 'decodeInterleave' : 'interleave','interleave size','每个分片连续接收的 token 行数')}
+      {field(decode ? 'decodeInterleave' : 'interleave','interleave size','cp_kv_cache_interleave_size：每个 dcp_rank 连续接收的 token 行数')}
     </div>
   }
   const summary = mla ? 'MLA · 共享潜向量' : c.model === 'mha' ? 'MHA · 普通多头，每个 Q 头独享一组 K/V' :
@@ -76,18 +77,19 @@ export function Controls({ state, dispatch, error, explain, children }: {
         </>}</div>
       </div>
       <div className={styles.settings}>{parallel(false)}{c.split && parallel(true)}</div>
-      <details id="dimensions" className={styles.dimensions}>
-        <summary>矩阵维度　<span id="dim-summary" className={styles.dimSummary}>{!error && <>Hidden size {d.hidden}　Q/K 每头 {d.key}　V 每头 {d.value}
-          {mla && <>　Q 压缩维度 {d.qRank}　KV 压缩维度 {d.kvRank}</>}</>}</span></summary>
+      <div id="dimensions" className={styles.dimensions} role="group" aria-labelledby="dim-label">
         <div className={styles.parallel}>
+          <b id="dim-label">矩阵维度</b>
           {field('hidden','Hidden size')}
           {mla ? <>{field('qRank','Q 压缩维度')}{field('kvRank','KV 压缩维度')}{field('nope','QK NoPE')}{field('rope','QK RoPE')}</> : field('headDim','QK 每头维度')}
           {field('valueDim','V 每头维度')}
+          {mla && !error && <span id="dim-summary" className={styles.dimSummary}>Q/K 每头 {d.key}</span>}
         </div>
         {mla && <p id="dim-source">Q 压缩维度是 W<sub>QA</sub> 的列数和 W<sub>QB</sub> 的行数。KV 压缩维度是 C 的宽度和 W<sub>KVB</sub> 的行数。</p>}
-      </details>
+      </div>
       <div id="caution" className={styles.status} hidden={!notice || !!error} role="status">{notice}</div>
       <div id="error" className={styles.status} hidden={!error} role="alert">{error}</div>
+      <MarkdownNotes chapter="controls" embedded className={styles.notes}/>
     </form>
   </>
 }

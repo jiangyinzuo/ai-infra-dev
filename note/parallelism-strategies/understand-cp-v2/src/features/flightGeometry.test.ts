@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {
   buildFlightScene,
   flightGeometry,
+  placeInPlaceCallouts,
   verticalArcGeometry,
   verticalSpineBow,
   type FlightRectPair,
@@ -284,5 +285,51 @@ describe('flightGeometry: directed vertical spine & arrowheads', () => {
     assert.equal(scene.verticalArcs.length, 2)
     assert.equal(scene.verticalArcs[0].extraBow, 0)
     assert.ok((scene.verticalArcs[1].extraBow ?? 0) > 0)
+  })
+
+  it('places in-place SP callouts cleanly beside left/right shards, Decode next-cell, and full-row fallback', () => {
+    const blocksBounds = { x: 400, y: 100, w: 640, h: 18 }
+    const callouts = placeInPlaceCallouts(
+      [
+        // P0: tokens 0..3 on left -> plenty of space on right
+        {
+          id: 'p0',
+          cells: [0, 1, 2, 3].map(i => ({ x: 400 + i * 40, y: 100, w: 38, h: 16 })),
+          blocksBounds,
+        },
+        // P1: tokens 12..15 on right -> plenty of space on left
+        {
+          id: 'p1',
+          cells: [12, 13, 14, 15].map(i => ({ x: 400 + i * 40, y: 260, w: 38, h: 16 })),
+          blocksBounds: { ...blocksBounds, y: 260 },
+        },
+        // D0 Decode: single cell in .next-cell -> right-aligned inside empty .blocks with inline arrow
+        {
+          id: 'd0',
+          cells: [{ x: 1120, y: 420, w: 40, h: 16 }],
+          blocksBounds: { ...blocksBounds, y: 420 },
+          inNextCell: true,
+        },
+        // Full row occupied -> fallback above cluster
+        {
+          id: 'full',
+          cells: [0, 1, 2, 3].map(i => ({ x: 400 + i * 160, y: 580, w: 158, h: 16 })),
+          blocksBounds: { ...blocksBounds, y: 580 },
+        },
+      ],
+      "Y' = RMSNorm(Y + Res)",
+      '#0e7c7b',
+      1280,
+      'SP',
+    )
+    assert.equal(callouts.length, 4)
+    assert.equal(callouts[0].placement, 'right')
+    assert.ok(callouts[0].connector && callouts[0].x > 558)
+    assert.equal(callouts[1].placement, 'left')
+    assert.ok(callouts[1].connector && callouts[1].x < 880)
+    assert.equal(callouts[2].placement, 'left')
+    assert.equal(callouts[2].inlineArrow, 'right')
+    assert.equal(callouts[2].connector, undefined)
+    assert.equal(callouts[3].placement, 'above')
   })
 })

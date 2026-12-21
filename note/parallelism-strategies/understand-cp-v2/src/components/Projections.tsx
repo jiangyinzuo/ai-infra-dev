@@ -33,7 +33,7 @@ function CacheInput({ s,r,decode,groups }: Phase) {
     {decode ? <>{s.side}{column.at(0)} 为这个请求提供位置 {s.tokens} 的{input}。其余卡同步写入 KVCache。
       {!r.projectNext && '本卡随后跳过此请求的计算。'}</> :
       <>沿 token 维汇集{input}，Q 留在本卡。
-        {total > s.tokens && <>短请求在各 PCP 坐标复制。{total} 行中只取 PCP 坐标 0 的 {s.tokens} 行写入。</>}
+        {total > s.tokens && <>短请求在各 pcp_rank 复制。{total} 行中只取 pcp_rank 0 的 {s.tokens} 行写入。</>}
         按槽位写入后，{s.side}{r.id} 的 KVCache {r.cached ? <>保留位置 <b>{positions(s,r.shard,s.tokens)}</b></> : '没有有效行'}。</>}
   </Step>
 }
@@ -103,7 +103,7 @@ export function OutputSteps(props: Phase) {
           <Tensor name={s.side+row.at(t)} color={yColor} caption={sub('Y',t)} rows={n} cols={s.dims.hidden}/>)}/>
         <Op>=</Op><Tensor name="组内各卡" color={yColor} caption="相同的 Y" rows={n} cols={s.dims.hidden}/>
       </>} formula={tex`Y = \sum_{t=0}^{${s.tp-1}} Y_t`}>
-        TP 通信组对齐 token {tokenLabel(ranges)}，把各卡的 Y<sub>t</sub> 逐元素相加。每张卡都得到 {n} × {s.dims.hidden} 的 Y。
+        tp_group 对齐 token {tokenLabel(ranges)}，把各卡的 Y<sub>t</sub> 逐元素相加。每张卡都得到 {n} × {s.dims.hidden} 的 Y。
       </Step>}
   </>
 }

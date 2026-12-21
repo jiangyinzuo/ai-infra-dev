@@ -22,7 +22,7 @@ export function transferParts(p:Stage, d:Stage, receiver:Rank, mode:TransferMode
     const group = push ? (receiver.t * d.pcp + receiver.p) % replicas : 0
     return [{ heads:receiver.kv, sourceAt(position) {
       if (p.dcp === 1) return rankId(group % p.pcp,Math.floor(group/p.pcp),p.tp)
-      // 先选副本，再由位置确定组内分片。D 端是否接收这行由 D 的布局独立决定。
+      // 先选 dcp_group 副本，再由位置确定 dcp_rank。D 端是否接收这行由 D 的布局独立决定。
       return cacheOwners(p,position,0).at(group)
     }}]
   }

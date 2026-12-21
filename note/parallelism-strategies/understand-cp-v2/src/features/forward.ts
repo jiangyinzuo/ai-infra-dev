@@ -41,6 +41,7 @@ export type {
   EmbedLayoutMode,
   FlightSide,
   ForwardStep,
+  InPlaceOpAnnotation,
   LayerCacheTrack,
   LayerPoolTrack,
   PoolStepState,
@@ -109,9 +110,9 @@ function pcpPartitionShort(s: Stage): string {
   const n = s.plan.prefill
   const plan = prefillPlan(n, s.pcp, s.dcp)
   if (plan.kind === 'all') return `处理位置 ${rangeText([0, n])}`
-  if (plan.kind === 'replicate') return `各 PCP 行复制计算 ${rangeText([0, n])}`
-  const parts = sequence(s.pcp, p => `PCP ${p}：${tokenLabel(prefillRanges(n, s.pcp, s.dcp, p)) || '空'}`)
-  return parts.length <= 3 ? parts.join('，') : `${s.pcp} 行首尾配对（${parts[0]} …）`
+  if (plan.kind === 'replicate') return `各 pcp_rank 复制计算 ${rangeText([0, n])}`
+  const parts = sequence(s.pcp, p => `pcp_rank ${p}：${tokenLabel(prefillRanges(n, s.pcp, s.dcp, p)) || '空'}`)
+  return parts.length <= 3 ? parts.join('，') : `${s.pcp} 个 pcp_rank 首尾配对（${parts[0]} …）`
 }
 
 function targetCacheRanksText(s: Stage, pos: number): string {
@@ -119,9 +120,9 @@ function targetCacheRanksText(s: Stage, pos: number): string {
   if (s.model === 'mla') {
     const owners = cacheOwners(s, pos, 0)
     const names = owners.count <= 4 ? ownerText(owners, s.side) : `${s.side}${owners.at(0)} 等 ${owners.count} 卡`
-    return s.dcp > 1 ? `写入分片 ${shard}（${names}）` : `写入 ${names}`
+    return s.dcp > 1 ? `写入 dcp_rank ${shard}（${names}）` : `写入 ${names}`
   }
-  return s.dcp > 1 ? `写入分片 ${shard}` : '写入对应 KV 头所在卡'
+  return s.dcp > 1 ? `写入 dcp_rank ${shard}` : '写入对应 KV 头所在卡'
 }
 
 type StageBuilder = (
@@ -177,7 +178,7 @@ function pushEmbedAndNormSteps(steps: ForwardStep[], o: EmbedStepOpts) {
     steps.push({
       ...base,
       id: `${o.prefix}-embed-rs`,
-      title: `${sep}PCP ReduceScatter${o.domainKind === 'prefill' ? '（Embedding 分回各 PCP 行）' : ''}`,
+      title: `${sep}PCP ReduceScatter${o.domainKind === 'prefill' ? '（Embedding 分回各 pcp_rank）' : ''}`,
       description: stage.tp > 1 ? o.rsDescTwoStep : o.rsDescSingle,
       stages: o.buildStages(domain({ embed: 'resident', embedLayout: 'pcp-scattered' })),
       commOp: { kind: 'pcp-reducescatter-embed', side: stage.side, domain: o.domainKind, label: 'PCP ReduceScatter' },
@@ -191,8 +192,8 @@ function pushEmbedAndNormSteps(steps: ForwardStep[], o: EmbedStepOpts) {
       title: `${sep}TP AllReduce（${o.domainKind === 'prefill' ? '补齐完整 Embedding' : '补齐 Embedding'}）`,
       description:
         o.domainKind === 'prefill'
-          ? 'Vocab Parallel 利用 E[id] 与其余 TP 列 0 向量求和的固定 AllReduce 实现静态图捕获，同 PCP 行各卡均拿到完整青色词向量。'
-          : 'Vocab Parallel 利用 E[id] 与 0 向量求和的固定 AllReduce 实现静态图捕获，同组各卡均拿到完整青色词向量。',
+          ? 'Vocab Parallel 利用 E[id] 与其余 tp_rank 0 向量求和的固定 AllReduce 实现静态图捕获，同 tp_group 各卡均拿到完整青色词向量。'
+          : 'Vocab Parallel 利用 E[id] 与 0 向量求和的固定 AllReduce 实现静态图捕获，同 tp_group 各卡均拿到完整青色词向量。',
       stages: o.buildStages(domain({ embed: 'reducing', embedLayout: 'pcp-row' })),
       commOp: { kind: 'tp-allreduce-embed', side: stage.side, domain: o.domainKind, label: 'TP AllReduce' },
     })
@@ -203,17 +204,29 @@ function pushEmbedAndNormSteps(steps: ForwardStep[], o: EmbedStepOpts) {
     id: o.domainKind === 'replay' ? `${o.prefix}-x` : `${o.prefix}-x-norm`,
     title: `${sep}${o.domainKind === 'prefill' ? '首层 RMSNorm' : 'RMSNorm'} → 输入 X`,
     description: o.normDesc,
-    stages: o.buildStages(domain({ embed: 'released', x0: stage.sp ? 'active' : 'empty', x: 'active' })),
+    stages: o.buildStages(
+      domain({ embed: 'released', x0: stage.sp ? 'active' : 'empty', x: stage.sp ? 'in-place' : 'active' }),
+    ),
+    inPlaceOp: stage.sp
+      ? {
+          side: stage.side,
+          domain: o.domainKind,
+          track: 'x',
+          formula: "X' = RMSNorm(X₀)",
+          tag: 'SP',
+          color: 'var(--x)',
+        }
+      : undefined,
   })
 
   if (stage.sp) {
     steps.push({
       ...base,
       id: `${o.prefix}-sp-gather`,
-      title: `${sep}TP AllGather（SP 恢复完整 X）`,
-      description: o.spDesc,
+      title: `${sep}TP AllGather（仅开启 SP 执行，SP 复用 tp_group）`,
+      description: `仅开启 SP 执行，SP 复用 tp_group：${o.spDesc}`,
       stages: o.buildStages(domain({ embed: 'released', x0: 'resident', x: 'receiving', spExpanded: true })),
-      commOp: { kind: 'tp-allgather-sp', side: stage.side, domain: o.domainKind, label: 'TP AllGather (SP)' },
+      commOp: { kind: 'tp-allgather-sp', side: stage.side, domain: o.domainKind, label: 'TP AllGather (仅 SP · 复用 tp_group)' },
     })
   }
 }
@@ -274,7 +287,7 @@ function pushOutputProjectionStep(steps: ForwardStep[], o: OutputStepOpts) {
           kind: stage.sp ? 'tp-reducescatter-y' : 'tp-allreduce-y',
           side: stage.side,
           domain: o.domainKind,
-          label: stage.sp ? 'TP ReduceScatter (SP)' : 'TP AllReduce',
+          label: stage.sp ? 'TP ReduceScatter (仅 SP · 复用 tp_group)' : 'TP AllReduce',
         }
       : undefined,
     handoff: o.handoff,
@@ -283,6 +296,121 @@ function pushOutputProjectionStep(steps: ForwardStep[], o: OutputStepOpts) {
     producedToken: o.producedToken,
     focusPos: o.focusPos,
   })
+}
+
+interface SpZoneOpts {
+  idPrefix: string
+  stage: Stage
+  domainKind: 'prefill' | 'replay' | 'decode'
+  phase: StepPhase
+  phaseLabel: string
+  layer: number
+  layerCount: number
+  isLastLayer: boolean
+  layerCaches: CellPhase[]
+  titlePrefix: string
+  buildStages: StageBuilder
+  poolLayers?: PoolStepState[]
+  handoff: ForwardStep['handoff']
+  nextTokenReady: boolean
+  unlockOnExit?: boolean
+  producedTokenOnExit?: ForwardStep['producedToken']
+  exitSampleSuffix?: string
+  focusPos?: number
+}
+
+/**
+ * Push dedicated SP-zone operator steps right after `W_O + TP ReduceScatter (SP) -> Y`:
+ * 1) `SP · Residual + Post-Attn RMSNorm` (`Y' = RMSNorm(Y + Res)`, in-place on S/TP shard, 0 TP comm)
+ * 2) `SP · MoE / FFN` (`Y'' = MoE(Y')` or `FFN(Y')`, in-place on S/TP shard, 0 TP comm)
+ * 3) On final layer: `SP · TP AllGather (退出 SP) + Final RMSNorm` (exits SP before LM Head).
+ */
+function pushSpZoneSteps(steps: ForwardStep[], o: SpZoneOpts) {
+  const { stage } = o
+  if (!stage.sp) return
+  const sep = o.titlePrefix ? `${o.titlePrefix} · ` : ''
+  const isMla = stage.model === 'mla'
+  const mlpName = isMla ? 'MoE' : 'FFN'
+  const baseDom = {
+    embed: 'released' as CellPhase,
+    x0: 'released' as CellPhase,
+    x: 'released' as CellPhase,
+    q: 'released' as CellPhase,
+    kv: 'released' as CellPhase,
+    layerCaches: o.layerCaches,
+    o: 'released' as CellPhase,
+  }
+  const common = {
+    phase: o.phase,
+    phaseLabel: o.phaseLabel,
+    layer: o.layer,
+    layerCount: o.layerCount,
+    pool: o.poolLayers?.[0],
+    poolLayers: clonePools(o.poolLayers),
+    handoff: o.handoff,
+    focusPos: o.focusPos,
+  }
+
+  steps.push({
+    ...common,
+    id: `${o.idPrefix}-sp-post-norm`,
+    title: `${sep}SP · Residual + Post-Attn RMSNorm`,
+    description:
+      'SP 区间：各 tp_rank 仅在本地 S/TP 行的 Y 上原地执行 Residual Add 与 Post-Attn RMSNorm（Y\' = RMSNorm(Y + Res)），其余行不驻留、不计算。',
+    stages: o.buildStages(domain({ ...baseDom, y: 'in-place' })),
+    inPlaceOp: {
+      side: stage.side,
+      domain: o.domainKind,
+      track: 'y',
+      formula: "Y' = RMSNorm(Y + Res)",
+      tag: 'SP',
+      color: '#0e7c7b',
+    },
+    nextTokenReady: o.nextTokenReady,
+    justSampledNext: false,
+  })
+
+  steps.push({
+    ...common,
+    id: `${o.idPrefix}-sp-mlp`,
+    title: `${sep}SP · ${mlpName}（SP 区间逐 token 计算）`,
+    description: isMla
+      ? 'SP 区间：各 tp_rank 仅对本地 S/TP 行原地执行 MoE Router / Expert 计算（Y\'\' = MoE(Y\')），避免在 tp_group 内重复路由与重复计算。'
+      : 'SP 区间：各 tp_rank 仅对本地 S/TP 行原地执行逐 token FFN 计算（Y\'\' = FFN(Y\')），激活显存与计算降为 1/TP。',
+    stages: o.buildStages(domain({ ...baseDom, y: 'in-place' })),
+    inPlaceOp: {
+      side: stage.side,
+      domain: o.domainKind,
+      track: 'y',
+      formula: isMla ? "Y'' = MoE(Y')" : "Y'' = FFN(Y')",
+      tag: 'SP',
+      color: '#5b5ea6',
+    },
+    nextTokenReady: o.nextTokenReady,
+    justSampledNext: false,
+  })
+
+  if (o.isLastLayer) {
+    const unlocks = Boolean(o.unlockOnExit)
+    steps.push({
+      ...common,
+      id: `${o.idPrefix}-sp-exit`,
+      title: `${sep}TP AllGather（退出 SP · 仅开启 SP 执行，SP 复用 tp_group）+ Final RMSNorm${o.exitSampleSuffix ?? ''}`,
+      description: unlocks
+        ? `末层结束退出 SP（仅开启 SP 执行，SP 复用 tp_group）：沿 tp_group 对 Y 做 TP AllGather 拼齐完整行并执行 Final RMSNorm（Y_out = FinalNorm(AG(Y''))），经 LM Head 采样解锁新 token。`
+        : `末层结束退出 SP（仅开启 SP 执行，SP 复用 tp_group）：沿 tp_group 对 Y 做 TP AllGather 拼齐完整序列行，再执行 Final RMSNorm（Y_out = FinalNorm(AG(Y''))），恢复常规 TP 布局供 LM Head 使用。`,
+      stages: o.buildStages(domain({ ...baseDom, y: 'receiving', yExpanded: true })),
+      commOp: {
+        kind: 'tp-allgather-y',
+        side: stage.side,
+        domain: o.domainKind,
+        label: 'TP AllGather (退出 SP · 复用 tp_group)',
+      },
+      nextTokenReady: o.nextTokenReady || unlocks,
+      justSampledNext: unlocks,
+      producedToken: unlocks ? o.producedTokenOnExit : undefined,
+    })
+  }
 }
 
 export function buildForwardSteps(
@@ -330,7 +458,7 @@ export function buildForwardSteps(
         : `按 PCP = ${prefillStage.pcp} 轮换去重（${poolInfo.hbmCopies} 份 HBM 副本仅写 1 份，各 TP 独立写本卡 KV 头）`
     }
     return prefillStage.dcp > 1
-      ? `各 ${pSide} 卡按 @dcp_rank:0..${prefillStage.dcp - 1} 分片 Key 无重复写入`
+      ? `各 ${pSide} 卡按 @dcp:0..${prefillStage.dcp - 1} 无重复写入`
       : `各 ${pSide} 卡按 ${poolInfo.keySpec} 无重复写入`
   }
 
@@ -418,15 +546,15 @@ export function buildForwardSteps(
     phaseLabel: 'Prefill',
     titlePrefix: '',
     embedDesc:
-      (prefillStage.pcp > 1 ? '沿 PCP 列同步 Token ID 后，' : '') +
-      '各卡查本地词表分片 E；每位置仅命中 1 卡（青色格），其余卡输出零向量。',
+      (prefillStage.pcp > 1 ? '沿 pcp_group 同步 Token ID 后，' : '') +
+      '各卡查本地 vocab shard E；每位置仅命中 1 卡（青色格），其余卡输出零向量。',
     rsDescTwoStep:
-      'Vocab Parallel 利用 E[id] 与其余卡 0 向量求和的固定算子实现静态图捕获：沿 PCP 列经 ReduceScatter 将完整词向量分回归属 PCP 行（另一 TP 列仍为 0，待下一步 TP AllReduce）。',
+      'Vocab Parallel 利用 E[id] 与其余卡 0 向量求和的固定算子实现静态图捕获：沿 pcp_group 经 ReduceScatter 将完整词向量分回目标 pcp_rank（另一 tp_rank 仍为 0，待下一步 TP AllReduce）。',
     rsDescSingle:
-      'Vocab Parallel 利用 E[id] 与其余卡 0 向量求和的固定算子实现静态图捕获：沿 PCP 列经 ReduceScatter 将完整词向量分回归属 PCP 行的 Embedding。',
+      'Vocab Parallel 利用 E[id] 与其余卡 0 向量求和的固定算子实现静态图捕获：沿 pcp_group 经 ReduceScatter 将完整词向量分回目标 pcp_rank 的 Embedding。',
     normDesc:
-      `各卡本地对完整 Embedding 做首层 RMSNorm 得到输入 X${prefillStage.sp ? '（首层 X₀ 复制，后续 SP 层按 TP 切分）' : ''}，释放 Embedding 缓冲。`,
-    spDesc: 'TP 组内将各卡 SP 切片的 X 方块垂直平移复制到同组其余卡，补齐本 PCP 行的全部 token 行。',
+      `各卡本地对完整 Embedding 做首层 RMSNorm 得到输入 X${prefillStage.sp ? '（首层 X₀ 复制，后续 SP 层按 tp_rank 切分）' : ''}，释放 Embedding 缓冲。`,
+    spDesc: 'tp_group 内将各卡 SP shard 的 X 方块垂直平移复制到同组其余卡，补齐本 pcp_rank 的全部 token 行。',
     buildStages: prefillStages,
     poolLayers: poolState,
     layerCount: numLayers,
@@ -469,7 +597,7 @@ export function buildForwardSteps(
     if (poolLayerwise && poolState) {
       const poolsNow = clonePools(poolState)!
       poolsNow[l] = { prefill: 'receiving' }
-      const unlockOnThisStep = Boolean(decodeStage) && !beforeWO && isLastLayer && plan.prefix === prompt
+      const unlockOnThisStep = Boolean(decodeStage) && !beforeWO && isLastLayer && plan.prefix === prompt && !prefillStage.sp
       steps.push({
         id: multi ? `p-l${l}-pool-put` : 'p-pool-put',
         phase: 'handoff',
@@ -493,7 +621,7 @@ export function buildForwardSteps(
     } else if (pdLayerwisePush && decodeStage) {
       const hasPrefix = plan.prefix > 0
       const dPrefixNow = withLayer(dPrefixCache, l, hasPrefix ? 'receiving' : 'empty')
-      const unlockOnThisStep = !beforeWO && isLastLayer && plan.prefix === prompt
+      const unlockOnThisStep = !beforeWO && isLastLayer && plan.prefix === prompt && !prefillStage.sp
       steps.push({
         id: multi ? `p-l${l}-push` : 'pd-handoff',
         phase: 'handoff',
@@ -531,16 +659,29 @@ export function buildForwardSteps(
         phaseLabel: 'Prefill',
         layer: l,
         layerCount: numLayers,
-        title: '残差 / FFN → 输入 X',
-        description: `L${l - 1} 输出 Y 经残差、FFN 与 RMSNorm 成为 L${l} 输入 X（L0–L${l - 1} 的 KVCache 持续驻留 HBM）${pdLayerwisePush ? `，D 端已提前收到 L0–L${l - 1}` : ''}${poolLayerwise ? `，池化 Store 已落盘 L0–L${l - 1}` : ''}。`,
+        title: prefillStage.sp ? 'SP · Residual + Input RMSNorm → X' : '残差 / FFN → 输入 X',
+        description: prefillStage.sp
+          ? `SP 区间：各 tp_rank 仅在本地 S/TP 行上原地将 L${l - 1} 输出 Y'' 与残差相加并做 Input RMSNorm，生成 L${l} 输入 X' = RMSNorm(Y'' + Res)（仅占 1/TP 行）${pdLayerwisePush ? `，D 端已提前收到 L0–L${l - 1}` : ''}${poolLayerwise ? `，池化 Store 已落盘 L0–L${l - 1}` : ''}。`
+          : `L${l - 1} 输出 Y 经残差、FFN 与 RMSNorm 成为 L${l} 输入 X（L0–L${l - 1} 的 KVCache 持续驻留 HBM）${pdLayerwisePush ? `，D 端已提前收到 L0–L${l - 1}` : ''}${poolLayerwise ? `，池化 Store 已落盘 L0–L${l - 1}` : ''}。`,
         stages: prefillStages(
           domain({
             embed: 'released',
             x0: prefillStage.sp ? 'released' : 'empty',
-            x: 'active',
+            x: prefillStage.sp ? 'in-place' : 'active',
+            y: prefillStage.sp ? 'reading' : 'empty',
             layerCaches: pCache,
           }),
         ),
+        inPlaceOp: prefillStage.sp
+          ? {
+              side: pSide,
+              domain: 'prefill',
+              track: 'x',
+              formula: "X' = RMSNorm(Y'' + Res)",
+              tag: 'SP',
+              color: 'var(--x)',
+            }
+          : undefined,
         pool: poolState?.[0],
         poolLayers: clonePools(poolState),
         handoff: pdLayerwisePush || poolLayerwise ? 'active' : 'pending',
@@ -555,8 +696,8 @@ export function buildForwardSteps(
           phaseLabel: 'Prefill',
           layer: l,
           layerCount: numLayers,
-          title: 'TP AllGather（SP 恢复完整 X）',
-          description: `L${l} 在 TP 组内将各卡 SP 切片的 X 补齐为本 PCP 行的全部 token 行。`,
+          title: 'TP AllGather（仅开启 SP 执行，SP 复用 tp_group）',
+          description: `仅开启 SP 执行，SP 复用 tp_group：L${l} 在 tp_group 内将各卡 SP shard 的 X 补齐为本 pcp_rank 的全部 token 行。`,
           stages: prefillStages(
             domain({
               embed: 'released',
@@ -568,7 +709,7 @@ export function buildForwardSteps(
           ),
           pool: poolState?.[0],
           poolLayers: clonePools(poolState),
-          commOp: { kind: 'tp-allgather-sp', side: pSide, domain: 'prefill', label: 'TP AllGather (SP)' },
+          commOp: { kind: 'tp-allgather-sp', side: pSide, domain: 'prefill', label: 'TP AllGather (仅 SP · 复用 tp_group)' },
           handoff: pdLayerwisePush || poolLayerwise ? 'active' : 'pending',
           nextTokenReady: false,
           justSampledNext: false,
@@ -614,7 +755,7 @@ export function buildForwardSteps(
         layer: l,
         layerCount: numLayers,
         title: 'PCP AllGather KV',
-        description: `各 PCP 行的 ${prefillStage.model === 'mla' ? '压缩 KV' : 'K、V'} 沿 PCP 列平移复制到同列其余卡的 KV 行，补齐写 KVCache 所需的全部位置。`,
+        description: `各 pcp_rank 的 ${prefillStage.model === 'mla' ? '压缩 KV' : 'K、V'} 沿 pcp_group 平移复制到同组其余卡的 KV 行，补齐写 KVCache 所需的全部位置。`,
         stages: prefillStages(
           domain({
             embed: 'released',
@@ -644,7 +785,7 @@ export function buildForwardSteps(
       title: '写入 KVCache',
       description:
         (prefillStage.dcp > 1
-          ? `各卡本地按 DCP = ${prefillStage.dcp}、interleave = ${prefillStage.interleave} 将归属本片的 KV 行持久写入${multi ? ` L${l} ` : ''}绿色 KVCache`
+          ? `各卡本地按 dcp_size = ${prefillStage.dcp}、interleave_size = ${prefillStage.interleave} 将归属本卡 dcp_rank 的 KV 行持久写入${multi ? ` L${l} ` : ''}绿色 KVCache`
           : `各卡本地将全部 ${plan.prefill} 行 KV 持久写入${multi ? ` L${l} ` : ''}绿色 KVCache`) +
         (prefillNeedsPcpKvGather ? '，释放临时收集的远端 KV。' : '。'),
       stages: prefillStages(
@@ -674,7 +815,7 @@ export function buildForwardSteps(
         layer: l,
         layerCount: numLayers,
         title: 'DCP AllGather 完整 KVCache',
-        description: `DCP 组内沿${multi ? ` L${l} ` : ''} KVCache 行做 AllGather，将各分片绿色 KVCache 临时汇集至每张卡（浅绿框补齐全部 ${plan.prefill} 行），供下一步 Prefill Attention 读取前缀并在注意力后释放。`,
+        description: `dcp_group 内沿${multi ? ` L${l} ` : ''} KVCache 行做 AllGather，将各 dcp_rank 的绿色 KVCache 临时汇集至每张卡（浅绿框补齐全部 ${plan.prefill} 行），供下一步 Prefill Attention 读取前缀并在注意力后释放。`,
         stages: prefillStages(
           domain({
             embed: 'released',
@@ -734,7 +875,8 @@ export function buildForwardSteps(
     }
 
     // Unlock Decode on the final W_O step if MHA/GQA layerwise already pushed/put on step above and prefix===prompt
-    const unlockAtFinalWO = Boolean(decodeStage) && anyLayerwiseTransfer && saveBeforeWO && isLastLayer && plan.prefix === prompt
+    const unlockAtFinalWO =
+      Boolean(decodeStage) && anyLayerwiseTransfer && saveBeforeWO && isLastLayer && plan.prefix === prompt && !prefillStage.sp
     pushOutputProjectionStep(steps, {
       id: lid('p-y', l),
       stage: prefillStage,
@@ -744,9 +886,9 @@ export function buildForwardSteps(
       layer: l,
       layerCount: numLayers,
       layerCaches: pCache,
-      titleTp: `输出投影 W_O + ${prefillStage.sp ? 'TP ReduceScatter (SP)' : 'TP AllReduce'} → Y`,
+      titleTp: `输出投影 W_O + ${prefillStage.sp ? 'TP ReduceScatter（仅开启 SP 执行，SP 复用 tp_group）' : 'TP AllReduce'} → Y`,
       titleSingle: '输出投影 W_O → 输出 Y',
-      descSp: 'O × W_O 得浅色局部 Y_t，同时经 TP ReduceScatter 将各行平移叠加到归属 TP 卡（相加变深）并释放 Q、KV、O。',
+      descSp: '仅开启 SP 执行，SP 复用 tp_group：O × W_O 得浅色局部 Y_t，同时经 TP ReduceScatter 将各行平移叠加到归属 tp_rank（相加变深）并释放 Q、KV、O。',
       descAr: 'O × W_O 得浅色局部 Y_t，经 TP AllReduce 彼此平移叠加（相加变深）得完整 Y，释放 Q、KV、O，绿色 KVCache 常驻。',
       descSingle: '单卡持有全部 Q 头，O × W_O 直接得到完整输出 Y；释放 Q、KV、O，绿色 KVCache 常驻。',
       buildStages: prefillStages,
@@ -763,6 +905,25 @@ export function buildForwardSteps(
     if (anyLayerwiseTransfer && !saveBeforeWO) {
       pushLayerwisePrefillTransfer(l, false)
     }
+
+    pushSpZoneSteps(steps, {
+      idPrefix: lid('p', l),
+      stage: prefillStage,
+      domainKind: 'prefill',
+      phase: 'prefill',
+      phaseLabel: 'Prefill',
+      layer: l,
+      layerCount: numLayers,
+      isLastLayer,
+      layerCaches: pCache,
+      titlePrefix: '',
+      buildStages: prefillStages,
+      poolLayers: poolState,
+      handoff: anyLayerwiseTransfer ? 'active' : 'pending',
+      nextTokenReady: false,
+      unlockOnExit: Boolean(decodeStage) && anyLayerwiseTransfer && isLastLayer && plan.prefix === prompt,
+      producedTokenOnExit: { pos: prompt, char: nextChar, id: nextId, label: '首个生成 token' },
+    })
   }
 
   // --- Phase 2: Bulk Transition (when use_layerwise=False) or Colocated Sample ---
@@ -958,13 +1119,13 @@ export function buildForwardSteps(
       phase: 'replay',
       phaseLabel: 'D 首步',
       titlePrefix: `位置 ${plan.last}`,
-      embedDesc: `D${lastEmbedOwner.rank} 命中词表分片（ID ${lastId}），其余卡输出零向量。`,
+      embedDesc: `D${lastEmbedOwner.rank} 命中 vocab shard（ID ${lastId}），其余卡输出零向量。`,
       rsDescTwoStep:
-        'Vocab Parallel 利用 E[id] 与 0 向量求和的固定算子实现静态图捕获：沿 PCP 列将完整词向量分回目标 PCP 行（另一 TP 列为 0，待 TP AllReduce）。',
+        'Vocab Parallel 利用 E[id] 与 0 向量求和的固定算子实现静态图捕获：沿 pcp_group 将完整词向量分回目标 pcp_rank（另一 tp_rank 为 0，待 TP AllReduce）。',
       rsDescSingle:
-        'Vocab Parallel 利用 E[id] 与 0 向量求和的固定算子实现静态图捕获：沿 PCP 列将完整词向量分回目标 PCP 行的 Embedding。',
-      normDesc: `各卡本地对 Embedding 做 RMSNorm 得输入 X${decodeStage.sp ? '（SP 层仅落于 TP 0）' : ''}，释放 Embedding 缓冲。`,
-      spDesc: 'TP 0 的单 token X 方块平移复制到同组其余 TP 卡，补齐完整输入 X。',
+        'Vocab Parallel 利用 E[id] 与 0 向量求和的固定算子实现静态图捕获：沿 pcp_group 将完整词向量分回目标 pcp_rank 的 Embedding。',
+      normDesc: `各卡本地对 Embedding 做 RMSNorm 得输入 X${decodeStage.sp ? '（SP 层仅落于 tp_rank 0）' : ''}，释放 Embedding 缓冲。`,
+      spDesc: 'tp_rank 0 的单 token X 方块平移复制到同 tp_group 其余卡，补齐完整输入 X。',
       buildStages: replayStages,
       poolLayers: poolState,
       layerCount: numLayers,
@@ -985,16 +1146,29 @@ export function buildForwardSteps(
           phaseLabel: 'D 首步',
           layer: l,
           layerCount: numLayers,
-          title: `位置 ${plan.last} · 残差 / FFN → X`,
-          description: `L${l - 1} 输出 Y 经残差、FFN 与 RMSNorm 进入 L${l}（D 端 L0–L${l - 1} KVCache 已集齐 ${prompt} 行）。`,
+          title: decodeStage.sp ? `位置 ${plan.last} · SP · Residual + Input RMSNorm → X` : `位置 ${plan.last} · 残差 / FFN → X`,
+          description: decodeStage.sp
+            ? `SP 区间：tp_rank 0 原地将 L${l - 1} 输出 Y'' 与残差相加并做 Input RMSNorm，生成 L${l} 输入 X' = RMSNorm(Y'' + Res)。`
+            : `L${l - 1} 输出 Y 经残差、FFN 与 RMSNorm 进入 L${l}（D 端 L0–L${l - 1} KVCache 已集齐 ${prompt} 行）。`,
           stages: replayStages(
             domain({
               embed: 'released',
               x0: decodeStage.sp ? 'released' : 'empty',
-              x: 'active',
+              x: decodeStage.sp ? 'in-place' : 'active',
+              y: decodeStage.sp ? 'reading' : 'empty',
               layerCaches: dReplayCache,
             }),
           ),
+          inPlaceOp: decodeStage.sp
+            ? {
+                side: 'D',
+                domain: 'replay',
+                track: 'x',
+                formula: "X' = RMSNorm(Y'' + Res)",
+                tag: 'SP',
+                color: 'var(--x)',
+              }
+            : undefined,
           pool: poolState?.[0],
           poolLayers: clonePools(poolState),
           handoff: 'done',
@@ -1010,8 +1184,8 @@ export function buildForwardSteps(
             phaseLabel: 'D 首步',
             layer: l,
             layerCount: numLayers,
-            title: `位置 ${plan.last} · TP AllGather（SP 恢复完整 X）`,
-            description: `L${l} 将 TP 0 的单 token X 补齐至同组其余 TP 卡。`,
+            title: `位置 ${plan.last} · TP AllGather（仅开启 SP 执行，SP 复用 tp_group）`,
+            description: `仅开启 SP 执行，SP 复用 tp_group：L${l} 将 tp_rank 0 的单 token X 补齐至同 tp_group 其余卡。`,
             stages: replayStages(
               domain({
                 embed: 'released',
@@ -1023,7 +1197,7 @@ export function buildForwardSteps(
             ),
             pool: poolState?.[0],
             poolLayers: clonePools(poolState),
-            commOp: { kind: 'tp-allgather-sp', side: 'D', domain: 'replay', label: 'TP AllGather (SP)' },
+            commOp: { kind: 'tp-allgather-sp', side: 'D', domain: 'replay', label: 'TP AllGather (仅 SP · 复用 tp_group)' },
             handoff: 'done',
             nextTokenReady: false,
             justSampledNext: false,
@@ -1102,7 +1276,7 @@ export function buildForwardSteps(
           layer: l,
           layerCount: numLayers,
           title: `位置 ${plan.last} · PCP AllGather KV`,
-          description: `PCP 0 的新 KV 沿 PCP 列平移复制到同列其余卡的 KV 行。`,
+          description: `pcp_rank 0 的新 KV 沿 pcp_group 平移复制到同组其余卡的 KV 行。`,
           stages: replayStages(
             domain({
               embed: 'released',
@@ -1182,6 +1356,7 @@ export function buildForwardSteps(
         focusPos: plan.last,
       })
 
+      const sampleOnReplayY = isLastLayer && !decodeStage.sp
       pushOutputProjectionStep(steps, {
         id: lid('d-replay-y', l),
         stage: decodeStage,
@@ -1191,25 +1366,44 @@ export function buildForwardSteps(
         layer: l,
         layerCount: numLayers,
         layerCaches: dReplayCache,
-        titleTp: `位置 ${plan.last} · 输出投影 W_O + ${decodeStage.sp ? 'TP ReduceScatter (SP)' : 'TP AllReduce'} → Y${isLastLayer ? ` 并采样「${nextChar}」` : ''}`,
-        titleSingle: `位置 ${plan.last} · 输出投影 W_O → Y${isLastLayer ? ` 并采样「${nextChar}」` : ''}`,
-        descSp: isLastLayer
-          ? `O × W_O 得局部 Y_t，经 TP ReduceScatter 平移叠加变深得 Y（释放 Q、O），采样解锁位置 ${prompt}「${nextChar}」。`
-          : `O × W_O 得局部 Y_t，经 TP ReduceScatter 平移叠加变深得 L${l} 输出 Y，释放 Q、O。`,
-        descAr: isLastLayer
+        titleTp: `位置 ${plan.last} · 输出投影 W_O + ${decodeStage.sp ? 'TP ReduceScatter（仅开启 SP 执行，SP 复用 tp_group）' : 'TP AllReduce'} → Y${sampleOnReplayY ? ` 并采样「${nextChar}」` : ''}`,
+        titleSingle: `位置 ${plan.last} · 输出投影 W_O → Y${sampleOnReplayY ? ` 并采样「${nextChar}」` : ''}`,
+        descSp: `仅开启 SP 执行，SP 复用 tp_group：O × W_O 得局部 Y_t，经 TP ReduceScatter 平移叠加变深并落于 tp_rank 0（释放 Q、O），进入 SP 区间。`,
+        descAr: sampleOnReplayY
           ? `O × W_O 得局部 Y_t，经 TP AllReduce 平移叠加变深得 Y（释放 Q、O），采样解锁位置 ${prompt}「${nextChar}」。`
           : `O × W_O 得局部 Y_t，经 TP AllReduce 平移叠加变深得 L${l} 输出 Y，释放 Q、O。`,
-        descSingle: isLastLayer
+        descSingle: sampleOnReplayY
           ? `O × W_O 得 Y（释放 Q、O），经 LM Head 采样解锁位置 ${prompt}「${nextChar}」。`
           : `O × W_O 得 L${l} 输出 Y，释放 Q、O。`,
         buildStages: replayStages,
         poolLayers: poolState,
         handoff: 'done',
-        nextTokenReady: isLastLayer,
-        justSampledNext: isLastLayer,
-        producedToken: isLastLayer
+        nextTokenReady: sampleOnReplayY,
+        justSampledNext: sampleOnReplayY,
+        producedToken: sampleOnReplayY
           ? { pos: prompt, char: nextChar, id: nextId, label: '首个生成 token' }
           : undefined,
+        focusPos: plan.last,
+      })
+
+      pushSpZoneSteps(steps, {
+        idPrefix: lid('d-replay', l),
+        stage: decodeStage,
+        domainKind: 'replay',
+        phase: 'replay',
+        phaseLabel: 'D 首步',
+        layer: l,
+        layerCount: numLayers,
+        isLastLayer,
+        layerCaches: dReplayCache,
+        titlePrefix: `位置 ${plan.last}`,
+        buildStages: replayStages,
+        poolLayers: poolState,
+        handoff: 'done',
+        nextTokenReady: false,
+        unlockOnExit: isLastLayer,
+        exitSampleSuffix: ` 并采样「${nextChar}」`,
+        producedTokenOnExit: { pos: prompt, char: nextChar, id: nextId, label: '首个生成 token' },
         focusPos: plan.last,
       })
     }
@@ -1267,13 +1461,13 @@ export function buildForwardSteps(
     phaseLabel: 'Decode',
     titlePrefix: `位置 ${prompt}`,
     embedDesc:
-      `${decodeStage && plan.prefix < prompt ? '释放上步 Y；' : ''}${dSide}${nextEmbedOwner.rank} 命中词表分片（ID ${nextId}），其余卡输出零向量。`,
+      `${decodeStage && plan.prefix < prompt ? '释放上步 Y；' : ''}${dSide}${nextEmbedOwner.rank} 命中 vocab shard（ID ${nextId}），其余卡输出零向量。`,
     rsDescTwoStep:
-      `Vocab Parallel 利用 E[id] 与 0 向量求和的固定算子实现静态图捕获：沿 PCP 列将 ${dSide}${nextEmbedOwner.rank} 命中的完整词向量分回目标 PCP 行（另一 TP 列为 0，待 TP AllReduce）。`,
+      `Vocab Parallel 利用 E[id] 与 0 向量求和的固定算子实现静态图捕获：沿 pcp_group 将 ${dSide}${nextEmbedOwner.rank} 命中的完整词向量分回目标 pcp_rank（另一 tp_rank 为 0，待 TP AllReduce）。`,
     rsDescSingle:
-      'Vocab Parallel 利用 E[id] 与 0 向量求和的固定算子实现静态图捕获：沿 PCP 列将完整词向量分回目标 PCP 行的 Embedding。',
-    normDesc: `各卡本地对 Embedding 做 RMSNorm 得到输入 X${activeDecode.sp ? '（SP 仅落于 TP 0）' : ''}，释放 Embedding 缓冲。`,
-    spDesc: 'TP 0 的单 token 方块垂直平移复制到同组其余 TP 卡，补齐完整输入 X。',
+      'Vocab Parallel 利用 E[id] 与 0 向量求和的固定算子实现静态图捕获：沿 pcp_group 将完整词向量分回目标 pcp_rank 的 Embedding。',
+    normDesc: `各卡本地对 Embedding 做 RMSNorm 得到输入 X${activeDecode.sp ? '（SP 仅落于 tp_rank 0）' : ''}，释放 Embedding 缓冲。`,
+    spDesc: 'tp_rank 0 的单 token 方块垂直平移复制到同 tp_group 其余卡，补齐完整输入 X。',
     buildStages: decodeBaseStages,
     poolLayers: poolState,
     layerCount: numLayers,
@@ -1289,6 +1483,7 @@ export function buildForwardSteps(
   const exChannel = activeDecode.pcp > 1 ? 'TP' : 'DCP'
 
   for (let l = 0; l < numLayers; l++) {
+    const isLastLayer = l === numLayers - 1
     if (l > 0) {
       steps.push({
         id: `d-l${l}-x`,
@@ -1296,16 +1491,29 @@ export function buildForwardSteps(
         phaseLabel: 'Decode',
         layer: l,
         layerCount: numLayers,
-        title: `位置 ${prompt} · 残差 / FFN → X`,
-        description: `L${l - 1} 输出 Y 经残差、FFN 与 RMSNorm 进入 L${l}（L0–L${l - 1} KVCache 已更新至 ${prompt + 1} 行）。`,
+        title: activeDecode.sp ? `位置 ${prompt} · SP · Residual + Input RMSNorm → X` : `位置 ${prompt} · 残差 / FFN → X`,
+        description: activeDecode.sp
+          ? `SP 区间：tp_rank 0 原地将 L${l - 1} 输出 Y'' 与残差相加并做 Input RMSNorm，生成 L${l} 输入 X' = RMSNorm(Y'' + Res)。`
+          : `L${l - 1} 输出 Y 经残差、FFN 与 RMSNorm 进入 L${l}（L0–L${l - 1} KVCache 已更新至 ${prompt + 1} 行）。`,
         stages: decodeBaseStages(
           domain({
             embed: 'released',
             x0: activeDecode.sp ? 'released' : 'empty',
-            x: 'active',
+            x: activeDecode.sp ? 'in-place' : 'active',
+            y: activeDecode.sp ? 'reading' : 'empty',
             layerCaches: decodeCache,
           }),
         ),
+        inPlaceOp: activeDecode.sp
+          ? {
+              side: dSide,
+              domain: 'decode',
+              track: 'x',
+              formula: "X' = RMSNorm(Y'' + Res)",
+              tag: 'SP',
+              color: 'var(--x)',
+            }
+          : undefined,
         pool: poolState?.[0],
         poolLayers: clonePools(poolState),
         handoff: 'done',
@@ -1320,8 +1528,8 @@ export function buildForwardSteps(
           phaseLabel: 'Decode',
           layer: l,
           layerCount: numLayers,
-          title: `位置 ${prompt} · TP AllGather（SP 恢复完整 X）`,
-          description: `L${l} 将 TP 0 的单 token X 补齐至同组其余 TP 卡。`,
+          title: `位置 ${prompt} · TP AllGather（仅开启 SP 执行，SP 复用 tp_group）`,
+          description: `仅开启 SP 执行，SP 复用 tp_group：L${l} 将 tp_rank 0 的单 token X 补齐至同 tp_group 其余卡。`,
           stages: decodeBaseStages(
             domain({
               embed: 'released',
@@ -1333,7 +1541,7 @@ export function buildForwardSteps(
           ),
           pool: poolState?.[0],
           poolLayers: clonePools(poolState),
-          commOp: { kind: 'tp-allgather-sp', side: dSide, domain: 'decode', label: 'TP AllGather (SP)' },
+          commOp: { kind: 'tp-allgather-sp', side: dSide, domain: 'decode', label: 'TP AllGather (仅 SP · 复用 tp_group)' },
           handoff: 'done',
           nextTokenReady: true,
           justSampledNext: false,
@@ -1409,7 +1617,7 @@ export function buildForwardSteps(
         layer: l,
         layerCount: numLayers,
         title: `位置 ${prompt} · PCP AllGather KV`,
-        description: `PCP 0 的新 KV 沿 PCP 列平移复制到同列其余卡的 KV 行，补齐各副本待写入的 KV。`,
+        description: `pcp_rank 0 的新 KV 沿 pcp_group 平移复制到同组其余卡的 KV 行，补齐各副本待写入的 KV。`,
         stages: decodeBaseStages(
           domain({
             embed: 'released',
@@ -1466,7 +1674,7 @@ export function buildForwardSteps(
         layer: l,
         layerCount: numLayers,
         title: `位置 ${prompt} · ${exChannel} AllGather Q`,
-        description: `${activeDecode.model === 'mla' ? '经 W_UKᵀ 吸收后，' : ''}沿 ${exChannel} 组将各卡 Q 头方块平移复制给同组其余卡，使每卡拥有完整 Q 头以读取本地 KVCache 分片。`,
+        description: `${activeDecode.model === 'mla' ? '经 W_UKᵀ 吸收后，' : ''}沿 ${exChannel === 'TP' ? 'tp_group' : 'dcp_group'} 将各卡 Q 头方块平移复制给同组其余卡，使每卡拥有完整 Q 头以读取本地 dcp_rank 的 KVCache。`,
         stages: decodeBaseStages(
           domain({
             embed: 'released',
@@ -1493,9 +1701,9 @@ export function buildForwardSteps(
       phaseLabel: 'Decode',
       layer: l,
       layerCount: numLayers,
-      title: `位置 ${prompt} · ${activeDecode.dcp > 1 ? '分片 Attention → 局部 O' : '本地 Attention → 输出 O'}`,
+      title: `位置 ${prompt} · ${activeDecode.dcp > 1 ? 'DCP Partial Attention → 局部 O' : '本地 Attention → 输出 O'}`,
       description: activeDecode.dcp > 1
-        ? `各卡读取本地${multi ? ` L${l}` : ''} DCP 分片 KVCache（全局 ${prompt + 1} 行），在 O 行算出浅色分片输出 [Z_s, ℓ_s]。`
+        ? `各卡读取本地${multi ? ` L${l}` : ''} dcp_rank 的 KVCache（全局 ${prompt + 1} 行），在 O 行算出浅色局部输出 [Z_s, ℓ_s]。`
         : `${activeDecode.model === 'mla' ? 'W_UKᵀ 变换 Q，' : ''}读取本地${multi ? ` L${l}` : ''} ${prompt + 1} 行 KVCache 完成注意力${activeDecode.model === 'mla' ? '并经 W_UV 升维得 O' : '得 O'}。`,
       stages: decodeBaseStages(
         domain({
@@ -1528,8 +1736,8 @@ export function buildForwardSteps(
         phaseLabel: 'Decode',
         layer: l,
         layerCount: numLayers,
-        title: `位置 ${prompt} · ${exChannel} AllToAll（交换分片 O）`,
-        description: `沿 ${exChannel} 组在 O 行按 Q 头平移交换各分片局部结果 [Z_s, ℓ_s]，每卡收齐本卡 Q 头的分片贡献并释放 Q。`,
+        title: `位置 ${prompt} · ${exChannel} AllToAll（交换局部 O）`,
+        description: `沿 ${exChannel === 'TP' ? 'tp_group' : 'dcp_group'} 在 O 行按 Q 头平移交换各 dcp_rank 的局部结果 [Z_s, ℓ_s]，每卡收齐本卡 Q 头的贡献并释放 Q。`,
         stages: decodeBaseStages(
           domain({
             embed: 'released',
@@ -1559,8 +1767,8 @@ export function buildForwardSteps(
         layerCount: numLayers,
         title: `位置 ${prompt} · ${decodeGatherPcp ? 'PCP AllGather + LSE 合并 → O' : 'LSE 合并 → O'}`,
         description: decodeGatherPcp
-          ? `沿 PCP 列在 O 行将各分片 [Z_s, ℓ_s] 平移叠加，按 LSE 加权合并变深${activeDecode.model === 'mla' ? '并经 W_UV 升维得完整 O' : '得完整 O'}。`
-          : `在 O 行按各分片 Softmax 分母 LSE 加权合并变深${activeDecode.model === 'mla' ? '并经 W_UV 升维得完整 O' : '得完整 O'}。`,
+          ? `沿 pcp_group 在 O 行将各 dcp_rank 的 [Z_s, ℓ_s] 平移叠加，按 LSE 加权合并变深${activeDecode.model === 'mla' ? '并经 W_UV 升维得完整 O' : '得完整 O'}。`
+          : `在 O 行按各 dcp_rank 的 Softmax 分母 LSE 加权合并变深${activeDecode.model === 'mla' ? '并经 W_UV 升维得完整 O' : '得完整 O'}。`,
         stages: decodeBaseStages(
           domain({
             embed: 'released',
@@ -1596,11 +1804,28 @@ export function buildForwardSteps(
       layer: l,
       layerCount: numLayers,
       layerCaches: decodeCache,
-      titleTp: `位置 ${prompt} · 输出投影 W_O + ${activeDecode.sp ? 'TP ReduceScatter (SP)' : 'TP AllReduce'} → Y`,
+      titleTp: `位置 ${prompt} · 输出投影 W_O + ${activeDecode.sp ? 'TP ReduceScatter（仅开启 SP 执行，SP 复用 tp_group）' : 'TP AllReduce'} → Y`,
       titleSingle: `位置 ${prompt} · 输出投影 W_O → 输出 Y`,
-      descSp: `O × W_O 得浅色局部 Y_t，同时经 TP ReduceScatter 平移叠加到 TP 0（相加变深）并释放 Q、O，绿色 KVCache 留存 ${prompt + 1} 行。`,
+      descSp: `仅开启 SP 执行，SP 复用 tp_group：O × W_O 得浅色局部 Y_t，同时经 TP ReduceScatter 平移叠加到 tp_rank 0（相加变深）并释放 Q、O，绿色 KVCache 留存 ${prompt + 1} 行。`,
       descAr: `O × W_O 得浅色局部 Y_t，经 TP AllReduce 彼此平移叠加（相加变深）得完整 Y 并释放 Q、O，绿色 KVCache 留存 ${prompt + 1} 行。`,
       descSingle: `单卡 O × W_O 直接得完整 Y，释放 Q、O，绿色 KVCache 留存 ${prompt + 1} 行。`,
+      buildStages: decodeBaseStages,
+      poolLayers: poolState,
+      handoff: 'done',
+      nextTokenReady: true,
+    })
+
+    pushSpZoneSteps(steps, {
+      idPrefix: lid('d', l),
+      stage: activeDecode,
+      domainKind: 'decode',
+      phase: 'decode',
+      phaseLabel: 'Decode',
+      layer: l,
+      layerCount: numLayers,
+      isLastLayer,
+      layerCaches: decodeCache,
+      titlePrefix: `位置 ${prompt}`,
       buildStages: decodeBaseStages,
       poolLayers: poolState,
       handoff: 'done',
@@ -1730,6 +1955,7 @@ export function resolveCellPhase(
     if (!expandedActive) return { phase: 'empty', spGathered: false }
     if (dom.y === 'partial') return { phase: 'partial', spGathered: false }
     if (dom.y === 'reducing') return { phase: baseActive ? 'reducing' : 'clearing', spGathered: false }
+    if (dom.y === 'receiving') return { phase: baseActive ? 'resident' : 'receiving', spGathered: !baseActive }
     return { phase: baseActive ? dom.y : 'empty', spGathered: false }
   }
 

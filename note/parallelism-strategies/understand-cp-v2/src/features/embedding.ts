@@ -1,7 +1,7 @@
 import { rankId, projectionRows, prefillRanges, rankSeries, projectsNext, type Stage } from '../core/layout.ts'
 
 // AscendVocabParallelEmbedding 的 STANDARD / PCP_X_TP。
-// 默认词表先按 TP 切，TP 内再按 PCP 切。词表分片号与物理 rank 编号一般不同。
+// 默认词表先按 tp_rank 切，再按 pcp_rank 切。vocab shard index 与物理 rank 编号一般不同。
 export function vocabShard(s: Stage, p: number, t: number) {
   const { vocabSize } = s
   const count = s.tp * s.pcp
@@ -25,8 +25,8 @@ export function embeddingOwner(s: Stage, id: number) {
   return { p,t,rank:rankId(p,t,s.tp),local:id % width }
 }
 
-// 每个 TP 坐标都有独立的 PCP 通信组。所有列都查表，只有命中 ID 的卡提供该行向量。
-// ReduceScatter 把每列的部分和交给原 PCP 行，随后该行跨 TP 列做 AllReduce。
+// 每个 tp_rank 都有独立的 pcp_group。所有列都查表，只有命中 ID 的卡提供该行向量。
+// ReduceScatter 把每个 pcp_group 的部分和交给原 pcp_rank，随后在 tp_group 做 AllReduce。
 export function embeddingGroups(s: Stage, p: number, owner: ReturnType<typeof embeddingOwner>) {
   const row = rankSeries(rankId(p,0,s.tp), 1, s.tp)
   const columns = Array.from({ length:s.tp }, (_,t) => ({
@@ -35,7 +35,7 @@ export function embeddingGroups(s: Stage, p: number, owner: ReturnType<typeof em
   return { columns, row, target:row.at(owner.t) }
 }
 
-// 对照 _forward_with_token_exchange，按原始 PCP 坐标的顺序拼接输入。
+// 对照 _forward_with_token_exchange，按原始 pcp_rank 的顺序拼接输入。
 export function embeddingPath(s: Stage, position: number, ids: number[], preferredPCP?: number) {
   const id = ids[position]
   const owner = embeddingOwner(s,id)

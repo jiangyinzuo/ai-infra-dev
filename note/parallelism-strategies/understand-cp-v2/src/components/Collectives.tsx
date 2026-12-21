@@ -32,7 +32,7 @@ export function Peers({ terms, sum }: { terms:ReactNode[]; sum?:boolean }) {
 
 // 拼接 Q 头增加列组。拼接 token 或分片增加行。
 export function AllGather({ s, group, data, axis, color, describe, result, heads, dim }: {
-  s: Stage; group: Group; data:ReactNode; axis:'Q 头'|'token 行'|'分片'; color:string
+  s: Stage; group: Group; data:ReactNode; axis:'Q 头'|'token 行'|'dcp_rank'; color:string
   describe:(peer:{id:number;index:number})=>{size:number; label:string}; result:string; heads?:number; dim:number
 }) {
   const across = axis === 'Q 头'
@@ -53,7 +53,7 @@ export function AllGather({ s, group, data, axis, color, describe, result, heads
 export function AllToAll({ s, r, group }: { s:Stage; r:Rank; group:Group }) {
   const cards = peers(s,group,outColor)
   const table = (sending:boolean) => <table className="exchange">
-    <caption>{s.side}{r.id} {sending ? '发送 · 分片 '+r.shard : '接收 · '+qHeadsLabel(r.q)}</caption>
+    <caption>{s.side}{r.id} {sending ? '发送 · dcp_rank '+r.shard : '接收 · '+qHeadsLabel(r.q)}</caption>
     <thead><tr><th>发＼收</th>{cards.map(c => <th key={c.id}>{c.name}</th>)}</tr></thead>
     <tbody>{cards.map(from => <tr key={from.id}><th>{from.name}</th>
       {cards.map(to => <td key={to.id} style={{ background:(sending ? from : to).id === r.id ? from.color : '#e8eef4' }}/>)}

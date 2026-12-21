@@ -48,17 +48,17 @@ export function Parallelism({ s,state,visible,dispatch }: {
     <div className={styles.head}>
       <b className={styles.title}>TP 按 Q 头切分</b>
       <div className="q">
-        <span>Q 头<br/>TP 坐标</span>
-        {sequence(s.qHeads,h => cell(h,headOwners(h,s.qHeads,s.tp)[0],'TP 坐标',true))}
+        <span>Q 头<br/>tp_rank</span>
+        {sequence(s.qHeads,h => cell(h,headOwners(h,s.qHeads,s.tp)[0],'tp_rank',true))}
       </div>
     </div>
     <div className={styles.positions}>
       <div className={styles.title}>
         <b>PCP / SP / DCP 按位置切分</b>
       </div>
-      {strip('kv',s.side === 'D' ? 'PCP Decode 计算' : 'PCP Prefill 计算','PCP',pcp)}
-      {strip('x',s.sp ? 'SP 切分 X / Y' : 'SP 关闭（X / Y 复制）','TP',sp)}
-      {strip('cache',s.dcp > 1 ? 'DCP 切分 KVCache' : 'DCP 未切分','分片',i => cachePosition(i,s.dcp,s.interleave).shard)}
+      {strip('kv',s.side === 'D' ? 'PCP Decode 计算' : 'PCP Prefill 计算','pcp_rank',pcp)}
+      {strip('x',s.sp ? 'SP 切分 X / Y' : 'SP 关闭（X / Y 复制）','tp_rank',sp)}
+      {strip('cache',s.dcp > 1 ? 'DCP 切分 KVCache' : 'DCP 未切分','dcp_rank',i => cachePosition(i,s.dcp,s.interleave).shard)}
     </div>
   </div>
 }

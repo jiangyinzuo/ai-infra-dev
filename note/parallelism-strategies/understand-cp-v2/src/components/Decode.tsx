@@ -22,13 +22,13 @@ function LocalAttention({ s,r,head }: Pick<Phase,'s'|'r'> & { head:number }) {
   const here = s.side+r.id
   const d = s.dims
   if (!rows) return <Step title="本地 · Attention" participants={here}
-    picture={<Tensor name="KVCache" color={cacheColor} caption={'分片 '+shard} rows={0}
+    picture={<Tensor name="KVCache" color={cacheColor} caption={'dcp_rank '+shard} rows={0}
       cols={mla ? d.kvRank + d.rope : widthOf(r.kv) * (d.key+d.value)}/>}>
-    分片 {shard} 没有有效位置。仍参与通信，合并时权重为 0。
+    dcp_rank {shard} 没有有效位置。仍参与通信，合并时权重为 0。
   </Step>
   const heads = decodeAttentionHeads(s,r.t)
   const h = within(head,heads) ? head : heads[0]
-  const kv = mla ? `分片 ${shard}` : 'KV 头 '+kvHeadForQuery(h,s.qHeads,s.kvHeads)
+  const kv = mla ? `dcp_rank ${shard}` : 'KV 头 '+kvHeadForQuery(h,s.qHeads,s.kvHeads)
   const { products, values, weights, output } = attention(s,rows,mla)
   const v = values.symbol
   const z = output.symbol
@@ -50,7 +50,7 @@ function LocalAttention({ s,r,head }: Pick<Phase,'s'|'r'> & { head:number }) {
   return <Step title="本地 · Attention" participants={here} picture={inputs}
     formula={[score,split ? partial : tex`${z}=\operatorname{softmax}(S)\,${v}`]}>
     位置 {s.tokens} 的 <b>{qHeadsLabel(heads)}</b> 分别读取本卡 KVCache。图中取 Q 头 {h}。
-    分片 s = {shard} 的可见位置 J<sub>s</sub> 为 <b>{positions(s,shard,s.tokens+1)}</b>。
+    dcp_rank = {shard} 的可见位置 J<sub>s</sub> 为 <b>{positions(s,shard,s.tokens+1)}</b>。
   </Step>
 }
 
@@ -74,7 +74,7 @@ export function Decode({ s,r,groups,head }: Phase & { head:number }) {
       <ByHead name="Q̃" color={qColor} caption={local} rows={1} heads={n} dim={d.kvRank}/>
     </>} formula={tex`\widetilde Q_h = Q_{N,h}W_{UK,h}^{\top},\quad (1\times ${d.nope})(${d.nope}\times ${d.kvRank})=1\times ${d.kvRank}`}>
       将 W<sub>UK</sub> 的转置作用于 Q<sub>N</sub>，Q<sub>R</sub> 单独参与打分。
-      {gather && !exchange && '同一 PCP 通信组已有相同的 Q 头，无需汇集 Q。'}
+      {gather && !exchange && '同一 pcp_group 已有相同的 Q 头，无需汇集 Q。'}
     </Step>}
     {exchange && <Step title={channel+' · AllGather'} participants={ownerText(exchange,s.side)}
       picture={<AllGather s={s} group={exchange} data={q} axis="Q 头" color={qColor} result={needed}
@@ -88,21 +88,21 @@ export function Decode({ s,r,groups,head }: Phase & { head:number }) {
     {exchange && <Step title={channel+' · AllToAll'} participants={ownerText(exchange,s.side)}
       picture={<AllToAll s={s} r={r} group={exchange}/>}>
       每格对应 {n} 个 Q 头，每头有 {zDim} 维的 {sub(z,'s')} 和 1 个 LSE ℓ<sub>s</sub>。行是发送卡，列是接收卡。
-      {here} 按 Q 头分发本分片的结果，收齐这些卡对 <b>{local}</b> 的贡献。
+      {here} 按 Q 头分发本 dcp_rank 的结果，收齐这些卡对 <b>{local}</b> 的贡献。
     </Step>}
     {gather && <Step title="PCP · AllGather" participants={ownerText(gather,s.side)}
-      picture={<AllGather s={s} group={gather} data={<>[{sub(z,'s')}, ℓ<sub>s</sub>]</>} axis="分片" color={outColor}
+      picture={<AllGather s={s} group={gather} data={<>[{sub(z,'s')}, ℓ<sub>s</sub>]</>} axis="dcp_rank" color={outColor}
         heads={n} dim={zDim+1} result={`${s.dcp} 份贡献`} describe={({ index }) =>
-          ({ size:width, label:'分片 '+rangeText([index*width,(index+1)*width]) })}/>}>
-      同一 PCP 通信组按分片拼接 <b>{local}</b> 的局部输出和 ℓ<sub>s</sub>。
-      每张卡收齐 DCP 通信组 {r.group} 的 {s.dcp} 份贡献。
+          ({ size:width, label:'dcp_rank '+rangeText([index*width,(index+1)*width]) })}/>}>
+      同一 pcp_group 按 dcp_rank 拼接 <b>{local}</b> 的局部输出和 ℓ<sub>s</sub>。
+      每张卡收齐 dcp_group {r.group} 的 {s.dcp} 份贡献。
     </Step>}
     {s.dcp > 1 && <Step title="本地 · LSE 合并" participants={here} picture={<>
-      <Tensor name="softmax(ℓ)" color={kvColor} caption="分片权重" rows={1} cols={s.dcp}/>
-      <Op>×</Op><Tensor name={sub(z,'s')} color={outColor} caption={s.dcp+' 个分片'} rows={s.dcp} cols={zDim}/>
+      <Tensor name="softmax(ℓ)" color={kvColor} caption="dcp_rank 权重" rows={1} cols={s.dcp}/>
+      <Op>×</Op><Tensor name={sub(z,'s')} color={outColor} caption={s.dcp+' 个 dcp_rank'} rows={s.dcp} cols={zDim}/>
       <Op>=</Op><Tensor name={z} color={qColor} caption="单个 Q 头" rows={1} cols={zDim}/>
     </>} formula={tex`m=\max_s\ell_s,\qquad ${z}=\frac{\sum_s e^{\ell_s-m}${z}_s}{\sum_s e^{\ell_s-m}}`}>
-      每个 Q 头独立合并。按各分片的 Softmax 分母加权，跳过空分片。
+      每个 Q 头独立合并。按各 dcp_rank 的 Softmax 分母加权，跳过空 dcp_rank。
     </Step>}
     {mla && <Step title="本地 · V 升维" participants={here} picture={<>
       <ByHead name="Z" color={qColor} caption={local} rows={1} heads={n} dim={d.kvRank}/>

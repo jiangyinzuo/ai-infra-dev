@@ -645,3 +645,175 @@ export function buildFlightScene<T extends FlightSpec>(
 
   return { sig, width: canvasWidth, height: canvasHeight, items, individualTrailIds, verticalArcs, badges }
 }
+
+export interface InPlaceRowInput {
+  id: string
+  /** Bounding boxes of active `.in-place` cells on this rank row (relative to container). */
+  cells: Rect[]
+  /** Bounding box of the `.blocks` track area on this rank row (relative to container). */
+  blocksBounds: Rect
+  /** True when the active cell sits in `.next-cell` (Decode column) rather than `.blocks`. */
+  inNextCell?: boolean
+}
+
+export interface InPlaceCallout {
+  id: string
+  formula: string
+  tag?: string
+  color: string
+  placement: 'right' | 'left' | 'above'
+  x: number
+  y: number
+  /** Show an inline directional cue inside the pill when pointing across `.count` to `.next-cell`. */
+  inlineArrow?: 'right' | 'left'
+  connector?: { x1: number; y1: number; x2: number; y2: number }
+}
+
+function estimatePillWidth(formula: string, tag?: string): number {
+  const measure = (s: string, scale: number) =>
+    [...s].reduce((sum, ch) => sum + (ch.charCodeAt(0) > 127 ? 11.5 * scale : 7.0 * scale), 0)
+  return measure(formula, 1) + (tag ? measure(tag, 0.92) + 12 : 0) + 22
+}
+
+/**
+ * Pure placement engine for in-place operator annotations (`X' = op(X)`) beside active SP blocks.
+ * Picks the clearest adjacent empty horizontal gap on each rank's row without overlapping active blocks or `.count`.
+ */
+export function placeInPlaceCallouts(
+  rows: InPlaceRowInput[],
+  formula: string,
+  color: string,
+  canvasWidth: number,
+  tag?: string,
+): InPlaceCallout[] {
+  const gap = 11
+  const out: InPlaceCallout[] = []
+
+  for (let rowIdx = 0; rowIdx < rows.length; rowIdx++) {
+    const row = rows[rowIdx]
+    if (!row.cells.length) continue
+    // Only the first active row displays the compact `tag` badge; subsequent rows show the formula alone.
+    const rowTag = out.length === 0 ? tag : undefined
+    const estW = estimatePillWidth(formula, rowTag)
+    const sorted = row.cells.slice().sort((a, b) => a.x - b.x)
+
+    if (row.inNextCell) {
+      // Active cell is in `.next-cell` (Decode column): place the callout right-aligned inside
+      // the empty `.blocks` track on the same row so it never collides with `.count` or adjacent rows.
+      const cell = sorted[0]
+      const cy = cell.y + cell.h / 2
+      const avail = row.blocksBounds.w
+      if (avail >= estW + 8) {
+        out.push({
+          id: row.id,
+          formula,
+          tag: rowTag,
+          color,
+          placement: 'left',
+          x: row.blocksBounds.x + row.blocksBounds.w - 6,
+          y: cy,
+          inlineArrow: 'right',
+        })
+      } else {
+        out.push({
+          id: row.id,
+          formula,
+          tag: rowTag,
+          color,
+          placement: 'above',
+          x: Math.min(Math.max(cell.x + cell.w / 2, estW / 2 + 6), Math.max(estW / 2 + 6, canvasWidth - estW / 2 - 6)),
+          y: Math.max(22, cell.y - 4),
+        })
+      }
+      continue
+    }
+
+    // Group active cells into contiguous horizontal runs
+    const runs: Rect[] = []
+    for (const c of sorted) {
+      const prev = runs[runs.length - 1]
+      if (prev && c.x - (prev.x + prev.w) <= 8) {
+        const right = Math.max(prev.x + prev.w, c.x + c.w)
+        const top = Math.min(prev.y, c.y)
+        const bot = Math.max(prev.y + prev.h, c.y + c.h)
+        prev.w = right - prev.x
+        prev.y = top
+        prev.h = bot - top
+      } else {
+        runs.push({ ...c })
+      }
+    }
+
+    const bLeft = row.blocksBounds.x
+    const bRight = row.blocksBounds.x + row.blocksBounds.w
+
+    let best: { run: Rect; side: 'right' | 'left'; space: number } | null = null
+    for (let i = 0; i < runs.length; i++) {
+      const run = runs[i]
+      const leftBound = i > 0 ? runs[i - 1].x + runs[i - 1].w : bLeft
+      const rightBound = i + 1 < runs.length ? runs[i + 1].x : bRight
+      const spaceRight = rightBound - (run.x + run.w)
+      const spaceLeft = run.x - leftBound
+
+      // Prefer right side on tie (natural left-to-right reading after blocks)
+      const candidate: { run: Rect; side: 'right' | 'left'; space: number } =
+        spaceRight >= spaceLeft
+          ? { run, side: 'right', space: spaceRight }
+          : { run, side: 'left', space: spaceLeft }
+
+      if (!best || candidate.space > best.space) {
+        best = candidate
+      }
+    }
+
+    if (best && best.space >= estW + gap) {
+      const { run, side } = best
+      const cy = run.y + run.h / 2
+      if (side === 'right') {
+        const edgeX = run.x + run.w
+        const x = edgeX + gap
+        out.push({
+          id: row.id,
+          formula,
+          tag: rowTag,
+          color,
+          placement: 'right',
+          x,
+          y: cy,
+          connector: { x1: x - 1, y1: cy, x2: edgeX + 2, y2: cy },
+        })
+      } else {
+        const edgeX = run.x
+        const x = edgeX - gap
+        out.push({
+          id: row.id,
+          formula,
+          tag: rowTag,
+          color,
+          placement: 'left',
+          x,
+          y: cy,
+          connector: { x1: x + 1, y1: cy, x2: edgeX - 2, y2: cy },
+        })
+      }
+    } else {
+      // Fallback: center cleanly above the widest active run
+      const mainRun = runs.slice().sort((a, b) => b.w - a.w)[0]
+      const cx = Math.min(
+        Math.max(mainRun.x + mainRun.w / 2, estW / 2 + 6),
+        Math.max(estW / 2 + 6, canvasWidth - estW / 2 - 6),
+      )
+      out.push({
+        id: row.id,
+        formula,
+        tag: rowTag,
+        color,
+        placement: 'above',
+        x: cx,
+        y: Math.max(22, mainRun.y - 4),
+      })
+    }
+  }
+
+  return out
+}

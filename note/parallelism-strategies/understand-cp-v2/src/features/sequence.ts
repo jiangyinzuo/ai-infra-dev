@@ -2,7 +2,7 @@ import { spSize, type Stage, type Rank } from '../core/layout.ts'
 import { tokenRows } from './attention.ts'
 
 // vLLM DeepseekV2DecoderLayer.forward，连续两个使用 SP 的 MoE 层。
-// 先取本 PCP 行的 token（保留首尾配对顺序），再在 TP 通信组内连续等分。
+// 先取本 pcp_rank 的 token（保留首尾配对顺序），再在 tp_group 内连续等分。
 // 单请求逻辑模型只补齐 TP 对齐所需的行，null 表示填充，不对应 KVCache 槽位。
 export function sequenceLayout(stage: Stage, rank: Rank, decode: boolean) {
   const tokens = tokenRows(stage, rank, decode)

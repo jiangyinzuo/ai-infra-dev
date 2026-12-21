@@ -125,7 +125,8 @@ function isLivePhase(phase: CellPhase) {
     phase === 'partial' ||
     phase === 'reducing' ||
     phase === 'receiving' ||
-    phase === 'receiving-partial'
+    phase === 'receiving-partial' ||
+    phase === 'in-place'
   )
 }
 
@@ -183,7 +184,8 @@ function Tracks({ s, r, state, dispatch, visible, source, activeStep }: StageVie
         !on ? (activeStep ? '尚未计算' : '无') :
         phase === 'partial' || phase === 'receiving-partial' ? '局部和（待归约）' :
         phase === 'reducing' ? '平移叠加求和' :
-        spGathered ? (style === 'kv' ? '经 PCP AllGather 从同列其他卡收集' : '经 TP AllGather 从同组其他卡收集') :
+        phase === 'in-place' ? (activeStep?.inPlaceOp ? `原地执行 ${activeStep.inPlaceOp.formula}（SP 区间）` : '原地更新') :
+        spGathered ? (style === 'kv' ? '经 PCP AllGather 从 pcp_group 其他卡收集' : '经 TP AllGather 从 tp_group 其他卡收集') :
         fromPool ? `从池化 Store L${layerIdx} 读取` :
         from ? '复用 '+from+' 的 KVCache' :
         local ? (cache ? 'D 本地写入 KVCache' : truncated ? 'D 首次计算' : 'D 重算') :
@@ -198,6 +200,7 @@ function Tracks({ s, r, state, dispatch, visible, source, activeStep }: StageVie
         phase === 'clearing-solid' ? 'clearing-solid' :
         phase === 'temp-gather' ? 'temp-gather' :
         phase === 'active' ? 'step-new' :
+        phase === 'in-place' ? 'in-place' :
         phase === 'reading' ? 'step-reading' : ''
       const classes = [
         i === prompt ? '' : 'tok',
@@ -219,12 +222,12 @@ function Tracks({ s, r, state, dispatch, visible, source, activeStep }: StageVie
     for (const i of positions) {
       const { phase } = stateAt(i)
       if (isLivePhase(phase) || phase === 'temp-gather') liveCount++
-      if (phase === 'active' || phase === 'reducing' || phase === 'receiving' || phase === 'receiving-partial' || phase === 'temp-gather') rowNew = true
+      if (phase === 'active' || phase === 'reducing' || phase === 'receiving' || phase === 'receiving-partial' || phase === 'temp-gather' || phase === 'in-place') rowNew = true
       if (phase === 'reading') rowReading = true
     }
     if (s.side !== 'P') {
       const nextState = stateAt(prompt)
-      if (nextState.phase === 'active' || nextState.phase === 'reducing' || nextState.phase === 'receiving' || nextState.phase === 'receiving-partial') rowNew = true
+      if (nextState.phase === 'active' || nextState.phase === 'reducing' || nextState.phase === 'receiving' || nextState.phase === 'receiving-partial' || nextState.phase === 'in-place') rowNew = true
       if (nextState.phase === 'reading') rowReading = true
     }
     const trackAnchor = cache ? cacheTrackName(layerIdx) : style
@@ -249,8 +252,13 @@ function Tracks({ s, r, state, dispatch, visible, source, activeStep }: StageVie
     (stStep?.replay.yExpanded && stStep?.replay.y === 'partial') ||
     (stStep?.decode.yExpanded && stStep?.decode.y === 'partial')
   ))
+  const yPostExit = Boolean(s.sp && (
+    (stStep?.prefill.yExpanded && stStep?.prefill.y === 'receiving') ||
+    (stStep?.replay.yExpanded && stStep?.replay.y === 'receiving') ||
+    (stStep?.decode.yExpanded && stStep?.decode.y === 'receiving')
+  ))
   return <div className="tracks">
-    {track('embed','Embedding 查表','Token ID 命中本卡词表分片')}
+    {track('embed','Embedding 查表','Token ID 命中本卡 vocab shard')}
     {s.sp && track('x0','X₀ 首层输入 hidden states','词嵌入经过首层 RMSNorm 得到的 hidden states')}
     {track('x',<>{inputLabel}{s.sp && <small>{spExpandedNow ? 'AllGather 后' : 'AllGather 前'}</small>}</>,
       s.sp ? (spExpandedNow ? 'TP AllGather 后本卡临时补齐的输入 hidden states' : '后续 SP 层 AllGather 前的本卡输入 hidden states') : '本卡输入 hidden states')}
@@ -268,7 +276,7 @@ function Tracks({ s, r, state, dispatch, visible, source, activeStep }: StageVie
       }),
     )}
     {track('o','O 注意力输出','O 注意力输出 · Q 头 '+rangeText(r.q))}
-    {track('y',<>{outputLabel}{s.sp && <small>{yPreScatter ? 'ReduceScatter 前' : 'ReduceScatter 后'}</small>}</>,
+    {track('y',<>{outputLabel}{s.sp && <small>{yPreScatter ? 'ReduceScatter 前' : yPostExit ? 'AllGather 后' : 'ReduceScatter 后'}</small>}</>,
       s.sp ? 'ReduceScatter 后的本卡输出 hidden states' : s.tp === 1 ? '输出投影后的 hidden states' : 'AllReduce 后的本卡输出 hidden states')}
   </div>
 }
@@ -293,8 +301,8 @@ function EmbeddingShard({ s,r,state,active }: { s:Stage; r:Rank; state:State; ac
     const local = (i:number) => offset+i
     const selected = (i:number) => hit && start+local(i) === id
     return { rows,cols,color:embedColor, page:{ index,count,at },
-      name:`${s.side}${r.id} 的词表分片 E　${width} × ${cols}`,
-      label:`片内行 ${offset}–${offset+rows-1}` + (hit ? `，命中第 ${id-start} 行` : ''),
+      name:`${s.side}${r.id} 的 vocab shard E　${width} × ${cols}`,
+      label:`local row ${offset}–${offset+rows-1}` + (hit ? `，命中第 ${id-start} 行` : ''),
       bands:sequence(rows,i => ({ size:1, color:local(i) >= valid ? padColor : selected(i) ? 'var(--ink)' : embedColor })),
       zoomRowIds:sequence(rows,i => {
         const value = start+local(i)
@@ -346,7 +354,7 @@ function RankGroup({ s, state, dispatch, visible, source, activeStep }: StageVie
         <span>TP {s.tp} · SP = {spSize(s.sp,s.tp)} · PCP {s.pcp} · DCP {s.dcp} · interleave size {s.interleave}</span>
         {s.side === 'P' && <strong>计算 {s.tokens} / {prompt} 个 prompt token</strong>}
         {s.side === 'D' && prefix < prompt && <strong>首步{truncated ? '计算' : '重算'}位置 {prefix}</strong>}
-        <span>{n/s.dcp} 个 DCP 通信组 · 每行 {s.model === 'mla' ? '压缩 KV' : '每个 KV 头'} 存 {copiesPerKV(s)} 份</span>
+        <span>{n/s.dcp} 个 dcp_group · 每行 {s.model === 'mla' ? '压缩 KV' : '每个 KV 头'} 存 {copiesPerKV(s)} 份</span>
       </div>
       {n > pageSize && <div className="pagebar">{ids[0]}–{ids.at(-1)} / {n} 卡
         <button aria-label="上一页 rank" disabled={!page} onClick={() => setPage(page)}>‹</button>
@@ -355,7 +363,7 @@ function RankGroup({ s, state, dispatch, visible, source, activeStep }: StageVie
       </div>}
     </div>
     <Parallelism s={s} state={state} visible={visible} dispatch={dispatch}/>
-    <div className="column-head"><span>Rank / 坐标</span><span className="embed">词表 E</span><span>Attention 权重</span>
+    <div className="column-head"><span>Rank / Group</span><span className="embed">词表 E</span><span>Attention 权重</span>
       <div className="axis-row"><span className="axis-key"><b>Token</b>位置<span className="embed">Token ID</span></span>
         <div className="axis-tokens">{visible.map(pos)}</div>
         <span className="col-count">行数</span><span className="next-heading">{s.side === 'P' ? '下一步' : pos(prompt)}</span></div>
@@ -371,7 +379,7 @@ function RankGroup({ s, state, dispatch, visible, source, activeStep }: StageVie
       return <div className={selected ? 'worker selected' : 'worker'} key={id} id={'rank-'+key}>
         <div><button className="rank-button" data-inspect={key} aria-pressed={selected} onClick={inspect}
           aria-label={`查看 ${s.side}${id} 的权重和分工`}>
-          <b>{s.side}{id}</b><small>PCP {r.p} · TP {r.t}</small><small>DCP 通信组 {r.group} · 分片 {r.shard}</small>
+          <b>{s.side}{id}</b><small>pcp_rank {r.p} · tp_rank {r.t}</small><small>dcp_group {r.group} · dcp_rank {r.shard}</small>
         </button></div>
         <EmbeddingShard s={s} r={r} state={state} active={Boolean(stageStep?.embedActive)}/>
         <WeightRows s={s} r={r} inspect={inspect} activeWeights={activeWeights} activeLayer={activeStep?.layer}/>
@@ -457,6 +465,14 @@ function PoolLane({
           <span className="stage-badge POOL">POOL</span>
           <strong>KV 池化 Store</strong>
           <small>AscendStore · {layerwise ? 'use_layerwise=True' : 'use_layerwise=False'}</small>
+          <button
+            type="button"
+            className="pool-jump"
+            title="跳转到下方 KV 池化 Store 详解与手写笔记"
+            onClick={() => document.getElementById('kv-pool')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+          >
+            Key 详解与笔记 ↓
+          </button>
         </div>
         <div className="pool-notes">
           <span>{summary.dedupBadge}</span>
@@ -577,7 +593,7 @@ export function Ranks(props: View) {
   const visible = indices([start,Math.min(tokens,end)])
   const ref = useMatrixScale('ranks')
   const flights = buildStepFlights(activeStep, stages, state.input, visible, mode === 'off' ? 'push' : mode)
-  const hasAnim = Boolean(activeStep?.commOp)
+  const hasAnim = Boolean(activeStep?.commOp || activeStep?.inPlaceOp)
   const layoutKey = `${activeStep?.id ?? 'overview'}-${kvPool ? 'pool' : 'p2p'}-${layerwise ? 'lw' : 'bulk'}-L${layers}-${stages.map(s => `${s.side}${s.tp}x${s.pcp}x${s.dcp}${s.sp ? 's' : ''}`).join('-')}-${state.pages.P}-${state.pages.D}-${state.pages.R}-${recompute}-${mode}-${visible[0]}-${visible.at(-1)}`
   const connectClass = activeStep
     ? activeStep.handoff === 'active'
@@ -698,6 +714,7 @@ export function Ranks(props: View) {
           containerRef={ref}
           flights={flights}
           opLabel={activeStep?.commOp?.label}
+          inPlaceOp={activeStep?.inPlaceOp}
           paused={animPaused}
           replayKey={animNonce}
           layoutKey={layoutKey}
