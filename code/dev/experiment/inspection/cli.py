@@ -19,6 +19,11 @@ from .render import render
 from .report import Command, Report
 
 
+def _uncertain(reason: str) -> str:
+    cleaned = " ".join(str(reason).split())
+    return f"<不确定（{cleaned}）>"
+
+
 def _describe_host_plan(plan: dict) -> str:
     action = plan.get("action")
     if action == "reuse":
@@ -29,6 +34,14 @@ def _describe_host_plan(plan: dict) -> str:
         if plan.get("pull_min_free_bytes") is not None:
             return "尚未创建，run 时将拉取镜像并创建"
         return "尚未创建（宿主机已有镜像），run 时将直接创建"
+    if action == "unreachable":
+        detail = plan.get("error")
+        if detail:
+            prefix = "" if "宿主机" in str(detail) else "无法连接远程宿主机："
+            return _uncertain(f"{prefix}{detail}")
+        return _uncertain("无法连接远程宿主机")
+    if action == "skipped":
+        return _uncertain(str(plan.get("reason") or "已跳过宿主机检查"))
     return str(action or "未检查")
 
 
@@ -36,7 +49,8 @@ def _add_image_selection(ctx: Context, report: Report) -> None:
     selection = ctx.config.get("image_selection") or ctx.source.get("image_selection")
     if not isinstance(selection, dict):
         return
-    if selection.get("mode") == "auto":
+    mode = selection.get("mode")
+    if mode == "auto":
         report.facts["镜像选择"] = {
             "模式": "auto（按 worktree 硬约束匹配）",
             "tag": selection.get("tag"),
@@ -47,7 +61,25 @@ def _add_image_selection(ctx: Context, report: Report) -> None:
             "已缓存宿主机": selection.get("cached_hosts") or [],
             "需拉取宿主机": selection.get("pull_hosts") or [],
         }
-    elif selection.get("mode") == "explicit":
+    elif mode == "unresolved":
+        reason = selection.get("reason") or "远端查询失败"
+        unknown = _uncertain(reason)
+        hosts_checked = bool(selection.get("hosts_checked"))
+        cache_unknown = _uncertain("镜像未确定") if hosts_checked else unknown
+        details: dict[str, object] = {
+            "模式": "auto（远端不可达，已回退离线预览）",
+            "tag": unknown,
+            "依据": selection.get("detail") or reason,
+            "镜像 base 提交": unknown,
+            "架构": selection.get("arch") or unknown,
+            "OBS run_id": unknown,
+            "已缓存宿主机": cache_unknown,
+            "需拉取宿主机": cache_unknown,
+        }
+        if unreachable := selection.get("unreachable_hosts"):
+            details["不可达宿主机"] = unreachable
+        report.facts["镜像选择"] = details
+    elif mode == "explicit":
         report.facts["镜像选择"] = "显式指定（image_tag）"
 
 
@@ -87,12 +119,16 @@ def _add_hosts(ctx: Context, report: Report, roles: tuple[str, ...]) -> None:
     hosts = {}
     for role in roles:
         node = ctx.config[role]
+        plan = ctx.host_plans.get(role)
+        address = node.get("address")
+        if address is None and role != "server" and isinstance(plan, dict) and plan.get("action") in {"unreachable", "skipped"}:
+            address = _uncertain("未连接宿主机，未探测服务地址")
         hosts[role] = {
             "host": node["host"],
             "container": node["container"],
             "image": node.get("image"),
             "devices": (f"自动选择 {node['devices']} 张" if isinstance(node.get("devices"), int) else node.get("devices")),
-            "address": node.get("address"),
+            "address": address,
         }
         if role in ctx.host_plans:
             hosts[role]["容器检查"] = _describe_host_plan(ctx.host_plans[role])
@@ -118,7 +154,15 @@ def _summarize_environment(ctx: Context, report: Report, roles: tuple[str, ...])
             sample = report.samples.get(group, {}).get(role)
             if not isinstance(sample, dict):
                 if ctx.evidence_directory is None:
-                    status = "目标容器尚未运行，run 准备后将自动采集完整实机环境。"
+                    plan = ctx.host_plans.get(role) or {}
+                    action = plan.get("action")
+                    if action == "unreachable":
+                        status = _uncertain("无法连接远程宿主机，未采集实机环境")
+                    elif action == "skipped":
+                        reason = plan.get("reason") or "已跳过宿主机检查"
+                        status = _uncertain(f"{reason}，未采集实机环境")
+                    else:
+                        status = "目标容器尚未运行，run 准备后将自动采集完整实机环境。"
                 else:
                     status = "原始 prepare/run 记录没有保存主机、NPU、Docker 镜像 ID 或软件版本采样。"
                 summary.setdefault(group, {})[role] = {"采集状态": status}

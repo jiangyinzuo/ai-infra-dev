@@ -2,7 +2,7 @@
 - name: 检查实验宿主机容器与 Docker 镜像
   hosts: all
   gather_facts: false
-  any_errors_fatal: true
+  any_errors_fatal: "{{ not (pd_allow_unreachable | default(false) | bool) }}"
   tasks:
     - name: 核对容器状态、镜像、磁盘空间和 /mnt 的 NFS 挂载
       ansible.builtin.raw: >-
@@ -18,6 +18,19 @@
       vars:
         ansible_ssh_use_tty: false
 
+    - name: 判定宿主机连接失败原因
+      ansible.builtin.set_fact:
+        pd_unreachable_error: >-
+          {%- if pd_probe.unreachable | default(false) -%}
+          {{ pd_probe.msg | default('无法连接远程宿主机') | trim }}
+          {%- elif (pd_probe.rc | default(-1)) == 2
+              and (pd_probe.stdout_lines | default([]) | length == 0)
+              and ((pd_probe.stderr | default('') | trim) is match('^error: ')) -%}
+          {{ pd_probe.stderr | trim }}
+          {%- else -%}
+          {{ '' }}
+          {%- endif -%}
+
     - name: 打印宿主机检查结果
       ansible.builtin.debug:
         msg: >-
@@ -30,8 +43,9 @@
     - name: 确认宿主机检查通过
       ansible.builtin.assert:
         that:
-          - (pd_probe.rc | default(-1)) == 0
-          - pd_plan_lines | length == 1
+          - >-
+            ((pd_probe.rc | default(-1)) == 0 and pd_plan_lines | length == 1)
+            or ((pd_allow_unreachable | default(false) | bool) and ((pd_unreachable_error | default('', true)) | length > 0))
         fail_msg: '{{ inventory_hostname }} 的容器准备检查失败，请查看上方输出'
       vars:
         pd_plan_lines: "{{ pd_probe.stdout_lines | default([]) | select('match', '^__PD_CONTAINER_PLAN__') | list }}"
@@ -39,8 +53,12 @@
     - name: 将容器准备计划交给控制端执行
       ansible.builtin.copy:
         content: >-
+          {%- if (pd_allow_unreachable | default(false) | bool) and ((pd_unreachable_error | default('', true)) | length > 0) -%}
+          {{ {'action': 'unreachable', 'error': pd_unreachable_error} | to_json }}
+          {%- else -%}
           {{ pd_probe.stdout_lines | select('match', '^__PD_CONTAINER_PLAN__') | first
              | regex_replace('^__PD_CONTAINER_PLAN__', '') }}
+          {%- endif -%}
         dest: '{{ pd_plan_directory }}/{{ pd_role }}.json'
         mode: '0600'
       delegate_to: localhost

@@ -401,3 +401,122 @@ def test_all_checked_in_manifests_evaluate_cleanly_without_container_field():
         else:
             assert data["image_tag"] is None
             assert data["npu_platform"] in {"a3", "a5"}
+
+
+def test_resolve_deployment_images_fallback_on_unreachable_hosts_and_keeps_strict_default(tmp_path, monkeypatch):
+    from experiment import image_selection
+    from experiment.image_selection import HostImageCache, resolve_deployment_images
+
+    _, workspace, main, c1 = _make_workspace(tmp_path)
+    feature = workspace / "feature"
+    _git(main, "worktree", "add", "-q", "-b", "feature", str(feature), c1)
+
+    def fail_probe(_hosts):
+        raise RuntimeError(
+            "查询远程宿主机 hidevlab-3-51 已有镜像失败：ssh: Could not resolve hostname hidevlab-3-51"
+        )
+
+    strict_cfg = _pd_config(hosts=("hidevlab-3-51", "hidevlab-4-52"))
+    with pytest.raises(RuntimeError, match="Could not resolve hostname hidevlab-3-51"):
+        resolve_deployment_images(
+            strict_cfg,
+            tmp_path / "dep.pkl",
+            workspace=workspace,
+            host_prober=fail_probe,
+            build_iterator=lambda *_: pytest.fail("must not query OBS after host failure"),
+        )
+
+    fallback_cfg = _pd_config(hosts=("hidevlab-3-51", "hidevlab-4-52"))
+    resolve_deployment_images(
+        fallback_cfg,
+        tmp_path / "dep.pkl",
+        workspace=workspace,
+        host_prober=fail_probe,
+        build_iterator=lambda *_: pytest.fail("must not query OBS when hosts are unreachable"),
+        allow_remote_fallback=True,
+    )
+    assert fallback_cfg["image_selection"]["mode"] == "unresolved"
+    assert fallback_cfg["image_selection"]["hosts_checked"] is False
+    assert set(fallback_cfg["image_selection"]["unreachable_hosts"]) == {"hidevlab-3-51", "hidevlab-4-52"}
+    assert fallback_cfg["prefill"]["image"].startswith(f"{SWR}:<不确定（无法连接远程宿主机")
+    assert fallback_cfg["prefill"]["container"] == "<不确定（镜像未确定，无法计算容器名）>"
+
+    # Partial reachability via per-host probing: preserve reachable host's arch and mark the other uncertain.
+    def partial_probe(host: str) -> HostImageCache:
+        if host == "hidevlab-3-51":
+            return HostImageCache(host, "arm64", frozenset())
+        raise RuntimeError(f"查询远程宿主机 {host} 已有镜像超时")
+
+    monkeypatch.setattr(image_selection, "_probe_one_host", partial_probe)
+    partial_cfg = _pd_config(hosts=("hidevlab-3-51", "hidevlab-4-52"))
+    resolve_deployment_images(
+        partial_cfg,
+        tmp_path / "dep.pkl",
+        workspace=workspace,
+        build_iterator=lambda *_: pytest.fail("must not query OBS when one host is unreachable"),
+        allow_remote_fallback=True,
+    )
+    assert partial_cfg["image_selection"]["mode"] == "unresolved"
+    assert partial_cfg["image_selection"]["arch"] == {
+        "hidevlab-3-51": "arm64",
+        "hidevlab-4-52": "<不确定（无法连接远程宿主机）>",
+    }
+    assert list(partial_cfg["image_selection"]["unreachable_hosts"]) == ["hidevlab-4-52"]
+
+
+def test_resolve_deployment_images_fallback_on_obs_or_git_failure_but_raises_on_value_error(tmp_path):
+    from experiment.image_selection import HostImageCache, resolve_deployment_images
+
+    _, workspace, main, c1 = _make_workspace(tmp_path)
+    feature = workspace / "feature"
+    _git(main, "worktree", "add", "-q", "-b", "feature", str(feature), c1)
+
+    hosts = ("lianqiuhu-a5-128", "lianqiuhu-a5-129")
+    caches = {h: HostImageCache(h, "arm64", frozenset()) for h in hosts}
+
+    def fail_obs(*_args):
+        raise RuntimeError("请求 build-info 失败（https://example.invalid）：timed out")
+
+    obs_cfg = _pd_config(hosts=hosts)
+    resolve_deployment_images(
+        obs_cfg,
+        tmp_path / "dep.pkl",
+        workspace=workspace,
+        host_prober=lambda _: caches,
+        build_iterator=fail_obs,
+        allow_remote_fallback=True,
+    )
+    assert obs_cfg["image_selection"]["mode"] == "unresolved"
+    assert obs_cfg["image_selection"]["hosts_checked"] is True
+    assert obs_cfg["image_selection"]["arch"] == "arm64"
+    assert obs_cfg["prefill"]["image"] == f"{HARBOR}:<不确定（无法查询 OBS build-info）>"
+    assert obs_cfg["prefill"]["container"] == "<不确定（镜像未确定，无法计算容器名）>"
+
+    # Missing commit with broken origin remote -> git fetch fails with RuntimeError -> falls back cleanly.
+    _git(main, "remote", "set-url", "origin", str(tmp_path / "deleted-origin.git"))
+    missing_commit = "f" * 40
+    tag = "nightly-ci-main-a5-openeuler-cann9.3.0_20261203200000-20261212-r301"
+    git_cfg = _pd_config(hosts=hosts)
+    resolve_deployment_images(
+        git_cfg,
+        tmp_path / "dep.pkl",
+        workspace=workspace,
+        host_prober=lambda _: caches,
+        build_iterator=lambda *_: [_make_build(tag, missing_commit, run_id=301)],
+        allow_remote_fallback=True,
+    )
+    assert git_cfg["image_selection"]["mode"] == "unresolved"
+    assert git_cfg["prefill"]["image"] == f"{HARBOR}:<不确定（无法拉取 vllm-ascend 远端提交）>"
+
+    # Real compatibility / validation ValueError must NOT be swallowed by remote fallback.
+    c2 = _commit_files(main, {".github/vllm-main-verified.commit": f"{'9' * 40}\n"}, "incompatible core")
+    incompat_cfg = _pd_config(hosts=hosts)
+    with pytest.raises(ValueError, match="vLLM Core"):
+        resolve_deployment_images(
+            incompat_cfg,
+            tmp_path / "dep.pkl",
+            workspace=workspace,
+            host_prober=lambda _: caches,
+            build_iterator=lambda *_: [_make_build(tag, c2, run_id=302)],
+            allow_remote_fallback=True,
+        )

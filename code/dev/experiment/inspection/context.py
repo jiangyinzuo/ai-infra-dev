@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+import subprocess
 from tempfile import TemporaryDirectory
 from typing import Any
 
@@ -81,18 +82,46 @@ class Context:
             if config is None:
                 raise ValueError("需要 --config 或 --evidence")
             manifest = config.expanduser().resolve()
-            deployment = load_deployment(manifest, **(overrides or {}))
-            with TemporaryDirectory(prefix="experiment-inspect-check-") as directory:
-                host_plans = host_prepare.prepare_hosts(deployment, Path(directory), check_only=True) or {}
+            deployment = load_deployment(manifest, **(overrides or {}), allow_remote_fallback=True)
             roles = backend_roles(deployment)
-            live = frozenset(role for role in roles if host_plans.get(role, {}).get("action") == "reuse")
-            for role in live:
-                deployment[role]["home"] = str(container_home(deployment[role]))
+            selection = deployment.get("image_selection") or {}
+            if selection.get("mode") == "unresolved":
+                unreachable = selection.get("unreachable_hosts") or {}
+                reason = selection.get("reason") or "镜像未确定"
+                host_plans = {
+                    role: (
+                        {"action": "unreachable", "error": unreachable[deployment[role]["host"]]}
+                        if deployment[role]["host"] in unreachable
+                        else {"action": "skipped", "reason": f"镜像与容器名未确定（{reason}），已跳过宿主机检查"}
+                    )
+                    for role in roles
+                }
+            else:
+                with TemporaryDirectory(prefix="experiment-inspect-check-") as directory:
+                    host_plans = host_prepare.prepare_hosts(
+                        deployment, Path(directory), check_only=True, allow_unreachable=True,
+                    ) or {}
+            live_roles: set[str] = set()
+            for role in roles:
+                if host_plans.get(role, {}).get("action") != "reuse":
+                    continue
+                try:
+                    deployment[role]["home"] = str(container_home(deployment[role]))
+                except (RuntimeError, OSError, subprocess.SubprocessError) as error:
+                    host_plans[role] = {"action": "unreachable", "error": " ".join(str(error).split())}
+                else:
+                    live_roles.add(role)
+            live = frozenset(live_roles)
             if set(roles).issubset(live):
-                for role, network in zip(roles, deployment_networks(deployment), strict=True):
-                    node = deployment[role]
-                    node["address"] = network.address
-                    node.setdefault("env", {}).update(network.env)
+                try:
+                    networks = deployment_networks(deployment)
+                except (RuntimeError, OSError, subprocess.SubprocessError) as error:
+                    print(f"警告：探测容器网络失败（{error}），网络地址回退为预览占位符。", flush=True)
+                else:
+                    for role, network in zip(roles, networks, strict=True):
+                        node = deployment[role]
+                        node["address"] = network.address
+                        node.setdefault("env", {}).update(network.env)
             context = cls(deployment, manifest, tuple(deployment["groups"]), None, None,
                           controller_revision(), None, False, source_manifest=manifest,
                           host_plans=host_plans, live_containers=live)

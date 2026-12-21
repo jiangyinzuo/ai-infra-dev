@@ -67,12 +67,26 @@ def _inventory(config: dict) -> dict:
     }}
 
 
-def prepare_hosts(config: dict, logs: Path, *, check_only: bool = False) -> dict[str, dict]:
+def prepare_hosts(
+    config: dict,
+    logs: Path,
+    *,
+    check_only: bool = False,
+    allow_unreachable: bool = False,
+) -> dict[str, dict]:
+    if allow_unreachable and not check_only:
+        raise ValueError("allow_unreachable 仅支持 check_only 模式")
+    roles = backend_roles(config)
     playbook = shutil.which("ansible-playbook")
     if playbook is None:
+        if allow_unreachable:
+            print("警告：本机未安装 ansible-playbook，已跳过宿主机检查并回退为离线预览", flush=True)
+            return {
+                role: {"action": "skipped", "reason": "本机未安装 ansible-playbook，无法执行宿主机检查"}
+                for role in roles
+            }
         raise RuntimeError("prepare 需要控制端安装 ansible-core：\nuv tool install ansible-core")
     inventory = _inventory(config)
-    roles = backend_roles(config)
     hosts = inventory["all"]["hosts"]
     log = logs / "host-prepare.log"
     with TemporaryDirectory(prefix="pd-host-prepare-") as path:
@@ -80,7 +94,10 @@ def prepare_hosts(config: dict, logs: Path, *, check_only: bool = False) -> dict
         inventory_file = directory / "inventory.json"
         inventory_file.write_text(json.dumps(inventory), encoding="utf-8")
         command = [playbook, "-i", str(inventory_file), str(_ROOT / "container_prepare.yml"), "--forks", "2", "--timeout", "8"]
-        command += ["--extra-vars", json.dumps({"pd_plan_directory": path})]
+        extra_vars: dict[str, object] = {"pd_plan_directory": path}
+        if allow_unreachable:
+            extra_vars["pd_allow_unreachable"] = True
+        command += ["--extra-vars", json.dumps(extra_vars)]
         print(f"Ansible 检查宿主机 {', '.join(hosts)}，日志 {log}", flush=True)
         environment = {**os.environ, "ANSIBLE_STDOUT_CALLBACK": "default", "ANSIBLE_CALLBACK_RESULT_FORMAT": "yaml"}
         attempted = set()
@@ -88,6 +105,9 @@ def prepare_hosts(config: dict, logs: Path, *, check_only: bool = False) -> dict
             if status := _run_logged(command, log, env=environment, echo=check_only):
                 raise RuntimeError(f"宿主机检查失败（{status}），未开始准备操作，日志 {log}")
             plans = {role: json.loads((directory / f"{role}.json").read_bytes()) for role in roles}
+            for plan in plans.values():
+                if plan.get("action") == "unreachable" and isinstance(plan.get("error"), str):
+                    plan["error"] = " ".join(plan["error"].removeprefix("Task failed: ").split())
             repairs = [(plan["action"], config[role]["host"]) for role, plan in plans.items()
                        if plan["action"] in {"sync-repo", "install-bindfs"}]
             if not repairs:
@@ -104,7 +124,10 @@ def prepare_hosts(config: dict, logs: Path, *, check_only: bool = False) -> dict
             log = logs / f"host-prepare-recheck-{len(attempted)}.log"
             print(f"重新检查宿主机，日志 {log}", flush=True)
         if check_only:
-            print("宿主机检查通过，未同步仓库、拉取镜像、创建或启动容器", flush=True)
+            if any(plan.get("action") == "unreachable" for plan in plans.values()):
+                print("警告：部分或全部宿主机无法连接，已回退为离线预览", flush=True)
+            else:
+                print("宿主机检查通过，未同步仓库、拉取镜像、创建或启动容器", flush=True)
             return plans
 
     source = None

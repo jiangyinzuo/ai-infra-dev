@@ -43,7 +43,7 @@ def test_perf_plan_renders_proxy_steps_and_handles_absent_containers(monkeypatch
 
     manifest = DEV / "configs/experiment/manifests/a5-lianqiuhu/perf-126-129.pkl"
     config = load_manifest_offline(manifest, monkeypatch)
-    monkeypatch.setattr(context, "load_deployment", lambda _: config)
+    monkeypatch.setattr(context, "load_deployment", lambda *_args, **_kwargs: config)
     monkeypatch.setattr(context, "controller_revision", lambda: {"ai_infra_dev_commit": "f" * 40})
     monkeypatch.setattr(
         host_prepare,
@@ -216,7 +216,7 @@ def test_inspect_config_checks_hosts_and_samples_live_containers_by_default(tmp_
     manifest.write_text("fixture pkl source\n")
     captured = []
     config = _base_deployment()
-    monkeypatch.setattr(context, "load_deployment", lambda _: config)
+    monkeypatch.setattr(context, "load_deployment", lambda *_args, **_kwargs: config)
     monkeypatch.setattr(context, "controller_revision", lambda: {"ai_infra_dev_commit": "f" * 40})
     monkeypatch.setattr(
         host_prepare, "prepare_hosts", lambda *_args, **_kwargs: {"server": {"action": "reuse"}}
@@ -245,3 +245,114 @@ def test_inspect_config_checks_hosts_and_samples_live_containers_by_default(tmp_
     assert "live-a3" in output and "sha256:live" in output and "Atlas 800I A3" in output
     assert "已运行，可直接复用" in output
     assert "192.0.2.10" in output and "启动服务" not in output
+
+
+def test_inspect_config_falls_back_when_hosts_unreachable_during_image_selection(tmp_path, monkeypatch, capsys):
+    monkeypatch.syspath_prepend(str(DEV))
+    monkeypatch.syspath_prepend(str(SSH))
+    from experiment import deployment, image_selection
+    from experiment.inspection import cli, context
+    from experiment.orchestration import host_prepare
+
+    # Build a minimal valid local git worktree so hard-constraint validation runs locally without network.
+    origin = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "--bare", "-q", "-b", "main", str(origin)], check=True)
+    workspace = tmp_path / "workspace"
+    main = workspace / "vllm-ascend"
+    subprocess.run(["git", "clone", "-q", str(origin), str(main)], check=True)
+    git_env = {
+        "GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.invalid",
+        "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.invalid",
+        "PATH": "/usr/bin:/bin",
+    }
+    subprocess.run(["git", "-C", str(main), "checkout", "-b", "main"], check=True, env=git_env)
+    files = {
+        ".github/vllm-main-verified.commit": f"{'1' * 40}\n",
+        ".gitmodules": "",
+        "csrc/custom_op.cpp": "// op\n",
+        "Dockerfile.a5.openEuler": "FROM swr.cn-north-12.myhuaweicloud.com/atlas_inference/cann:9.3.0-950-openeuler24.03-py3.12\n",
+        "requirements.txt": "torch==2.13.0\n",
+        "pyproject.toml": '[build-system]\nrequires = ["torch==2.13.0"]\n',
+    }
+    for rel, content in files.items():
+        path = main / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+    subprocess.run(["git", "-C", str(main), "add", *files], check=True, env=git_env)
+    subprocess.run(["git", "-C", str(main), "commit", "-qm", "init"], check=True, env=git_env)
+    subprocess.run(["git", "-C", str(main), "push", "-q", "-u", "origin", "main"], check=True, env=git_env)
+    worktree = workspace / "wt-offline"
+    subprocess.run(["git", "-C", str(main), "worktree", "add", "-q", "-b", "wt-offline", str(worktree), "HEAD"], check=True, env=git_env)
+
+    manifest = DEV / "configs/experiment/manifests/a5-hidevlab/accuracy.pkl"
+    real_load = deployment.load_deployment
+
+    def load_with_unreachable(path, **kwargs):
+        assert kwargs.get("allow_remote_fallback") is True
+        return real_load(
+            path,
+            **kwargs,
+            workspace=workspace,
+            host_prober=lambda _hosts: (_ for _ in ()).throw(
+                RuntimeError("查询远程宿主机 hidevlab-3-51 已有镜像失败：ssh: Could not resolve hostname hidevlab-3-51")
+            ),
+            build_iterator=lambda *_: (_ for _ in ()).throw(AssertionError("should not query OBS")),
+        )
+
+    monkeypatch.setattr(context, "load_deployment", load_with_unreachable)
+    monkeypatch.setattr(context, "controller_revision", lambda: {"ai_infra_dev_commit": "f" * 40})
+    monkeypatch.setattr(
+        host_prepare,
+        "prepare_hosts",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("should skip Ansible when hosts already unreachable")),
+    )
+    monkeypatch.setattr(image_selection, "_default_workspace", lambda: workspace)
+
+    args = SimpleNamespace(config=manifest, evidence=None, group=["kvoffload"], worktree="wt-offline", coordinator=None)
+    assert cli.inspect_experiment(args) == 0
+    output = capsys.readouterr().out
+    assert "auto（远端不可达，已回退离线预览）" in output
+    assert "<不确定（无法连接远程宿主机 hidevlab-3-51、hidevlab-4-52）>" in output
+    assert "<不确定（镜像未确定，无法计算容器名）>" in output
+    assert "<不确定（未连接宿主机，未探测服务地址）>" in output
+    assert "<不确定（无法连接远程宿主机，未采集实机环境）>" in output
+    assert "Could not resolve hostname hidevlab-3-51" in output
+    assert "mindie-motor-coord" in output
+    assert "ais_bench" in output
+    assert "mmc-local.conf" in output
+    assert "--worktree wt-offline" in output
+
+
+def test_inspect_config_falls_back_when_host_prepare_reports_unreachable(tmp_path, monkeypatch, capsys):
+    monkeypatch.syspath_prepend(str(DEV))
+    monkeypatch.syspath_prepend(str(SSH))
+    from experiment.inspection import cli, context
+    from experiment.orchestration import host_prepare
+
+    manifest = tmp_path / "deployment.pkl"
+    manifest.write_text("fixture pkl source\n")
+    config = _base_deployment()
+    config["image_selection"] = {"mode": "explicit"}
+    monkeypatch.setattr(context, "load_deployment", lambda *_args, **_kwargs: config)
+    monkeypatch.setattr(context, "controller_revision", lambda: {"ai_infra_dev_commit": "f" * 40})
+
+    def fake_prepare_hosts(_cfg, _logs, *, check_only=False, allow_unreachable=False):
+        assert check_only is True and allow_unreachable is True
+        return {
+            "server": {
+                "action": "unreachable",
+                "error": "Failed to connect to the host via ssh: ssh: Could not resolve hostname fixture-host",
+            },
+        }
+
+    monkeypatch.setattr(host_prepare, "prepare_hosts", fake_prepare_hosts)
+    args = SimpleNamespace(config=manifest, evidence=None, group=None)
+
+    assert cli.inspect_experiment(args) == 0
+    output = capsys.readouterr().out
+    flattened = " ".join(output.split())
+    assert "fixture-box" in output
+    assert "registry/a3:test" in output
+    assert "<不确定（无法连接远程宿主机：Failed to connect to the host via ssh: ssh: Could not resolve hostname fixture-host）>" in flattened
+    assert "<不确定（无法连接远程宿主机，未采集实机环境）>" in output
+    assert "vllm serve /models/fixture" in output

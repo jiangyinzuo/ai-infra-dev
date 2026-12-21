@@ -99,7 +99,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         "--config",
         type=Path,
         metavar="FILE.pkl",
-        help="连 SSH 只读预检并预览 Pkl 清单（内置入口见 code/dev/configs/experiment/manifests/，也支持自定义 .pkl；自动选镜像、算容器名、检查宿主机与运行中容器；需要 Pkl CLI）",
+        help="连 SSH 只读预检并预览 Pkl 清单（内置入口见 code/dev/configs/experiment/manifests/，也支持自定义 .pkl；自动选镜像、算容器名、检查宿主机与运行中容器；远端不可达时自动回退离线预览；需要 Pkl CLI）",
     )
     inputs.add_argument("--evidence", type=Path, metavar="DIR", help="离线读取实验目录的解析清单和证据，无需 SSH 或 Pkl CLI")
     add_deployment_arguments(inspect)

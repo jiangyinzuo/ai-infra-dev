@@ -878,3 +878,75 @@ def test_run_supports_multiple_groups_in_manifest_order_and_roundtrips_resume_co
     ])
     with pytest.raises(ValueError, match="--reuse 需要指定 --group"):
         run._plan(reuse_multi, accuracy_config, {})
+
+
+def test_prepare_hosts_allow_unreachable_handles_ssh_failures_and_preserves_strict_mode(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(DEV))
+    from experiment.orchestration import host_prepare
+
+    config = {
+        "server": {
+            "host": "unreachable-host",
+            "container": "fixture-box",
+            "image": "registry/a5:test",
+            "model": "/mnt/weight/glm",
+        },
+    }
+
+    with pytest.raises(ValueError, match="check_only"):
+        host_prepare.prepare_hosts(config, tmp_path, check_only=False, allow_unreachable=True)
+
+    # Missing ansible-playbook: strict mode raises, allow_unreachable returns skipped plan.
+    real_which = host_prepare.shutil.which
+    monkeypatch.setattr(host_prepare.shutil, "which", lambda _name: None)
+    with pytest.raises(RuntimeError, match="ansible-core"):
+        host_prepare.prepare_hosts(config, tmp_path, check_only=True)
+    skipped = host_prepare.prepare_hosts(config, tmp_path, check_only=True, allow_unreachable=True)
+    assert skipped["server"]["action"] == "skipped"
+    assert "ansible-playbook" in skipped["server"]["reason"]
+    monkeypatch.setattr(host_prepare.shutil, "which", real_which)
+
+    if real_which("ansible-playbook") is None:
+        pytest.skip("ansible-playbook is required for Ansible unreachable checks")
+
+    monkeypatch.setenv("ANSIBLE_LOCAL_TEMP", str(tmp_path / "ansible-tmp"))
+    build_inventory = host_prepare._inventory
+
+    def run_with_fake_ssh(script_body: str, *, allow_unreachable: bool):
+        fake_ssh = tmp_path / "fake-ssh"
+        fake_ssh.write_text("#!/bin/sh\n" + script_body + "\n", encoding="utf-8")
+        fake_ssh.chmod(0o755)
+
+        def fake_inventory(nodes):
+            data = build_inventory(nodes)
+            data["all"]["vars"]["ansible_ssh_executable"] = str(fake_ssh)
+            return data
+
+        monkeypatch.setattr(host_prepare, "_inventory", fake_inventory)
+        return host_prepare.prepare_hosts(
+            config, tmp_path, check_only=True, allow_unreachable=allow_unreachable,
+        )
+
+    # 1) OpenSSH exit 255 -> Ansible unreachable.
+    ssh_255 = 'echo "ssh: Could not resolve hostname unreachable-host: Temporary failure in name resolution" >&2; exit 255'
+    with pytest.raises(RuntimeError, match="宿主机检查失败"):
+        run_with_fake_ssh(ssh_255, allow_unreachable=False)
+    plan_255 = run_with_fake_ssh(ssh_255, allow_unreachable=True)
+    assert plan_255["server"]["action"] == "unreachable"
+    assert "Could not resolve hostname unreachable-host" in plan_255["server"]["error"]
+
+    # 2) ssh2 local wrapper error (exit 2, empty stdout, stderr starts with 'error: ').
+    ssh2_err = 'echo "error: USG0_IP is not set" >&2; exit 2'
+    plan_ssh2 = run_with_fake_ssh(ssh2_err, allow_unreachable=True)
+    assert plan_ssh2["server"]["action"] == "unreachable"
+    assert plan_ssh2["server"]["error"] == "error: USG0_IP is not set"
+
+    # 3) Reachable host succeeding with allow_unreachable=True returns normal container plan.
+    reachable_ok = 'echo "检查容器 fixture-box"; echo \'__PD_CONTAINER_PLAN__{"action": "reuse"}\'; exit 0'
+    plan_ok = run_with_fake_ssh(reachable_ok, allow_unreachable=True)
+    assert plan_ok == {"server": {"action": "reuse"}}
+
+    # 4) Reachable host failing container check (non-empty stdout, rc=1) must STILL raise even with allow_unreachable=True.
+    container_fail = 'echo "检查容器 fixture-box"; echo "NFS 检查失败" >&2; exit 1'
+    with pytest.raises(RuntimeError, match="宿主机检查失败"):
+        run_with_fake_ssh(container_fail, allow_unreachable=True)

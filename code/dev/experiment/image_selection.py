@@ -584,6 +584,105 @@ def _select_compatible_nightly(
     )
 
 
+def _probe_hosts(
+    hosts: Sequence[str],
+    *,
+    host_prober: HostProber | None = None,
+    allow_remote_fallback: bool = False,
+) -> tuple[dict[str, HostImageCache], dict[str, str]]:
+    unique = list(dict.fromkeys(hosts))
+    if not unique:
+        return {}, {}
+    if not allow_remote_fallback:
+        return (host_prober or probe_remote_hosts)(hosts), {}
+    if host_prober is not None:
+        try:
+            return host_prober(hosts), {}
+        except (RuntimeError, OSError, subprocess.SubprocessError) as error:
+            detail = " ".join(str(error).split())
+            return {}, {host: detail for host in unique}
+
+    def try_probe(host: str) -> tuple[str, HostImageCache | None, str | None]:
+        try:
+            return host, _probe_one_host(host), None
+        except (RuntimeError, OSError, subprocess.SubprocessError) as error:
+            return host, None, " ".join(str(error).split())
+
+    if len(unique) == 1:
+        results = [try_probe(unique[0])]
+    else:
+        with ThreadPoolExecutor(max_workers=len(unique)) as executor:
+            results = list(executor.map(try_probe, unique))
+    caches: dict[str, HostImageCache] = {}
+    unreachable: dict[str, str] = {}
+    for host, cache, error in results:
+        if cache is not None:
+            caches[host] = cache
+        else:
+            unreachable[host] = error or f"无法连接远程宿主机 {host}"
+    return caches, unreachable
+
+
+def _apply_unresolved_image_fallback(
+    config: dict[str, Any],
+    roles: tuple[str, ...],
+    role_urls: Mapping[str, tuple[str, str]],
+    *,
+    chip: str,
+    os_name: str,
+    reason: str,
+    detail: str,
+    hosts_checked: bool = False,
+    arch: str | dict[str, str] | None = None,
+    unreachable_hosts: Mapping[str, str] | None = None,
+) -> None:
+    clean_reason = " ".join(reason.split())
+    for role in roles:
+        node = config[role]
+        url = role_urls[role][1]
+        node.pop("image_url", None)
+        node["image"] = f"{url}:<不确定（{clean_reason}）>"
+        node["container"] = "<不确定（镜像未确定，无法计算容器名）>"
+    selection: dict[str, Any] = {
+        "mode": "unresolved",
+        "reason": clean_reason,
+        "detail": " ".join(detail.split()),
+        "chip": chip,
+        "os": os_name,
+        "hosts_checked": hosts_checked,
+    }
+    if arch is not None:
+        selection["arch"] = arch
+    if unreachable_hosts:
+        selection["unreachable_hosts"] = dict(unreachable_hosts)
+    config["image_selection"] = selection
+
+
+def _unresolved_arch(
+    unique_hosts: Sequence[str],
+    host_caches: Mapping[str, HostImageCache],
+    unreachable: Mapping[str, str],
+) -> str | dict[str, str] | None:
+    if not host_caches:
+        return None
+    if not unreachable:
+        arches = {cache.arch for cache in host_caches.values()}
+        return next(iter(arches)) if len(arches) == 1 else None
+    return {
+        host: (host_caches[host].arch if host in host_caches else "<不确定（无法连接远程宿主机）>")
+        for host in unique_hosts
+    }
+
+
+def _remote_failure_reason(error: Exception) -> str:
+    text = str(error)
+    if "build-info" in text:
+        return "无法查询 OBS build-info"
+    if "git fetch" in text or "自动拉取 vllm-ascend 失败" in text:
+        return "无法拉取 vllm-ascend 远端提交"
+    return "远端镜像元数据查询失败"
+
+
 def resolve_deployment_images(
     config: dict[str, Any],
     manifest: Path,
@@ -591,6 +690,7 @@ def resolve_deployment_images(
     workspace: Path | None = None,
     host_prober: HostProber | None = None,
     build_iterator: BuildIterator | None = None,
+    allow_remote_fallback: bool = False,
 ) -> None:
     """Resolve `node['image']` and auto-computed `node['container']` for every backend role."""
     roles = backend_roles(config)
@@ -624,24 +724,85 @@ def resolve_deployment_images(
     if not chip:
         raise ValueError(f"{manifest}：未显式指定 image_tag，自动选镜像需要在清单中声明 npu_platform（a2、a3 或 a5）")
 
-    required, inspector, _ = _unify_group_requirements(
-        config,
-        chip,
-        os_name,
-        workspace or _default_workspace(),
-    )
     role_urls = {role: (config[role]["host"], _image_url_for_node(config[role])) for role in roles}
     hosts = [host for host, _ in role_urls.values()]
-    host_caches = (host_prober or probe_remote_hosts)(hosts)
-    selection = _select_compatible_nightly(
-        required,
-        inspector,
-        chip,
-        os_name,
-        role_urls,
-        host_caches,
-        build_iterator=build_iterator,
+    unique_hosts = list(dict.fromkeys(hosts))
+
+    try:
+        required, inspector, _ = _unify_group_requirements(
+            config,
+            chip,
+            os_name,
+            workspace or _default_workspace(),
+        )
+    except (RuntimeError, OSError) as error:
+        if not allow_remote_fallback:
+            raise
+        reason = _remote_failure_reason(error)
+        print(f"警告：{reason}，自动镜像选择已回退为离线预览。", flush=True)
+        _apply_unresolved_image_fallback(
+            config,
+            roles,
+            role_urls,
+            chip=chip,
+            os_name=os_name,
+            reason=reason,
+            detail=str(error),
+        )
+        return
+
+    host_caches, unreachable = _probe_hosts(
+        hosts,
+        host_prober=host_prober,
+        allow_remote_fallback=allow_remote_fallback,
     )
+    if unreachable:
+        failed = "、".join(unreachable)
+        reason = f"无法连接远程宿主机 {failed}"
+        detail = f"无法连接远程宿主机 {failed}，无法查询 CPU 架构与已有镜像缓存"
+        print(f"警告：{detail}，自动镜像选择已回退为离线预览。", flush=True)
+        _apply_unresolved_image_fallback(
+            config,
+            roles,
+            role_urls,
+            chip=chip,
+            os_name=os_name,
+            reason=reason,
+            detail=detail,
+            hosts_checked=False,
+            arch=_unresolved_arch(unique_hosts, host_caches, unreachable),
+            unreachable_hosts=unreachable,
+        )
+        return
+
+    try:
+        selection = _select_compatible_nightly(
+            required,
+            inspector,
+            chip,
+            os_name,
+            role_urls,
+            host_caches,
+            build_iterator=build_iterator,
+        )
+    except (RuntimeError, OSError) as error:
+        if not allow_remote_fallback:
+            raise
+        reason = _remote_failure_reason(error)
+        print(f"警告：{reason}，自动镜像选择已回退为离线预览。", flush=True)
+        _apply_unresolved_image_fallback(
+            config,
+            roles,
+            role_urls,
+            chip=chip,
+            os_name=os_name,
+            reason=reason,
+            detail=str(error),
+            hosts_checked=True,
+            arch=_unresolved_arch(unique_hosts, host_caches, {}),
+        )
+        return
+
     for role in roles:
         node = config[role]
         url = role_urls[role][1]

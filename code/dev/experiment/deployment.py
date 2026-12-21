@@ -36,6 +36,7 @@ def load_deployment(
     workspace: Path | None = None,
     host_prober: HostProber | None = None,
     build_iterator: BuildIterator | None = None,
+    allow_remote_fallback: bool = False,
 ) -> dict:
     """Evaluate a deployment .pkl on the controller, resolve images and auto container names."""
     if path.suffix != ".pkl":
@@ -66,6 +67,7 @@ def load_deployment(
             workspace=workspace,
             host_prober=host_prober,
             build_iterator=build_iterator,
+            allow_remote_fallback=allow_remote_fallback,
         )
     except ValueError as error:
         message = str(error)
