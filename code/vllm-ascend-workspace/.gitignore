@@ -1,4 +1,5 @@
 coordinator/
+memcache/
 vllm/
 vllm*/
 vllm-ascend/
