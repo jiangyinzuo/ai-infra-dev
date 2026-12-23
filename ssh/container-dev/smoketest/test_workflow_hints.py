@@ -54,6 +54,11 @@ def test_dev_hints_only_for_containers_and_use_created_name(monkeypatch, capsys)
     assert " vllm serve" not in output
     assert "--container my-container" in output
     assert "<CONTAINER>" not in output
+    assert (
+        "docker exec -e DEVTOOLS_HTTP_PROXY= -e http_proxy -e https_proxy"
+        + " -e all_proxy= -e HTTP_PROXY -e HTTPS_PROXY -e ALL_PROXY="
+        + " -it my-container bash"
+    ) in output
     hints.show(
         build_parser().parse_args(
             [
@@ -66,7 +71,13 @@ def test_dev_hints_only_for_containers_and_use_created_name(monkeypatch, capsys)
             ]
         )
     )
-    assert "--container deleted-container" not in capsys.readouterr().err
+    delete_output = capsys.readouterr().err
+    assert "--container deleted-container" not in delete_output
+    assert (
+        "docker exec -e DEVTOOLS_HTTP_PROXY= -e http_proxy -e https_proxy"
+        + " -e all_proxy= -e HTTP_PROXY -e HTTPS_PROXY -e ALL_PROXY="
+        + " -it <container> bash"
+    ) in delete_output
 
 
 def test_dev_serve_hints_preserve_explicit_resource(monkeypatch, capsys):

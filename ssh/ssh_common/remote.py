@@ -108,9 +108,11 @@ def is_remote_host(host):
     return bool(host) and host != "localhost"
 
 
-def run_remote_cli(host, args=()):
+def run_remote_cli(host, args=(), *, tty=None):
     """Run explicit CLI arguments remotely without printing follow-up hints."""
-    return run_remote(host, ".", ["--no-hints", *args])
+    if tty is None:
+        return run_remote(host, ".", ["--no-hints", *args])
+    return run_remote(host, ".", ["--no-hints", *args], tty=tty)
 
 
 def devtools_ssh_arguments(host, script, args=(), *, tty=None):
@@ -125,7 +127,7 @@ def devtools_ssh_arguments(host, script, args=(), *, tty=None):
     return ssh_arguments(host, checked_command(host, command), tty=tty)
 
 
-def run_remote(host, script, args=()):
-    transport = devtools_ssh_arguments(host, script, args)
+def run_remote(host, script, args=(), *, tty=None):
+    transport = devtools_ssh_arguments(host, script, args, tty=tty)
     print(f"run repository script on {REMOTE_USER}@{host}: {_REMOTE_CONTAINER_DEV / script}", flush=True)
     return subprocess.run(transport, check=False).returncode

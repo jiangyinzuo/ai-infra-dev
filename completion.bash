@@ -111,7 +111,7 @@ _container_dev_complete() {
             if [[ -z $action ]]; then
                 case $group in
                     binaries) _complete_values -h --help download extract sync install-bindfs ;;
-                    containers) _complete_values -h --help create recover-and-start delete ls ;;
+                    containers) _complete_values -h --help create exec recover-and-start delete ls ;;
                     images) _complete_values -h --help download upload ls nightly ;;
                     git-repo) _complete_values -h --help update ;;
                     models) _complete_values -h --help discovery fetch upload ;;
@@ -132,6 +132,7 @@ _container_dev_complete() {
         binaries:extract) options+=(--output --jobs) ;;
         binaries:sync) options+=(--apply --dry-run --prune) ;;
         containers:create) options+=(--image --no-bindfs --share --test-home --npu-platform) ;;
+        containers:exec) options+=(--name) ;;
         containers:recover-and-start) options+=(--name) ;;
         containers:delete) options+=(--name --keep-bindfs --cleanup-bindfs --yes) ;;
         images:upload) options+=(--archive) ;;

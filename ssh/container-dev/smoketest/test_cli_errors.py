@@ -61,6 +61,7 @@ def test_empty_required_command_prints_help(command, capsys):
         ["binaries", "extract"],
         ["git-repo", "update"],
         ["containers", "create"],
+        ["containers", "exec"],
         ["containers", "delete"],
         ["containers", "ls"],
         ["models", "discovery"],

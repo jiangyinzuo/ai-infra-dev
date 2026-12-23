@@ -349,10 +349,20 @@ def test_interactive_remote_uses_managed_user(
     builder, monkeypatch, tmp_path, operation, resource
 ):
     from ssh_common import remote
+    from ssh_common.config import NO_PROXY_ENV_KEYS, SESSION_PROXY_ENV_KEYS
+
+    expected_prefix = "docker exec --user root"
+    if operation[0] == "install":
+        for key in (*SESSION_PROXY_ENV_KEYS, *NO_PROXY_ENV_KEYS):
+            expected_prefix += f" -e {key}"
+    expected_prefix += " -it dev1"
 
     ssh = tmp_path / "ssh2"
     ssh.write_text(
-        '#!/bin/sh\n[ "$1" = -t ] || exit 81\n[ "$2" = jiangyinzuo@suzhou-one ] || exit 82\ncase "$3" in *"docker exec --user root -it dev1"*) exit 0;; *) exit 83;; esac\n'
+        '#!/bin/sh\n'
+        '[ "$1" = -t ] || exit 81\n'
+        '[ "$2" = jiangyinzuo@suzhou-one ] || exit 82\n'
+        f'case "$3" in *"{expected_prefix}"*) exit 0;; *) exit 83;; esac\n'
     )
     ssh.chmod(0o755)
     monkeypatch.setattr(remote, "SSH_DIR", tmp_path)
@@ -364,6 +374,40 @@ def test_interactive_remote_uses_managed_user(
         )
         == 0
     )
+
+
+def test_remote_vllm_dev_install_forwards_proxy_env_by_name(builder, monkeypatch):
+    import shlex
+    from ssh_common.config import NO_PROXY_ENV_KEYS, SESSION_PROXY_ENV_KEYS
+
+    monkeypatch.setattr(builder, "is_wsl", lambda: True)
+    monkeypatch.setattr(builder, "checked_command", lambda host, command: command)
+    captured = []
+
+    def fake_ssh(host, command, *, interactive=False):
+        captured.append((host, shlex.split(command), interactive))
+        return 0
+
+    monkeypatch.setattr(builder, "ssh_command", fake_ssh)
+    assert (
+        builder.main(["vllm-dev", "install", "--host", "xiaoqiaoling-a3-24", "--container", "dev1"])
+        == 0
+    )
+    assert len(captured) == 1
+    host, argv, interactive = captured[0]
+    assert host == "xiaoqiaoling-a3-24"
+    assert interactive is False
+    expected_flags = []
+    for key in (*SESSION_PROXY_ENV_KEYS, *NO_PROXY_ENV_KEYS):
+        expected_flags += ["-e", key]
+    assert argv[: 4 + len(expected_flags) + 1] == [
+        "docker",
+        "exec",
+        "--user",
+        "root",
+        *expected_flags,
+        "dev1",
+    ]
 
 
 @pytest.mark.parametrize(

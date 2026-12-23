@@ -12,6 +12,7 @@ from ssh_common.config import (
     HOST_ENV_DEFAULTS,
     HOST_ENV_KEYS,
     PROXY_ENV_KEYS,
+    SESSION_PROXY_ENV_KEYS,
     SSH_ROUTES,
     is_internet_access_host,
 )
@@ -61,7 +62,7 @@ def build_command(argv):
     executable, bind_variable = route
     client = [executable]
     internet_access = is_internet_access_host(host)
-    blocked_environment = {*PROXY_ENV_KEYS, "DEVTOOLS_HTTP_PROXY"}
+    blocked_environment = set(SESSION_PROXY_ENV_KEYS)
     environment = {
         **HOST_ENV_DEFAULTS,
         **{

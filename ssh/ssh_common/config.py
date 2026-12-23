@@ -78,12 +78,19 @@ PROXY_ENV_KEYS = (
     "HTTPS_PROXY",
     "ALL_PROXY",
 )
+NO_PROXY_ENV_KEYS = (
+    "no_proxy",
+    "NO_PROXY",
+)
+SESSION_PROXY_ENV_KEYS = (
+    "DEVTOOLS_HTTP_PROXY",
+    *PROXY_ENV_KEYS,
+)
 
 HOST_ENV_DEFAULTS = {"NODE_TLS_REJECT_UNAUTHORIZED": "0"}
 HOST_ENV_KEYS = (
     "USG_IP",
-    "DEVTOOLS_HTTP_PROXY",
-    *PROXY_ENV_KEYS,
+    *SESSION_PROXY_ENV_KEYS,
     "SUDOCODE_API_KEY",
     "TOTOKENS_GEMINI_API_KEY",
     "TOTOKENS_OPENAI_API_KEY",
@@ -98,9 +105,10 @@ HOST_ENV_KEYS = (
     "GONOSUMDB",
     *HOST_ENV_DEFAULTS,
 )
+# 代理属于易变的会话配置，不固化到容器 .Config.Env 中，避免代理端口或地址变化后旧容器失效。
 # SoC 由服务器宿主机决定，不能从 WSL 经 SSH 覆盖。
 CONTAINER_ENV_KEYS = (
-    *HOST_ENV_KEYS,
+    *(key for key in HOST_ENV_KEYS if key not in SESSION_PROXY_ENV_KEYS),
     # NOTE: 该变量仅用于交互式 Bash 提示符，不得用于脚本判断逻辑。
     # 因为用户可能直接用ssh直连服务器，此时该环境变量不存在
     "SSH_HOSTNAME_ALIAS",

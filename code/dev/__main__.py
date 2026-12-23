@@ -282,9 +282,14 @@ def execute_remote(args, parser):
         parser.error("--container 必须为容器名称或 ID")
     interactive = args.resource != "vllm-dev"
     entrypoint = remote_command(args)
-    remote = shlex.join(container_exec(
-        args.container, ["bash", "-lc", entrypoint], interactive=interactive
-    ))
+    remote = shlex.join(
+        container_exec(
+            args.container,
+            ["bash", "-lc", entrypoint],
+            interactive=interactive,
+            forward_proxy=args.action == "install",
+        )
+    )
     command = args.remote_dependencies.prepare_command(args.host, remote, checked_command)
     result = ssh_command(args.host, command, interactive=interactive)
     if result == 0 and args.action == "serve" and args.serve_action is None and not args.print_log:

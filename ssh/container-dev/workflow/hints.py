@@ -38,6 +38,7 @@ def groups(args) -> list:
     container = [
         ("创建容器", ["containers", "create", *target]),
         ("查看容器和映射", ["containers", "ls", *target]),
+        ("进入容器（打印命令并透传代理）", ["containers", "exec", *target]),
         ("删除容器或清理映射", ["containers", "delete", *target]),
     ]
     images = [
@@ -83,8 +84,28 @@ def suggestions(args) -> list:
     return [row for _, rows in groups(args) for row in rows]
 
 
+def container_exec_proxy_hint(args) -> str:
+    container = (
+        getattr(args, "created_container", None)
+        if getattr(args, "command", None) == "containers"
+        and getattr(args, "container_action", None) == "create"
+        else None
+    )
+    target = shlex.quote(container) if container else "<container>"
+    return (
+        "docker exec -e DEVTOOLS_HTTP_PROXY= -e http_proxy -e https_proxy"
+        + " -e all_proxy= -e HTTP_PROXY -e HTTPS_PROXY -e ALL_PROXY="
+        + f" -it {target} bash"
+    )
+
+
 def show(args) -> None:
     if getattr(args, "command", None) == "checkhealth":
+        return
+    if (
+        getattr(args, "command", None) == "containers"
+        and getattr(args, "container_action", None) == "exec"
+    ):
         return
     if getattr(args, "no_hints", False) or getattr(args, "json", False):
         return
@@ -103,6 +124,14 @@ def show(args) -> None:
                 print(
                     "    {}  {}".format(color(label, "36", stream), line), file=stream
                 )
+        if title == "Containers":
+            print(
+                "    {}  {}".format(
+                    color("手敲进入容器（透传宿主机代理）", "36", stream),
+                    container_exec_proxy_hint(args),
+                ),
+                file=stream,
+            )
     if getattr(args, "command", None) != "containers":
         return
     show_dev(args, resource="vllm-ascend")

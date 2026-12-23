@@ -7,7 +7,7 @@ import argparse
 import os
 import sys
 from contextlib import redirect_stdout
-from .commands import create, delete, ls, recovery_and_start
+from .commands import create, delete, exec as container_exec_cmd, ls, recovery_and_start
 from .core.remote import add_target_args
 from ssh_common.remote import add_host_argument, is_remote_host, is_wsl, run_remote_cli
 
@@ -64,6 +64,22 @@ def register(subparsers) -> None:
     listing.add_argument("--color", action=argparse.BooleanOptionalAction, help=argparse.SUPPRESS)
     add_host_argument(listing)
     listing.set_defaults(handler=execute, container_handler=ls.execute)
+    executor = commands.add_parser(
+        "exec",
+        help="进入运行中的容器并透传当前宿主机代理（执行前打印完整 docker exec 命令）",
+    )
+    executor.add_argument(
+        "--name",
+        help=f"容器名称或 ID 前缀；省略时自动选择唯一的运行中 {REMOTE_USER} 容器或交互选择",
+    )
+    add_host_argument(executor)
+    executor.add_argument(
+        "exec_command",
+        nargs=argparse.REMAINDER,
+        metavar="COMMAND",
+        help="容器内执行的命令，默认 bash（可选前置 --）",
+    )
+    executor.set_defaults(handler=execute, container_handler=container_exec_cmd.execute)
 
 
 def execute(args: argparse.Namespace):
@@ -96,12 +112,22 @@ def execute(args: argparse.Namespace):
         if args.container_action == "ls" and not args.json:
             tty = sys.stdout.isatty() if args.color is None else args.color
             options.append("--color" if tty and "NO_COLOR" not in os.environ else "--no-color")
+        remote_tty = None
+        if args.container_action == "exec":
+            exec_command = list(getattr(args, "exec_command", ()))
+            if exec_command and exec_command[0] == "--":
+                exec_command = exec_command[1:]
+            if exec_command:
+                options += ["--", *exec_command]
+            remote_tty = sys.stdin.isatty() and sys.stdout.isatty()
         with (
             redirect_stdout(sys.stderr)
             if getattr(args, "json", False)
             else redirect_stdout(sys.stdout)
         ):
-            return run_remote_cli(args.host, options)
+            if remote_tty is None:
+                return run_remote_cli(args.host, options)
+            return run_remote_cli(args.host, options, tty=remote_tty)
     if is_wsl():
         raise ValueError("请通过 --host 指定服务器执行容器管理")
     return args.container_handler(args)

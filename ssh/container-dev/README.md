@@ -109,14 +109,22 @@ python3 ~/ai-infra-dev/ssh/container-dev containers create \
   --no-bindfs
 python3 ~/ai-infra-dev/ssh/container-dev containers ls
 python3 ~/ai-infra-dev/ssh/container-dev containers ls --json
+python3 ~/ai-infra-dev/ssh/container-dev containers exec
+python3 ssh/container-dev containers exec --host xiaoqiaoling-a3-24
 ```
+
+`containers exec` 进入运行中的容器（省略 `--name` 时自动选择唯一的运行中托管容器，多个时交互选择；支持末尾 `-- <命令>`，默认 `bash`）。进入前会在终端打印完整的 `docker exec` 命令，按宿主机当前环境通过 `-e KEY` 透传会话代理、`no_proxy`/`NO_PROXY` 与 `SSH_HOSTNAME_ALIAS`（不暴露密码），并用 `-e KEY=` 清空未设置的代理变量以覆盖老容器残留配置。
 
 `containers ls` 在每个容器下显示 Docker 的绑定挂载。直接挂载显示「宿主机路径 -> 容器路径」，bindfs 显示「宿主机原目录 -> bindfs 视图 -> 容器路径」。
 每条挂载同时显示宿主机原目录的文件系统类型和来源（块设备或 NFS 导出路径）。原目录下单独挂载的 NFS 会另起一行列出。
 
 创建支持 Atlas 800I A2、A3 和 Ascend 950DT/A5，并根据宿主机上实际存在的昇腾设备生成挂载选项。在服务器宿主机上使用有 Docker 权限的普通用户运行，可用 `--npu-platform a2`、`a3` 或 `a5` 显式选择。A5 会额外挂载 `/dev/ummu` 和 `/dev/uburma`，同时传入所有已发现的 `/dev/davinci*` 设备。通过 `--host` 远程执行时，平台取自机器清单，显式参数必须与清单一致。
 
-创建容器时直接使用镜像提供的软件包和软件源配置。
+创建容器时直接使用镜像提供的软件包和软件源配置；不再把 `DEVTOOLS_HTTP_PROXY` 及 `http_proxy`/`https_proxy`/`all_proxy` 等易变会话代理固化到容器环境变量中。进入容器需要临时透传宿主机当前代理（并清理老容器残留代理）时，可使用：
+
+```bash
+docker exec -e DEVTOOLS_HTTP_PROXY= -e http_proxy -e https_proxy -e all_proxy= -e HTTP_PROXY -e HTTPS_PROXY -e ALL_PROXY= -it <container> bash
+```
 
 默认通过 bindfs 共享 HOME，容器内 root 创建的文件归宿主机当前用户。`--no-bindfs` 使用 Docker 直接挂载，容器创建不需要 bindfs 或挂载映射所用的 sudo，容器新文件可能归宿主机 root 所有。`--share PATH` 添加共享目录，`--test-home PATH` 使用隔离目录代替真实 HOME。
 

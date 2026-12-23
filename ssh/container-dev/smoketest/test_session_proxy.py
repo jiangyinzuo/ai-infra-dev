@@ -27,8 +27,8 @@ def test_session_proxy_survives_system_override(monkeypatch, host):
             "bash",
             "-c",
             command
-            + '; export http_proxy=http://system:8080; source "$1"; '
-            'printf "%s\\n" "$http_proxy" "$https_proxy" "$HTTP_PROXY" "$HTTPS_PROXY" "$all_proxy" "$ALL_PROXY"',
+            + '; export http_proxy=http://system:8080 all_proxy=http://system:8080 ALL_PROXY=http://system:8080; source "$1"; '
+            + 'printf "%s\\n" "$http_proxy" "$https_proxy" "$HTTP_PROXY" "$HTTPS_PROXY" "$all_proxy" "$ALL_PROXY"',
             "bash",
             str(SSH / "createuser/session-proxy.bash"),
         ],
