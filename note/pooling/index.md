@@ -63,3 +63,23 @@ GVA是这个池子里的统一虚拟地址。
 - 数据平面：GVA 平面（MemCache） vs Block-Key 平面（Mooncake Store）；
 - 加载方式：同步 load vs 异步 load_async；
 - 角色（kv_role）：kv_producer（只写/复用）、kv_consumer（只读）、kv_both（既读又写）。
+
+## 池化流程
+
+```python
+class LayerwiseKVPoolWorker(BaseKVPoolWorker):
+    def _process_save_for_layer_batch(
+        self,
+        requests: list[ReqMeta],
+        layer_id: int,
+        group_id: int = 0,
+        layer_idx_in_group: int = 0,
+    ) -> None:
+        if not self._is_layerwise_save_owner(group_id):
+            return
+        block_size = get_group_block_size(self.grouped_block_size, group_id)
+        request_block_ranges = []
+        for request in requests:
+            if request.can_save is None or not request.can_save:
+                continue
+```
