@@ -199,8 +199,12 @@ export function validate(config: Config) {
       return side + ' 的 PCP > 1，可选择的 DCP 为 ' + sizes.join('、') + '。'
     }
     const tpPerGroup = dcp > pcp ? dcp / pcp : 1
-    if (kvCopiesInTP(stage) % tpPerGroup !== 0) {
-      return side + '的 dcp_group 跨越了不同 KV 头。同一 dcp_group 内 KV 头应一致，请减小 dcp_size 或 KV heads。'
+    const tpCopies = kvCopiesInTP(stage)
+    if (tpCopies % tpPerGroup !== 0) {
+      if (tpCopies === 1) {
+        return `${side}：DCP 必须在持有相同 KV 头的副本卡之间切 token。当前 KV heads=${kvHeads}，TP=${tp}，不存在两张卡拿到相同的 KV 头，没有冗余副本，无法切 DCP！`
+      }
+      return `${side}：DCP 必须在持有相同 KV 头的副本卡之间切 token。当前 KV heads=${kvHeads}，TP=${tp}，每个 KV 头在 TP 内只有 ${tpCopies} 份副本，无法跨 ${tpPerGroup} 张 TP 卡切 DCP！`
     }
   }
   return ''

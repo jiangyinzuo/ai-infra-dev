@@ -1,7 +1,8 @@
-import { useReducer, useState } from 'react'
+import { useEffect, useReducer, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { inputStage, rankLayout, stages, stepAt, validate } from './core/layout.ts'
-import { defaultExample, preset, update } from './state.ts'
+import { update } from './state.ts'
+import { loadInitialState, loadSavedChapters, saveChapters, saveState } from './features/storage.ts'
 import { Controls } from './components/Controls.tsx'
 import { allChapters, ChapterMenu } from './components/ChapterMenu.tsx'
 import { Follow, Ranks } from './components/Ranks.tsx'
@@ -15,12 +16,16 @@ import { KvPoolDetail } from './components/KvPoolDetail.tsx'
 import './style.css'
 
 function App() {
-  const [state, dispatch] = useReducer(update,defaultExample,preset)
+  const [state, dispatch] = useReducer(update, undefined, loadInitialState)
   const [showProof, setProof] = useState(false)
-  const [shown, setShown] = useState(allChapters)
+  const [shown, setShown] = useState(() => loadSavedChapters(allChapters))
+  const [resetNonce, setResetNonce] = useState(0)
+  useEffect(() => { saveState(state) }, [state])
+  useEffect(() => { saveChapters(shown) }, [shown])
   const { config,focus,token } = state
   const error = validate(config)
-  const controls = <Controls state={state} dispatch={dispatch} error={error} explain={() => setProof(true)}>
+  const controls = <Controls state={state} dispatch={dispatch} error={error} explain={() => setProof(true)}
+    onReset={() => { setShown(allChapters); setResetNonce(n => n + 1) }}>
     <ChapterMenu shown={shown} change={setShown}/>
   </Controls>
   if (error) return <>{controls}</>
@@ -34,8 +39,8 @@ function App() {
     <MatrixViewer>
       <div id="visual">
         <Follow {...props} pickRank={!shown.includes('ranks') && (shown.includes('weights') || shown.includes('attention'))}/>
-        {shown.includes('ranks') && <Ranks {...props}/>}
-        {shown.includes('kvPool') && <KvPoolDetail stages={sides} state={state} dispatch={dispatch}/>}
+        {shown.includes('ranks') && <Ranks {...props} resetNonce={resetNonce}/>}
+        {shown.includes('kvPool') && (!config.kvPool || !shown.includes('ranks')) && <KvPoolDetail stages={sides} state={state} dispatch={dispatch}/>}
         {shown.includes('studyNotes') && <MarkdownNotes/>}
         {shown.includes('embedding') && <TokenEmbedding s={inputStage(sides,token)} state={state} dispatch={dispatch}/>}
         {shown.includes('weights') && <Weights stage={stage} rank={rank}/>}

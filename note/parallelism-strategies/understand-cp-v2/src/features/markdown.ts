@@ -458,7 +458,7 @@ function inlinePlainText(nodes: InlineNode[]): string {
 }
 
 const CHAPTER_PREFIXES: [RegExp, string][] = [
-  [/^kvpool[-_]/i, 'kvPool'],
+  [/^kvpool(?:[-_.]|$)/i, 'kvPool'],
   [/^(?:controls|parallel|group)[-_]/i, 'controls'],
   [/^ranks[-_]/i, 'ranks'],
   [/^embedding[-_]/i, 'embedding'],

@@ -45,8 +45,9 @@
 .summary { align-self: center; color: var(--muted); font-size: 13px; line-height: 1.75; }
 .summary b { color: var(--ink); font-size: 14px; }
 
-.settings { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-top: 14px; padding: 12px 0; border-top: 1px solid var(--line); }
+.settings { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-top: 14px; padding: 12px 0; border-top: 1px solid var(--line); }
 
+.parallelGroup { flex: 1; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .parallel { display: flex; flex: 1; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
 .parallel b { color: #294e7e; font-size: 15px; }
 .parallel label { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
@@ -54,7 +55,462 @@
 .settings .parallel label:last-child input { width: 58px; }
 
 .decode { padding-left: 18px; border-left: 1px solid var(--line); }
-.decode > b { color: #046958; }
+.decode .parallel > b { color: #046958; }
+
+.metricCards {
+  display: grid;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.putStepCard,
+.dcpGroupCard,
+.copiesCard {
+  display: grid;
+  gap: 3px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.putStepCard {
+  background: #fdfaf0;
+  border: 1px solid #ece0be;
+  border-left: 3px solid #c9921e;
+}
+
+.dcpGroupCard {
+  background: #f4f8fd;
+  border: 1px solid #d1e0f3;
+  border-left: 3px solid #2b63b8;
+}
+
+.dcpGroupTitle code,
+.dcpGroupCard .cardSub code {
+  padding: 0 3px;
+  border-radius: 3px;
+  background: rgba(43, 99, 184, 0.09);
+  color: #1c478a;
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 11px;
+}
+
+.dcpGroupTitle {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, "PingFang SC", "Microsoft YaHei", sans-serif;
+  color: #1c478a;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.dcpGroupVal {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 4px;
+  background: #e3eefc;
+  border: 1px solid #b6cef0;
+  color: #1a478c;
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.keptTp {
+  padding: 0 4px;
+  border-radius: 3px;
+  background: #e1ecff;
+  border: 1px solid #b5cef8;
+  color: #1a478c;
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.caseTag {
+  font-style: normal;
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  margin-left: 2px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: #ffffff;
+  border: 1px solid #c5d6ee;
+  color: #36598f;
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.sameKvSpecial {
+  color: #1c478a;
+  font-weight: 600;
+}
+
+.copiesCard {
+  background: #f7fbfa;
+  border: 1px solid #d4e8e2;
+  border-left: 3px solid #208870;
+}
+
+.copiesCardUnique {
+  background: #fdf8f6;
+  border-color: #ecd6cf;
+  border-left-color: #9a3822;
+}
+
+.cardTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cardExpr {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 11.5px;
+  color: #364b60;
+}
+
+.formulaInline {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.frac {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  line-height: 1.2;
+  margin: 0 2px;
+  vertical-align: middle;
+}
+
+.fracNum {
+  padding: 0 4px 2px;
+  border-bottom: 1.25px solid #4c6278;
+  white-space: nowrap;
+}
+
+.fracDen {
+  padding: 2px 4px 0;
+  white-space: nowrap;
+}
+
+.floorWrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+}
+
+.floorBrace {
+  font-size: 18px;
+  font-weight: 400;
+  line-height: 1;
+  color: #5b7186;
+}
+
+.putStepTitle {
+  color: #7d5200;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.copiesLabel {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, "PingFang SC", "Microsoft YaHei", sans-serif;
+  color: #9a3822;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.putStepVal,
+.copiesVal {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 4px;
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.putStepVal {
+  background: #f9ebc5;
+  border: 1px solid #e0c47a;
+  color: #6b4500;
+}
+
+.copiesVal {
+  background: #e3f4ee;
+  border: 1px solid #b5ddd0;
+  color: #006650;
+}
+
+.copiesCardUnique .copiesVal {
+  background: #fae8e3;
+  border-color: #e4bdb2;
+  color: #8f301b;
+}
+
+.cardSub {
+  margin: 0;
+  color: #546474;
+  font-size: 12px;
+}
+
+.cardFootnote {
+  margin: 0;
+  color: #7c6b45;
+  font-size: 11.5px;
+}
+
+.noTpDup {
+  color: #9a3822;
+  font-weight: 600;
+}
+
+.termKvHead,
+.termKvCache {
+  display: inline-block;
+  margin: 0 3px;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1.4;
+  vertical-align: baseline;
+}
+
+.termKvHead {
+  background: #fbe8b6;
+  border: 1px solid #deb85e;
+  box-shadow: inset 0 -2px 0 #c9921e;
+  color: #6b4200;
+}
+
+.termKvCache {
+  background: #fae2dc;
+  border: 1px solid #e0a596;
+  box-shadow: inset 0 -2px 0 #9a3822;
+  color: #8b2b16;
+}
+
+.mlaTag {
+  font-style: normal;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif;
+  margin-left: 3px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: #edf4ff;
+  border: 1px solid #c9daf6;
+  color: #1f53a6;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.cancelTerm {
+  color: #8b99a8;
+  text-decoration: line-through;
+  text-decoration-color: #c2513e;
+  text-decoration-thickness: 1.5px;
+}
+
+.keptPutStep {
+  padding: 0 4px;
+  border-radius: 3px;
+  background: #f9ebc5;
+  border: 1px solid #e0c47a;
+  color: #6b4500;
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.cancelPill {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #fdf6e3;
+  border: 1px solid #e2c886;
+  color: #6b4500;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.45;
+}
+
+.cancelPill b {
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-weight: 700;
+}
+
+.topologyCallout {
+  display: grid;
+  gap: 5px;
+  margin-top: 4px;
+  padding: 6px 8px;
+  border-radius: 5px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.topologyFull {
+  background: #fdf2ee;
+  border: 1px solid #ecc9be;
+  color: #8f301b;
+}
+
+.topologyPcpDcp {
+  background: #f2f6fe;
+  border: 1px solid #cddbf5;
+  color: #24406b;
+}
+
+.topologyHead {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.topologyBadge {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.topologyFull .topologyBadge {
+  background: #fae2dc;
+  border: 1px solid #e0a596;
+  color: #8b2b16;
+}
+
+.topologyPcpDcp .topologyBadge {
+  background: #e1ecff;
+  border: 1px solid #b5cef8;
+  color: #1a478c;
+}
+
+.topologyModeTag {
+  padding: 0 5px;
+  border-radius: 4px;
+  background: #ffffff;
+  border: 1px solid #c7d7f4;
+  color: #36598f;
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.topologyText {
+  margin: 0;
+  font-weight: 600;
+}
+
+.topologyList {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 3px;
+}
+
+.topologyList li {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.topologyAxis {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 3px;
+  background: #e6eefc;
+  color: #1f4b91;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+
+.topologyCallout code {
+  padding: 0 4px;
+  border-radius: 3px;
+  background: rgba(26, 71, 140, 0.08);
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 11.5px;
+  color: #193e7a;
+}
+
+.pcpDcpRule {
+  margin-top: 4px;
+  padding-top: 6px;
+  border-top: 1px dashed #d5e4df;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  color: #546474;
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.ruleBadge {
+  display: inline-block;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: #edf2f6;
+  border: 1px solid #d1dce6;
+  color: #425568;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.copiesCardUnique .pcpDcpRule {
+  border-top-color: #e5c8bf;
+}
+
+.dcpChoice {
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 4px;
+  border: 1px solid #cbd7e2;
+  background: #fff;
+  color: #364b60;
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.dcpChoice:hover {
+  border-color: #208870;
+  color: #006650;
+  background: #eef8f5;
+}
+
+.dcpChoiceOn {
+  border-color: #208870;
+  background: #e3f4ee;
+  color: #006650;
+}
+
+.copiesCardUnique .dcpChoiceOn {
+  border-color: #c57d6c;
+  background: #fae8e3;
+  color: #8f301b;
+}
 
 .spControl { display: flex; align-items: center; gap: 4px; white-space: nowrap; cursor: pointer; }
 .spControl:has(:checked) { color: var(--x); }

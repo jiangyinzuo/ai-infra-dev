@@ -302,12 +302,13 @@ export function buildStepFlights(
     }
 
     case 'pool-put': {
-      const targetLayers = op.layer !== undefined ? [op.layer] : sequence(prefillStage.layers || 1, l => l)
+      const isLayerwise = op.layer !== undefined
+      const targetLayers = isLayerwise ? [op.layer!] : sequence(prefillStage.layers || 1, l => l)
       for (const layer of targetLayers) {
         const srcTrack = cacheTrackName(layer)
         const dstTrack = poolTrackName(layer)
         for (const pos of targetPositions) {
-          for (const writer of poolWritersAt(prefillStage, pos)) {
+          for (const writer of poolWritersAt(prefillStage, pos, isLayerwise)) {
             flights.push({
               id: `pool-put-l${layer}-${pos}-${writer.id}`,
               kind: 'copy',

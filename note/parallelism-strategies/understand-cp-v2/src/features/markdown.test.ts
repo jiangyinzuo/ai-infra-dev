@@ -79,6 +79,9 @@ key = f"{model}@dcp:{dcp_rank}"
     assert.equal(parsed.title, 'KeyMetadata元数据格式')
     assert.equal(parsed.chapter, 'kvPool')
     assert.equal(parsed.blocks[0].kind, 'paragraph')
+
+    const exact = parseMarkdownNote('## put_step 的含义\n\n说明', 'kvpool.md')
+    assert.equal(exact.chapter, 'kvPool')
   })
 
   it('highlights supported languages with highlight.js and falls back cleanly for plain text', () => {

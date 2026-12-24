@@ -140,4 +140,4 @@ batch_alloc 是具名的分配，需要传入key标识，不像匿名malloc。�
 
 ## vLLM-Ascend侧保证多GVA的原子性
 
-不对写做限制，读的时候需要所有KV都commit了，否则就（部分）重算
+不对写做限制，读的时候需要所有KV都commit了，否则就（部分）重算。

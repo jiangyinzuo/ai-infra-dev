@@ -1,0 +1,248 @@
+import { stages, validate, type Config, type Side } from '../core/layout.ts'
+import { corpusLength, sampleTokens } from '../core/tokens.ts'
+import { bound, pageSize } from '../format.ts'
+import { defaultExample, examples, preset, type State } from '../state.ts'
+
+const STATE_KEY = 'understand-cp-v2:state:v1'
+const CHAPTERS_KEY = 'understand-cp-v2:chapters:v1'
+const RANKS_UI_KEY = 'understand-cp-v2:ranks-ui:v1'
+
+export interface SavedStatePayload {
+  v: 1
+  example: string
+  config: Partial<Config>
+  token: number
+  head: number
+  focus: { side: Side; id: number }
+  editedIds?: number[]
+}
+
+export interface SavedRanksUI {
+  playback: { index: number; id: string; overview: boolean }
+  poolDetailsOpen: boolean
+  kvCompare: boolean
+  compareRefs: Record<Side, number>
+}
+
+function getStorage(): Storage | null {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      return window.localStorage
+    }
+  } catch {
+    // Ignore restricted/private storage errors
+  }
+  return null
+}
+
+/** Convert runtime `State` into a compact JSON-serializable snapshot. */
+export function serializeState(state: State): SavedStatePayload {
+  const payload: SavedStatePayload = {
+    v: 1,
+    example: state.example,
+    config: state.config,
+    token: state.token,
+    head: state.head,
+    focus: state.focus,
+  }
+  if (state.input.edited) {
+    payload.editedIds = state.input.ids
+  }
+  return payload
+}
+
+/**
+ * Restore and strictly sanitize a saved snapshot onto the default preset.
+ * Falls back cleanly to `preset(defaultExample)` on missing, corrupted, or invalid configs.
+ */
+export function deserializeState(raw: unknown): State {
+  const fallback = preset(defaultExample)
+  if (!raw || typeof raw !== 'object') return fallback
+  const data = raw as Partial<SavedStatePayload>
+  if (!data.config || typeof data.config !== 'object') return fallback
+
+  const baseConfig = fallback.config
+  const merged = { ...baseConfig } as Record<string, unknown>
+  const src = data.config as Record<string, unknown>
+
+  for (const key of Object.keys(baseConfig)) {
+    if (!(key in src)) continue
+    const expected = typeof (baseConfig as Record<string, unknown>)[key]
+    const val = src[key]
+    if (expected === 'number') {
+      if (typeof val === 'number' && Number.isFinite(val)) merged[key] = val
+    } else if (expected === 'boolean') {
+      if (typeof val === 'boolean') merged[key] = val
+    } else if (expected === 'string') {
+      if (typeof val === 'string') merged[key] = val
+    }
+  }
+
+  const config = merged as unknown as Config
+  if (!['mla', 'mha', 'gqa', 'mqa'].includes(config.model)) return fallback
+  if (!['jiu', 'du'].includes(config.corpus)) return fallback
+  if (!['ignore', 'mla', 'linear'].includes(config.recompute)) return fallback
+  config.layers = bound(Math.round(config.layers), 1, 3)
+  config.tokens = bound(Math.round(config.tokens), 1, corpusLength(config.corpus))
+  if (config.tp === 1) config.sp = false
+  if (config.decodeTP === 1) config.decodeSP = false
+
+  // Reject any invalid/inconsistent saved config so the page can never get wedged on reload.
+  if (validate(config)) return fallback
+
+  const sides = stages(config)
+  const input = sampleTokens(config.vocabSize, config.corpus)
+  if (Array.isArray(data.editedIds) && data.editedIds.length === input.ids.length) {
+    const validIds = data.editedIds.every(n => typeof n === 'number' && Number.isInteger(n) && n >= 0 && n < config.vocabSize)
+    if (validIds) {
+      input.ids = data.editedIds.slice()
+      input.edited = true
+    }
+  }
+
+  const token = typeof data.token === 'number' && Number.isFinite(data.token)
+    ? bound(Math.round(data.token), 0, config.tokens)
+    : Math.min(fallback.token, config.tokens)
+  const head = typeof data.head === 'number' && Number.isFinite(data.head)
+    ? bound(Math.round(data.head), 0, config.qHeads - 1)
+    : Math.min(fallback.head, config.qHeads - 1)
+
+  const requestedSide = data.focus?.side
+  const matchedStage = sides.find(s => s.side === requestedSide)
+  const focusStage = matchedStage ?? sides[0]
+  const maxRankId = focusStage.tp * focusStage.pcp - 1
+  const focusId = matchedStage && typeof data.focus?.id === 'number' && Number.isFinite(data.focus.id)
+    ? bound(Math.round(data.focus.id), 0, maxRankId)
+    : 0
+  const focus = { side: focusStage.side, id: focusId }
+  const pages: Record<Side, number> = { P: 0, D: 0, R: 0 }
+  pages[focus.side] = Math.floor(focus.id / pageSize)
+
+  const example = typeof data.example === 'string' && (data.example === '' || data.example in examples)
+    ? data.example
+    : ''
+
+  return {
+    config,
+    example,
+    notice: '',
+    token,
+    input,
+    head,
+    focus,
+    pages,
+  }
+}
+
+export function loadInitialState(): State {
+  const storage = getStorage()
+  if (!storage) return preset(defaultExample)
+  try {
+    const text = storage.getItem(STATE_KEY)
+    if (!text) return preset(defaultExample)
+    return deserializeState(JSON.parse(text))
+  } catch {
+    return preset(defaultExample)
+  }
+}
+
+export function saveState(state: State): void {
+  // Never overwrite a valid cached config with a half-typed invalid config.
+  if (validate(state.config)) return
+  const storage = getStorage()
+  if (!storage) return
+  try {
+    storage.setItem(STATE_KEY, JSON.stringify(serializeState(state)))
+  } catch {
+    // Quota / private mode
+  }
+}
+
+export function loadSavedChapters<T extends string>(valid: readonly T[]): T[] {
+  const storage = getStorage()
+  if (!storage) return [...valid]
+  try {
+    const text = storage.getItem(CHAPTERS_KEY)
+    if (!text) return [...valid]
+    const parsed = JSON.parse(text)
+    if (!Array.isArray(parsed)) return [...valid]
+    const validSet = new Set<string>(valid)
+    return parsed.filter((item): item is T => typeof item === 'string' && validSet.has(item))
+  } catch {
+    return [...valid]
+  }
+}
+
+export function saveChapters(chapters: readonly string[]): void {
+  const storage = getStorage()
+  if (!storage) return
+  try {
+    storage.setItem(CHAPTERS_KEY, JSON.stringify(chapters))
+  } catch {
+    // Ignore
+  }
+}
+
+const defaultRanksUI: SavedRanksUI = {
+  playback: { index: 0, id: 'init', overview: false },
+  poolDetailsOpen: true,
+  kvCompare: false,
+  compareRefs: { P: 0, D: 0, R: 0 },
+}
+
+export function deserializeRanksUI(raw: unknown): SavedRanksUI {
+  if (!raw || typeof raw !== 'object') {
+    return { ...defaultRanksUI, compareRefs: { ...defaultRanksUI.compareRefs } }
+  }
+  const parsed = raw as Partial<SavedRanksUI>
+  const pb = parsed.playback
+  const playback =
+    pb && typeof pb.index === 'number' && Number.isFinite(pb.index) && typeof pb.id === 'string' && typeof pb.overview === 'boolean'
+      ? { index: Math.max(0, Math.round(pb.index)), id: pb.id, overview: pb.overview }
+      : defaultRanksUI.playback
+  const poolDetailsOpen = typeof parsed.poolDetailsOpen === 'boolean' ? parsed.poolDetailsOpen : true
+  const kvCompare = typeof parsed.kvCompare === 'boolean' ? parsed.kvCompare : false
+  const refsRaw = parsed.compareRefs as Partial<Record<Side, unknown>> | undefined
+  const sanitizeRef = (v: unknown) =>
+    typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.round(v)) : 0
+  const compareRefs: Record<Side, number> = {
+    P: sanitizeRef(refsRaw?.P),
+    D: sanitizeRef(refsRaw?.D),
+    R: sanitizeRef(refsRaw?.R),
+  }
+  return { playback, poolDetailsOpen, kvCompare, compareRefs }
+}
+
+export function loadSavedRanksUI(): SavedRanksUI {
+  const storage = getStorage()
+  if (!storage) return { ...defaultRanksUI, compareRefs: { ...defaultRanksUI.compareRefs } }
+  try {
+    const text = storage.getItem(RANKS_UI_KEY)
+    if (!text) return { ...defaultRanksUI, compareRefs: { ...defaultRanksUI.compareRefs } }
+    return deserializeRanksUI(JSON.parse(text))
+  } catch {
+    return { ...defaultRanksUI, compareRefs: { ...defaultRanksUI.compareRefs } }
+  }
+}
+
+export function saveRanksUI(ui: SavedRanksUI): void {
+  const storage = getStorage()
+  if (!storage) return
+  try {
+    storage.setItem(RANKS_UI_KEY, JSON.stringify(ui))
+  } catch {
+    // Ignore
+  }
+}
+
+export function clearSavedSession(): void {
+  const storage = getStorage()
+  if (!storage) return
+  try {
+    storage.removeItem(STATE_KEY)
+    storage.removeItem(CHAPTERS_KEY)
+    storage.removeItem(RANKS_UI_KEY)
+  } catch {
+    // Ignore
+  }
+}

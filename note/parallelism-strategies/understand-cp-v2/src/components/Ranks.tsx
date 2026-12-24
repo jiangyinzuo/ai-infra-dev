@@ -1,5 +1,6 @@
-import { Fragment, useEffect, useState, type CSSProperties, type ReactNode } from 'react'
-import { copiesPerKV, countInRange, hasInput, inputStage, kvHeadForQuery, rankLayout, spSize, trace, type Group, type Stage, type Rank } from '../core/layout.ts'
+import { Fragment, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { copiesPerKV, countInRange, hasInput, inputStage, kvHeadForQuery, rankLayout, spSize, trace, type Group, type Rank, type Side, type Stage } from '../core/layout.ts'
+import { buildTpHeadFormulaExamples, compareRankKvCache, type CoordTone } from '../features/kvCompare.ts'
 import { sequenceLayout } from '../features/sequence.ts'
 import { transferLimit, transferParts, transferSourcesDiffer, type TransferMode, type TransferPart } from '../features/transfer.ts'
 import {
@@ -13,7 +14,15 @@ import {
   type ForwardStep,
   type RankTrackKind,
 } from '../features/forward.ts'
-import { poolCellTooltip, poolReadersAt, poolStoreSummary, poolWriterTag, poolWritersAt } from '../features/kvPool.ts'
+import {
+  poolCellTooltip,
+  poolKeyHeadGroups,
+  poolReadersAt,
+  poolStoreSummary,
+  poolWriterTag,
+  poolWritersAt,
+  stackedLeaderDecision,
+} from '../features/kvPool.ts'
 import { corpusLength, corpusVerses } from '../core/tokens.ts'
 import { embeddingOwner, vocabShard } from '../features/embedding.ts'
 import { indices, pageSize, rangeText, sequence, within } from '../format.ts'
@@ -24,6 +33,8 @@ import { WeightRows } from './Weights.tsx'
 import { Parallelism } from './Parallelism.tsx'
 import { ForwardPlayer } from './ForwardPlayer.tsx'
 import { BlockFlightOverlay } from './BlockFlightOverlay.tsx'
+import { KvPoolBody, kvPoolHeadingMeta } from './KvPoolDetail.tsx'
+import { loadSavedRanksUI, saveRanksUI } from '../features/storage.ts'
 import styles from './Ranks.module.css'
 
 type View = { stages: Stage[]; state: State; dispatch: Dispatch }
@@ -115,6 +126,15 @@ type StageView = {
   visible: number[]
   source?: { p: Stage; mode: TransferMode }
   activeStep?: ForwardStep
+  kvCompare?: boolean
+  compareRefId?: number
+  onToggleKvCompare?: () => void
+  onSelectCompareRef?: (side: Side, id: number) => void
+}
+
+function coordClass(tone?: CoordTone): string | undefined {
+  if (!tone || tone === 'none') return undefined
+  return `coord-hl coord-${tone}`
 }
 
 function isLivePhase(phase: CellPhase) {
@@ -321,7 +341,18 @@ function EmbeddingShard({ s,r,state,active }: { s:Stage; r:Rank; state:State; ac
   </div>
 }
 
-function RankGroup({ s, state, dispatch, visible, source, activeStep }: StageView) {
+function RankGroup({
+  s,
+  state,
+  dispatch,
+  visible,
+  source,
+  activeStep,
+  kvCompare = false,
+  compareRefId = 0,
+  onToggleKvCompare,
+  onSelectCompareRef,
+}: StageView) {
   const { prompt,prefix,truncated } = s.plan
   const n = s.tp*s.pcp
   const page = state.pages[s.side]
@@ -332,6 +363,11 @@ function RankGroup({ s, state, dispatch, visible, source, activeStep }: StageVie
   const activeWeights = stageStep && stageStep.activeWeights.length > 0 ? new Set(stageStep.activeWeights) : undefined
   const pendingNext = Boolean(activeStep && !activeStep.nextTokenReady)
   const justGenerated = Boolean(activeStep && activeStep.justSampledNext)
+  const clampedRefId = Math.min(n - 1, Math.max(0, compareRefId))
+  const refRank = kvCompare ? rankLayout(s, clampedRefId) : null
+  const showHeadDiffLegend = s.model !== 'mla' && poolKeyHeadGroups(s) > 1
+  const tpExamples = kvCompare ? buildTpHeadFormulaExamples(s) : null
+  const showLeaderElection = state.config.kvPool && state.config.layerwise && s.pcp > 1 && s.dcp > 1 && s.side !== 'D'
   function pos(i:number) {
     const next = i === prompt
     const id = state.input.ids[i]
@@ -363,23 +399,144 @@ function RankGroup({ s, state, dispatch, visible, source, activeStep }: StageVie
       </div>}
     </div>
     <Parallelism s={s} state={state} visible={visible} dispatch={dispatch}/>
-    <div className="column-head"><span>Rank / Group</span><span className="embed">词表 E</span><span>Attention 权重</span>
+    <div className="column-head">
+      <div className="col-rank-head">
+        <span>Rank / Group</span>
+        <button
+          type="button"
+          className={`rank-compare-btn${kvCompare ? ' is-on' : ''}`}
+          aria-pressed={kvCompare}
+          title="KVCache 相同 ⇔ DCP 分片相同 AND KV head 相同"
+          onClick={onToggleKvCompare}
+        >
+          {kvCompare ? 'KVCache异同 ✓' : 'KVCache异同'}
+        </button>
+      </div>
+      <span className="embed">词表 E</span>
+      <span
+        className="col-weights-head"
+        title={s.layers > 1
+          ? `叠层个数等于上方「层数」开关（L0–L${s.layers - 1}），每层 Transformer 各持有一份独立 Attention 权重；色块表示本卡 TP 分片`
+          : '当前展示 1 层（L0）Attention 权重；色块表示本卡 TP 分片'}
+      >
+        <span className="col-weights-title">
+          Attention 权重
+          <em className={`col-layers-badge${s.layers > 1 ? ' is-stacked' : ''}`}>×{s.layers} 层</em>
+        </span>
+        <small className="col-weights-note">
+          {s.layers > 1 ? `叠层 = Transformer 层数（L0–L${s.layers - 1}）` : '单层权重（L0）'}
+        </small>
+      </span>
       <div className="axis-row"><span className="axis-key"><b>Token</b>位置<span className="embed">Token ID</span></span>
         <div className="axis-tokens">{visible.map(pos)}</div>
         <span className="col-count">行数</span><span className="next-heading">{s.side === 'P' ? '下一步' : pos(prompt)}</span></div>
     </div>
+    {kvCompare && refRank && tpExamples && (
+      <div className="kv-compare-bar" role="status">
+        <div className="kv-compare-row">
+          <strong>对比基准：{s.side}{refRank.id}</strong>
+          <span className="kv-compare-formula">
+            KVCache 相同 ⇔ DCP 分片相同 AND KV head 相同
+          </span>
+          <span className="kv-compare-hint">（DCP 分片即 <code>dcp_rank</code> · 点击任意卡号切换基准）</span>
+          <span className="kv-compare-legend">
+            <em className="cmp-swatch cmp-match">相同</em>
+            {s.dcp > 1 && <em className="cmp-swatch cmp-shard">DCP 分片不同</em>}
+            {showHeadDiffLegend && <em className="cmp-swatch cmp-head">KV head 不同</em>}
+          </span>
+        </div>
+        <div className="kv-compare-formulas">
+          <div className="kv-formula-pill">
+            <code>head_or_tp_rank = tp_rank // put_step</code>
+            <span>TP 轴上互不相同的第几组 KV head（当前共 {tpExamples.numGroups} 组）</span>
+            <em className="kv-formula-ex">{tpExamples.headGroupExample}</em>
+          </div>
+          <div className="kv-formula-pill kv-formula-pill-rep">
+            <code>tp_rank % put_step</code>
+            <span>同一组 KV head 里的第几个 TP 副本（0..{tpExamples.putStep - 1}）</span>
+            <em className="kv-formula-ex">{tpExamples.replicaExample}</em>
+          </div>
+        </div>
+      </div>
+    )}
     {ids.map(id => {
       const r = rankLayout(s,id)
       const selected = state.focus.side === s.side && state.focus.id === id
       const key = s.side+'-'+id
+      const cmp = refRank ? compareRankKvCache(s, r, refRank) : null
+      const leader = showLeaderElection ? stackedLeaderDecision(s, r) : null
       const inspect = () => {
         dispatch({ type:'select', side:s.side, id })
         requestAnimationFrame(() => (document.getElementById('weights') ?? document.getElementById('attention'))?.scrollIntoView({ block:'nearest' }))
       }
-      return <div className={selected ? 'worker selected' : 'worker'} key={id} id={'rank-'+key}>
-        <div><button className="rank-button" data-inspect={key} aria-pressed={selected} onClick={inspect}
-          aria-label={`查看 ${s.side}${id} 的权重和分工`}>
-          <b>{s.side}{id}</b><small>pcp_rank {r.p} · tp_rank {r.t}</small><small>dcp_group {r.group} · dcp_rank {r.shard}</small>
+      const onRankClick = () => {
+        if (kvCompare) {
+          onSelectCompareRef?.(s.side, id)
+          dispatch({ type:'select', side:s.side, id })
+          return
+        }
+        inspect()
+      }
+      const workerClass = [
+        'worker',
+        selected ? 'selected' : '',
+        cmp ? `kv-cmp-${cmp.kind}` : '',
+        !cmp && leader?.isLeader ? 'kv-leader-row' : '',
+      ].filter(Boolean).join(' ')
+      const combinedTitle = [cmp?.reason, leader?.tooltip].filter(Boolean).join('\n') || undefined
+      return <div className={workerClass} key={id} id={'rank-'+key}>
+        <div><button className="rank-button" data-inspect={key} aria-pressed={cmp ? cmp.kind === 'ref' : selected} onClick={onRankClick}
+          title={combinedTitle}
+          aria-label={combinedTitle ?? `查看 ${s.side}${id} 的权重和分工`}>
+          <span className="rank-title-row">
+            <b>{s.side}{id}</b>
+            {cmp && <em className={`kv-cmp-pill kv-cmp-${cmp.kind}`}>{cmp.badge}</em>}
+            {leader && (
+              <em className={`leader-pill ${leader.isLeader ? 'leader-yes' : 'leader-skip'}`} title={leader.tooltip}>
+                {leader.isLeader ? '★ 写主' : '跳过写'}
+              </em>
+            )}
+          </span>
+          <small>tp_group={r.p}, <span className={coordClass(cmp?.tpTone)}>tp_rank={r.t}</span></small>
+          <small>pcp_group={r.t}, <span className={coordClass(cmp?.pcpTone)}>pcp_rank={r.p}</span></small>
+          <small>
+            dcp_group={r.group},{' '}
+            <span className={cmp ? (cmp.kind === 'ref' ? 'coord-hl coord-ref' : coordClass(cmp.dcpTone)) : undefined}>
+              {cmp ? cmp.dcpShardTag : `dcp_rank=${r.shard}`}
+            </span>
+          </small>
+          {cmp && (
+            <small className="rank-kv-head">
+              <span className={cmp.kind === 'ref' ? 'coord-hl coord-ref' : coordClass(cmp.kvHeadTone)}>
+                {cmp.kvHeadTag}
+              </span>
+            </small>
+          )}
+          {(cmp || leader) && (
+            <div className="rank-tp-formulas">
+              {cmp && (
+                <>
+                  <small className="rank-formula-line" title={`TP 轴上互不相同的第 ${cmp.headGroup} 组 KV head`}>
+                    <span className={cmp.kind === 'ref' ? 'coord-hl coord-ref' : coordClass(cmp.kvHeadTone)}>
+                      {cmp.headGroupExpr}
+                    </span>
+                  </small>
+                  <small className="rank-formula-line" title={`同一组 KV head 里的第 ${cmp.replicaInHeadGroup} 个 TP 副本`}>
+                    <span className="coord-hl coord-rep">
+                      {cmp.replicaExpr}
+                    </span>
+                  </small>
+                </>
+              )}
+              {leader && (
+                <small className="rank-formula-line" title={leader.tooltip}>
+                  <span className={`coord-hl ${leader.isLeader ? 'coord-leader-yes' : 'coord-leader-skip'}`}>
+                    {leader.isLeader ? '★ ' : ''}{leader.laneExpr}
+                  </span>
+                </small>
+              )}
+            </div>
+          )}
         </button></div>
         <EmbeddingShard s={s} r={r} state={state} active={Boolean(stageStep?.embedActive)}/>
         <WeightRows s={s} r={r} inspect={inspect} activeWeights={activeWeights} activeLayer={activeStep?.layer}/>
@@ -424,19 +581,24 @@ function PoolLane({
   dispatch,
   visible,
   activeStep,
+  detailsOpen,
+  onToggleDetails,
 }: {
   stages: Stage[]
   state: State
   dispatch: Dispatch
   visible: number[]
   activeStep?: ForwardStep
+  detailsOpen: boolean
+  onToggleDetails: () => void
 }) {
   const [writerStage, decodeStage] = stages
   const readerStage = decodeStage ?? writerStage
   const plan = writerStage.plan
   const numLayers = writerStage.layers
   const { layerwise } = state.config
-  const summary = poolStoreSummary(stages)
+  const summary = poolStoreSummary(stages, layerwise)
+  const headingMeta = kvPoolHeadingMeta(stages, layerwise)
   const positions = indices([0, plan.prompt])
 
   let anyLive = false
@@ -451,6 +613,12 @@ function PoolLane({
     }
   }
 
+  const activeLayer = activeStep?.commOp?.kind === 'pool-put' || activeStep?.commOp?.kind === 'pool-load'
+    ? activeStep.commOp.layer
+    : activeStep?.layer
+  const activity: 'writing' | 'reading' | 'resident' | 'pending' =
+    anyWriting ? 'writing' : anyReading ? 'reading' : anyLive ? 'resident' : 'pending'
+
   const laneClass = [
     'pool-lane',
     anyWriting ? 'pool-lane-writing' : anyReading ? 'pool-lane-reading' : activeStep && !anyLive ? 'pool-lane-pending' : '',
@@ -459,24 +627,24 @@ function PoolLane({
   const nextTitle = `KV 池化 Store · 位置 ${plan.prompt}「${state.input.characters[plan.prompt]}」 · Decode 新 token 默认暂存本地 HBM（save_decode_cache=false），凑满整块后可异步写池`
 
   return (
-    <div className={laneClass} id="pool-lane" aria-label="KV 池化 Store 共享通道">
+    <div className={laneClass} id="pool-lane" aria-label="KV 池化 Store（MemCache 后端）">
+      <div className="pool-card-bar" id="kv-pool">
+        <span className="stage-badge POOL">POOL</span>
+        <strong>KV 池化 Store（MemCache 后端）</strong>
+        <span className="pool-card-meta">{headingMeta}</span>
+        <button
+          type="button"
+          className={`pool-jump${detailsOpen ? ' pool-jump-on' : ''}`}
+          aria-expanded={detailsOpen}
+          onClick={onToggleDetails}
+        >
+          {detailsOpen ? '收起 Key 与笔记 ▴' : '展开 Key 与笔记 ▾'}
+        </button>
+      </div>
       <div className="pool-meta">
         <div className="pool-head">
-          <span className="stage-badge POOL">POOL</span>
-          <strong>KV 池化 Store</strong>
-          <small>AscendStore · {layerwise ? 'use_layerwise=True' : 'use_layerwise=False'}</small>
-          <button
-            type="button"
-            className="pool-jump"
-            title="跳转到下方 KV 池化 Store 详解与手写笔记"
-            onClick={() => document.getElementById('kv-pool')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
-          >
-            Key 详解与笔记 ↓
-          </button>
-        </div>
-        <div className="pool-notes">
-          <span>{summary.dedupBadge}</span>
-          <span>{summary.shardingBadge}</span>
+          <span className="pool-lane-title">池化泳道</span>
+          <small>点击格子联动高亮下方 Key</small>
         </div>
       </div>
       <div className="tracks">
@@ -505,13 +673,13 @@ function PoolLane({
                   const phase = resolvePoolCellPhase(activeStep, plan, i, layerIdx)
                   const on = isLivePhase(phase)
                   const skipped = i >= plan.prefill
-                  const writers = poolWritersAt(writerStage, i)
+                  const writers = poolWritersAt(writerStage, i, layerwise)
                   const readers = poolReadersAt(readerStage, i)
                   const tag = on ? poolWriterTag(writerStage, writers) : ''
                   const layerTitlePrefix = numLayers > 1 ? `[L${layerIdx}] ` : ''
                   const title = skipped
                     ? `${layerTitlePrefix}KV 池化 Store · 位置 ${i}「${state.input.characters[i]}」 · 末位留给 D 本地计算，不经 P 写池`
-                    : `${layerTitlePrefix}${poolCellTooltip(writerStage, readerStage, i, state.input.characters[i], writers, readers, phase)}`
+                    : `${layerTitlePrefix}${poolCellTooltip(writerStage, readerStage, i, state.input.characters[i], writers, readers, phase, layerwise, layerIdx)}`
                   const phaseCls =
                     phase === 'receiving' ? 'receiving' :
                     phase === 'reading' ? 'step-reading' :
@@ -555,24 +723,54 @@ function PoolLane({
           )
         })}
       </div>
+      {detailsOpen && (
+        <div className="pool-card-body">
+          <KvPoolBody
+            stages={stages}
+            state={state}
+            dispatch={dispatch}
+            visible={visible}
+            activeLayer={activeLayer}
+            activity={activity}
+          />
+        </div>
+      )}
     </div>
   )
 }
 
-export function Ranks(props: View) {
-  const { stages, state, dispatch } = props
+export function Ranks(props: View & { resetNonce?: number }) {
+  const { stages, state, dispatch, resetNonce = 0 } = props
   const { tokens, model, recompute, kvPool, layerwise, layers } = state.config
   const [choice,setChoice] = useState<TransferMode | 'off'>('push')
-  const [playback,setPlayback] = useState({ index:0, id:'init', overview:false })
+  const [initialUI] = useState(loadSavedRanksUI)
+  const [playback,setPlayback] = useState(initialUI.playback)
   const [animPaused,setAnimPaused] = useState(false)
   const [animNonce,setAnimNonce] = useState(0)
+  const [poolDetailsOpen,setPoolDetailsOpen] = useState(initialUI.poolDetailsOpen)
+  const [kvCompare,setKvCompare] = useState(initialUI.kvCompare)
+  const [compareRefs,setCompareRefs] = useState<Record<Side, number>>(initialUI.compareRefs)
+  const prevExampleRef = useRef(state.example)
+  const prevResetRef = useRef(resetNonce)
   const steps = buildForwardSteps(stages,state.input,kvPool,layerwise)
   useEffect(() => {
-    if (state.example) {
+    const exampleChanged = prevExampleRef.current !== state.example
+    const resetTriggered = prevResetRef.current !== resetNonce
+    prevExampleRef.current = state.example
+    prevResetRef.current = resetNonce
+    if (resetTriggered || (exampleChanged && state.example)) {
       setPlayback({ index:0, id:'init', overview:false })
+      if (resetTriggered) {
+        setPoolDetailsOpen(true)
+        setKvCompare(false)
+        setCompareRefs({ P: 0, D: 0, R: 0 })
+      }
       setAnimNonce(n => n + 1)
     }
-  }, [state.example])
+  }, [state.example, resetNonce])
+  useEffect(() => {
+    saveRanksUI({ playback, poolDetailsOpen, kvCompare, compareRefs })
+  }, [playback, poolDetailsOpen, kvCompare, compareRefs])
   const matched = steps.findIndex(item => item.id === playback.id)
   const stepIndex = matched >= 0 ? matched : Math.min(playback.index, steps.length - 1)
   const activeStep = playback.overview ? undefined : steps[stepIndex]
@@ -594,7 +792,7 @@ export function Ranks(props: View) {
   const ref = useMatrixScale('ranks')
   const flights = buildStepFlights(activeStep, stages, state.input, visible, mode === 'off' ? 'push' : mode)
   const hasAnim = Boolean(activeStep?.commOp || activeStep?.inPlaceOp)
-  const layoutKey = `${activeStep?.id ?? 'overview'}-${kvPool ? 'pool' : 'p2p'}-${layerwise ? 'lw' : 'bulk'}-L${layers}-${stages.map(s => `${s.side}${s.tp}x${s.pcp}x${s.dcp}${s.sp ? 's' : ''}`).join('-')}-${state.pages.P}-${state.pages.D}-${state.pages.R}-${recompute}-${mode}-${visible[0]}-${visible.at(-1)}`
+  const layoutKey = `${activeStep?.id ?? 'overview'}-${kvPool ? 'pool' : 'p2p'}-${poolDetailsOpen ? 'd1' : 'd0'}-${kvCompare ? 'cmp1' : 'cmp0'}-${layerwise ? 'lw' : 'bulk'}-L${layers}-${stages.map(s => `${s.side}${s.tp}x${s.pcp}x${s.dcp}${s.sp ? 's' : ''}`).join('-')}-${state.pages.P}-${state.pages.D}-${state.pages.R}-${recompute}-${mode}-${visible[0]}-${visible.at(-1)}`
   const connectClass = activeStep
     ? activeStep.handoff === 'active'
       ? 'connect connect-active'
@@ -699,17 +897,46 @@ export function Ranks(props: View) {
         onReplay={() => { setAnimPaused(false); setAnimNonce(n => n + 1) }}
         onJumpToken={pos => dispatch({ type:'token', value:pos })}
       />
-      <div className={`canvas${animPaused ? ' anim-paused' : ''}`} id="ranks" ref={ref} data-anim={animNonce % 2} style={{ '--n':visible.length } as CSSProperties}>
+      <div className={`canvas${animPaused ? ' anim-paused' : ''}${kvCompare ? ' kv-compare-on' : ''}`} id="ranks" ref={ref} data-anim={animNonce % 2} style={{ '--n':visible.length } as CSSProperties}>
         {stages.map((s,i) => <Fragment key={s.side}>
           {i > 0 && (kvPool
-            ? <PoolLane stages={stages} state={state} dispatch={dispatch} visible={visible} activeStep={activeStep}/>
+            ? <PoolLane
+                stages={stages}
+                state={state}
+                dispatch={dispatch}
+                visible={visible}
+                activeStep={activeStep}
+                detailsOpen={poolDetailsOpen}
+                onToggleDetails={() => setPoolDetailsOpen(open => !open)}
+              />
             : <div className={connectClass}>↓<span><b>{layerwise ? 'P → D Layerwise Push（MooncakeLayerwiseConnector 逐层推送）' : truncated ? '前缀 KVCache 与递归状态交接' : 'KVCache 交接'}</b>{limit ? <>　{limit}</> : <>
                 {source && <>　绿格 P 卡号为复用来源{layerwise ? '（逐层 Push）' : differs ? (mode === 'push' ? '（Push 按接收卡选择）' : '（Pull 按请求轮换）') : ''}</>}
                 {prefix < tokens && <> · 位置 {prefix} 由 D 本地写入</>}
               </>}</span></div>)}
-          <RankGroup s={s} state={state} dispatch={dispatch} visible={visible} source={s.side === 'D' ? source : undefined} activeStep={activeStep}/>
+          <RankGroup
+            s={s}
+            state={state}
+            dispatch={dispatch}
+            visible={visible}
+            source={s.side === 'D' ? source : undefined}
+            activeStep={activeStep}
+            kvCompare={kvCompare}
+            compareRefId={state.focus.side === s.side ? state.focus.id : compareRefs[s.side]}
+            onToggleKvCompare={() => setKvCompare(v => !v)}
+            onSelectCompareRef={(side, id) => setCompareRefs(prev => ({ ...prev, [side]: id }))}
+          />
         </Fragment>)}
-        {kvPool && !decode && <PoolLane stages={stages} state={state} dispatch={dispatch} visible={visible} activeStep={activeStep}/>}
+        {kvPool && !decode && (
+          <PoolLane
+            stages={stages}
+            state={state}
+            dispatch={dispatch}
+            visible={visible}
+            activeStep={activeStep}
+            detailsOpen={poolDetailsOpen}
+            onToggleDetails={() => setPoolDetailsOpen(open => !open)}
+          />
+        )}
         <BlockFlightOverlay
           containerRef={ref}
           flights={flights}

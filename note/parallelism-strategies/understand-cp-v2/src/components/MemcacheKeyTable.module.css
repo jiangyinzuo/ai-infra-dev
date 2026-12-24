@@ -1,0 +1,743 @@
+.panel {
+  border: 1px solid #e7d4a3;
+  border-radius: 7px;
+  background: #fffdf7;
+  overflow: hidden;
+}
+
+.compact {
+  grid-column: 1 / -1;
+  margin-top: 8px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85);
+}
+
+.header {
+  display: grid;
+  gap: 3px;
+  padding: 7px 12px;
+  background: linear-gradient(90deg, #fcf4df 0%, #fffaf0 65%, #fcf4df 100%);
+  border-bottom: 1px solid #ebdcb5;
+}
+
+.headerLeft {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.title {
+  font-size: 13px;
+  color: #5f3d00;
+}
+
+.count {
+  font-size: 12px;
+  color: #7c5e24;
+  margin-left: auto;
+}
+
+.count b {
+  color: #5f3d00;
+}
+
+.note {
+  font-size: 12px;
+  color: #6c572b;
+  line-height: 1.45;
+}
+
+.status {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.2px;
+}
+
+.statusWriting {
+  background: #a36c00;
+  color: #fff;
+}
+
+.statusReading {
+  background: #008368;
+  color: #fff;
+}
+
+.statusResident {
+  background: #f5e6bf;
+  color: #6b4600;
+}
+
+.statusPending {
+  background: #eceae3;
+  color: #6d6658;
+}
+
+.tableWrap {
+  overflow-x: auto;
+  max-height: 520px;
+  overflow-y: auto;
+}
+
+.compact .tableWrap {
+  max-height: 310px;
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  text-align: left;
+  padding: 5px 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #715a2d;
+  background: #faf3e1;
+  border-bottom: 1px solid #e7d8b3;
+  white-space: nowrap;
+}
+
+.table tbody tr {
+  cursor: pointer;
+  border-bottom: 1px solid #f2ead7;
+  transition: background-color 110ms ease;
+}
+
+.table tbody tr:last-child {
+  border-bottom: none;
+}
+
+.table tbody tr:hover {
+  background: #fdf6e3;
+}
+
+.rowFocus {
+  background: #fbeec8 !important;
+  box-shadow: inset 3px 0 0 #a36c00;
+}
+
+.table td {
+  padding: 5px 10px;
+  vertical-align: middle;
+}
+
+.colBlock {
+  white-space: nowrap;
+  color: #314357;
+}
+
+.blockBadge {
+  display: inline-block;
+  min-width: 24px;
+  text-align: center;
+  padding: 0 5px;
+  margin-right: 6px;
+  border-radius: 4px;
+  background: #f1e3bc;
+  color: #5f3d00;
+  font-weight: 700;
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 11.5px;
+}
+
+.posRange {
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-weight: 600;
+  color: #24384d;
+}
+
+.posChars {
+  margin-left: 3px;
+  color: #6c7a89;
+  font-size: 11.5px;
+}
+
+.colCoord {
+  white-space: nowrap;
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 11.5px;
+}
+
+.coordDcp {
+  display: inline-block;
+  padding: 0 5px;
+  margin-right: 4px;
+  border-radius: 4px;
+  background: #e7f6f1;
+  color: #007058;
+  font-weight: 700;
+}
+
+.coordHead {
+  display: inline-block;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: #fbf1d8;
+  color: #8a5600;
+  font-weight: 700;
+}
+
+.colRank {
+  white-space: nowrap;
+}
+
+.writerPill {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #a36c00;
+  color: #fff;
+  font-weight: 700;
+  font-size: 11.5px;
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+}
+
+.readerText {
+  margin-left: 6px;
+  color: #0b6f5c;
+  font-weight: 600;
+  font-size: 11.5px;
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+}
+
+.colKey {
+  min-width: 240px;
+}
+
+.keyCode {
+  display: inline;
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: normal;
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+
+.segModel { color: #1c54b2; font-weight: 600; }
+.segDcp { color: #007a5e; font-weight: 700; }
+.segHead { color: #9c6200; font-weight: 700; }
+.segLayout { color: #5b3aa6; font-weight: 700; }
+.segLayer { color: #6f3fa6; font-weight: 700; }
+.segMeta { color: #5c6e80; }
+.segHash { color: #b4325c; font-weight: 600; }
+
+.colOffset {
+  white-space: nowrap;
+}
+
+.offsetPill {
+  display: inline-block;
+  padding: 1px 7px;
+  border-radius: 4px;
+  background: #f3f5f8;
+  border: 1px solid #d9e1ea;
+  color: #364b60;
+  font-size: 11.5px;
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+}
+
+.offsetShared {
+  background: #fff2d6;
+  border-color: #dfba69;
+  color: #7d4e00;
+  font-weight: 700;
+}
+
+.leaderPanel {
+  display: grid;
+  gap: 7px;
+  padding: 8px 12px 9px;
+  background: #fffbf1;
+  border-bottom: 1px solid #ebdcb5;
+}
+
+.leaderHeader {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  font-size: 12px;
+  color: #5f4514;
+}
+
+.leaderTag {
+  display: inline-block;
+  padding: 1px 7px;
+  border-radius: 4px;
+  background: #f6e7c2;
+  border: 1px solid #dec17b;
+  color: #6b4500;
+  font-weight: 700;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.leaderRule {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.leaderRule b {
+  color: #5f3d00;
+}
+
+.leaderRule code {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #fff;
+  border: 1px solid #e4cfa0;
+  color: #704800;
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.leaderStats {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11.5px;
+  color: #765a24;
+}
+
+.leaderStats b {
+  color: #5f3d00;
+}
+
+.balancedChip {
+  font-style: normal;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #dff4eb;
+  border: 1px solid #9bd5be;
+  color: #075b42;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.groupTabs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.groupTabsLabel {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #6f5626;
+  white-space: nowrap;
+}
+
+.groupTab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 7px 0 9px;
+  border-radius: 999px;
+  border: 1px solid #dec994;
+  background: #ffffff;
+  color: #6b5020;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1;
+  transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease;
+}
+
+.groupTabMode {
+  padding: 1px 5px;
+  border-radius: 999px;
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.groupTabOn .groupTabMode {
+  background: rgba(255, 255, 255, 0.22);
+  border-color: rgba(255, 255, 255, 0.45);
+  color: #ffffff;
+}
+
+.modeStep {
+  background: #f6e7c2;
+  border: 1px solid #dec17b;
+  color: #6b4500;
+}
+
+.modeRank {
+  background: #ede6fa;
+  border: 1px solid #cbb9ee;
+  color: #553299;
+}
+
+.groupTab:hover {
+  border-color: #b8841b;
+  background: #fdf6e3;
+  color: #543700;
+}
+
+.groupTabOn {
+  border-color: #a36c00;
+  background: #a36c00;
+  color: #ffffff;
+}
+
+.groupTabOn:hover {
+  border-color: #8c5c00;
+  background: #8c5c00;
+  color: #ffffff;
+}
+
+.leaderExample {
+  display: grid;
+  gap: 5px;
+  padding: 7px 10px;
+  border-radius: 5px;
+  background: #ffffff;
+  border: 1px solid #eadbb5;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: #4f4124;
+}
+
+.leaderMetaRow {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 10px;
+}
+
+.leaderMetaItem {
+  display: inline-flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.leaderMetaLabel {
+  flex: none;
+  min-width: 78px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #7c5f28;
+  white-space: nowrap;
+}
+
+.keyHeadModeBadge {
+  padding: 0 6px;
+  border-radius: 4px;
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.leaderFormulaCode {
+  padding: 0 5px;
+  border-radius: 4px;
+  background: #f8f5ec;
+  border: 1px solid #e5d8b8;
+  color: #3a2d12;
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.leaderReplicaRule {
+  color: #4a3a1b;
+  font-weight: 600;
+}
+
+.leaderCoordCode {
+  padding: 0 5px;
+  border-radius: 4px;
+  background: #f5efe0;
+  border: 1px solid #e3d5b2;
+  color: #4f3a10;
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.leaderMetaSub {
+  font-size: 11px;
+  color: #786644;
+}
+
+.leaderScenarioText {
+  color: #4c3d1f;
+  font-weight: 500;
+}
+
+.previewNotice {
+  font-style: normal;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: #fdf3da;
+  border: 1px solid #e6cd91;
+  color: #855e14;
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.leaderBullets {
+  margin: 1px 0 0;
+  padding: 5px 0 0;
+  border-top: 1px dashed #ebe0c2;
+  list-style: none;
+  display: grid;
+  gap: 4px;
+}
+
+.leaderBullets li {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.leaderBulletDot {
+  flex: none;
+  color: #b47e18;
+  font-weight: 700;
+}
+
+.leaderBulletAxis {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 3px;
+  background: #f6ebd0;
+  color: #6b4500;
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 10.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.leaderBulletText {
+  color: #4a3c20;
+}
+
+.leaderExplain {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  padding: 5px 8px;
+  border-radius: 5px;
+  background: #fdf6e3;
+  border: 1px dashed #e2c98d;
+  font-size: 11.5px;
+  color: #5f471c;
+}
+
+.leaderExplainItem {
+  display: inline-flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.leaderExplainItem > code {
+  padding: 0 5px;
+  border-radius: 3px;
+  background: #fff;
+  border: 1px solid #e1c684;
+  color: #6b4500;
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.leaderExplainItem span code {
+  padding: 0 3px;
+  border-radius: 3px;
+  background: rgba(107, 69, 0, 0.08);
+  color: #5f3d00;
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 11px;
+}
+
+.leaderExplainEq {
+  padding: 0 5px;
+  border-radius: 3px;
+  background: #a36c00;
+  color: #fff;
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.5;
+}
+
+.leaderGridWrap {
+  overflow-x: auto;
+}
+
+.leaderGrid {
+  border-collapse: separate;
+  border-spacing: 4px;
+  font-size: 11.5px;
+}
+
+.leaderGrid thead th {
+  padding: 2px 6px;
+  text-align: center;
+  font-weight: 600;
+  color: #6b552a;
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  white-space: nowrap;
+}
+
+.leaderGrid thead th small {
+  display: block;
+  font-size: 10px;
+  font-weight: 500;
+  color: #8c7447;
+}
+
+.leaderCorner {
+  text-align: left !important;
+  color: #8c7447 !important;
+  font-size: 10.5px;
+}
+
+.leaderRowHead {
+  text-align: right;
+  padding: 2px 6px 2px 2px;
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-weight: 600;
+  color: #5f471c;
+  white-space: nowrap;
+}
+
+.leaderRowHead small {
+  margin-left: 4px;
+  font-size: 10.5px;
+  font-weight: 500;
+  color: #0b6f5c;
+}
+
+.leaderGrid td {
+  padding: 0;
+  text-align: center;
+}
+
+.leaderCell {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  width: 100%;
+  min-width: 174px;
+  padding: 4px 8px;
+  border-radius: 5px;
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 11.5px;
+  line-height: 1.3;
+  text-align: left;
+  transition: transform 100ms ease, box-shadow 100ms ease;
+}
+
+.leaderCellTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.leaderCellKey {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: #6b5e42;
+  white-space: nowrap;
+}
+
+.leaderCellSkip .leaderCellKey {
+  opacity: 0.72;
+}
+
+.leaderCell:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 2px 6px rgba(130, 88, 0, 0.14);
+}
+
+.leaderCellOn {
+  background: #fbeec8;
+  border: 1px solid #d4a644;
+  color: #5f3d00;
+  font-weight: 700;
+}
+
+.leaderCellSkip {
+  background: #faf7ef;
+  border: 1px dashed #ded3b8;
+  color: #938466;
+  font-weight: 500;
+}
+
+.leaderCellFocus {
+  outline: 2px solid #1f53b0;
+  outline-offset: 1px;
+}
+
+.leaderCellName {
+  white-space: nowrap;
+}
+
+.leaderCellExpr {
+  padding: 0 4px;
+  border-radius: 3px;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.leaderCellOn .leaderCellExpr {
+  background: rgba(163, 108, 0, 0.14);
+  color: #6b4200;
+}
+
+.leaderCellSkip .leaderCellExpr {
+  background: rgba(140, 125, 94, 0.1);
+  color: #87795e;
+}
+
+.leaderFootHead {
+  text-align: right;
+  padding: 3px 6px 0 2px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #7c6230;
+  white-space: nowrap;
+}
+
+.leaderCount,
+.leaderCountBalanced {
+  padding-top: 3px !important;
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 11px;
+  font-weight: 700;
+  color: #6b5324;
+}
+
+.leaderCountBalanced {
+  color: #075b42;
+}

@@ -89,3 +89,15 @@ einsum写法（实际工程中bs可能会展平为num_tokens，做continous batc
 ```python
 Y = torch.einsum("bshd,hdm->bsm", O, W_O)
 ```
+
+## DCP 必须在“持有相同 KV 头”的副本卡之间切 token
+
+kv_heads >= 2，TP = 2时，每张卡拿到不同的KV，没有冗余副本，无法切token！
+
+## MLA结构，开启PCP+DCP后，TP开启的意义在哪
+
+PCP / DCP 只切「序列（Token 轴）」、完全不切模型权重和通道计算；在 MLA 模型里开 TP，核心是为了切分【模型权重显存】和【128 个 Q Head / MLP / LM Head 的矩阵计算延迟】，然后再借 DCP 把 TP 带来的 KV 冗余顺手也切掉。
+
+## 如果只开PCP，不开DCP，会导致每张卡最终都要保存100%完整KVCache，这就是PCP通常和DCP一块开的原因
+
+虽然 Prefill 的算力和激活被均摊到了 PCP 张卡上，但每张卡最终都要保存100% 完整的 KVCache（MLA 下如果还有 TP，甚至全网格存了 TP × PCP 份完全一样的 KVCache）

@@ -274,10 +274,12 @@ export function MarkdownNotes({
       aria-label="手写 Markdown 笔记"
     >
       {notes.length > 1 && (
-        <div className={styles.sectionBar}>
+        <div className={embedded ? styles.embeddedBar : styles.sectionBar}>
           <div className={styles.sectionHeading}>
-            <h2>手写笔记</h2>
-            <span>共 {notes.length} 篇 · 源码位于 <code>src/notes/*.md</code></span>
+            {embedded ? <strong>相关笔记（{notes.length} 篇）</strong> : <>
+              <h2>手写笔记</h2>
+              <span>共 {notes.length} 篇 · 源码位于 <code>src/notes/*.md</code></span>
+            </>}
           </div>
           <button type="button" className={styles.batchBtn} onClick={toggleAll}>
             {anyOpen ? '全部折叠' : '全部展开'}

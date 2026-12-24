@@ -1,14 +1,32 @@
 import { backendNotes, dimensions, limits, spSize, type Config, type Model } from '../core/layout.ts'
 import { corpusLength, defaultVocabSize, minVocabSize } from '../core/tokens.ts'
 import { defaultExample, examples, type Dispatch, type State } from '../state.ts'
+import { clearSavedSession } from '../features/storage.ts'
 import { MarkdownNotes } from './MarkdownNotes.tsx'
 import styles from './Controls.module.css'
 
 type NumberKey = Exclude<keyof Config,'model'|'corpus'|'split'|'kvPool'|'layerwise'|'layers'|'sp'|'decodeSP'|'recompute'>
 const models: Model[] = ['mla','gqa','mqa','mha']
 
-export function Controls({ state, dispatch, error, explain, children }: {
-  state: State; dispatch: Dispatch; error: string; explain: () => void; children: React.ReactNode
+function Frac({ num, den, floor = false }: { num: React.ReactNode; den: React.ReactNode; floor?: boolean }) {
+  const body = (
+    <span className={styles.frac}>
+      <span className={styles.fracNum}>{num}</span>
+      <span className={styles.fracDen}>{den}</span>
+    </span>
+  )
+  if (!floor) return body
+  return (
+    <span className={styles.floorWrap}>
+      <span className={styles.floorBrace} aria-hidden="true">⌊</span>
+      {body}
+      <span className={styles.floorBrace} aria-hidden="true">⌋</span>
+    </span>
+  )
+}
+
+export function Controls({ state, dispatch, error, explain, onReset, children }: {
+  state: State; dispatch: Dispatch; error: string; explain: () => void; onReset?: () => void; children: React.ReactNode
 }) {
   const c = state.config
   const mla = c.model === 'mla'
@@ -27,17 +45,258 @@ export function Controls({ state, dispatch, error, explain, children }: {
     const id = decode ? 'decodeSP' : 'sp'
     const label = decode ? 'dLabel' : 'pLabel'
     const tp = decode ? c.decodeTP : c.tp
+    const pcp = decode ? c.decodePCP : c.pcp
+    const dcp = decode ? c.decodeDCP : c.dcp
     const available = tp > 1
-    return <div id={decode ? 'dConfig' : undefined} className={decode ? `${styles.parallel} ${styles.decode}` : styles.parallel} role="group" aria-labelledby={label}>
-      <b id={label}>{decode ? 'Decode' : c.split ? 'Prefill' : '混部'}</b>
-      {field(decode ? 'decodeTP' : 'tp','TP')}
-      <label className={styles.spControl} title={available ? 'Sequence Parallelism，复用 tp_group 切分 token 行' : 'SP 需要 TP 大于 1'}>
-        <input id={id} type="checkbox" checked={c[id]} disabled={!available} onChange={e => change({ [id]:e.target.checked })}/>
-        SP = {spSize(c[id],tp)}
-      </label>
-      {field(decode ? 'decodePCP' : 'pcp','PCP')}
-      {field(decode ? 'decodeDCP' : 'dcp','DCP')}
-      {field(decode ? 'decodeInterleave' : 'interleave','interleave size','cp_kv_cache_interleave_size：每个 dcp_rank 连续接收的 token 行数')}
+    const kvHeads = mla ? 1 : c.kvHeads
+    const putStep = !error && tp > 0 && kvHeads > 0 ? Math.max(1, Math.round(tp / kvHeads)) : null
+    const kvCopies = putStep !== null && dcp > 0 ? Math.round((pcp * putStep) / dcp) : null
+    const dcpGroups = !error && tp > 0 && pcp > 0 && dcp > 0 ? Math.round((pcp * tp) / dcp) : null
+    const fullDcpNoReplica = !error && Number.isInteger(dcp) && dcp > 1 && dcp === pcp * tp
+    const pcpEqDcp = !error && Number.isInteger(pcp) && Number.isInteger(dcp) && pcp > 1 && dcp === pcp && tp > 1
+    const cancelPcpDcp = !error && Number.isInteger(pcp) && Number.isInteger(dcp) && pcp > 1 && dcp === pcp
+    const dcpKey: NumberKey = decode ? 'decodeDCP' : 'dcp'
+    let dcpRuleText = ''
+    let dcpOptions: { value: number; label: string }[] | null = null
+    if (Number.isInteger(pcp) && Number.isInteger(tp) && tp >= 1) {
+      if (pcp > 1) {
+        dcpRuleText = 'PCP > 1 时，DCP 只能取 1、PCP、PCP × TP 三选一：'
+        dcpOptions = tp === 1
+          ? [
+              { value: 1, label: '1' },
+              { value: pcp, label: `PCP = PCP × TP = ${pcp}` },
+            ]
+          : [
+              { value: 1, label: '1' },
+              { value: pcp, label: `PCP = ${pcp}` },
+              { value: pcp * tp, label: `PCP × TP = ${pcp * tp}` },
+            ]
+      } else if (pcp === 1) {
+        dcpRuleText = 'PCP = 1（Standalone）时，DCP 可以是 TP 的任意约数（TP % DCP == 0）：'
+        const divisors: { value: number; label: string }[] = []
+        for (let d = 1; d <= tp; d++) {
+          if (tp % d === 0) divisors.push({ value: d, label: String(d) })
+        }
+        dcpOptions = divisors
+      }
+    }
+    return <div id={decode ? 'dConfig' : undefined} className={decode ? `${styles.parallelGroup} ${styles.decode}` : styles.parallelGroup} role="group" aria-labelledby={label}>
+      <div className={styles.parallel}>
+        <b id={label}>{decode ? 'Decode' : c.split ? 'Prefill' : '混部'}</b>
+        {field(decode ? 'decodeTP' : 'tp','TP')}
+        <label className={styles.spControl} title={available ? 'Sequence Parallelism，复用 tp_group 切分 token 行' : 'SP 需要 TP 大于 1'}>
+          <input id={id} type="checkbox" checked={c[id]} disabled={!available} onChange={e => change({ [id]:e.target.checked })}/>
+          SP = {spSize(c[id],tp)}
+        </label>
+        {field(decode ? 'decodePCP' : 'pcp','PCP')}
+        {field(decode ? 'decodeDCP' : 'dcp','DCP')}
+        {field(decode ? 'decodeInterleave' : 'interleave','interleave size','cp_kv_cache_interleave_size：每个 dcp_rank 连续接收的 token 行数')}
+      </div>
+      {putStep !== null && (
+        <div className={styles.metricCards}>
+          <div className={styles.putStepCard}>
+            <div className={styles.cardTop}>
+              <span className={styles.cardExpr}>
+                <strong className={styles.putStepTitle}>put_step</strong>
+                <span className={styles.formulaInline}>
+                  = max(1, <Frac num="tp_size" den="num_kv_head" floor />)
+                  = max(1, <Frac num={tp} den={kvHeads} floor />)
+                </span>
+              </span>
+              <code className={styles.putStepVal}>= {putStep}</code>
+            </div>
+            <p className={styles.cardSub}>
+              同一 tp_group（同 pcp_rank）内，每个<mark className={styles.termKvHead}>KV head</mark>（头维度）的副本数
+              {putStep === 1 && <strong className={styles.noTpDup}>（TP 卡之间没有重复 KV）</strong>}
+            </p>
+            <p className={styles.cardFootnote}>注：MLA 时 num_kv_head = 1；开 KVPP 时强制为 1</p>
+          </div>
+
+          {dcpGroups !== null && (
+            <div className={styles.dcpGroupCard}>
+              <div className={styles.cardTop}>
+                <span className={styles.cardExpr}>
+                  <strong className={styles.dcpGroupTitle}>
+                    dcp_group 数量（相同 <code>dcp_rank</code> 的卡数）
+                  </strong>
+                  <span className={styles.formulaInline}>
+                    = <Frac num="PCP × TP" den="DCP" />
+                    {pcpEqDcp ? (
+                      <>
+                        =
+                        <Frac
+                          num={<><del className={styles.cancelTerm}>PCP</del> × <strong className={styles.keptTp}>TP</strong></>}
+                          den={<del className={styles.cancelTerm}>DCP</del>}
+                        />
+                        = <strong className={styles.keptTp}>TP</strong>
+                        <em className={styles.caseTag}>PCP = DCP</em>
+                      </>
+                    ) : fullDcpNoReplica ? (
+                      <>
+                        =
+                        <Frac
+                          num={<del className={styles.cancelTerm}>{pcp === 1 ? 'TP' : 'PCP × TP'}</del>}
+                          den={<del className={styles.cancelTerm}>DCP</del>}
+                        />
+                        = <strong className={styles.keptTp}>1</strong>
+                        <em className={styles.caseTag}>{pcp === 1 ? 'DCP = TP' : 'DCP = PCP × TP'}</em>
+                      </>
+                    ) : dcp === 1 ? (
+                      <>
+                        = <strong className={styles.keptTp}>{pcp === 1 ? 'TP' : 'PCP × TP'}</strong>
+                        = {pcp === 1 ? tp : `${pcp} × ${tp}`}
+                        <em className={styles.caseTag}>DCP = 1</em>
+                      </>
+                    ) : pcp === 1 ? (
+                      <>
+                        = <Frac num="TP" den="DCP" />
+                        = <Frac num={tp} den={dcp} />
+                        <em className={styles.caseTag}>PCP = 1</em>
+                      </>
+                    ) : (
+                      <>
+                        = <Frac num={`${pcp} × ${tp}`} den={dcp} />
+                      </>
+                    )}
+                  </span>
+                </span>
+                <code className={styles.dcpGroupVal}>= {dcpGroups}</code>
+              </div>
+              <p className={styles.cardSub}>
+                共 {dcpGroups} 个 <code>dcp_group</code>（每组含 DCP = {dcp} 张卡），因此每个 <code>dcp_rank</code> 在本端恰好出现 <b>{dcpGroups}</b> 张卡
+                {(mla || c.model === 'mqa') && (
+                  <>
+                    ；<span className={styles.sameKvSpecial}>
+                      {c.model.toUpperCase()} 下 <code>put_step = TP</code>，等于相同<mark className={styles.termKvCache}>KVCache</mark>副本数
+                    </span>
+                  </>
+                )}
+              </p>
+            </div>
+          )}
+
+          {kvCopies !== null && (
+            <div className={`${styles.copiesCard}${fullDcpNoReplica ? ` ${styles.copiesCardUnique}` : ''}`}>
+              <div className={styles.cardTop}>
+                <span className={styles.cardExpr}>
+                  <strong className={styles.copiesLabel}>
+                    每份<mark className={styles.termKvCache}>KVCache</mark>（单 DCP 分片）副本数
+                  </strong>
+                  <span className={styles.formulaInline}>
+                    {cancelPcpDcp ? (
+                      <>
+                        =
+                        <Frac
+                          num={<><del className={styles.cancelTerm}>PCP</del> × <strong className={styles.keptPutStep}>put_step</strong></>}
+                          den={<del className={styles.cancelTerm}>DCP</del>}
+                        />
+                        = <strong className={styles.keptPutStep}>put_step</strong>
+                        {mla && <> = TP<em className={styles.mlaTag}>MLA</em></>}
+                      </>
+                    ) : (
+                      <>
+                        = <Frac num="PCP × put_step" den="DCP" />
+                        {mla && <>= <Frac num="PCP × TP" den="DCP" /><em className={styles.mlaTag}>MLA</em></>}
+                        = <Frac num={`${pcp} × ${mla ? tp : putStep}`} den={dcp} />
+                      </>
+                    )}
+                  </span>
+                </span>
+                <code className={styles.copiesVal}>= {kvCopies}</code>
+              </div>
+              {fullDcpNoReplica && (
+                <div className={`${styles.topologyCallout} ${styles.topologyFull}`}>
+                  <div className={styles.topologyHead}>
+                    <span className={styles.topologyBadge}>
+                      当前拓扑 · {pcp > 1 && tp === 1 ? 'DCP = PCP = PCP × TP' : 'DCP = PCP × TP'}
+                    </span>
+                  </div>
+                  <p className={styles.topologyText}>
+                    没有冗余副本，每张卡手里的 DCP 分片 / <mark className={styles.termKvCache}>KVCache</mark> 都是独一份。
+                  </p>
+                </div>
+              )}
+              {pcpEqDcp && (
+                <div className={`${styles.topologyCallout} ${styles.topologyPcpDcp}`}>
+                  <div className={styles.topologyHead}>
+                    <span className={styles.topologyBadge}>当前拓扑 · DCP = PCP</span>
+                    <span className={styles.topologyModeTag}>
+                      {mla ? 'MLA' : `${c.model.toUpperCase()} · put_step=${putStep}`}
+                    </span>
+                    <span className={styles.cancelPill}>
+                      约掉 PCP、DCP ⇒ 共 <b>put_step = {putStep}</b> 份相同 KVCache
+                    </span>
+                  </div>
+                  <ul className={styles.topologyList}>
+                    {mla ? (
+                      <>
+                        <li>
+                          <span className={styles.topologyAxis}>同 PCP group（跨 TP group）</span>
+                          <span>
+                            不同 <code>pcp_rank</code> 持有不同的<mark className={styles.termKvCache}>KVCache</mark>（DCP 分片）
+                          </span>
+                        </li>
+                        <li>
+                          <span className={styles.topologyAxis}>跨 PCP group（同 TP group）</span>
+                          <span>
+                            不同 <code>tp_rank</code> 持有相同的<mark className={styles.termKvCache}>KVCache</mark>（共 <strong className={styles.keptPutStep}>put_step = {putStep}</strong> 份相同<mark className={styles.termKvCache}>KVCache</mark>）
+                          </span>
+                        </li>
+                      </>
+                    ) : putStep > 1 ? (
+                      <>
+                        <li>
+                          <span className={styles.topologyAxis}>同 PCP group（跨 TP group）</span>
+                          <span>
+                            不同 <code>pcp_rank</code> 持有不同的<mark className={styles.termKvCache}>KVCache</mark>（DCP 分片）
+                          </span>
+                        </li>
+                        <li>
+                          <span className={styles.topologyAxis}>跨 PCP group（同 TP group）</span>
+                          <span>
+                            共享同一<mark className={styles.termKvHead}>KV head</mark>组（<code>head_or_tp_rank = tp_rank // put_step</code> 相同）的 <strong className={styles.keptPutStep}>put_step = {putStep}</strong> 个 <code>tp_rank</code> 持有相同的<mark className={styles.termKvCache}>KVCache</mark>
+                          </span>
+                        </li>
+                      </>
+                    ) : (
+                      <>
+                        <li>
+                          <span className={styles.topologyAxis}>同 PCP group（跨 TP group）</span>
+                          <span>
+                            不同 <code>pcp_rank</code> 持有不同的<mark className={styles.termKvCache}>KVCache</mark>（DCP 分片）
+                          </span>
+                        </li>
+                        <li>
+                          <span className={styles.topologyAxis}>跨 PCP group（同 TP group）</span>
+                          <span>
+                            <strong className={styles.keptPutStep}>put_step = 1</strong>，各 <code>tp_rank</code> 持有不同的<mark className={styles.termKvHead}>KV head</mark>（无重复<mark className={styles.termKvCache}>KVCache</mark>）
+                          </span>
+                        </li>
+                      </>
+                    )}
+                  </ul>
+                </div>
+              )}
+              {dcpOptions && (
+                <div className={styles.pcpDcpRule}>
+                  <span className={styles.ruleBadge}>DCP 取值规则</span>
+                  <span>{dcpRuleText}</span>
+                  {dcpOptions.map(opt => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      className={`${styles.dcpChoice}${dcp === opt.value ? ` ${styles.dcpChoiceOn}` : ''}`}
+                      onClick={() => change({ [dcpKey]: opt.value })}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   }
   const summary = mla ? 'MLA · 共享潜向量' : c.model === 'mha' ? 'MHA · 普通多头，每个 Q 头独享一组 K/V' :
@@ -52,7 +311,7 @@ export function Controls({ state, dispatch, error, explain, children }: {
           <option value="">选择示例</option>
           {Object.entries(examples).map(([key,x]) => <option key={key} value={key}>{x.title}</option>)}
         </select>
-        <button id="reset" className="tool" onClick={() => dispatch({ type:'example', name:defaultExample })}>重置</button>
+        <button id="reset" className="tool" onClick={() => { clearSavedSession(); onReset?.(); dispatch({ type:'example', name:defaultExample }) }}>重置</button>
         <button id="explain" className="tool code" disabled={!!error} onClick={explain}>计算公式</button>
       </div>
     </header>

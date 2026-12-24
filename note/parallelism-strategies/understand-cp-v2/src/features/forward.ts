@@ -434,7 +434,7 @@ export function buildForwardSteps(
   const afterNextPos = prompt + 1
   const afterNextChar = afterNextPos < chars.length ? chars[afterNextPos] : undefined
   const afterNextId = afterNextChar ? ids[afterNextPos] : undefined
-  const poolInfo = kvPool ? poolStoreSummary(stages) : null
+  const poolInfo = kvPool ? poolStoreSummary(stages, layerwise) : null
   const rangeLabel = numLayers > 1 ? `L0–L${numLayers - 1}` : ''
 
   // Effective layerwise modes:
@@ -453,13 +453,16 @@ export function buildForwardSteps(
   const poolDedupPhrase = (): string => {
     if (!poolInfo) return ''
     if (poolInfo.hbmCopies > 1) {
+      if (poolLayerwise) {
+        return poolInfo.putStep > 1
+          ? `按 put_step = ${poolInfo.putStep}${prefillStage.dcp > 1 ? ' 与 _is_layerwise_save_leader' : prefillStage.pcp > 1 ? ' 与 _layerwise_save_mask' : ''} 去重（${poolInfo.hbmCopies} 份 HBM 副本仅写 1 份）`
+          : `按 PCP = ${prefillStage.pcp} 轮换去重（${poolInfo.hbmCopies} 份 HBM 副本仅写 1 份，各 TP 独立写本卡 KV 头）`
+      }
       return poolInfo.putStep > 1
         ? `按 put_step = ${poolInfo.putStep}${prefillStage.dcp > 1 ? ' 与 dcp_write_layout' : prefillStage.pcp > 1 ? ' 与 PCP 轮换' : ''} 去重（${poolInfo.hbmCopies} 份 HBM 副本仅写 1 份）`
         : `按 PCP = ${prefillStage.pcp} 轮换去重（${poolInfo.hbmCopies} 份 HBM 副本仅写 1 份，各 TP 独立写本卡 KV 头）`
     }
-    return prefillStage.dcp > 1
-      ? `各 ${pSide} 卡按 @dcp:0..${prefillStage.dcp - 1} 无重复写入`
-      : `各 ${pSide} 卡按 ${poolInfo.keySpec} 无重复写入`
+    return `各 ${pSide} 卡按 ${poolInfo.keySpec} 无重复写入`
   }
 
   // Mutable per-layer persistent state trackers updated cleanly as each layer executes
@@ -605,7 +608,7 @@ export function buildForwardSteps(
         layer: l,
         layerCount: numLayers,
         title: `${pSide} · 写入池化 Store (save_kv_layer)`,
-        description: `${timingNote} ${poolDedupPhrase()}，将 L${l} 的 ${plan.prefill} 行 KVCache 写入池化 Store L${l} 通道。`,
+        description: `${timingNote} MemCache 逐层模式（GvaDataPlane）${poolDedupPhrase()}，通过 batch_alloc + batch_copy(L2G) 将 L${l} 的 ${plan.prefill} 行 KVCache 写入对应块级 GVA 对象（详见下方 Key 明细）。`,
         stages: prefillStages(basePrefillDom),
         pool: poolsNow[0],
         poolLayers: poolsNow,
@@ -954,7 +957,7 @@ export function buildForwardSteps(
         phaseLabel: '池化写入',
         layerCount: numLayers,
         title: `R · ${multi ? `批量写入池化 Store (${rangeLabel} · ` : '写入池化 Store (Put · '}${plan.prefill} 行)`,
-        description: `use_layerwise=False：整步 Prefill 完成后由 wait_for_save 一次性提交，${poolDedupPhrase()}，将${multi ? ` ${rangeLabel} 共 ${numLayers} 层的` : ''} ${plan.prefill} 行 KVCache 批量写入共享池化 Store。`,
+        description: `use_layerwise=False：整步 Prefill 完成后由 wait_for_save 一次性提交，${poolDedupPhrase()}，经 MemCache batch_put_from_layers 将${multi ? ` ${rangeLabel} 共 ${numLayers} 层的` : ''} ${plan.prefill} 行 KVCache 批量写入共享池化 Store。`,
         stages: {
           R: stageState({ prefill: makePSettled(layerArr(numLayers, 'reading')) }),
         },
@@ -996,7 +999,7 @@ export function buildForwardSteps(
         phaseLabel: '池化写入',
         layerCount: numLayers,
         title: `P · ${multi ? `批量写入池化 Store (${rangeLabel} · ` : '写入池化 Store (Put · '}${plan.prefill} 行)`,
-        description: `释放 P 端激活 Y；use_layerwise=False 整步完成后触发 wait_for_save，${poolDedupPhrase()}，将${multi ? ` ${rangeLabel}` : ''} ${plan.prefill} 行 KVCache 批量写入共享池化 Store。`,
+        description: `释放 P 端激活 Y；use_layerwise=False 整步完成后触发 wait_for_save，${poolDedupPhrase()}，经 MemCache batch_put_from_layers 将${multi ? ` ${rangeLabel}` : ''} ${plan.prefill} 行 KVCache 批量写入共享池化 Store。`,
         stages: {
           P: stageState({ prefill: makePSettled(layerArr(numLayers, 'reading')) }),
           D: emptyStage(),
