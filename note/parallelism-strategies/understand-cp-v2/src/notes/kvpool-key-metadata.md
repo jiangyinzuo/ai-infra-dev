@@ -1,6 +1,7 @@
-## KeyMetadata元数据格式
+KeyMetadata元数据格式:
 
-常规PoolKey：
+常规：
+
 ```python
 class PoolKey:
             f"{self.key_metadata.model_name}"
@@ -29,7 +30,6 @@ class LayerPoolKey(PoolKey):
 ```
 
 - DCP中唯一确定KV内容的，是dcp_rank，而非dcp_group。dcp_rank相同，KV内容相同。
-- 没有PCP rank的原因：PCP本质只是切计算，不切存储
 - 1 个虚拟 Block : N 个 GVA 对象（MemCache）
 
 ## 多张卡拥有“完全相同的 KV 副本”时，派谁去写？（决定谁来写、避免重复写）
@@ -38,3 +38,5 @@ class LayerPoolKey(PoolKey):
 它们手里的KV就一模一样。
 
 池化层要做的是：每个唯一数据分片只派 1 张卡去写（既不漏写，也不重复写）。
+
+

@@ -50,6 +50,7 @@ export function KvPoolBody({
   return (
     <div className={styles.tableSection}>
       <MemcacheKeyTable
+        config={state.config}
         writerStage={writerStage}
         readerStage={readerStage}
         summary={summary}
@@ -61,6 +62,7 @@ export function KvPoolBody({
         focusedRankId={state.focus.side === writerStage.side ? state.focus.id : undefined}
         onSelectToken={nextPos => dispatch({ type: 'token', value: nextPos })}
         onSelectRank={(side, id) => dispatch({ type: 'select', side, id })}
+        onConfigure={changes => dispatch({ type: 'configure', changes })}
       />
       {layerwise && layerPoolKeyComparison && (
         <div className={styles.compareNote}>

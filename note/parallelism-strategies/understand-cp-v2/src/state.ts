@@ -88,7 +88,9 @@ export function update(state: State, action: Action): State {
       if (c.split) c.decodeDCP = 1
       notice = '已将 DCP 设为 1，以匹配当前 vLLM-Ascend 的注意力实现。'
     }
-    c.kvHeads = c.model === 'mha' ? c.qHeads : c.model === 'gqa' ? gqaHeads(c) : 1
+    if (!('kvHeads' in changes)) {
+      c.kvHeads = c.model === 'mha' ? c.qHeads : c.model === 'gqa' ? gqaHeads(c) : 1
+    }
   } else if ('qHeads' in changes && c.model === 'mha') {
     c.kvHeads = c.qHeads
   } else if ('kvHeads' in changes && c.kvHeads >= 1) {

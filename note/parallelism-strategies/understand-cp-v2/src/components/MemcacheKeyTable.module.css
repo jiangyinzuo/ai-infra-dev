@@ -741,3 +741,114 @@
 .leaderCountBalanced {
   color: #075b42;
 }
+
+.leaderSummary {
+  display: grid;
+  gap: 5px;
+  margin-top: 2px;
+  padding: 7px 10px;
+  border-radius: 5px;
+  background: #ffffff;
+  border: 1px solid #eadbb5;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: #4a3c20;
+}
+
+.leaderSummaryTitle {
+  font-size: 11px;
+  font-weight: 700;
+  color: #7c5f28;
+  letter-spacing: 0.2px;
+}
+
+.leaderSummaryList {
+  margin: 0;
+  padding-left: 16px;
+  display: grid;
+  gap: 6px;
+}
+
+.leaderSummaryGroupHead {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.leaderSummaryGroupHead strong {
+  color: #523600;
+}
+
+.leaderSummarySubList {
+  margin: 3px 0 0;
+  padding-left: 16px;
+  list-style-type: circle;
+  display: grid;
+  gap: 3px;
+}
+
+.leaderSummaryLeafList {
+  margin: 3px 0 0;
+  padding-left: 16px;
+  list-style-type: square;
+  display: grid;
+  gap: 3px;
+  color: #5b4b2a;
+}
+
+.leaderSummaryLeafList .leaderSummaryLeafList {
+  list-style-type: disc;
+}
+
+.leaderSummaryLeafList .leaderSummaryLeafList .leaderSummaryLeafList {
+  list-style-type: circle;
+}
+
+.summaryHighlight {
+  display: inline;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: #f8f5ec;
+  border: 1px solid #e5d8b8;
+  color: #3a2d12;
+  font-weight: 600;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+.summaryActionBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: #f8f5ec;
+  border: 1px solid #d5bc80;
+  color: #3a2d12;
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.5;
+  cursor: pointer;
+  transition: background-color 110ms ease, border-color 110ms ease, box-shadow 110ms ease;
+}
+
+.summaryActionBtn:hover:not(:disabled) {
+  background: #fdf2d4;
+  border-color: #a36c00;
+  color: #5f3d00;
+  box-shadow: 0 1px 4px rgba(130, 88, 0, 0.16);
+}
+
+.summaryActionBtnActive {
+  background: #f6e7c2;
+  border-color: #d4a644;
+  color: #5f3d00;
+  cursor: default;
+}
+
+.summaryActionCue {
+  font-size: 10px;
+  opacity: 0.78;
+}

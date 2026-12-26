@@ -9,7 +9,11 @@ import {
   copiesPerKV,
   countInRange,
   kvCopiesInTP,
+  limits,
   rankLayout,
+  stages,
+  validate,
+  type Config,
   type Rank,
   type Stage,
 } from '../core/layout.ts'
@@ -629,13 +633,11 @@ export interface LayerwiseLeaderCell {
   rank: Rank
   isLeader: boolean
   headOrTpRank: number
-  /** Compact formula / status shown on the cell's top-right (`0%2 == 2%2`, `pcp=0`, `写 4 块`, `min{0,2}=0`) */
+  /** Compact formula / status shown on the cell's top-right (`0%2 == 2%2`, `pcp=0`, `writer_rank=0/2`, `min{0,2}==0`) */
   cellExpr: string
   /** Key coordinate segments rendered cleanly on the cell's 2nd line */
   keyPrimary: string
   keySecondary?: string
-  /** Optional block count written by this rank in block-hash rotation mode (`PCP>1, DCP=1`) */
-  blockCount?: number
   tooltip: string
 }
 
@@ -1062,29 +1064,22 @@ export function buildLayerwiseLeaderMatrix(
   // 2) PCP > 1, DCP = 1 (_layerwise_save_mask block-level rotation)
   if (s.pcp > 1 && s.dcp === 1) {
     const writerCount = s.pcp * putStep
-    const blockSpan = poolBlockSpan(s)
-    const numBlocks = Math.max(1, Math.ceil(s.plan.prefill / blockSpan))
     for (let p = 0; p < s.pcp; p++) {
       const cells: LayerwiseLeaderCell[] = []
       for (let t = 0; t < s.tp; t++) {
         const rank = rankLayout(s, p * s.tp + t)
         const head = Math.floor(t / putStep)
         const writerRank = p * putStep + (t % putStep)
-        let blockCount = 0
-        for (let b = 0; b < numBlocks; b++) {
-          if (b % writerCount === writerRank) blockCount++
-        }
-        tpLeaderCounts[t] += blockCount
+        tpLeaderCounts[t]++
         totalLeaders++
         cells.push({
           rank,
           isLeader: true,
           headOrTpRank: head,
-          cellExpr: `槽${writerRank}/${writerCount} · 写${blockCount}块`,
+          cellExpr: `writer_rank=${writerRank}/${writerCount}`,
           keyPrimary: `head_or_tp_rank=${head}`,
-          keySecondary: `mask=${writerRank}`,
-          blockCount,
-          tooltip: `${s.side}${rank.id} 参与按块哈希轮换：writer_rank = pcp_rank(${p}) × put_step(${putStep}) + tp_rank(${t}) % put_step(${putStep}) = ${writerRank}（共 ${writerCount} 个轮换槽），本请求共负责写入 ${blockCount} / ${numBlocks} 个块`,
+          keySecondary: `writer_rank=${writerRank}`,
+          tooltip: `${s.side}${rank.id} 参与按块哈希分摊：writer_rank = pcp_rank(${p}) × put_step(${putStep}) + tp_rank(${t}) % put_step(${putStep}) = ${writerRank}，writer_count = ${writerCount}，命中 crc32(key) % ${writerCount} == ${writerRank} 的 Block 由本卡写入`,
         })
       }
       rows.push({ pcpRank: p, cells })
@@ -1100,7 +1095,7 @@ export function buildLayerwiseLeaderMatrix(
       keyHeadMode: makeKeyHeadModeInfo('TP_STEP'),
       keyCoord: '(head_or_tp_rank)',
       keyCoordNote: `同组 ${writerCount} 张副本卡按 Block Key 哈希分摊写任务`,
-      exampleNote: `仅开 PCP=${s.pcp}、未开 DCP（DCP=1）的长序列 Prefill（当前请求共 ${numBlocks} 块）`,
+      exampleNote: `仅开 PCP=${s.pcp}、未开 DCP（DCP=1）的长序列 Prefill`,
       exampleBullets: [
         {
           label: '副本情况',
@@ -1115,7 +1110,7 @@ export function buildLayerwiseLeaderMatrix(
       isHybridPreview: false,
       rows,
       tpLeaderCounts,
-      footUnit: '块',
+      footUnit: '次',
       isBalanced: new Set(tpLeaderCounts).size === 1,
       totalLeaders,
     }
@@ -1277,4 +1272,202 @@ export function buildLayerwiseLeaderMatrix(
     isBalanced: new Set(tpLeaderCounts).size === 1,
     totalLeaders,
   }
+}
+
+export type PutStepTarget = 'eq1' | 'gt1'
+
+export interface NearestPutStepPatch {
+  changes: Partial<Config>
+  nextPutStep: number
+  summary: string
+}
+
+function normalizeCandidateDcp(pcp: number, tp: number, desiredDcp: number, model: Config['model']): number {
+  if (model !== 'mla') return 1
+  if (pcp === 1) {
+    if (tp % desiredDcp === 0) return desiredDcp
+    for (let d = Math.min(desiredDcp, tp); d >= 1; d--) {
+      if (tp % d === 0) return d
+    }
+    return 1
+  }
+  const allowed = [1, pcp, pcp * tp]
+  if (allowed.includes(desiredDcp)) return desiredDcp
+  return desiredDcp >= pcp ? pcp : 1
+}
+
+function tryPutStepCandidate(
+  base: Config,
+  raw: Partial<Config>,
+  target: PutStepTarget,
+): NearestPutStepPatch | null {
+  const c: Config = { ...base, ...raw }
+  if (c.model !== 'mla') {
+    c.dcp = 1
+    if (c.split) c.decodeDCP = 1
+  } else {
+    c.dcp = normalizeCandidateDcp(c.pcp, c.tp, c.dcp, c.model)
+    if (c.split) {
+      c.decodeDCP = normalizeCandidateDcp(c.decodePCP, c.decodeTP, c.decodeDCP, c.model)
+    }
+  }
+  if (c.tp === 1) c.sp = false
+  if (c.decodeTP === 1) c.decodeSP = false
+
+  if (validate(c) !== '') return null
+  const nextPutStep = poolPutStep(stages(c)[0])
+  if (target === 'eq1' ? nextPutStep !== 1 : nextPutStep <= 1) return null
+
+  const diffKeys: (keyof Config)[] = [
+    'model',
+    'qHeads',
+    'kvHeads',
+    'tp',
+    'pcp',
+    'dcp',
+    'sp',
+    'decodeTP',
+    'decodePCP',
+    'decodeDCP',
+    'decodeSP',
+  ]
+  const changes: Partial<Config> = {}
+  const labels: string[] = []
+  for (const key of diffKeys) {
+    if (c[key] !== base[key]) {
+      ;(changes as Record<string, unknown>)[key] = c[key]
+      if (key === 'model') labels.push(`模型 ${base.model.toUpperCase()}→${c.model.toUpperCase()}`)
+      else if (key === 'kvHeads') labels.push(`KV heads ${base.kvHeads}→${c.kvHeads}`)
+      else if (key === 'qHeads') labels.push(`Q heads ${base.qHeads}→${c.qHeads}`)
+      else if (key === 'tp') labels.push(`TP ${base.tp}→${c.tp}`)
+      else if (key === 'dcp') labels.push(`DCP ${base.dcp}→${c.dcp}`)
+      else if (key === 'decodeTP') labels.push(`Decode TP ${base.decodeTP}→${c.decodeTP}`)
+      else if (key === 'decodeDCP') labels.push(`Decode DCP ${base.decodeDCP}→${c.decodeDCP}`)
+    }
+  }
+  // Ensure explicit kvHeads accompanies a model switch so update() keeps the chosen head count.
+  if ('model' in changes && !('kvHeads' in changes)) {
+    changes.kvHeads = c.kvHeads
+  }
+  return {
+    changes,
+    nextPutStep,
+    summary: `${labels.join('，')}（put_step = ${nextPutStep}）`,
+  }
+}
+
+/**
+ * Find the minimal valid `Config` adjustment nearest to `base` that yields
+ * `put_step === 1` (`'eq1'`) or `put_step > 1` (`'gt1'`) on the writer stage.
+ * Returns `null` when `base` already satisfies the target.
+ */
+export function findNearestPutStepConfig(
+  base: Config,
+  target: PutStepTarget,
+): NearestPutStepPatch | null {
+  if (validate(base) !== '') return null
+  const currentPutStep = poolPutStep(stages(base)[0])
+  if (target === 'eq1' ? currentPutStep === 1 : currentPutStep > 1) return null
+
+  const candidates: Partial<Config>[] = []
+  const withDecodeAlign = (raw: Partial<Config>): Partial<Config>[] => {
+    const list: Partial<Config>[] = [raw]
+    if (base.split) {
+      const nextTp = raw.tp ?? base.tp
+      list.push({ ...raw, decodeTP: nextTp })
+    }
+    return list
+  }
+
+  if (target === 'gt1') {
+    if (base.model === 'mla' || base.model === 'mqa') {
+      // Currently tp === 1: bump tp to smallest valid divisor of qHeads >= 2.
+      for (let t = 2; t <= limits.tp; t++) {
+        if (base.qHeads % t === 0) candidates.push({ tp: t })
+      }
+      // If qHeads is 1 (or has no divisor <= limits.tp), bump qHeads alongside tp=2.
+      const nextQ = Math.min(limits.qHeads, Math.max(2, base.qHeads % 2 === 0 ? base.qHeads : base.qHeads * 2))
+      candidates.push(...withDecodeAlign({ qHeads: nextQ, tp: 2 }))
+    } else if (base.model === 'gqa') {
+      // 1) Keep TP & GPU count fixed by shrinking kvHeads (< tp).
+      for (let k = Math.min(base.tp - 1, base.qHeads - 1); k >= 2; k--) {
+        if (base.tp % k === 0 && base.qHeads % k === 0) {
+          candidates.push(...withDecodeAlign({ kvHeads: k }))
+        }
+      }
+      // 2) Keep kvHeads fixed by growing TP to a multiple of kvHeads dividing qHeads.
+      for (let t = base.kvHeads * 2; t <= limits.tp; t += base.kvHeads) {
+        if (base.qHeads % t === 0) {
+          candidates.push(...withDecodeAlign({ tp: t }))
+        }
+      }
+      // 3) Grow TP and qHeads together while staying GQA.
+      const nextTp = Math.min(limits.tp, Math.max(4, base.kvHeads * 2))
+      const nextQ = Math.min(limits.qHeads, Math.max(nextTp * 2, base.qHeads))
+      if (nextQ > base.kvHeads && nextQ % nextTp === 0 && nextTp % base.kvHeads === 0) {
+        candidates.push(...withDecodeAlign({ qHeads: nextQ, tp: nextTp }))
+      }
+      // 4) Switch to MLA keeping TP fixed (if tp >= 2) or bumping TP to 2.
+      candidates.push(...withDecodeAlign({ model: 'mla', kvHeads: 1, tp: Math.max(2, base.tp) }))
+    } else {
+      // MHA (kvHeads === qHeads): cannot have put_step > 1 while staying MHA.
+      // 1) Keep TP & qHeads fixed via GQA (when tp >= 4 has a valid divisor k in (1, tp)).
+      for (let k = Math.min(base.tp - 1, base.qHeads - 1); k >= 2; k--) {
+        if (base.tp % k === 0 && base.qHeads % k === 0) {
+          candidates.push(...withDecodeAlign({ model: 'gqa', kvHeads: k }))
+        }
+      }
+      // 2) Keep TP & qHeads fixed via MLA (when tp >= 2).
+      if (base.tp >= 2) {
+        candidates.push(...withDecodeAlign({ model: 'mla', kvHeads: 1 }))
+      }
+      // 3) Bump TP to 2 via MLA (when tp === 1).
+      const nextQ = base.qHeads >= 2 && base.qHeads % 2 === 0 ? base.qHeads : Math.min(limits.qHeads, Math.max(2, base.qHeads * 2))
+      candidates.push(...withDecodeAlign({ model: 'mla', kvHeads: 1, qHeads: nextQ, tp: 2 }))
+    }
+    candidates.push({
+      model: 'mla',
+      kvHeads: 1,
+      qHeads: Math.max(2, base.qHeads % 2 === 0 ? base.qHeads : 4),
+      tp: 2,
+      dcp: base.pcp > 1 ? base.pcp : 1,
+      ...(base.split ? { decodeTP: 2, decodeDCP: 1 } : {}),
+    })
+  } else {
+    // target === 'eq1': keep the current model / PCP / DCP topology intact whenever possible.
+    if (base.model === 'gqa') {
+      // 1) Keep TP & GQA by raising kvHeads >= tp (< qHeads).
+      for (let k = base.tp; k < base.qHeads; k += base.tp) {
+        if (base.qHeads % k === 0) {
+          candidates.push(...withDecodeAlign({ kvHeads: k }))
+        }
+      }
+      // 2) Keep kvHeads & GQA by shrinking TP = kvHeads.
+      candidates.push(...withDecodeAlign({ tp: base.kvHeads }))
+      // 3) Keep TP by switching to MHA (kvHeads = qHeads >= tp).
+      candidates.push(...withDecodeAlign({ model: 'mha', kvHeads: base.qHeads }))
+    } else {
+      // MLA / MQA: preserve model + PCP + DCP (stays inside stacked PCP+DCP!) by setting tp = 1.
+      candidates.push({ tp: 1 })
+      // Fallback if tp=1 cannot validate for any reason.
+      for (let k = base.tp; k < base.qHeads; k += base.tp) {
+        if (k > 1 && base.qHeads % k === 0) {
+          candidates.push(...withDecodeAlign({ model: 'gqa', kvHeads: k }))
+        }
+      }
+      candidates.push(...withDecodeAlign({ model: 'mha', kvHeads: base.qHeads }))
+    }
+    candidates.push({
+      model: 'mha',
+      kvHeads: base.qHeads,
+      dcp: 1,
+      ...(base.split ? { decodeDCP: 1 } : {}),
+    })
+  }
+
+  for (const cand of candidates) {
+    const res = tryPutStepCandidate(base, cand, target)
+    if (res) return res
+  }
+  return null
 }

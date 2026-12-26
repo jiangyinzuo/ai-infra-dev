@@ -1,12 +1,14 @@
-import { Fragment, useState } from 'react'
-import type { Side, Stage } from '../core/layout.ts'
+import { Fragment, useState, type ReactNode } from 'react'
+import type { Config, Side, Stage } from '../core/layout.ts'
 import {
   buildLayerwiseLeaderMatrix,
+  findNearestPutStepConfig,
   stackedLeaderDecision,
   type KeySegment,
   type LayerwiseGroupKind,
   type MemcacheBlockEntry,
   type PoolStoreSummary,
+  type PutStepTarget,
 } from '../features/kvPool.ts'
 import styles from './MemcacheKeyTable.module.css'
 
@@ -16,6 +18,212 @@ const STACKED_GROUP_TABS: { kind: LayerwiseGroupKind; label: string; mode: 'TP_S
   { kind: 'non-dcp-align', label: 'DCP=1 Align-State（Mamba）', mode: 'TP_RANK', hint: '如 tp_replicated=True 的 Mamba / PLE 递归状态组（DCP=1，KeyHeadMode.TP_RANK）' },
   { kind: 'sharded-mamba', label: 'Sharded Mamba（按 PCP 切头）', mode: 'TP_RANK', hint: 'group_id in sharded_mamba_group_ids（Layerwise 下 KeyHeadMode.TP_RANK）' },
 ]
+
+interface LeaderSummaryNode {
+  id: string
+  text: ReactNode
+  code?: string
+  putStepAction?: PutStepTarget
+  highlight?: string
+  children?: LeaderSummaryNode[]
+}
+
+interface LeaderSummaryGroup {
+  title: string
+  modeBadge: 'TP_STEP' | 'TP_RANK'
+  modeText: string
+  modeFormula?: string
+  modeNote?: string
+  points: LeaderSummaryNode[]
+}
+
+const LEADER_SUMMARY_GROUPS: LeaderSummaryGroup[] = [
+  {
+    title: '传统 Attention',
+    modeBadge: 'TP_STEP',
+    modeText: 'KeyHeadMode = TP_STEP',
+    modeFormula: 'head_or_tp_rank = tp_rank // put_step',
+    modeNote: '每个 head_or_tp_rank 对应独立的池化 Key',
+    points: [
+      {
+        id: 'tp-head',
+        text: 'TP 同时切 Q Head 和 KV Head',
+        children: [
+          { id: 'tp-put1', text: '切得开 KV Head', code: 'put_step = 1', putStepAction: 'eq1' },
+          {
+            id: 'tp-putn',
+            text: '切不开 KV Head（GQA KV Head 不够分需要复制 KV Head、MLA 等效 num_kv_head = 1 等）',
+            code: 'put_step > 1',
+            putStepAction: 'gt1',
+          },
+          {
+            id: 'tp-groups',
+            text: '每个逻辑块中，一个 dcp_rank 实际写的 KV 份数（head_or_tp_rank 组数）',
+            code: 'TP // put_step',
+          },
+        ],
+      },
+      {
+        id: 'dcp-token',
+        text: 'DCP 切 token 序列',
+        children: [
+          {
+            id: 'dcp-sharded',
+            text: (
+              <>
+                所以不同的 DCP rank 永远不会有重复 KV。逻辑上每个 dcp_rank 都要写自己
+                <strong>独立</strong>
+                的 KV，但具体实现方式有两种情况：
+              </>
+            ),
+            children: [
+              {
+                id: 'dcp-own',
+                text: '常规情况：不同 dcp_rank 写不同池化 Key，',
+                highlight: '独立 GVA 对象，offset 0',
+                children: [
+                  { id: 'dcp-own-copy', text: '传给 MemCache.batch_copy 时，各分片独立 GVA 基地址，offset = 0' },
+                ],
+              },
+              {
+                id: 'dcp-shared',
+                text: '特例：MemCache Layerwise 且 PCP = 1、DCP > 1、put_step > 1，',
+                highlight: '共享大 GVA 对象（共享同一个 Key，按 dcp_rank 偏移）',
+                children: [
+                  {
+                    id: 'dcp-shared-legacy',
+                    text: '历史包袱：老的 Key 格式是 model@group@hash@head_or_tp_rank，没有 dcp_rank；dcp_size > 1 且 put_step > 1（head_or_tp_rank = tp_rank // put_step）会撞 Key，临时用共享大 GVA 对象方案规避',
+                  },
+                  { id: 'dcp-shared-copy', text: '传给 MemCache.batch_copy 时，共享 GVA 基地址，offset 不同' },
+                ],
+              },
+            ],
+          },
+          {
+            id: 'dcp-draft-exception',
+            text: '特例：模型开了 DCP、但局部 Attention 组（Draft 层）DCP=1（dcp_sharded=False）',
+          },
+        ],
+      },
+    ],
+  },
+  {
+    title: 'Mamba 等 Linear Attention',
+    modeBadge: 'TP_RANK',
+    modeText: 'KeyHeadMode = TP_RANK',
+    modeFormula: 'head_or_tp_rank = tp_rank',
+    modeNote: '每个 TP rank 对应独立的池化 Key',
+    points: [
+      {
+        id: 'mamba-sharded',
+        text: '常规情况（tp_replicated = False，标准 Mamba / 线性注意力 / KDA）',
+        children: [
+          {
+            id: 'mamba-sharded-detail',
+            text: '按 TP × PCP 切权重与状态头（Mamba 层矩阵乘法上 TP=1, PCP=2 与 TP=2, PCP=1 等价）',
+            code: 'return True 全员写',
+          },
+        ],
+      },
+      {
+        id: 'mamba-align',
+        text: '特例（tp_replicated = True，如 PLE 的 align_state 组，dcp_sharded = False）',
+        children: [
+          {
+            id: 'mamba-align-same',
+            text: '实际上 PCP × TP 个 rank 存储的是同一份状态',
+          },
+          {
+            id: 'mamba-align-key',
+            text: '但池化层设置了 KeyHeadMode = TP_RANK，仍然按 tp_rank 独立创建 Key',
+          },
+          {
+            id: 'mamba-align-dup',
+            text: 'PCP rank 间去重，但 TP rank 间没去重，实际冗余存储 TP 份 Key',
+            code: 'pcp_rank == 0 整行全部 TP 卡写',
+            children: [
+              {
+                id: 'mamba-align-small',
+                text: '小对象，冗余可以忽略',
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  },
+]
+
+function SummaryNodesList({
+  nodes,
+  depth = 0,
+  config,
+  currentPutStep,
+  onConfigure,
+}: {
+  nodes: LeaderSummaryNode[]
+  depth?: number
+  config?: Config
+  currentPutStep: number
+  onConfigure?: (changes: Partial<Config>) => void
+}) {
+  const listCls = depth === 0 ? styles.leaderSummarySubList : styles.leaderSummaryLeafList
+  return (
+    <ul className={listCls}>
+      {nodes.map(node => {
+        const patch = node.putStepAction && config ? findNearestPutStepConfig(config, node.putStepAction) : null
+        const isCurrentTarget =
+          node.putStepAction === 'eq1'
+            ? currentPutStep === 1
+            : node.putStepAction === 'gt1'
+              ? currentPutStep > 1
+              : false
+        return (
+          <li key={node.id}>
+            <span>{node.text}</span>
+            {node.highlight && <span className={styles.summaryHighlight}>{node.highlight}</span>}
+            {node.code && (
+              <>
+                {' → '}
+                {node.putStepAction && onConfigure && config ? (
+                  <button
+                    type="button"
+                    disabled={isCurrentTarget || !patch}
+                    className={`${styles.summaryActionBtn}${isCurrentTarget ? ` ${styles.summaryActionBtnActive}` : ''}`}
+                    title={
+                      isCurrentTarget
+                        ? `当前配置已满足（put_step = ${currentPutStep}）`
+                        : patch
+                          ? `点击快速切换至最接近配置：${patch.summary}`
+                          : '无可用切换配置'
+                    }
+                    onClick={() => patch && onConfigure(patch.changes)}
+                  >
+                    <span>{node.code}</span>
+                    <span className={styles.summaryActionCue} aria-hidden="true">
+                      {isCurrentTarget ? '✓' : '↗'}
+                    </span>
+                  </button>
+                ) : (
+                  <code className={styles.leaderFormulaCode}>{node.code}</code>
+                )}
+              </>
+            )}
+            {node.children && (
+              <SummaryNodesList
+                nodes={node.children}
+                depth={depth + 1}
+                config={config}
+                currentPutStep={currentPutStep}
+                onConfigure={onConfigure}
+              />
+            )}
+          </li>
+        )
+      })}
+    </ul>
+  )
+}
 
 const segmentClass: Record<KeySegment['kind'], string> = {
   model: styles.segModel,
@@ -63,6 +271,7 @@ function formatPositions(positions: number[], chars: string[]): { range: string;
 }
 
 export function MemcacheKeyTable({
+  config,
   writerStage,
   readerStage,
   summary,
@@ -75,7 +284,9 @@ export function MemcacheKeyTable({
   focusedRankId,
   onSelectToken,
   onSelectRank,
+  onConfigure,
 }: {
+  config?: Config
   writerStage: Stage
   readerStage: Stage
   summary: PoolStoreSummary
@@ -88,6 +299,7 @@ export function MemcacheKeyTable({
   focusedRankId?: number
   onSelectToken: (pos: number) => void
   onSelectRank?: (side: Side, id: number) => void
+  onConfigure?: (changes: Partial<Config>) => void
 }) {
   const [groupKind, setGroupKind] = useState<LayerwiseGroupKind>('main-dcp')
   const uniqueKeys = new Set(entries.map(e => e.key)).size
@@ -281,7 +493,7 @@ export function MemcacheKeyTable({
               <tfoot>
                 <tr>
                   <th scope="row" className={styles.leaderFootHead}>
-                    {leaderMatrix.footUnit === '块' ? '分摊块数' : '写主次数'}
+                    写主次数
                   </th>
                   {leaderMatrix.tpLeaderCounts.map((count, t) => (
                     <td key={t} className={leaderMatrix.isBalanced ? styles.leaderCountBalanced : styles.leaderCount}>
@@ -291,6 +503,35 @@ export function MemcacheKeyTable({
                 </tr>
               </tfoot>
             </table>
+          </div>
+          <div className={styles.leaderSummary} aria-label="KVCache 选主总结">
+            <div className={styles.leaderSummaryTitle}>总结</div>
+            <ul className={styles.leaderSummaryList}>
+              {LEADER_SUMMARY_GROUPS.map(group => (
+                <li key={group.title} className={styles.leaderSummaryGroup}>
+                  <div className={styles.leaderSummaryGroupHead}>
+                    <strong>{group.title}</strong>
+                    <code
+                      className={`${styles.keyHeadModeBadge} ${
+                        group.modeBadge === 'TP_RANK' ? styles.modeRank : styles.modeStep
+                      }`}
+                    >
+                      {group.modeText}
+                    </code>
+                    {group.modeFormula && (
+                      <code className={styles.leaderFormulaCode}>{group.modeFormula}</code>
+                    )}
+                    {group.modeNote && <span className={styles.leaderMetaSub}>，{group.modeNote}</span>}
+                  </div>
+                  <SummaryNodesList
+                    nodes={group.points}
+                    config={config}
+                    currentPutStep={leaderMatrix.putStep}
+                    onConfigure={onConfigure}
+                  />
+                </li>
+              ))}
+            </ul>
           </div>
         </div>
       )}

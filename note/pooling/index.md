@@ -83,3 +83,9 @@ class LayerwiseKVPoolWorker(BaseKVPoolWorker):
             if request.can_save is None or not request.can_save:
                 continue
 ```
+
+## 池化的两个Plane
+
+- "block_key"：目前只有 MooncakeBackend（其子类 MooncakeMemfabricBackend 显式覆写为 None，不走 layerwise）。
+    - self.use_block_key_layerwise #27202 中
+- "gva"：目前只有 MemcacheBackend。

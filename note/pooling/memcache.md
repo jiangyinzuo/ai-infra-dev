@@ -1,5 +1,11 @@
 [API文档](https://ascend-memcache.readthedocs.io/zh-cn/latest/developer_guide/design_documents/GVA%E7%9B%B4%E6%8E%A5%E8%AF%BB%E5%86%99%E5%8A%9F%E8%83%BD%E8%AE%BE%E8%AE%A1%E6%96%87%E6%A1%A3/#3523-batch_copy_layers)
 
+## MemCache配置文件
+
+ock.mmc.local_service.protocol 可以设为分层协议，
+
+`device_sdma:device_rdma`代表同超节点内走SDMA，跨超节点内走RDMA
+
 ## MemCache层的抽象
 
 MmcMemBlob
