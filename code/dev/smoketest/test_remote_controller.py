@@ -332,3 +332,17 @@ def test_recover_archive_pulls_missing_archive_with_host_fallback_and_plan_accep
     assert recovered.read_bytes() == b"recovered-tar-bytes"
     assert calls[0][0] == "in_container"
     assert calls[1][0] == "on_host"
+
+
+def test_gpqa_questions_matches_aisbench_sequential_brace_substitution(monkeypatch):
+    monkeypatch.syspath_prepend(str(DEV))
+    from experiment.orchestration.results import gpqa_questions
+
+    csv_data = (
+        "0,1,2,3,4,5,6,Question,Correct,Wrong1,Wrong2,Wrong3\n"
+        '0,1,2,3,4,5,6,"Find vector potential (\\vec{A})?",ans_right,opt_a,opt_b,opt_c\n'
+    ).encode("utf-8")
+    [(prompt, gold)] = gpqa_questions(csv_data)
+    # Row 0 rotates by 1 -> A=opt_a, B=opt_b, C=opt_c, D=ans_right; {A} in \vec{A} expands to opt_a.
+    assert "(\\vecopt_a)?" in prompt
+    assert gold == "D"

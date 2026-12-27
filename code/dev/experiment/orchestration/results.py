@@ -201,6 +201,15 @@ def read_artifacts(path: Path, selected: dict[str, Stage]) -> tuple[dict[str, Ac
     return gpqa, performance, {label: scores.report() for label, scores in native_scores.items()}
 
 
+def _render_gpqa_prompt(question: str, options: list[str]) -> str:
+    # AISBench's PromptTemplate replaces {question} and then {A}..{D} sequentially,
+    # so literal tokens like \vec{A} in a question stem expand into the option text.
+    rendered = "{question}\n\nA) {A}\nB) {B}\nC) {C}\nD) {D}".replace("{question}", question)
+    for letter, value in zip(_CHOICES, options):
+        rendered = rendered.replace(f"{{{letter}}}", value)
+    return rendered
+
+
 def gpqa_questions(content: bytes) -> list[tuple[str, str]]:
     questions = []
     for row in csv.reader(io.StringIO(content.decode("utf-8"), newline="")):
@@ -212,7 +221,7 @@ def gpqa_questions(content: bytes) -> list[tuple[str, str]]:
         # Follow the native GPQADataset rotation, which starts at row 1.
         offset = (len(questions) + 1) % 4
         options = answers[offset:] + answers[:offset]
-        prompt = row[7] + "\n\n" + "\n".join(f"{letter}) {value}" for letter, value in zip(_CHOICES, options))
+        prompt = _render_gpqa_prompt(row[7], options)
         questions.append((prompt, _CHOICES[options.index(answers[0])]))
     if not questions:
         raise ValueError("GPQA CSV 没有题目")
