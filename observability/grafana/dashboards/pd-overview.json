@@ -550,44 +550,11 @@
       "gridPos": {"x": 0, "y": 27, "w": 24, "h": 1},
       "panels": [
         {
-          "id": 51,
-          "type": "timeseries",
-          "title": "精度测评：已落盘题数（按榜单区分）",
-          "description": "兼容 GPQA_diamond、LEval_coursera 及所有 AISBench 精度榜单；图例前缀 [dataset] 区分榜单，括号区分阶段（如 leval-warm / leval-hit）。",
-          "gridPos": {"x": 0, "y": 27, "w": 14, "h": 8},
-          "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
-          "targets": [
-            {
-              "refId": "A",
-              "expr": "aisbench_accuracy_questions{state=~\"total|completed|correct|failed\",site=~\"${site:regex}\",group=~\"${group:regex}\",dataset=~\"${dataset:regex}\"}",
-              "legendFormat": "[{{dataset}}] {{site}} / {{group}} ({{stage}}) · {{state}}"
-            }
-          ]
-        },
-        {
-          "id": 52,
-          "type": "stat",
-          "title": "准确率（按榜单与阶段区分）",
-          "description": "运行中显示阶段准确率（如 GPQA 实时正确率），结束后显示官方评测最终分数；支持顶部「精度榜单」下拉筛选。",
-          "gridPos": {"x": 14, "y": 27, "w": 10, "h": 8},
-          "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
-          "fieldConfig": {"defaults": {"unit": "percent", "min": 0, "max": 100}},
-          "targets": [
-            {
-              "refId": "A",
-              "expr": "aisbench_accuracy_percent{site=~\"${site:regex}\",group=~\"${group:regex}\",dataset=~\"${dataset:regex}\"}",
-              "instant": true,
-              "range": false,
-              "legendFormat": "[{{dataset}}] {{model}} / {{group}} · {{stage}}"
-            }
-          ]
-        },
-        {
           "id": 53,
           "type": "table",
-          "title": "精度测评汇总表（GPQA / L-Eval Coursera 等）",
+          "title": "精度测评实时表（GPQA / L-Eval Coursera 等）",
           "description": "选择题作答在正常情况下，输出token会比较短。输出token过高，可能是因bug漏掉了system prompt（开头的block）的约束",
-          "gridPos": {"x": 0, "y": 35, "w": 24, "h": 8},
+          "gridPos": {"x": 0, "y": 27, "w": 24, "h": 9},
           "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
           "targets": [
             {
@@ -599,7 +566,7 @@
             },
             {
               "refId": "B",
-              "expr": "label_replace(aisbench_accuracy_questions{job=\"aisbench\",state=~\"correct|total\",site=~\"${site:regex}\",group=~\"${group:regex}\",dataset=~\"${dataset:regex}\"}, \"metric\", \"$1\", \"state\", \"(.+)\")",
+              "expr": "label_replace(aisbench_accuracy_questions{job=\"aisbench\",state=~\"completed|correct|failed|total\",site=~\"${site:regex}\",group=~\"${group:regex}\",dataset=~\"${dataset:regex}\"}, \"metric\", \"$1\", \"state\", \"(.+)\")",
               "format": "time_series",
               "instant": true,
               "range": false
@@ -622,19 +589,22 @@
                 "excludeByName": {"Time": true},
                 "includeByName": {
                   "dataset": true, "model": true, "group": true, "stage": true,
-                  "correct": true, "total": true, "accuracy_percent": true,
+                  "completed": true, "correct": true, "total": true, "failed": true,
+                  "accuracy_percent": true,
                   "output_tokens_mean": true, "output_tokens_p95": true,
                   "site": true, "experiment": true
                 },
                 "indexByName": {
                   "dataset": 0, "model": 1, "group": 2, "stage": 3,
-                  "correct": 4, "total": 5, "accuracy_percent": 6,
-                  "output_tokens_mean": 7, "output_tokens_p95": 8,
-                  "site": 9, "experiment": 10
+                  "completed": 4, "correct": 5, "total": 6, "failed": 7,
+                  "accuracy_percent": 8,
+                  "output_tokens_mean": 9, "output_tokens_p95": 10,
+                  "site": 11, "experiment": 12
                 },
                 "renameByName": {
                   "dataset": "精度榜单", "model": "模型", "group": "实验组", "stage": "阶段",
-                  "correct": "答对题数", "total": "总题数", "accuracy_percent": "准确率 (%)",
+                  "completed": "已完成", "correct": "答对题数", "total": "总题数", "failed": "失败",
+                  "accuracy_percent": "准确率 (%)",
                   "output_tokens_mean": "平均输出 token", "output_tokens_p95": "P95 输出 token",
                   "site": "站点", "experiment": "运行 ID"
                 }
@@ -642,17 +612,43 @@
             }
           ],
           "fieldConfig": {
-            "defaults": {"custom": {"minWidth": 82}, "noValue": "—"},
+            "defaults": {"custom": {"minWidth": 76}, "noValue": "—"},
             "overrides": [
-              {"matcher": {"id": "byRegexp", "options": "/^(答对题数|总题数|P95 输出 token)$/"}, "properties": [{"id": "unit", "value": "short"}, {"id": "decimals", "value": 0}, {"id": "custom.width", "value": 108}]},
+              {"matcher": {"id": "byRegexp", "options": "/^(已完成|答对题数|总题数)$/"}, "properties": [{"id": "unit", "value": "short"}, {"id": "decimals", "value": 0}, {"id": "custom.width", "value": 82}]},
+              {
+                "matcher": {"id": "byName", "options": "失败"},
+                "properties": [
+                  {"id": "unit", "value": "short"},
+                  {"id": "decimals", "value": 0},
+                  {"id": "custom.width", "value": 68},
+                  {"id": "custom.cellOptions", "value": {"type": "color-text"}},
+                  {"id": "thresholds", "value": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 1}]}}
+                ]
+              },
+              {"matcher": {"id": "byName", "options": "P95 输出 token"}, "properties": [{"id": "unit", "value": "short"}, {"id": "decimals", "value": 0}, {"id": "custom.width", "value": 116}]},
               {"matcher": {"id": "byName", "options": "平均输出 token"}, "properties": [{"id": "unit", "value": "short"}, {"id": "decimals", "value": 1}, {"id": "custom.width", "value": 116}]},
-              {"matcher": {"id": "byName", "options": "准确率 (%)"}, "properties": [{"id": "unit", "value": "percent"}, {"id": "decimals", "value": 2}, {"id": "custom.width", "value": 105}]},
-              {"matcher": {"id": "byName", "options": "精度榜单"}, "properties": [{"id": "custom.width", "value": 135}]},
-              {"matcher": {"id": "byName", "options": "模型"}, "properties": [{"id": "custom.width", "value": 210}]},
-              {"matcher": {"id": "byName", "options": "运行 ID"}, "properties": [{"id": "custom.width", "value": 220}]}
+              {"matcher": {"id": "byName", "options": "准确率 (%)"}, "properties": [{"id": "unit", "value": "percent"}, {"id": "decimals", "value": 2}, {"id": "custom.width", "value": 100}]},
+              {"matcher": {"id": "byName", "options": "精度榜单"}, "properties": [{"id": "custom.width", "value": 130}]},
+              {"matcher": {"id": "byName", "options": "模型"}, "properties": [{"id": "custom.width", "value": 205}]},
+              {"matcher": {"id": "byName", "options": "运行 ID"}, "properties": [{"id": "custom.width", "value": 215}]}
             ]
           },
           "options": {"showHeader": true, "cellHeight": "sm", "footer": {"show": false}}
+        },
+        {
+          "id": 51,
+          "type": "timeseries",
+          "title": "精度测评：已落盘题数（按榜单区分）",
+          "description": "兼容 GPQA_diamond、LEval_coursera 及所有 AISBench 精度榜单；图例前缀 [dataset] 区分榜单，括号区分阶段（如 leval-warm / leval-hit）。",
+          "gridPos": {"x": 0, "y": 36, "w": 24, "h": 7},
+          "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "aisbench_accuracy_questions{state=~\"total|completed|correct|failed\",site=~\"${site:regex}\",group=~\"${group:regex}\",dataset=~\"${dataset:regex}\"}",
+              "legendFormat": "[{{dataset}}] {{site}} / {{group}} ({{stage}}) · {{state}}"
+            }
+          ]
         },
         {
           "id": 54,
