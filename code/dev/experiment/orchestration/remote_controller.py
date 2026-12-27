@@ -349,10 +349,10 @@ if status in {"running", "stopping"}:
         pid = info.get("pid")
         try:
             stat = Path(f"/proc/{pid}/stat").read_text()
-            start = int(stat.rsplit(")", 1)[1].split()[19])
+            start = stat.rsplit(")", 1)[1].split()[19]
         except (OSError, ValueError, IndexError):
             start = None
-        if start is None or start != info.get("start_time"):
+        if start is None or str(start) != str(info.get("start_time")):
             status = "interrupted"
 
 env = dict(os.environ)

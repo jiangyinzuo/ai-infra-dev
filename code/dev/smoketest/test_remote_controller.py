@@ -268,6 +268,17 @@ def test_remote_controller_state_treats_unloaded_unit_without_return_time_as_fai
     assert payload["exit_code"] == 1
     assert payload["load_state"] == "not-found"
 
+    # Live running process with string start_time (matching deadline.py's return-time.json format).
+    import os
+    pid = os.getpid()
+    proc_start = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
+    boot_id = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    (remote_dir / "return-time.json").write_text(json.dumps({
+        "return_at": None, "status": "running", "pid": pid, "start_time": proc_start, "boot_id": boot_id,
+    }))
+    state, _payload = remote_controller.remote_controller_state(record)
+    assert state == "running"
+
 
 def test_sync_remote_artifacts_clears_stale_active_markers(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(DEV))
