@@ -281,7 +281,7 @@ def launch_remote_controller(
     remote_repo = str(home / "ai-infra-dev")
     controller_log = f"{remote_dir}/controller.log"
     run_argv = [
-        "python3", "-EP", "-B", f"{remote_repo}/code/dev",
+        "python3", "-u", "-EP", "-B", f"{remote_repo}/code/dev",
         "experiment", "run", "--runtime-dir", remote_dir,
     ]
     if return_at is not None:
@@ -298,16 +298,18 @@ def launch_remote_controller(
         systemd_prefix = ["systemd-run", "--user"]
         env_setup = f"{_SYSTEMD_USER_ENV}\n"
 
+    # Redirect inside the user process instead of StandardOutput=append:, which SELinux
+    # blocks systemd PID 1 from opening under /home on enforcing hosts (status=209/STDOUT).
+    # Omit --collect so failed units retain ExecMainStatus / Result for diagnostics.
     systemd_cmd = [
         *systemd_prefix,
         f"--unit={unit}",
-        "--collect",
         f"--working-directory={remote_repo}",
-        f"--property=StandardOutput=append:{controller_log}",
-        f"--property=StandardError=append:{controller_log}",
         f"--setenv={CONTROLLER_HOST_ENV}={controller_host}",
         f"--setenv={PEER_HOSTS_ENV}={json.dumps(peer_hosts, separators=(',', ':'))}",
         "--",
+        "/bin/bash", "-c", 'exec >>"$1" 2>&1; shift; exec "$@"', "remote-controller",
+        controller_log,
         *run_argv,
     ]
     launch_script = f"set -e\n{env_setup}{shlex.join(systemd_cmd)}"
@@ -358,38 +360,45 @@ uid = os.getuid()
 if scope == "user":
     env["XDG_RUNTIME_DIR"] = f"/run/user/{uid}"
     env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path=/run/user/{uid}/bus"
+load_state = ""
 unit_active = ""
 unit_result = ""
 exec_status = None
 systemctl_cmd = ["systemctl", *(["--user"] if scope == "user" else []), "show",
-                 "-p", "ActiveState", "-p", "Result", "-p", "ExecMainStatus", unit]
+                 "-p", "LoadState", "-p", "ActiveState", "-p", "Result", "-p", "ExecMainStatus", unit]
 try:
     out = subprocess.check_output(
         systemctl_cmd,
         env=env, text=True, stderr=subprocess.DEVNULL, timeout=5,
     )
     props = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+    load_state = props.get("LoadState", "")
     unit_active = props.get("ActiveState", "")
     unit_result = props.get("Result", "")
-    if props.get("ExecMainStatus", "").isdigit():
+    if load_state == "loaded" and props.get("ExecMainStatus", "").isdigit():
         exec_status = int(props["ExecMainStatus"])
 except (OSError, subprocess.SubprocessError):
     pass
 
+exit_code = info.get("exit_code")
 if status is None:
     if unit_active in {"active", "activating"}:
         status = "running"
-    elif unit_active == "failed":
-        status = "failed"
     else:
-        status = "ended"
-elif status == "finished" and info.get("exit_code") not in (None, 0):
+        # The controller always writes return-time.json before starting work; if the unit
+        # exited without creating it, startup failed (never treat unloaded ExecMainStatus=0 as success).
+        status = "failed"
+        exit_code = exec_status if exec_status not in (None, 0) else 1
+elif status == "finished" and exit_code not in (None, 0):
     status = "failed"
+elif exit_code is None and status in {"failed", "interrupted"}:
+    exit_code = exec_status if exec_status not in (None, 0) else 1
 
 print(json.dumps({
     "state": status,
     "return_at": info.get("return_at"),
-    "exit_code": info.get("exit_code") if info.get("exit_code") is not None else exec_status,
+    "exit_code": exit_code,
+    "load_state": load_state,
     "unit_active": unit_active,
     "unit_result": unit_result,
 }))
@@ -506,7 +515,12 @@ def follow_remote_controller(local_runtime: Path, record: RemoteController) -> i
         "set -u",
         *([_SYSTEMD_USER_ENV] if record.scope == "user" else []),
         'log=$1; unit=$2',
-        'for _ in $(seq 1 50); do [ -f "$log" ] && break; sleep 0.2; done',
+        'for _ in $(seq 1 50); do',
+        '  [ -f "$log" ] && break',
+        f'  active=$({is_active_cmd} "$unit" 2>/dev/null || true)',
+        '  if [ "$active" != "active" ] && [ "$active" != "activating" ]; then break; fi',
+        '  sleep 0.2',
+        'done',
         'touch "$log"',
         'tail -n +1 -f "$log" &',
         'tail_pid=$!',
@@ -555,12 +569,24 @@ def follow_remote_controller(local_runtime: Path, record: RemoteController) -> i
         (local_runtime / ".remote-synced").write_text(state + "\n", encoding="utf-8")
     exit_code = info.get("exit_code")
     if isinstance(exit_code, int):
-        return exit_code
-    if state == "finished":
-        return 0
-    if state == "stopped":
-        return 124
-    return 1
+        final_code = exit_code
+    elif state == "finished":
+        final_code = 0
+    elif state == "stopped":
+        final_code = 124
+    else:
+        final_code = 1
+    if final_code != 0:
+        local_log = local_runtime / "controller.log"
+        if not local_log.is_file() or local_log.stat().st_size == 0:
+            journal_cmd = (
+                f"ssh {record.host} 'sudo journalctl -u {record.unit} --no-pager -n 40'"
+                if record.scope == "system"
+                else f"ssh {record.host} 'XDG_RUNTIME_DIR=/run/user/$(id -u) journalctl --user -u {record.unit} --no-pager -n 40'"
+            )
+            print(f"远端控制器异常退出（state={state}, exit={final_code}），日志为空；请查看：{journal_cmd}",
+                  file=sys.stderr, flush=True)
+    return final_code
 
 
 def forward_return_time(local_runtime: Path, at: datetime | None) -> None:

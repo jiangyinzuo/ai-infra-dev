@@ -174,6 +174,9 @@ def test_launch_and_follow_remote_controller_detach_disconnect_and_complete(tmp_
     launched_shell = launch_calls[0][-1]
     assert "systemd-run --user" in launched_shell
     assert f"--unit={record.unit}" in launched_shell
+    assert "--collect" not in launched_shell
+    assert "StandardOutput=append:" not in launched_shell
+    assert 'exec >>"$1" 2>&1' in launched_shell
     assert "XDG_RUNTIME_DIR=" in launched_shell
     assert f"{remote_controller.CONTROLLER_HOST_ENV}=hidevlab-4-52" in launched_shell
     assert "--return-at" in launched_shell
@@ -229,6 +232,41 @@ def test_launch_and_follow_remote_controller_detach_disconnect_and_complete(tmp_
     assert remote_controller.follow_remote_controller(local_runtime, record) == 0
     assert synced == [(local_runtime, True)]
     assert (local_runtime / ".remote-synced").read_text().strip() == "finished"
+
+    # 4. Early systemd startup failure (empty log, state=failed) returns non-zero and hints journalctl.
+    monkeypatch.setattr(remote_controller, "remote_controller_state", lambda _r: ("failed", {"exit_code": 209}))
+    assert remote_controller.follow_remote_controller(local_runtime, sys_record) == 209
+    assert "journalctl -u" in capsys.readouterr().err
+
+
+def test_remote_controller_state_treats_unloaded_unit_without_return_time_as_failed(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(DEV))
+    from experiment.orchestration import remote_controller
+
+    # Execute the actual embedded probe script locally against a fake systemctl returning LoadState=not-found.
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    systemctl = fake_bin / "systemctl"
+    systemctl.write_text("#!/bin/sh\nprintf 'LoadState=not-found\\nActiveState=inactive\\nResult=success\\nExecMainStatus=0\\n'\n")
+    systemctl.chmod(0o755)
+    remote_dir = tmp_path / "ctrl"
+    remote_dir.mkdir()
+
+    real_run = subprocess.run
+
+    def run_locally(cmd, **kwargs):
+        # Replace ssh wrapper (on_host) with direct local python3 invocation and fake PATH.
+        idx = cmd.index("python3")
+        env = {"PATH": f"{fake_bin}:/usr/bin:/bin"}
+        return real_run(cmd[idx:], env=env, **kwargs)
+
+    monkeypatch.setattr(remote_controller, "on_host", lambda _host, *argv: list(argv))
+    monkeypatch.setattr(remote_controller.subprocess, "run", run_locally)
+    record = remote_controller.RemoteController("h", "ai-infra-dev-exp-missing.service", "system", str(remote_dir), {})
+    state, payload = remote_controller.remote_controller_state(record)
+    assert state == "failed"
+    assert payload["exit_code"] == 1
+    assert payload["load_state"] == "not-found"
 
 
 def test_sync_remote_artifacts_clears_stale_active_markers(tmp_path, monkeypatch):
