@@ -1,5 +1,6 @@
-amends "../../groups/a5-pool.pkl"
+amends "../../platforms/a5-pd.pkl"
 import "../../../aisbench/plan-schema.pkl" as planSchema
+import "../../../memcache.pkl" as memcache
 import "../../sites/hidevlab.pkl" as site
 import "../../../vllm-ascend/pd-hisparse/profiles.pkl" as profiles
 import "../../../vllm-ascend/pd-hisparse/dcp.pkl" as dcp
@@ -10,15 +11,24 @@ import "../../../vllm-ascend/pd-hisparse/pcp-dcp-kvoffload.pkl" as pcpDcpKvofflo
 // 显式对齐 .github/vllm-main-verified.commit，规避镜像自带 vLLM 0.35.0+empty 的 FULL graph 非默认流报错。
 runtime_dir = "~/ai-infra-dev-runtime-data/glm53-perf-multiload-hidevlab"
 vllm_worktree = "vllm-cd32c411e0"
-env { ...site.env }
+required_op_symbols {
+  "aclnnHisparseResolveResidency"
+  "aclnnKvQuantSparseFlashAttentionVllm"
+}
+env {
+  ...site.env
+  ["PYTHONHASHSEED"] = "0"
+}
 prefill { ...site.prefill }
 decode { ...site.decode }
 proxy { port = site.proxyPort }
-memcache_meta_service { `mmc-local.conf` { ["ock.mmc.local_service.protocol"] = site.memcache_protocol } }
+memcache_meta_service = (memcache.pool) {
+  `mmc-local.conf` { ["ock.mmc.local_service.protocol"] = site.memcache_protocol }
+}
 
 // 优先跑实验组与同传输模式对照（DCP=4/1/2 + Push DCP），再跑 Pull 基线（dcp-2 / dcp-4）。
 // 对齐全集群 Decode 并发预算（DP=4 组为 4×20=80，dcp-4 为 DP=2 故提升单 rank 上限至 40）。
-groups = new {
+groups {
   ["pcp2-dcp4-kvoffload"] { ...pcpDcpKvoffload.group(profiles.a5, 2, 2, 2, 4, 4) }
   ["pcp2-kvoffload"] { ...pcpDcpKvoffload.group(profiles.a5, 2, 2, 2, 1, 4) }
   ["pcp2-dcp2-kvoffload"] { ...pcpDcpKvoffload.group(profiles.a5, 2, 2, 2, 2, 4) }

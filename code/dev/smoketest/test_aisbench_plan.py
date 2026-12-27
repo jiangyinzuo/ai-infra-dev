@@ -190,6 +190,7 @@ def test_multiload_perf_manifest_groups_and_disjoint_slices(monkeypatch):
     assert list(groups) == [
         "pcp2-dcp4-kvoffload", "pcp2-kvoffload", "pcp2-dcp2-kvoffload", "dcp2-push", "dcp-2", "dcp-4",
     ]
+    assert all(group["vllm_worktree"] == "vllm-cd32c411e0" for group in groups.values())
     assert groups["dcp-4"]["decode"]["config"]["max-num-seqs"] == 40
     assert groups["dcp-2"]["decode"]["config"]["max-num-seqs"] == 20
 
