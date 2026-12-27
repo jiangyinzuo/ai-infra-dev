@@ -135,11 +135,129 @@ export function pushDcpStripeBounds(
 }
 
 /** Enumerate `_PushDcpStripe.page_row_bounds` for every `dcp_rank in [0, p.dcp)`. */
-export function allDcpStripeBounds(p: Stage, startToken: number, endToken: number): PushDcpStripeBounds[] {
-  const blockSize = Math.max(1, p.interleave)
+export function allDcpStripeBounds(
+  p: Stage,
+  startToken: number,
+  endToken: number,
+  kernelBlockSize?: number,
+): PushDcpStripeBounds[] {
+  const interleave = Math.max(1, p.interleave)
+  const blockSize = resolveKernelBlockSize(interleave, kernelBlockSize)
   return sequence(p.dcp, dcpRank =>
-    pushDcpStripeBounds(p.dcp, dcpRank, p.interleave, blockSize, startToken, endToken),
+    pushDcpStripeBounds(p.dcp, dcpRank, interleave, blockSize, startToken, endToken),
   )
+}
+
+/** Return all positive divisors of `n` in ascending order. */
+export function positiveDivisors(n: number): number[] {
+  const safe = Math.max(1, Math.floor(n))
+  const out: number[] = []
+  for (let d = 1; d <= safe; d++) {
+    if (safe % d === 0) out.push(d)
+  }
+  return out
+}
+
+/** Resolve a valid `kernel_block_size` (`B_k`) that divides `interleave` (`I`). */
+export function resolveKernelBlockSize(interleave: number, requested?: number): number {
+  const safeI = Math.max(1, Math.floor(interleave))
+  if (requested === undefined || !Number.isInteger(requested) || requested < 1) return safeI
+  if (safeI % requested === 0) return requested
+  const divs = positiveDivisors(safeI)
+  let best = 1
+  for (const d of divs) {
+    if (d <= requested) best = d
+  }
+  return best
+}
+
+/** Resolve a valid Prefill Manager physical block size `B_m` that is a positive multiple of `interleave` (`I`). */
+export function resolveManagerBlockSize(interleave: number, requested?: number): number {
+  const safeI = Math.max(1, Math.floor(interleave))
+  if (requested === undefined || !Number.isInteger(requested) || requested < safeI) return safeI
+  return Math.max(1, Math.floor(requested / safeI)) * safeI
+}
+
+/**
+ * Deterministic non-sequential physical block IDs (1-based; block 0 is vLLM's reserved null block).
+ * Prefix matches `test_hisparse_pd.py` (`p_blocks = (3, 1, 2)`, `host_blocks = (5, 2, 1, 6, 3, 4)`).
+ */
+export function syntheticPhysicalBlocks(count: number, kind: 'prefill' | 'decode-host'): number[] {
+  const seed = kind === 'prefill' ? [3, 1, 2, 6, 4, 5, 9, 7, 8, 12, 10, 11] : [5, 2, 1, 6, 3, 4, 9, 7, 10, 8, 12, 11]
+  const out: number[] = []
+  for (let i = 0; i < count; i++) {
+    if (i < seed.length) {
+      out.push(seed[i])
+    } else {
+      const base = Math.floor(i / 3) * 3
+      const perm = kind === 'prefill' ? [3, 1, 2] : [2, 3, 1]
+      out.push(base + perm[i % 3])
+    }
+  }
+  return out
+}
+
+/**
+ * Explicit 4-tier KV cache block hierarchy under vLLM + vLLM-Ascend DCP:
+ *   `B_k (kernel_block_size) | I (cp_kv_cache_interleave_size) | B_m (manager_block_size) | B_v (virtual_block_size = dcp * B_m)`
+ */
+export interface BlockHierarchy {
+  /** Attention kernel & Mooncake RDMA transfer page unit (`layer_block_size // block_size_scale`). */
+  kernelBlockSize: number
+  /** DCP interleave stripe width (`cp_kv_cache_interleave_size`). */
+  interleave: number
+  /** Per-rank Manager physical block size (`KVCacheGroup.block_size` = `blockSizeScale * B_k`). */
+  managerBlockSize: number
+  /** `block_size_scale` (`B_m / B_k`): contiguous physical kernel blocks inside one Manager physical block. */
+  blockSizeScale: number
+  /** Prefill Scheduler virtual block size (`P.dcp * B_m`). */
+  prefillVirtualBlockSize: number
+  /** Decode Scheduler virtual block size (`D.dcp = 1`, `D_scale = 1`, equals `B_k`). */
+  decodeVirtualBlockSize: number
+  /** Number of Kernel Blocks inside one DCP interleave stripe (`I / B_k`). */
+  kernelBlocksPerStripe: number
+  /** Number of DCP interleave rounds inside one Prefill virtual block (`B_m / I`). */
+  roundsPerVirtualBlock: number
+  /** Total Prefill Scheduler virtual blocks (= Manager physical blocks allocated per Prefill rank) for `endToken`. */
+  prefillNumVirtualBlocks: number
+  /** Total global Kernel Blocks (= Decode Host Source physical blocks for `D.dcp = 1, D_scale = 1`) for `endToken`. */
+  totalGlobalKernelBlocks: number
+  /** Synthetic Prefill Manager block table `local_block_ids` (1-based; 0 is null block). */
+  prefillMgrPhysBlocks: number[]
+  /** Synthetic Decode Host Source physical block table `remote_block_ids` (1-based; 0 is null block). */
+  decodeHostPhysBlocks: number[]
+}
+
+export function buildBlockHierarchy(
+  p: Stage,
+  endToken: number,
+  opts?: { kernelBlockSize?: number; managerBlockSize?: number },
+): BlockHierarchy {
+  const interleave = Math.max(1, p.interleave)
+  const kernelBlockSize = resolveKernelBlockSize(interleave, opts?.kernelBlockSize)
+  const managerBlockSize = resolveManagerBlockSize(interleave, opts?.managerBlockSize)
+  const blockSizeScale = managerBlockSize / kernelBlockSize
+  const kernelBlocksPerStripe = interleave / kernelBlockSize
+  const roundsPerVirtualBlock = managerBlockSize / interleave
+  const prefillVirtualBlockSize = p.dcp * managerBlockSize
+  const decodeVirtualBlockSize = kernelBlockSize
+  const safeTokens = Math.max(0, endToken)
+  const prefillNumVirtualBlocks = safeTokens > 0 ? Math.ceil(safeTokens / prefillVirtualBlockSize) : 0
+  const totalGlobalKernelBlocks = safeTokens > 0 ? Math.ceil(safeTokens / kernelBlockSize) : 0
+  return {
+    kernelBlockSize,
+    interleave,
+    managerBlockSize,
+    blockSizeScale,
+    prefillVirtualBlockSize,
+    decodeVirtualBlockSize,
+    kernelBlocksPerStripe,
+    roundsPerVirtualBlock,
+    prefillNumVirtualBlocks,
+    totalGlobalKernelBlocks,
+    prefillMgrPhysBlocks: syntheticPhysicalBlocks(prefillNumVirtualBlocks, 'prefill'),
+    decodeHostPhysBlocks: syntheticPhysicalBlocks(totalGlobalKernelBlocks, 'decode-host'),
+  }
 }
 
 /**
@@ -155,10 +273,11 @@ export function hisparsePushSourceAt(
   receiverRankId: number,
   pos: number,
   target: HiSparseTarget,
+  protocol: HiSparseTransferProtocol = 'push',
 ): number {
   const replicas = (p.tp * p.pcp) / p.dcp
-  const dstRank = target === 'host' ? rankLayout(d, 0) : rankLayout(d, receiverRankId)
-  const ownerGroup = (dstRank.t * d.pcp + dstRank.p) % replicas
+  const dstRank = target === 'host' || protocol === 'pull' ? rankLayout(d, 0) : rankLayout(d, receiverRankId)
+  const ownerGroup = protocol === 'pull' ? 0 : (dstRank.t * d.pcp + dstRank.p) % replicas
   if (p.dcp === 1) {
     return rankId(ownerGroup % p.pcp, Math.floor(ownerGroup / p.pcp), p.tp)
   }
@@ -181,13 +300,17 @@ export function prefillRanksInReplicaGroup(p: Stage, ownerGroup: number): number
   return result
 }
 
-/** Summarize HiSparse Push topology for headers, badges, and detail cards. */
-export function hisparseSummary(p: Stage, d: Stage): HiSparsePushSummary {
+/** Summarize HiSparse transfer topology for headers, badges, and detail cards. */
+export function hisparseSummary(
+  p: Stage,
+  d: Stage,
+  protocol: HiSparseTransferProtocol = 'push',
+): HiSparsePushSummary {
   const replicas = (p.tp * p.pcp) / p.dcp
   const hostPushRanks = prefillRanksInReplicaGroup(p, 0)
   const indexerPushRanksByD = sequence(d.tp * d.pcp, dId => {
     const dst = rankLayout(d, dId)
-    const ownerGroup = (dst.t * d.pcp + dst.p) % replicas
+    const ownerGroup = protocol === 'pull' ? 0 : (dst.t * d.pcp + dst.p) % replicas
     return prefillRanksInReplicaGroup(p, ownerGroup)
   })
   return {
@@ -251,13 +374,13 @@ export function hisparseTopKPages(
   }
 }
 
-/** Format a compact page range summary like `B0 (0–3), B3 (12–15)`. */
+/** Format a compact kernel-block range summary like `kernel block 0 (0–3)、kernel block 3 (12–15)`. */
 export function formatSelectedPages(sel: HiSparseTopKSelection): string {
   return sel.selectedPages
     .map(page => {
       const lo = page * sel.blockSize
       const hi = Math.min(sel.totalHistory, (page + 1) * sel.blockSize) - 1
-      return lo === hi ? `B${page} (${lo})` : `B${page} (${lo}–${hi})`
+      return lo === hi ? `kernel block ${page} (${lo})` : `kernel block ${page} (${lo}–${hi})`
     })
     .join('、')
 }
@@ -279,18 +402,34 @@ export type TransferGranularity =
   | 'component-block'
 
 export interface RdmaPagePlan {
+  /** Global Kernel Block index `K_g = floor(token / B_k)`. */
   page: number
+  /** Global DCP stripe index `floor(K_g / (I / B_k))`. */
+  stripe: number
   dcpRank: number
   senderRank: number
+  /** Prefill Scheduler virtual block index `V_idx = floor(token / B_v)` (equals P block-table column). */
+  prefillVirtualBlock: number
+  /** Rank-local Kernel Block index on Prefill after DCP sharding. */
+  prefillLocalKernelIdx: number
+  /** Prefill Manager physical block ID (`local_block_ids[V_idx]`, 1-based). */
+  prefillMgrPhysBlock: number
+  /** Sub-index `[0, block_size_scale)` inside the Prefill Manager physical block. */
+  prefillInnerKernel: number
+  /** Prefill physical Kernel Block ID (`prefillMgrPhysBlock * scale + prefillInnerKernel`). */
+  prefillPhysKernelId: number
+  /** Decode Host Source physical block ID (`remote_block_ids[K_g]`, 1-based; D has DCP=1, scale=1). */
+  decodeHostPhysBlock: number
   startRow: number
   stopRow: number
+  /** Kernel Block size `B_k` (tokens per RDMA page). */
   blockSize: number
   clippedFirst: boolean
   clippedLast: boolean
   granularity: TransferGranularity
-  /** Exact RDMA WRITE/READ descriptor count for this page (before cross-page coalescing). */
+  /** Exact RDMA WRITE/READ descriptor count for this kernel page (before cross-page coalescing). */
   opCount: number
-  /** Compact component breakdown label, e.g. '整页 (NoPE+RoPE)' or '2×3=6 条逐 token 写 (NoPE, RoPE)'. */
+  /** Compact component breakdown label, e.g. '1 WRITE（整页）' or '6 WRITE（逐 token ×2）'. */
   opLabel: string
   needsHostReorder: boolean
 }
@@ -301,18 +440,21 @@ export interface HiSparseTransferPlan {
   indexerLayout: IndexerLayout
   startToken: number
   endToken: number
+  /** Kernel Block size `B_k` (tokens per attention/RDMA page). */
   blockSize: number
+  /** Complete 4-tier KV cache block hierarchy (`B_k | I | B_m | B_v`) and physical block tables. */
+  blocks: BlockHierarchy
   /** Headline verdict answering "按块还是逐 token？" for Main KV -> Host Source. */
   mainVerdict: string
   mainGranularityTag: 'block' | 'mixed' | 'token'
   /** Headline verdict answering "按块还是逐 token？" for Indexer KV -> D NPU. */
   indexerVerdict: string
   indexerGranularityTag: 'block' | 'mixed'
-  /** Per-page Main KV transfer plan into Decode Shared Host Source (D0 MR). */
+  /** Per-kernel-page Main KV transfer plan into Decode Shared Host Source (D0 MR). */
   hostPages: RdmaPagePlan[]
   /** Total RDMA ops for Main KV -> Host Source (1 layer, 1 request). */
   hostTotalOps: number
-  /** Per-page Indexer KV transfer plan for D0 (each D rank has the same op count, potentially from a different P replica group in Push). */
+  /** Per-kernel-page Indexer KV transfer plan for D0 (each D rank has the same op count, potentially from a different P replica group in Push). */
   indexerPagesD0: RdmaPagePlan[]
   /** Per-D-rank sender mapping for Indexer KV (`owner = d.t % replicas` in Push; `owner = 0` in Pull). */
   indexerSendersByD: Array<{ dRank: number; ownerGroup: number; pRanks: number[] }>
@@ -324,7 +466,8 @@ export interface HiSparseTransferPlan {
 
 /**
  * Compute the exact cross-node RDMA transfer granularity plan (Push vs Pull,
- * Token-Fused vs Component-Major MLA, and 3 Indexer layouts) matching `hisparse_pd.py`.
+ * Token-Fused vs Component-Major MLA, and 3 Indexer layouts) matching `hisparse_pd.py`
+ * and `MooncakePushConnectorWorker.map_push_blocks` (`push_worker.py`).
  */
 export function buildHiSparseTransferPlan(
   p: Stage,
@@ -335,10 +478,16 @@ export function buildHiSparseTransferPlan(
     indexerLayout: IndexerLayout
     startToken: number
     endToken: number
+    kernelBlockSize?: number
+    managerBlockSize?: number
   },
 ): HiSparseTransferPlan {
   const { protocol, mainLayout, indexerLayout, startToken, endToken } = opts
-  const blockSize = Math.max(1, p.interleave)
+  const blocks = buildBlockHierarchy(p, endToken, {
+    kernelBlockSize: opts.kernelBlockSize,
+    managerBlockSize: opts.managerBlockSize,
+  })
+  const blockSize = blocks.kernelBlockSize
   const replicas = (p.tp * p.pcp) / p.dcp
   const validRange = endToken > startToken
   const firstGlobalPage = validRange ? Math.floor(startToken / blockSize) : 0
@@ -352,15 +501,28 @@ export function buildHiSparseTransferPlan(
     return hisparsePushSourceAt(p, d, dRankId, pos, target)
   }
 
-  const stripeByRank = allDcpStripeBounds(p, startToken, endToken)
+  const stripeByRank = allDcpStripeBounds(p, startToken, endToken, blockSize)
   const hostPages: RdmaPagePlan[] = []
   const indexerPagesD0: RdmaPagePlan[] = []
 
   for (let page = firstGlobalPage; page < lastGlobalPageExcl; page++) {
     const repToken = page * blockSize
-    const dcpRank = p.dcp === 1 ? 0 : cachePosition(repToken, p.dcp, p.interleave).shard
+    const stripe = Math.floor(page / blocks.kernelBlocksPerStripe)
+    const offsetInStripe = page % blocks.kernelBlocksPerStripe
+    const dcpRank = p.dcp === 1 ? 0 : stripe % p.dcp
     const hostSender = senderFor(0, repToken, 'host')
     const idxSender = senderFor(0, repToken, 'indexer')
+
+    // Exact `MooncakePushConnectorWorker.map_push_blocks` coordinate mapping:
+    const prefillLocalKernelIdx =
+      p.dcp === 1
+        ? page
+        : Math.floor(stripe / p.dcp) * blocks.kernelBlocksPerStripe + offsetInStripe
+    const prefillVirtualBlock = Math.floor(prefillLocalKernelIdx / blocks.blockSizeScale)
+    const prefillInnerKernel = prefillLocalKernelIdx % blocks.blockSizeScale
+    const prefillMgrPhysBlock = blocks.prefillMgrPhysBlocks[prefillVirtualBlock] ?? 1
+    const prefillPhysKernelId = prefillMgrPhysBlock * blocks.blockSizeScale + prefillInnerKernel
+    const decodeHostPhysBlock = blocks.decodeHostPhysBlocks[page] ?? 1
 
     let startRow = 0
     let stopRow = blockSize
@@ -378,13 +540,23 @@ export function buildHiSparseTransferPlan(
     }
     const validRows = Math.max(0, stopRow - startRow)
     const isFull = startRow === 0 && stopRow === blockSize
+    const sharedCoords = {
+      page,
+      stripe,
+      dcpRank,
+      prefillVirtualBlock,
+      prefillLocalKernelIdx,
+      prefillMgrPhysBlock,
+      prefillInnerKernel,
+      prefillPhysKernelId,
+      decodeHostPhysBlock,
+    }
 
     // --- Main KV -> Decode Shared Host Source ---
     if (protocol === 'push') {
       if (mainLayout === 'token-fused') {
         hostPages.push({
-          page,
-          dcpRank,
+          ...sharedCoords,
           senderRank: hostSender,
           startRow,
           stopRow,
@@ -394,16 +566,15 @@ export function buildHiSparseTransferPlan(
           granularity: isFull ? 'whole-page' : 'page-row-slice',
           opCount: 1,
           opLabel: isFull
-            ? `1 条整页 WRITE（${blockSize} 行，连续页可合并）`
-            : `1 条行切片 WRITE（[${startRow}, ${stopRow}) 共 ${validRows} 行）`,
+            ? `1 WRITE（整内核页）`
+            : `1 WRITE（切片 [${startRow},${stopRow})）`,
           needsHostReorder: false,
         })
       } else {
         // Component-major MLA in Push: write NoPE & RoPE row-by-row into token-fused Host Source!
         const ops = 2 * validRows
         hostPages.push({
-          page,
-          dcpRank,
+          ...sharedCoords,
           senderRank: hostSender,
           startRow,
           stopRow,
@@ -412,16 +583,15 @@ export function buildHiSparseTransferPlan(
           clippedLast,
           granularity: 'per-token-row',
           opCount: ops,
-          opLabel: `${ops} 条逐 token WRITE（${validRows} 行 × NoPE/RoPE）`,
+          opLabel: `${ops} WRITE（逐 token ×2）`,
           needsHostReorder: false,
         })
       }
     } else {
-      // Pull: always whole pages (NO row clipping); component-major reads whole NoPE & RoPE blocks then reorders on CPU!
+      // Pull: always whole kernel pages (NO row clipping); component-major reads whole NoPE & RoPE blocks then reorders on CPU!
       if (mainLayout === 'token-fused') {
         hostPages.push({
-          page,
-          dcpRank,
+          ...sharedCoords,
           senderRank: hostSender,
           startRow: 0,
           stopRow: blockSize,
@@ -430,13 +600,12 @@ export function buildHiSparseTransferPlan(
           clippedLast: false,
           granularity: 'whole-page',
           opCount: 1,
-          opLabel: `1 条整页 READ（${blockSize} 行，连续页可合并）`,
+          opLabel: `1 READ（整内核页）`,
           needsHostReorder: false,
         })
       } else {
         hostPages.push({
-          page,
-          dcpRank,
+          ...sharedCoords,
           senderRank: hostSender,
           startRow: 0,
           stopRow: blockSize,
@@ -445,7 +614,7 @@ export function buildHiSparseTransferPlan(
           clippedLast: false,
           granularity: 'component-block',
           opCount: 2,
-          opLabel: `2 条整组件块 READ（整页 NoPE + 整页 RoPE）→ CPU 重排`,
+          opLabel: `2 READ（NoPE+RoPE）→ CPU 重排`,
           needsHostReorder: true,
         })
       }
@@ -455,8 +624,7 @@ export function buildHiSparseTransferPlan(
     if (protocol === 'push') {
       if (indexerLayout === 'key-only') {
         indexerPagesD0.push({
-          page,
-          dcpRank,
+          ...sharedCoords,
           senderRank: idxSender,
           startRow,
           stopRow,
@@ -465,13 +633,12 @@ export function buildHiSparseTransferPlan(
           clippedLast,
           granularity: isFull ? 'whole-page' : 'page-row-slice',
           opCount: 1,
-          opLabel: isFull ? `1 条整页 Key WRITE` : `1 条 Key 行切片 [${startRow}, ${stopRow})`,
+          opLabel: isFull ? `1 WRITE（整内核页）` : `1 WRITE（切片 [${startRow},${stopRow})）`,
           needsHostReorder: false,
         })
       } else if (indexerLayout === 'packed-key-scale') {
         indexerPagesD0.push({
-          page,
-          dcpRank,
+          ...sharedCoords,
           senderRank: idxSender,
           startRow,
           stopRow,
@@ -481,14 +648,13 @@ export function buildHiSparseTransferPlan(
           granularity: isFull ? 'whole-page' : 'page-row-slice',
           opCount: isFull ? 1 : 2,
           opLabel: isFull
-            ? `1 条整页 WRITE（Key+Scale 整块）`
-            : `2 条行切片 WRITE（Key [${startRow},${stopRow}) + Scale [${startRow},${stopRow})）`,
+            ? `1 WRITE（整内核页 K+S）`
+            : `2 WRITE（K+S 切片 [${startRow},${stopRow})）`,
           needsHostReorder: false,
         })
       } else {
         indexerPagesD0.push({
-          page,
-          dcpRank,
+          ...sharedCoords,
           senderRank: idxSender,
           startRow,
           stopRow,
@@ -498,16 +664,15 @@ export function buildHiSparseTransferPlan(
           granularity: isFull ? 'component-block' : 'page-row-slice',
           opCount: 2,
           opLabel: isFull
-            ? `2 条整组件块 WRITE（整页 Key + 整页 Scale）`
-            : `2 条行切片 WRITE（Key [${startRow},${stopRow}) + Scale [${startRow},${stopRow})）`,
+            ? `2 WRITE（整组件块 K+S）`
+            : `2 WRITE（K+S 切片 [${startRow},${stopRow})）`,
           needsHostReorder: false,
         })
       }
     } else {
       const splitOps = indexerLayout === 'split-key-scale' ? 2 : 1
       indexerPagesD0.push({
-        page,
-        dcpRank,
+        ...sharedCoords,
         senderRank: idxSender,
         startRow: 0,
         stopRow: blockSize,
@@ -518,8 +683,8 @@ export function buildHiSparseTransferPlan(
         opCount: splitOps,
         opLabel:
           splitOps === 1
-            ? `1 条整页 READ（${indexerLayout === 'packed-key-scale' ? 'Key+Scale' : 'Key'} 整块）`
-            : `2 条整组件块 READ（整页 Key + 整页 Scale）`,
+            ? `1 READ（整内核页）`
+            : `2 READ（整组件块 K+S）`,
         needsHostReorder: false,
       })
     }
@@ -547,18 +712,18 @@ export function buildHiSparseTransferPlan(
     if (mainLayout === 'token-fused') {
       mainGranularityTag = hasClipped ? 'mixed' : 'block'
       mainVerdict = hasClipped
-        ? '按整页块 WRITE（连续满页合并）+ 边界页按有效 token 行切片 WRITE'
-        : '按整页块 WRITE（相邻连续页通过 _contiguous_page_ranges 合并成单次大 WRITE）'
+        ? '连续满页合并为单次大 WRITE；仅持有边界 stripe 的 rank 裁剪有效行。'
+        : '相邻连续页经 _contiguous_page_ranges 合并为单次大 WRITE。'
     } else {
       mainGranularityTag = 'token'
-      mainVerdict = '逐 token 逐行 WRITE！（Host Source 要求 NoPE/RoPE 交错，每个有效 token 发 2 条 WRITE）'
+      mainVerdict = 'Host 要求 NoPE/RoPE 交错，Push 无法远端重排，每个有效 token 发 2 条 WRITE。'
     }
   } else {
     mainGranularityTag = 'block'
     mainVerdict =
       mainLayout === 'token-fused'
-        ? '按整页块 READ（无边界页裁剪，相邻连续页合并）'
-        : '按整组件块 READ（整页 NoPE + 整页 RoPE，非逐 token！）→ Decode CPU 本地 _reorder_host_pages 重排'
+        ? '无边界页裁剪，整页 READ 且相邻连续页合并。'
+        : '按整页读 NoPE + RoPE 两块（非逐 token），读完后在 Decode CPU 原地 _reorder_host_pages 重排。'
   }
 
   let indexerVerdict: string
@@ -567,12 +732,12 @@ export function buildHiSparseTransferPlan(
     indexerGranularityTag = hasClipped ? 'mixed' : 'block'
     indexerVerdict = hasClipped
       ? indexerLayout === 'packed-key-scale'
-        ? '满页整块 WRITE；边界页拆为 Key + Scale 2 段行切片 WRITE（不覆盖空洞）'
-        : '满页按整页/整组件块 WRITE；边界页按有效行切片 WRITE'
-      : '全部按整页/整组件块 WRITE（非逐 token）'
+        ? '满页整块写；边界页拆为 Key + Scale 两段切片，避免踩无效槽位。'
+        : '满页按整页/整组件写；边界页按有效行切片。'
+      : '全部按整页/整组件块 WRITE（非逐 token）。'
   } else {
     indexerGranularityTag = 'block'
-    indexerVerdict = '全部按整页/整组件块 READ（普通 Mooncake Pull，无边界页裁剪）'
+    indexerVerdict = '普通 Mooncake Pull 整页/整组件块 READ，无边界页裁剪。'
   }
 
   return {
@@ -582,6 +747,7 @@ export function buildHiSparseTransferPlan(
     startToken,
     endToken,
     blockSize,
+    blocks,
     mainVerdict,
     mainGranularityTag,
     indexerVerdict,

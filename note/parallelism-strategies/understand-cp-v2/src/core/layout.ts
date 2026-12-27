@@ -211,22 +211,19 @@ export function validate(config: Config) {
   }
   if (config.hisparse) {
     if (!config.split) {
-      return 'Decode HiSparse 演示需要开启 P/D 分离（Prefill PCP+DCP+KVOffload → Decode HiSparse）。'
+      return 'Decode HiSparse 需要开启 P/D 分离（仅在 Decode 端启用 HiSparse）。'
     }
     if (config.model !== 'mla') {
-      return '当前 Decode HiSparse Layerwise Push 演示仅支持 MLA / SFA 模型。'
-    }
-    if (!config.kvPool || !config.layerwise) {
-      return '当前 HiSparse 场景（Prefill KVOffload + Layerwise Push → Decode HiSparse）要求同时开启 KV 池化 Store 与 use_layerwise=True。'
+      return '当前 Decode HiSparse P/D 演示仅支持 MLA / SFA 模型。'
     }
     if (config.decodePCP !== 1 || config.decodeDCP !== 1) {
-      return 'Layerwise HiSparse Push 要求 Decode 端 PP=1、PCP=1、DCP=1（对应 Decode 单一 Host Source 页序列）。'
+      return 'Decode HiSparse 要求 Decode 端 PP=1、PCP=1、DCP=1（对应 Decode 单一 Host Source 页序列）。'
     }
-    if (config.decodeTP !== config.tp) {
-      return `Layerwise HiSparse Push 要求 Prefill 与 Decode 的 TP 相等（当前 P TP=${config.tp}，D TP=${config.decodeTP}）。`
+    if (config.layerwise && config.decodeTP !== config.tp) {
+      return `Layerwise Push + HiSparse 要求 Prefill 与 Decode 的 TP 相等（当前 P TP=${config.tp}，D TP=${config.decodeTP}；若需不等 TP 请切至 MemFabric Pull）。`
     }
     if (config.decodeInterleave !== config.interleave) {
-      return `HiSparse Push 要求两端块大小（interleave size）一致（当前 P=${config.interleave}，D=${config.decodeInterleave}）。`
+      return `HiSparse P/D 传输要求两端 interleave size（cp_kv_cache_interleave_size）一致（当前 P=${config.interleave}，D=${config.decodeInterleave}）。`
     }
   }
   return ''
@@ -235,26 +232,6 @@ export function validate(config: Config) {
 export function backendNotes(config: Config) {
   if (config.model !== 'mla' && stages(config).some(s => s.dcp > 1)) {
     return '仅作数学推演。当前 vLLM-Ascend 的 MHA、GQA 和 MQA 路径要求 DCP = 1。'
-  }
-  if (config.hisparse) {
-    if (!config.split) {
-      return 'Decode HiSparse 演示需要开启 P/D 分离（Prefill PCP+DCP+KVOffload → Decode HiSparse）。'
-    }
-    if (config.model !== 'mla') {
-      return '当前 Decode HiSparse Layerwise Push 演示仅支持 MLA / SFA 模型。'
-    }
-    if (!config.kvPool || !config.layerwise) {
-      return '当前 HiSparse 场景（Prefill KVOffload + Layerwise Push → Decode HiSparse）要求同时开启 KV 池化 Store 与 use_layerwise=True。'
-    }
-    if (config.decodePCP !== 1 || config.decodeDCP !== 1) {
-      return 'Layerwise HiSparse Push 要求 Decode 端 PP=1、PCP=1、DCP=1（对应 Decode 单一 Host Source 页序列）。'
-    }
-    if (config.decodeTP !== config.tp) {
-      return `Layerwise HiSparse Push 要求 Prefill 与 Decode 的 TP 相等（当前 P TP=${config.tp}，D TP=${config.decodeTP}）。`
-    }
-    if (config.decodeInterleave !== config.interleave) {
-      return `HiSparse Push 要求两端块大小（interleave size）一致（当前 P=${config.interleave}，D=${config.decodeInterleave}）。`
-    }
   }
   return ''
 }

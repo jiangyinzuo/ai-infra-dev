@@ -66,6 +66,8 @@ export type CommOpKind =
   | 'pd-kv-transfer'
   | 'hisparse-push-host'
   | 'hisparse-push-indexer'
+  | 'hisparse-pull-host'
+  | 'hisparse-pull-indexer'
   | 'hisparse-host-fetch'
   | 'pool-put'
   | 'pool-load'

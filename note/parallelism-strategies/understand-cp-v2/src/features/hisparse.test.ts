@@ -157,28 +157,152 @@ describe('HiSparse Push/Pull model: _PushDcpStripe, replica ownership, RDMA gran
     }
   })
 
-  it('auto-normalizes when toggling HiSparse ON and persists cleanly through storage round-trip', () => {
-    // Start from colocated GQA and toggle HiSparse ON -> snaps cleanly to valid PD + MLA + Offload + HiSparse
+  it('supports all 4 combinations of {Push, Pull} x {kvPool=false, kvPool=true} independently of KV pooling', () => {
+    const base = preset('hisparse')
+    const visible = indices([0, base.config.tokens])
+
+    // 1) Pure Layerwise Push (kvPool=false, layerwise=true): NO pool-put, HAS per-layer Host & Indexer Push
+    const purePush = update(base, { type: 'configure', changes: { kvPool: false } })
+    assert.equal(purePush.config.hisparse, true)
+    assert.equal(purePush.config.kvPool, false)
+    assert.equal(validate(purePush.config), '')
+    const purePushStages = buildStages(purePush.config)
+    const purePushSteps = buildForwardSteps(purePushStages, purePush.input, false, true, true)
+    assert.equal(purePushSteps.some(s => s.commOp?.kind === 'pool-put' || s.commOp?.kind === 'pool-load'), false)
+    assert.ok(purePushSteps.some(s => s.id === 'p-l0-hisparse-push-host'))
+    assert.ok(purePushSteps.some(s => s.id === 'p-l1-hisparse-push-indexer'))
+    assert.ok(purePushSteps.some(s => s.id === 'd-hisparse-fetch-l1'))
+
+    // 2) Pure MemFabric Pull (kvPool=false, layerwise=false): supports unequal P/D TP! Bulk Pull Host + Indexer
+    const purePull = update(purePush, {
+      type: 'configure',
+      changes: { layerwise: false, tp: 4, pcp: 1, dcp: 2, decodeTP: 2 },
+    })
+    assert.equal(purePull.config.hisparse, true)
+    assert.equal(validate(purePull.config), '')
+    const purePullStages = buildStages(purePull.config)
+    const purePullSteps = buildForwardSteps(purePullStages, purePull.input, false, false, true)
+    const pullHost = purePullSteps.find(s => s.id === 'd-hisparse-pull-host')!
+    const pullIdx = purePullSteps.find(s => s.id === 'd-hisparse-pull-indexer')!
+    assert.ok(pullHost && pullIdx)
+    assert.equal(purePullSteps.some(s => s.commOp?.kind === 'pool-put' || s.commOp?.kind === 'pool-load'), false)
+    // Bulk Pull across 2 layers: 15 positions * 2 layers = 30 Host flights; 15 * 2 layers * 2 D ranks = 60 Indexer flights
+    const pullHostFlights = buildStepFlights(pullHost, purePullStages, purePull.input, visible, 'pull')
+    const pullIdxFlights = buildStepFlights(pullIdx, purePullStages, purePull.input, visible, 'pull')
+    assert.equal(pullHostFlights.length, 30)
+    assert.equal(pullIdxFlights.length, 60)
+
+    // 3) Bulk Pool Put + MemFabric Pull (kvPool=true, layerwise=false): P writes Pool, D Pulls from P (no Pool Load)
+    const poolPull = update(base, { type: 'configure', changes: { layerwise: false } })
+    assert.equal(poolPull.config.hisparse, true)
+    assert.equal(poolPull.config.kvPool, true)
+    assert.equal(validate(poolPull.config), '')
+    const poolPullStages = buildStages(poolPull.config)
+    const poolPullSteps = buildForwardSteps(poolPullStages, poolPull.input, true, false, true)
+    assert.ok(poolPullSteps.some(s => s.id === 'p-pool-put'))
+    assert.ok(poolPullSteps.some(s => s.id === 'd-hisparse-pull-host'))
+    assert.ok(poolPullSteps.some(s => s.id === 'd-hisparse-pull-indexer'))
+    assert.equal(poolPullSteps.some(s => s.commOp?.kind === 'pool-load'), false)
+  })
+
+  it('auto-normalizes when toggling HiSparse ON without forcing kvPool or layerwise, and persists cleanly', () => {
+    // Start from GQA (kvPool=false, layerwise=false) and toggle HiSparse ON -> keeps kvPool=false & layerwise=false!
     const gqa = preset('gqa')
     const enabled = update(gqa, { type: 'configure', changes: { hisparse: true } })
     assert.equal(validate(enabled.config), '')
     assert.equal(enabled.config.hisparse, true)
     assert.equal(enabled.config.split, true)
     assert.equal(enabled.config.model, 'mla')
-    assert.equal(enabled.config.kvPool, true)
-    assert.equal(enabled.config.layerwise, true)
+    assert.equal(enabled.config.kvPool, false)
+    assert.equal(enabled.config.layerwise, false)
     assert.equal(enabled.config.decodePCP, 1)
     assert.equal(enabled.config.decodeDCP, 1)
-    assert.equal(enabled.config.decodeTP, enabled.config.tp)
 
     // Storage round-trip preserves hisparse=true
     const restored = deserializeState(JSON.parse(JSON.stringify(serializeState(enabled))))
     assert.equal(restored.config.hisparse, true)
 
-    // Switching off kvPool auto-disables hisparse with notice instead of wedging
-    const disabled = update(enabled, { type: 'configure', changes: { kvPool: false } })
-    assert.equal(disabled.config.hisparse, false)
-    assert.equal(validate(disabled.config), '')
-    assert.ok(disabled.notice.includes('HiSparse'))
+    // Switching to colocated (split=false) auto-disables hisparse cleanly
+    const colocated = update(enabled, { type: 'configure', changes: { split: false } })
+    assert.equal(colocated.config.hisparse, false)
+    assert.equal(validate(colocated.config), '')
+    assert.ok(colocated.notice.includes('HiSparse'))
+  })
+
+  it('distinguishes virtual block (B_v), manager physical block (B_m), DCP stripe (I), and kernel block (B_k) via map_push_blocks', () => {
+    // 1) P.dcp=2, I=4, B_k=4, B_m=4 (scale=1) on [0, 15):
+    //    P virtual block B_v = 2 * 4 = 8 -> P needs 2 virtual/physical blocks (#3, #1) per rank
+    //    D Host (DCP=1) needs 4 physical blocks (#5, #2, #1, #6)
+    const stateDcp2 = update(preset('hisparse'), { type: 'configure', changes: { dcp: 2, interleave: 4, decodeInterleave: 4 } })
+    const [p2, d2] = buildStages(stateDcp2.config)
+    const planBasic = buildHiSparseTransferPlan(p2, d2, {
+      protocol: 'push',
+      mainLayout: 'token-fused',
+      indexerLayout: 'packed-key-scale',
+      startToken: 0,
+      endToken: 15,
+    })
+    assert.equal(planBasic.blocks.kernelBlockSize, 4)
+    assert.equal(planBasic.blocks.interleave, 4)
+    assert.equal(planBasic.blocks.managerBlockSize, 4)
+    assert.equal(planBasic.blocks.blockSizeScale, 1)
+    assert.equal(planBasic.blocks.prefillVirtualBlockSize, 8)
+    assert.equal(planBasic.blocks.prefillNumVirtualBlocks, 2)
+    assert.equal(planBasic.blocks.totalGlobalKernelBlocks, 4)
+    assert.ok(planBasic.blocks.prefillMgrPhysBlocks.every(id => id > 0))
+    assert.ok(planBasic.blocks.decodeHostPhysBlocks.every(id => id > 0))
+    // Both r=0 (K0) and r=1 (K1) read V0 -> p_blocks[0] (#3), writing to distinct D Host blocks (#5 vs #2)!
+    assert.equal(planBasic.hostPages[0].prefillVirtualBlock, 0)
+    assert.equal(planBasic.hostPages[0].prefillPhysKernelId, 3)
+    assert.equal(planBasic.hostPages[0].decodeHostPhysBlock, 5)
+    assert.equal(planBasic.hostPages[1].prefillVirtualBlock, 0)
+    assert.equal(planBasic.hostPages[1].prefillPhysKernelId, 3)
+    assert.equal(planBasic.hostPages[1].decodeHostPhysBlock, 2)
+    assert.equal(planBasic.hostPages[2].prefillVirtualBlock, 1)
+    assert.equal(planBasic.hostPages[2].prefillPhysKernelId, 1)
+    assert.equal(planBasic.hostPages[2].decodeHostPhysBlock, 1)
+
+    // 2) Multi-kernel-block stripe + virtual block splitting:
+    //    P.dcp=2, I=8, B_k=4, B_m=8 (scale=2, B_v=16) on [1, 21) (mirrors test_hisparse_pd.py case 8 & 9!)
+    const stateMulti = update(preset('hisparse'), {
+      type: 'configure',
+      changes: { tokens: 22, dcp: 2, interleave: 8, decodeInterleave: 8 },
+    })
+    const [pm, dm] = buildStages(stateMulti.config)
+    const planMulti = buildHiSparseTransferPlan(pm, dm, {
+      protocol: 'push',
+      mainLayout: 'token-fused',
+      indexerLayout: 'key-only',
+      startToken: 1,
+      endToken: 21,
+      kernelBlockSize: 4,
+      managerBlockSize: 8,
+    })
+    assert.equal(planMulti.blocks.kernelBlockSize, 4)
+    assert.equal(planMulti.blocks.interleave, 8)
+    assert.equal(planMulti.blocks.managerBlockSize, 8)
+    assert.equal(planMulti.blocks.blockSizeScale, 2)
+    assert.equal(planMulti.blocks.kernelBlocksPerStripe, 2)
+    assert.equal(planMulti.blocks.prefillVirtualBlockSize, 16)
+    assert.equal(planMulti.blocks.prefillNumVirtualBlocks, 2) // V0 [0..15], V1 [16..20]
+    assert.equal(planMulti.blocks.totalGlobalKernelBlocks, 6) // K0..K5
+    // K0, K1 belong to stripe 0 (r=0, V0 -> #3*2+0=#6, #3*2+1=#7); K0 is head-clipped [1,4), K1 is full [0,4)
+    assert.equal(planMulti.hostPages[0].dcpRank, 0)
+    assert.equal(planMulti.hostPages[0].prefillPhysKernelId, 6)
+    assert.equal(planMulti.hostPages[0].startRow, 1)
+    assert.equal(planMulti.hostPages[1].dcpRank, 0)
+    assert.equal(planMulti.hostPages[1].prefillPhysKernelId, 7)
+    assert.equal(planMulti.hostPages[1].startRow, 0)
+    // K2, K3 belong to stripe 1 (r=1, V0 -> #3*2+0=#6, #3*2+1=#7); neither clipped!
+    assert.equal(planMulti.hostPages[2].dcpRank, 1)
+    assert.equal(planMulti.hostPages[2].clippedFirst, false)
+    assert.equal(planMulti.hostPages[3].dcpRank, 1)
+    assert.equal(planMulti.hostPages[3].clippedLast, false)
+    // K4, K5 belong to stripe 2 (r=0, V1 -> #1*2+0=#2, #1*2+1=#3); K5 is tail-clipped [0,1)!
+    assert.equal(planMulti.hostPages[4].prefillVirtualBlock, 1)
+    assert.equal(planMulti.hostPages[4].prefillPhysKernelId, 2)
+    assert.equal(planMulti.hostPages[5].prefillPhysKernelId, 3)
+    assert.equal(planMulti.hostPages[5].stopRow, 1)
+    assert.equal(planMulti.hostPages[5].clippedLast, true)
   })
 })

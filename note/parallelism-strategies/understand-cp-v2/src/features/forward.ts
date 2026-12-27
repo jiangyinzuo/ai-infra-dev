@@ -456,12 +456,16 @@ export function buildForwardSteps(
   // Effective layerwise modes:
   // - Pool layerwise: AscendStoreConnector(use_layerwise=True)
   // - PD P2P layerwise push: MooncakeLayerwiseConnector
-  // - HiSparse mode: Prefill(PCP+DCP+AscendStore KVOffload) + MemFabric Layerwise Push -> Decode HiSparse (Shared Host Source + NPU Indexer)
-  const hisparseMode = Boolean(hisparse && decodeStage && kvPool && layerwise)
+  // - HiSparse mode (independent of kvPool & Push/Pull):
+  //   - hisparsePush (layerwise=True): P -> D MemFabric Layerwise Push (+ optional Prefill AscendStore KVOffload)
+  //   - hisparsePull (layerwise=False): D <- P MemFabric Pull (+ optional Prefill bulk KVOffload)
+  const hisparseMode = Boolean(hisparse && decodeStage)
+  const hisparsePush = hisparseMode && layerwise
+  const hisparsePull = hisparseMode && !layerwise
   const poolLayerwise = kvPool && layerwise
   const pdLayerwisePush = Boolean(decodeStage) && !kvPool && layerwise
   const anyLayerwiseTransfer = poolLayerwise || pdLayerwisePush
-  const hsSummary = hisparseMode && decodeStage ? hisparseSummary(prefillStage, decodeStage) : null
+  const hsSummary = hisparseMode && decodeStage ? hisparseSummary(prefillStage, decodeStage, layerwise ? 'push' : 'pull') : null
   // Real vllm-ascend save_kv_layer timing:
   // - Standard MHA/GQA/MQA: @maybe_transfer_kv_layer wraps unified_attention_with_output -> fires right AFTER Attention (O), BEFORE W_O!
   // - MLA: maybe_save_kv_layer_to_connector runs inside AscendMLAImpl.forward right AFTER o_proj (W_O -> Y)!
@@ -558,7 +562,9 @@ export function buildForwardSteps(
     layerCount: numLayers,
     title: `初始状态 · 等待 Prefill${multi ? `（共 ${numLayers} 层）` : ''}`,
     description: hisparseMode
-      ? `D-first Proxy 已先向 Decode 分配共享 Host Source（仅 D0 注册 MR）与各卡 NPU Indexer 块并发布元数据。Prefill 开启 PCP=${prefillStage.pcp}、DCP=${prefillStage.dcp} 与 AscendStore KV Offload（复用缓冲），${multi ? `共 ${numLayers} 层（${rangeLabel}）` : ''}逐层落盘并经 MemFabric Push 直写 Decode HiSparse。`
+      ? hisparsePush
+        ? `D-first Proxy 已先向 Decode 分配共享 Host Source（仅 D0 注册 MR）与各卡 NPU Indexer 块并发布元数据。Prefill（PCP=${prefillStage.pcp}、DCP=${prefillStage.dcp}${kvPool ? '、AscendStore KV Offload 复用缓冲' : '、无池化'}）${multi ? `共 ${numLayers} 层（${rangeLabel}）` : ''}逐层经 MemFabric Push 直写 Decode HiSparse。`
+        : `P-first MemFabric Pull 模式：Prefill（PCP=${prefillStage.pcp}、DCP=${prefillStage.dcp}${kvPool ? '、含 Prefill 池化 Store' : '、无池化'}）先算完全部${multi ? ` ${numLayers} 层（${rangeLabel}）` : ''}，随后由 Decode HiSparse 主动按整页 RDMA READ 拉取 Main KV 至共享 Host Source（仅 D0 注册 MR）与 Indexer KV 至各卡 NPU。`
       : `输入 ${prompt} 个 token（${pcpPartitionShort(prefillStage)}${plan.truncated ? `；末位 ${plan.last} 留给 D` : ''}）` +
         `${multi ? `，展示 ${numLayers} 个 Transformer 层（${rangeLabel} 独立 KVCache Lane）` : ''}` +
         `${anyLayerwiseTransfer ? '，已开启 use_layerwise=True 逐层流水传输' : ''}，所有激活与 KVCache${kvPool ? '（含池化 Store）' : ''}均为空。`,
@@ -659,72 +665,75 @@ export function buildForwardSteps(
           : undefined,
       })
       poolState[l] = { prefill: 'resident' }
+    }
 
-      if (hisparseMode && decodeStage && hostState && hsSummary) {
-        const hasPrefix = plan.prefix > 0
-        const stripes = allDcpStripeBounds(prefillStage, 0, plan.prefix)
-        const clippedTail = stripes.find(b => b.pageWrites.some(w => w.clippedLast))
-        const clipNote = clippedTail
-          ? `边界页裁剪（_PushDcpStripe）：仅持有全局末页的 dcp_rank=${clippedTail.dcpRank} 将末页裁为 [0, ${clippedTail.lastPageStopRow})（不写位置 ${plan.last} 留给 D replay），其余 DCP 分片整页写入。`
-          : `当前 [0, ${plan.prefix}) 对齐块大小 B=${hsSummary.blockSize}，各 DCP 分片均整页写入。`
-        const hostSenders = hsSummary.hostPushRanks.map(id => `P${id}`).join('、')
-        const idxSenders = hsSummary.indexerPushRanksByD
-          .map((ranks, dId) => `D${dId}←{${ranks.map(id => `P${id}`).join(',')}}`)
-          .join('；')
+    if (hisparsePush && decodeStage && hostState && hsSummary) {
+      const hasPrefix = plan.prefix > 0
+      const stripes = allDcpStripeBounds(prefillStage, 0, plan.prefix)
+      const clippedTail = stripes.find(b => b.pageWrites.some(w => w.clippedLast))
+      const clipNote = clippedTail
+        ? `边界页裁剪（_PushDcpStripe）：仅持有全局末页的 dcp_rank=${clippedTail.dcpRank} 将末页裁为 [0, ${clippedTail.lastPageStopRow})（不写位置 ${plan.last} 留给 D replay），其余 DCP 分片整页写入。`
+        : `当前 [0, ${plan.prefix}) 对齐块大小 B=${hsSummary.blockSize}，各 DCP 分片均整页写入。`
+      const hostSenders = hsSummary.hostPushRanks.map(id => `P${id}`).join('、')
+      const idxSenders = hsSummary.indexerPushRanksByD
+        .map((ranks, dId) => `D${dId}←{${ranks.map(id => `P${id}`).join(',')}}`)
+        .join('；')
 
-        syncHostSnapshots()
-        const hostsNow = cloneHosts(hostState)!
-        hostsNow[l] = { ...hostsNow[l], prefix: hasPrefix ? 'receiving' : 'empty' }
-        steps.push({
-          id: multi ? `p-l${l}-hisparse-push-host` : 'p-hisparse-push-host',
-          phase: 'handoff',
-          phaseLabel: 'Push Host',
-          layer: l,
-          layerCount: numLayers,
-          title: `P → D Host · Push Main KV（共享 Host · ${plan.prefix} 行）`,
-          description: `MemFabric URMA WRITE：仅 D0 归属的 P 副本组（${hostSenders}）将 L${l} Main MLA KV 写入 Decode CPU 共享 Host Source（Token-Fused，仅 D0 注册 MR，避免重复写）。${clipNote}`,
-          stages: prefillStages(basePrefillDom),
-          pool: poolState[0],
-          poolLayers: clonePools(poolState),
-          hostLayers: hostsNow,
-          commOp: hasPrefix
-            ? { kind: 'hisparse-push-host', side: 'D', domain: 'prefill', label: `L${l} Push Main KV → Host`, layer: l }
-            : undefined,
-          handoff: 'active',
-          nextTokenReady: false,
-          justSampledNext: false,
-        })
-        stampedHostIdx = steps.length
-        hostState[l].prefix = hasPrefix ? 'resident' : 'empty'
+      syncHostSnapshots()
+      const hostsNow = cloneHosts(hostState)!
+      hostsNow[l] = { ...hostsNow[l], prefix: hasPrefix ? 'receiving' : 'empty' }
+      steps.push({
+        id: multi ? `p-l${l}-hisparse-push-host` : 'p-hisparse-push-host',
+        phase: 'handoff',
+        phaseLabel: 'Push Host',
+        layer: l,
+        layerCount: numLayers,
+        title: `P → D Host · Push Main KV（共享 Host · ${plan.prefix} 行）`,
+        description: `${!kvPool ? `${timingNote} ` : ''}MemFabric URMA WRITE：仅 D0 归属的 P 副本组（${hostSenders}）将 L${l} Main MLA KV 写入 Decode CPU 共享 Host Source（Token-Fused，仅 D0 注册 MR，避免重复写）。${clipNote}`,
+        stages: prefillStages(basePrefillDom),
+        pool: poolState?.[0],
+        poolLayers: clonePools(poolState),
+        hostLayers: hostsNow,
+        commOp: hasPrefix
+          ? { kind: 'hisparse-push-host', side: 'D', domain: 'prefill', label: `L${l} Push Main KV → Host`, layer: l }
+          : undefined,
+        handoff: 'active',
+        nextTokenReady: false,
+        justSampledNext: false,
+      })
+      stampedHostIdx = steps.length
+      hostState[l].prefix = hasPrefix ? 'resident' : 'empty'
 
-        const dPrefixNow = withLayer(dPrefixCache, l, hasPrefix ? 'receiving' : 'empty')
-        const unlockAfterIdx = !beforeWO && isLastLayer && plan.prefix === prompt && !prefillStage.sp
-        steps.push({
-          id: multi ? `p-l${l}-hisparse-push-indexer` : 'p-hisparse-push-indexer',
-          phase: 'handoff',
-          phaseLabel: 'Push Indexer',
-          layer: l,
-          layerCount: numLayers,
-          title: `P → D NPU · Push Indexer KV（各 D 卡 · ${plan.prefix} 行）`,
-          description:
-            `MemFabric URMA WRITE：按 D rank 分别由归属 P 副本组（${idxSenders}）推送 L${l} Indexer KV 至每张 Decode NPU（共用 _PushDcpStripe 边界页裁剪）。复用该层缓冲前调用 wait_for_layer_reuse 等待 WRITE 完成` +
-            (isLastLayer ? '，所有层完成后发送 DONE 通知 D 端解锁。' : `，随后安全复用缓冲推进至 L${l + 1}。`),
-          stages: prefillStages(basePrefillDom, { dPrefixOverride: dPrefixNow }),
-          pool: poolState[0],
-          poolLayers: clonePools(poolState),
-          commOp: hasPrefix
-            ? { kind: 'hisparse-push-indexer', side: 'D', domain: 'prefill', label: `L${l} Push Indexer → D NPU`, layer: l }
-            : undefined,
-          handoff: 'active',
-          nextTokenReady: unlockAfterIdx,
-          justSampledNext: unlockAfterIdx,
-          producedToken: unlockAfterIdx
-            ? { pos: prompt, char: nextChar, id: nextId, label: '首个生成 token' }
-            : undefined,
-        })
-        dPrefixCache[l] = hasPrefix ? 'resident' : 'empty'
-      }
-    } else if (pdLayerwisePush && decodeStage) {
+      const dPrefixNow = withLayer(dPrefixCache, l, hasPrefix ? 'receiving' : 'empty')
+      const unlockAfterIdx = !beforeWO && isLastLayer && plan.prefix === prompt && !prefillStage.sp
+      steps.push({
+        id: multi ? `p-l${l}-hisparse-push-indexer` : 'p-hisparse-push-indexer',
+        phase: 'handoff',
+        phaseLabel: 'Push Indexer',
+        layer: l,
+        layerCount: numLayers,
+        title: `P → D NPU · Push Indexer KV（各 D 卡 · ${plan.prefix} 行）`,
+        description:
+          `MemFabric URMA WRITE：按 D rank 分别由归属 P 副本组（${idxSenders}）推送 L${l} Indexer KV 至每张 Decode NPU（共用 _PushDcpStripe 边界页裁剪）。` +
+          (kvPool
+            ? `复用该层缓冲前调用 wait_for_layer_reuse 等待 WRITE 完成`
+            : `后台 WRITE 与后续层计算并行掩盖`) +
+          (isLastLayer ? '，所有层完成后发送 DONE 通知 D 端解锁。' : `，随后推进至 L${l + 1}。`),
+        stages: prefillStages(basePrefillDom, { dPrefixOverride: dPrefixNow }),
+        pool: poolState?.[0],
+        poolLayers: clonePools(poolState),
+        commOp: hasPrefix
+          ? { kind: 'hisparse-push-indexer', side: 'D', domain: 'prefill', label: `L${l} Push Indexer → D NPU`, layer: l }
+          : undefined,
+        handoff: 'active',
+        nextTokenReady: unlockAfterIdx,
+        justSampledNext: unlockAfterIdx,
+        producedToken: unlockAfterIdx
+          ? { pos: prompt, char: nextChar, id: nextId, label: '首个生成 token' }
+          : undefined,
+      })
+      dPrefixCache[l] = hasPrefix ? 'resident' : 'empty'
+    } else if (!poolLayerwise && pdLayerwisePush && decodeStage) {
       const hasPrefix = plan.prefix > 0
       const dPrefixNow = withLayer(dPrefixCache, l, hasPrefix ? 'receiving' : 'empty')
       const unlockOnThisStep = !beforeWO && isLastLayer && plan.prefix === prompt && !prefillStage.sp
@@ -1094,7 +1103,103 @@ export function buildForwardSteps(
     }
   } else if (!anyLayerwiseTransfer) {
     // Bulk P/D handoff (use_layerwise=False)
-    if (kvPool && poolState) {
+    if (hisparsePull && hostState && hsSummary) {
+      if (kvPool && poolState) {
+        const receivingPools = sequence(numLayers, () => ({ prefill: 'receiving' as CellPhase }))
+        steps.push({
+          id: 'p-pool-put',
+          phase: 'handoff',
+          phaseLabel: 'P 池化写',
+          layerCount: numLayers,
+          title: `P · ${multi ? `批量写池 (${rangeLabel} · ` : '批量写入池化 Store ('}${plan.prefill} 行)`,
+          description: `Prefill 整步完成后触发 wait_for_save，${poolDedupPhrase()}，将${multi ? ` ${rangeLabel}` : ''} ${plan.prefill} 行写入 MemCache（供后续 Prefill 前缀复用；Decode HiSparse 不读池，下一步主动 MemFabric Pull）。`,
+          stages: {
+            P: stageState({ prefill: makePSettled(layerArr(numLayers, 'reading')) }),
+            D: emptyStage(),
+          },
+          pool: receivingPools[0],
+          poolLayers: receivingPools,
+          commOp: { kind: 'pool-put', side: 'P', domain: 'prefill', label: multi ? `批量 Pool Put (${rangeLabel})` : 'Pool Store Put' },
+          handoff: 'active',
+          nextTokenReady: false,
+          justSampledNext: false,
+        })
+        for (let l = 0; l < numLayers; l++) poolState[l] = { prefill: 'resident' }
+      }
+
+      const isDirectDecode = plan.prefix === prompt
+      const hasPrefix = plan.prefix > 0
+      const hostSources = hsSummary.hostPushRanks.map(id => `P${id}`).join('、')
+
+      syncHostSnapshots()
+      const hostsPulling = sequence(numLayers, () => ({
+        prefix: (hasPrefix ? 'receiving' : 'empty') as CellPhase,
+        replay: 'empty' as CellPhase,
+        decode: 'empty' as CellPhase,
+      }))
+      steps.push({
+        id: 'd-hisparse-pull-host',
+        phase: 'handoff',
+        phaseLabel: 'Pull Host',
+        layerCount: numLayers,
+        title: `D Host ← P · ${multi ? `批量 Pull Main KV (${rangeLabel} · ` : 'Pull Main KV ('}整页 READ)`,
+        description: `Decode 侧 D0（_HiSparsePullThread）主动发起 MemFabric RDMA READ，从 P 副本组 g0（${hostSources}）按整页（不做边界页行裁剪）拉取${multi ? ` ${rangeLabel}` : ''} Main MLA KV 至共享 Host Source；若 P 为 Component-Major 则整组件块读完后在 CPU 执行 _reorder_host_pages 重排。`,
+        stages: {
+          P: stageState({ prefill: makePSettled(layerArr(numLayers, 'reading')) }),
+          D: emptyStage(),
+        },
+        pool: poolState?.[0],
+        poolLayers: clonePools(poolState),
+        hostLayers: hostsPulling,
+        commOp: hasPrefix
+          ? {
+              kind: 'hisparse-pull-host',
+              side: 'D',
+              domain: 'prefill',
+              label: multi ? `批量 Pull Main KV (${rangeLabel})` : 'Pull Main KV ← P (READ)',
+            }
+          : undefined,
+        handoff: 'active',
+        nextTokenReady: false,
+        justSampledNext: false,
+      })
+      stampedHostIdx = steps.length
+      for (let l = 0; l < numLayers; l++) hostState[l].prefix = hasPrefix ? 'resident' : 'empty'
+
+      steps.push({
+        id: 'd-hisparse-pull-indexer',
+        phase: 'handoff',
+        phaseLabel: 'Pull Indexer',
+        layerCount: numLayers,
+        title: `D NPU ← P · ${multi ? `批量 Pull Indexer KV (${rangeLabel} · ` : 'Pull Indexer KV ('}整页 READ)`,
+        description: isDirectDecode
+          ? `Decode 各卡主动发起 MemFabric RDMA READ，从 P 副本组 g0（${hostSources}）按整页拉取${multi ? ` ${rangeLabel}` : ''} Indexer KV 至本地 NPU（共 ${prompt} 行），位置 ${prompt}「${nextChar}」就绪进入 Decode。`
+          : `Decode 各卡主动发起 MemFabric RDMA READ，从 P 副本组 g0（${hostSources}）按整页拉取${multi ? ` ${rangeLabel}` : ''} Indexer KV 至本地 NPU（复用前 ${plan.prefix} 行前缀），末位 ${plan.last} 交由 D 首步 Replay 写入。`,
+        stages: {
+          P: stageState({ prefill: makePSettled(layerArr(numLayers, 'reading')) }),
+          D: stageState({ prefill: domain({ layerCaches: layerArr(numLayers, hasPrefix ? 'receiving' : 'empty') }) }),
+        },
+        pool: poolState?.[0],
+        poolLayers: clonePools(poolState),
+        commOp: hasPrefix
+          ? {
+              kind: 'hisparse-pull-indexer',
+              side: 'D',
+              domain: 'prefill',
+              label: multi ? `批量 Pull Indexer (${rangeLabel})` : 'Pull Indexer ← P (READ)',
+            }
+          : undefined,
+        handoff: 'active',
+        nextTokenReady: isDirectDecode,
+        justSampledNext: isDirectDecode,
+        producedToken: isDirectDecode
+          ? { pos: prompt, char: nextChar, id: nextId, label: '首个生成 token' }
+          : undefined,
+      })
+      for (let l = 0; l < numLayers; l++) {
+        dPrefixCache[l] = hasPrefix ? 'resident' : 'empty'
+      }
+    } else if (kvPool && poolState) {
       const receivingPools = sequence(numLayers, () => ({ prefill: 'receiving' as CellPhase }))
       steps.push({
         id: 'p-pool-put',
@@ -1358,7 +1463,7 @@ export function buildForwardSteps(
           ? `位置 ${plan.last} · Q / KV 投影 → 写 NPU Indexer & 镜像写 Host Source`
           : `位置 ${plan.last} · ${replayNeedsPcpKvGather ? 'Q / KV 投影' : 'Q / KV 投影与写 KVCache'}`,
         description: hisparseMode
-          ? `投影位置 ${plan.last} 的 Q、Main KV 与 Indexer KV：本地写入各卡${multi ? ` L${l}` : ''} NPU Indexer，并经 Eager Host Mirroring 同步写入共享 Host Source（补齐被边界页裁剪留出的位置 ${plan.last}，共 ${prompt} 行），释放 X。`
+          ? `投影位置 ${plan.last} 的 Q、Main KV 与 Indexer KV：本地写入各卡${multi ? ` L${l}` : ''} NPU Indexer，并经 Eager Host Mirroring 同步写入共享 Host Source（${hisparsePush ? `补齐被边界页裁剪留出的位置 ${plan.last}` : `写入位置 ${plan.last}`}，共 ${prompt} 行），释放 X。`
           : replayNeedsPcpKvGather
             ? `投影位置 ${plan.last} 的 Q 与 KV，释放 X。`
             : `投影位置 ${plan.last} 的 Q、KV，本地${targetCacheRanksText(decodeStage, plan.last)}${multi ? ` L${l}` : ''} KVCache（集齐 ${prompt} 行），释放 X。`,
@@ -2050,7 +2155,7 @@ export function buildForwardSteps(
     layerCount: numLayers,
     title: `${dSide} Decode 完成 · 采样下一个 token`,
     description: hisparseMode
-      ? `位置 ${prompt} 末层输出 Y 经 LM Head 采样出下一 token 并释放 Y。Decode 共享 Host Source（CPU）与各卡 NPU Indexer 均已保留 0–${prompt} 共 ${prompt + 1} 行，Prefill AscendStore 池化 Store 持久保存 ${plan.prefill} 行前缀供后续复用。`
+      ? `位置 ${prompt} 末层输出 Y 经 LM Head 采样出下一 token 并释放 Y。Decode 共享 Host Source（CPU）与各卡 NPU Indexer 均已保留 0–${prompt} 共 ${prompt + 1} 行${kvPool ? `，Prefill AscendStore 池化 Store 持久保存 ${plan.prefill} 行前缀供后续复用` : ''}。`
       : `位置 ${prompt} 末层输出 Y 经 LM Head 采样出下一 token 并释放 Y，${multi ? `${rangeLabel} 各层 ` : ''}KVCache 持久保留 0–${prompt} 共 ${prompt + 1} 行` +
         (kvPool ? `，池化 Store 持久保存 ${plan.prefill} 行前缀供后续复用。` : '。'),
     stages: decodeBaseStages(

@@ -198,8 +198,9 @@ function Tracks({ s, r, state, dispatch, visible, source, activeStep }: StageVie
       const local = on && s.side === 'D' && i === prefix && i < prompt
       const skipped = s.side === 'P' && i >= s.tokens
       const fromPool = cache && kvPool && !hisparse && s.side === 'D' && on && i < prefix
+      const hisparseProtocol = state.config.layerwise ? 'push' : 'pull'
       const hisparseSender = cache && hisparse && source && on && i < prefix
-        ? hisparsePushSourceAt(source.p, s, r.id, i, 'indexer')
+        ? hisparsePushSourceAt(source.p, s, r.id, i, 'indexer', hisparseProtocol)
         : null
       const from = hisparseSender !== null ? `P${hisparseSender}` : !fromPool && part && on && i < prefix ? 'P'+part.sourceAt(i) : ''
       const cellTag = fromPool ? '池' : from || (local && cache ? 'D' : '')
@@ -216,7 +217,7 @@ function Tracks({ s, r, state, dispatch, visible, source, activeStep }: StageVie
         spGathered ? (style === 'kv' ? '经 PCP AllGather 从 pcp_group 其他卡收集' : '经 TP AllGather 从 tp_group 其他卡收集') :
         hisparse && style === 'kv' && i < prompt ? 'HiSparse Top-K：从 CPU Host Source 按需加载至 NPU' :
         fromPool ? `从池化 Store L${layerIdx} 读取` :
-        hisparseSender !== null ? `经 MemFabric Layerwise Push 从 P${hisparseSender} 写入 NPU Indexer` :
+        hisparseSender !== null ? (hisparseProtocol === 'push' ? `经 MemFabric Layerwise Push 从 P${hisparseSender} 写入 NPU Indexer` : `经 MemFabric Pull (RDMA READ) 从 P${hisparseSender} 整页拉入 NPU Indexer`) :
         from ? '复用 '+from+' 的 KVCache' :
         local ? (cache ? (hisparse ? 'D 本地写入 NPU Indexer' : 'D 本地写入 KVCache') : truncated ? 'D 首次计算' : 'D 重算') :
         phase === 'reading' ? (hisparse && cache ? 'Indexer 稀疏打分选 Top-K 页' : '读取中') : '有'
@@ -306,7 +307,7 @@ function Tracks({ s, r, state, dispatch, visible, source, activeStep }: StageVie
           isDecodeHiSparse
             ? 'NPU Indexer · K_I, Scale'
             : isPrefillHiSparse
-              ? '复用缓冲 · Main KV + Indexer'
+              ? (state.config.kvPool ? '复用缓冲 · Main KV + Indexer' : 'KVCache · Main KV + Indexer')
               : mla
                 ? 'KVCache · C, K_R'
                 : 'KVCache · KV 头 ' + rangeText(part?.heads ?? r.kv)
@@ -314,7 +315,7 @@ function Tracks({ s, r, state, dispatch, visible, source, activeStep }: StageVie
         const labelNode = isDecodeHiSparse
           ? <>{prefixTag}NPU Indexer · K<sub>I</sub></>
           : isPrefillHiSparse
-            ? <>{prefixTag}复用槽 · Main+Idx</>
+            ? <>{prefixTag}{state.config.kvPool ? '复用槽 · Main+Idx' : 'KVCache · Main+Idx'}</>
             : mla
               ? <>{prefixTag}KVCache · C, K<sub>R</sub></>
               : <>{prefixTag}KVCache · KV 头 {rangeText(part?.heads ?? r.kv)}</>
@@ -385,7 +386,9 @@ function RankGroup({
   const ids = pageRanks(s,state)
   const setPage = (v:number) => dispatch({ type:'select', side:s.side, id:(v-1)*pageSize })
   const title = {
-    P: state.config.hisparse ? 'Prefill（PCP + DCP + KV Offload · MemFabric Push）' : 'Prefill',
+    P: state.config.hisparse
+      ? `Prefill（${state.config.kvPool ? 'KV Offload + ' : ''}${state.config.layerwise ? 'MemFabric Push' : 'MemFabric Pull'}）`
+      : 'Prefill',
     D: state.config.hisparse ? 'Decode · HiSparse（NPU Indexer + 共享 Host Source）' : 'Decode',
     R: 'Prefill 与 Decode 混部',
   }[s.side]
@@ -423,7 +426,7 @@ function RankGroup({
         {state.config.hisparse && s.side === 'D' ? (
           <span>共享 Host 存 1 份 Main KV（仅 D0 MR）· 每卡存 1 份 NPU Indexer（共 {n} 份）</span>
         ) : state.config.hisparse && s.side === 'P' ? (
-          <span>{n/s.dcp} 个 dcp_group · 复用缓冲存 Main KV + Indexer · 每行存 {copiesPerKV(s)} 份</span>
+          <span>{n/s.dcp} 个 dcp_group · {state.config.kvPool ? '复用缓冲' : 'HBM'}存 Main KV + Indexer · 每行存 {copiesPerKV(s)} 份</span>
         ) : (
           <span>{n/s.dcp} 个 dcp_group · 每行 {s.model === 'mla' ? '压缩 KV' : '每个 KV 头'} 存 {copiesPerKV(s)} 份</span>
         )}
@@ -677,7 +680,7 @@ function PoolLane({
         <span className="stage-badge POOL">POOL</span>
         <strong>{isHiSparse ? 'Prefill KV Offload · AscendStore（MemCache 后端）' : 'KV 池化 Store（MemCache 后端）'}</strong>
         <span className="pool-card-meta">
-          {isHiSparse ? `${headingMeta} · 仅 Prefill 写/恢复前缀（Decode HiSparse 不读池，走下方 MemFabric Push）` : headingMeta}
+          {isHiSparse ? `${headingMeta} · 仅 Prefill 写/恢复前缀（Decode HiSparse 不读池，走下方 MemFabric ${layerwise ? 'Push' : 'Pull'}）` : headingMeta}
         </span>
         <button
           type="button"
@@ -862,7 +865,7 @@ export function Ranks(props: View & { resetNonce?: number }) {
         <div className="legend">
           <span><i className="embed"/>词表 E</span><span><i className="x"/>{inputLabel}</span>
           <span><i className="q"/>Q 投影</span><span><i className="kv"/>{model === 'mla' ? '压缩 KV 投影' : 'K / V 投影'}</span>
-          <span><i className="cache"/>{hisparse ? 'P 复用缓冲' : 'KVCache'}</span>
+          <span><i className="cache"/>{hisparse ? (kvPool ? 'P 复用缓冲' : 'P KVCache') : 'KVCache'}</span>
           {kvPool && <span><i className="pool"/>{hisparse ? 'P 池化 Store' : '池化 Store'}</span>}
           {hisparse && <>
             <span><i className="host"/>D Host Source (CPU)</span>
@@ -927,7 +930,7 @@ export function Ranks(props: View & { resetNonce?: number }) {
                   setAnimNonce(n => n + 1)
                 }}
               />
-              {enabled ? 'True · 逐层' : 'False · 批量'}
+              {hisparse ? (enabled ? 'True · Push (逐层)' : 'False · Pull (批量)') : (enabled ? 'True · 逐层' : 'False · 批量')}
             </label>)}
           </div>
           <div className="layers-switch" role="radiogroup" aria-label="展示层数">
@@ -980,37 +983,51 @@ export function Ranks(props: View & { resetNonce?: number }) {
       />
       <div className={`canvas${animPaused ? ' anim-paused' : ''}${kvCompare ? ' kv-compare-on' : ''}`} id="ranks" ref={ref} data-anim={animNonce % 2} style={{ '--n':visible.length } as CSSProperties}>
         {stages.map((s,i) => <Fragment key={s.side}>
-          {i > 0 && (kvPool
-            ? <>
-                <PoolLane
-                  stages={stages}
-                  state={state}
-                  dispatch={dispatch}
-                  visible={visible}
-                  activeStep={activeStep}
-                  detailsOpen={poolDetailsOpen}
-                  onToggleDetails={() => setPoolDetailsOpen(open => !open)}
-                />
-                {hisparse && (
-                  <HiSparseHostLane
+          {i > 0 && (
+            hisparse ? (
+              <>
+                {kvPool && (
+                  <PoolLane
                     stages={stages}
                     state={state}
                     dispatch={dispatch}
                     visible={visible}
                     activeStep={activeStep}
-                    onJumpToAnalysis={() => {
-                      setHisparseDetailsOpen(true)
-                      requestAnimationFrame(() =>
-                        document.getElementById('hisparse-analysis-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' }),
-                      )
-                    }}
+                    detailsOpen={poolDetailsOpen}
+                    onToggleDetails={() => setPoolDetailsOpen(open => !open)}
                   />
                 )}
+                <HiSparseHostLane
+                  stages={stages}
+                  state={state}
+                  dispatch={dispatch}
+                  visible={visible}
+                  activeStep={activeStep}
+                  onJumpToAnalysis={() => {
+                    setHisparseDetailsOpen(true)
+                    requestAnimationFrame(() =>
+                      document.getElementById('hisparse-analysis-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' }),
+                    )
+                  }}
+                />
               </>
-            : <div className={connectClass}>↓<span><b>{layerwise ? 'P → D Layerwise Push（MooncakeLayerwiseConnector 逐层推送）' : truncated ? '前缀 KVCache 与递归状态交接' : 'KVCache 交接'}</b>{limit ? <>　{limit}</> : <>
+            ) : kvPool ? (
+              <PoolLane
+                stages={stages}
+                state={state}
+                dispatch={dispatch}
+                visible={visible}
+                activeStep={activeStep}
+                detailsOpen={poolDetailsOpen}
+                onToggleDetails={() => setPoolDetailsOpen(open => !open)}
+              />
+            ) : (
+              <div className={connectClass}>↓<span><b>{layerwise ? 'P → D Layerwise Push（MooncakeLayerwiseConnector 逐层推送）' : truncated ? '前缀 KVCache 与递归状态交接' : 'KVCache 交接'}</b>{limit ? <>　{limit}</> : <>
                 {source && <>　绿格 P 卡号为复用来源{layerwise ? '（逐层 Push）' : differs ? (mode === 'push' ? '（Push 按接收卡选择）' : '（Pull 按请求轮换）') : ''}</>}
                 {prefix < tokens && <> · 位置 {prefix} 由 D 本地写入</>}
-              </>}</span></div>)}
+              </>}</span></div>
+            )
+          )}
           <RankGroup
             s={s}
             state={state}
@@ -1049,7 +1066,7 @@ export function Ranks(props: View & { resetNonce?: number }) {
         <div className="hisparse-analysis-wrap" id="hisparse-analysis-section">
           <div className="hisparse-analysis-bar">
             <span className="stage-badge HOST">HOST</span>
-            <strong>跨节点 KV 传输分析：Push vs Pull · 按块 vs 逐 token · PCP/DCP 边界页裁剪</strong>
+            <strong>跨节点 KV 传输分析</strong>
             <button
               type="button"
               className={`host-jump${hisparseDetailsOpen ? ' host-jump-on' : ''}`}
@@ -1059,7 +1076,22 @@ export function Ranks(props: View & { resetNonce?: number }) {
               {hisparseDetailsOpen ? '收起分析面板 ▴' : '展开分析面板 ▾'}
             </button>
           </div>
-          {hisparseDetailsOpen && <HiSparseTransferAnalysis prefillStage={prefill} decodeStage={decode} />}
+          {hisparseDetailsOpen && (
+            <HiSparseTransferAnalysis
+              prefillStage={prefill}
+              decodeStage={decode}
+              protocol={layerwise ? 'push' : 'pull'}
+              kvPool={kvPool}
+              onChangeProtocol={next => {
+                dispatch({ type: 'configure', changes: { layerwise: next === 'push' } })
+                setAnimNonce(n => n + 1)
+              }}
+              onConfigure={changes => {
+                dispatch({ type: 'configure', changes })
+                setAnimNonce(n => n + 1)
+              }}
+            />
+          )}
         </div>
       )}
       <div className="guide" id="guide">

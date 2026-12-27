@@ -1,10 +1,12 @@
 import { useState, type CSSProperties } from 'react'
-import type { Stage } from '../core/layout.ts'
+import type { Config, Stage } from '../core/layout.ts'
 import {
   allDcpStripeBounds,
   buildHiSparseTransferPlan,
   hisparsePushSourceAt,
   hisparseSummary,
+  positiveDivisors,
+  resolveKernelBlockSize,
   type HiSparseTransferProtocol,
   type IndexerLayout,
   type MainKvLayout,
@@ -39,12 +41,14 @@ function PageSlotCard({
   mainLayout,
   indexerLayout,
   protocol,
+  blockSizeScale,
 }: {
   hostPage: RdmaPagePlan
   idxPage: RdmaPagePlan
   mainLayout: MainKvLayout
   indexerLayout: IndexerLayout
   protocol: HiSparseTransferProtocol
+  blockSizeScale: number
 }) {
   const B = hostPage.blockSize
   const baseTok = hostPage.page * B
@@ -55,10 +59,24 @@ function PageSlotCard({
     isPerToken ? styles.pageCardToken : clipped ? styles.pageCardClipped : '',
   ].filter(Boolean).join(' ')
 
+  const physMapTitle =
+    blockSizeScale > 1
+      ? `map_push_blocks: P virtual block ${hostPage.prefillVirtualBlock} → Manager physical block #${hostPage.prefillMgrPhysBlock} × block_size_scale(${blockSizeScale}) + sub(${hostPage.prefillInnerKernel}) = physical kernel block #${hostPage.prefillPhysKernelId} → D Host physical block #${hostPage.decodeHostPhysBlock}`
+      : `map_push_blocks: P virtual block ${hostPage.prefillVirtualBlock} → 查 local_block_ids[${hostPage.prefillVirtualBlock}] = physical block #${hostPage.prefillMgrPhysBlock} → D Host physical block #${hostPage.decodeHostPhysBlock}`
+
   const renderSlotRow = (label: string, validCls: string, perToken: boolean) => (
     <div className={styles.slotRow}>
       <span className={styles.slotRowLabel}>{label}</span>
-      <div className={`${styles.slotCells}${!perToken ? ` ${styles.slotCellsContiguous}` : ''}`} style={{ '--b': B } as CSSProperties}>
+      <div
+        className={[
+          styles.slotCells,
+          !perToken ? styles.slotCellsContiguous : '',
+          B >= 8 ? styles.slotCellsDense : '',
+        ]
+          .filter(Boolean)
+          .join(' ')}
+        style={{ '--b': B } as CSSProperties}
+      >
         {sequence(B, row => {
           const valid = row >= hostPage.startRow && row < hostPage.stopRow
           const tok = baseTok + row
@@ -79,9 +97,9 @@ function PageSlotCard({
               title={
                 valid
                   ? perToken
-                    ? `位置 ${tok}（页内行 ${row}）：单独 1 条逐 token RDMA WRITE`
-                    : `位置 ${tok}（页内行 ${row}）：合并在同一条连续块/切片 RDMA 内`
-                  : `位置 ${tok}（页内行 ${row}）：被 _PushDcpStripe 裁剪跳过`
+                    ? `位置 ${tok}（kernel block ${hostPage.page} 行 ${row}）：单独 1 条逐 token RDMA WRITE`
+                    : `位置 ${tok}（kernel block ${hostPage.page} 行 ${row}）：合并在同一条连续块/切片 RDMA 内`
+                  : `位置 ${tok}（kernel block ${hostPage.page} 行 ${row}）：被 _PushDcpStripe 裁剪跳过`
               }
             >
               {valid ? (perToken ? `↗${tok}` : tok) : '×'}
@@ -95,20 +113,38 @@ function PageSlotCard({
   return (
     <div className={cardCls}>
       <div className={styles.pageTop}>
-        <span className={styles.pageTag}>页 B{hostPage.page}</span>
+        <span className={styles.pageTag} title={`全局 kernel block ${hostPage.page}（kernel_block_size = ${B}）`}>
+          kernel block {hostPage.page}
+        </span>
         <span className={styles.rankTag}>P{hostPage.senderRank}</span>
         <span className={styles.shardTag}>dcp_rank={hostPage.dcpRank}</span>
         {clipped ? (
           <span className={styles.clipPill}>
             {hostPage.clippedFirst && hostPage.clippedLast
-              ? `首尾裁剪 [${hostPage.startRow},${hostPage.stopRow})`
+              ? `首尾裁 [${hostPage.startRow},${hostPage.stopRow})`
               : hostPage.clippedFirst
                 ? `首裁 [${hostPage.startRow},${B})`
                 : `尾裁 [0,${hostPage.stopRow})`}
           </span>
         ) : (
-          <span className={styles.fullPill}>{protocol === 'pull' ? 'Pull 整页' : '整页'}</span>
+          <span className={styles.fullPill}>{protocol === 'pull' ? 'Pull 整页' : '整内核页'}</span>
         )}
+      </div>
+
+      <div className={styles.physMap} title={physMapTitle}>
+        <span>
+          P <span className={styles.vblkInline}>virtual block {hostPage.prefillVirtualBlock}</span> → physical <code>#{hostPage.prefillMgrPhysBlock}</code>
+          {blockSizeScale > 1 && (
+            <>
+              {' '}
+              (sub {hostPage.prefillInnerKernel} ⇒ kernel <code>#{hostPage.prefillPhysKernelId}</code>)
+            </>
+          )}
+        </span>
+        <span className={styles.physArrow}>→</span>
+        <span>
+          D Host physical <code>#{hostPage.decodeHostPhysBlock}</code>
+        </span>
       </div>
 
       <div className={styles.slotLane}>
@@ -143,31 +179,83 @@ function PageSlotCard({
   )
 }
 
+function validDcpChoices(p: Stage): Array<{ value: number; label: string }> {
+  if (p.pcp > 1) {
+    if (p.tp === 1) {
+      return [
+        { value: 1, label: '1（关 DCP）' },
+        { value: p.pcp, label: `${p.pcp}（PCP）` },
+      ]
+    }
+    return [
+      { value: 1, label: '1（关 DCP）' },
+      { value: p.pcp, label: `${p.pcp}（PCP）` },
+      { value: p.pcp * p.tp, label: `${p.pcp * p.tp}（PCP×TP）` },
+    ]
+  }
+  const choices: Array<{ value: number; label: string }> = []
+  for (let d = 1; d <= p.tp; d++) {
+    if (p.tp % d === 0) {
+      choices.push({ value: d, label: d === 1 ? '1（关 DCP）' : String(d) })
+    }
+  }
+  return choices
+}
+
+function interleaveChoices(current: number, promptTokens: number): number[] {
+  const base = [1, 2, 4, 8]
+  if (promptTokens >= 16) base.push(16)
+  if (!base.includes(current)) base.push(current)
+  return base.sort((a, b) => a - b)
+}
+
 export function HiSparseTransferAnalysis({
   prefillStage,
   decodeStage,
+  protocol,
+  kvPool,
+  onChangeProtocol,
+  onConfigure,
 }: {
   prefillStage: Stage
   decodeStage: Stage
+  protocol: HiSparseTransferProtocol
+  kvPool: boolean
+  onChangeProtocol: (next: HiSparseTransferProtocol) => void
+  onConfigure: (changes: Partial<Config>) => void
 }) {
-  const [protocol, setProtocol] = useState<HiSparseTransferProtocol>('push')
   const [mainLayout, setMainLayout] = useState<MainKvLayout>('token-fused')
   const [indexerLayout, setIndexerLayout] = useState<IndexerLayout>('packed-key-scale')
   const [nonZeroStart, setNonZeroStart] = useState(false)
+  const [kernelBlockOverride, setKernelBlockOverride] = useState<number | null>(null)
+  const [managerMult, setManagerMult] = useState<1 | 2>(1)
 
   const plan = prefillStage.plan
   const endToken = protocol === 'pull' ? plan.prompt : plan.prefix
   const canDemoHeadClip = protocol === 'push' && endToken >= 2
   const startToken = canDemoHeadClip && nonZeroStart ? 1 : 0
+  const interleave = Math.max(1, prefillStage.interleave)
+  const kernelChoices = positiveDivisors(interleave)
+  const effectiveBk = resolveKernelBlockSize(interleave, kernelBlockOverride ?? interleave)
+  const effectiveBm = managerMult * interleave
+
   const transferPlan = buildHiSparseTransferPlan(prefillStage, decodeStage, {
     protocol,
     mainLayout,
     indexerLayout,
     startToken,
     endToken,
+    kernelBlockSize: effectiveBk,
+    managerBlockSize: effectiveBm,
   })
-  const summary = hisparseSummary(prefillStage, decodeStage)
-  const stripes = allDcpStripeBounds(prefillStage, startToken, endToken)
+  const blocks = transferPlan.blocks
+  const summary = hisparseSummary(prefillStage, decodeStage, protocol)
+  const stripes = allDcpStripeBounds(prefillStage, startToken, endToken, effectiveBk)
+  const dcpChoices = validDcpChoices(prefillStage)
+  const blockChoices = interleaveChoices(prefillStage.interleave, plan.prompt)
+  const pagesByDcpRank = sequence(prefillStage.dcp, r =>
+    transferPlan.hostPages.filter(pg => pg.dcpRank === r),
+  )
 
   const mainBadgeCls =
     transferPlan.mainGranularityTag === 'token'
@@ -179,14 +267,14 @@ export function HiSparseTransferAnalysis({
     transferPlan.mainGranularityTag === 'token'
       ? '逐 token 逐行 WRITE'
       : transferPlan.mainGranularityTag === 'mixed'
-        ? '按整页块 + 边界页行切片'
+        ? '整内核页 + 边界行切片'
         : protocol === 'pull' && mainLayout === 'component-major'
-          ? '按整组件块 READ + CPU 重排'
-          : '按整页块传输'
+          ? '整组件块 READ + CPU 重排'
+          : '按整内核页传输'
 
   const idxBadgeCls = transferPlan.indexerGranularityTag === 'mixed' ? styles.granMixed : styles.granBlock
   const idxBadgeText =
-    transferPlan.indexerGranularityTag === 'mixed' ? '满页整块 + 边界页切片' : '按整页/整组件块'
+    transferPlan.indexerGranularityTag === 'mixed' ? '满内核页 + 边界行切片' : '按整内核页/整组件块'
 
   const maxCards = 8
   const shownHostPages = transferPlan.hostPages.slice(0, maxCards)
@@ -194,20 +282,151 @@ export function HiSparseTransferAnalysis({
 
   return (
     <div className={styles.panel} id="hisparse-analysis">
+      <div className={styles.globalBar} role="group" aria-label="联动全局拓扑快捷切换">
+        <span className={styles.globalTag}>联动全局</span>
+
+        <div className={styles.switchGroup} role="group" aria-label="快捷切换 Prefill DCP">
+          <span className={styles.switchTitle}>P DCP</span>
+          {dcpChoices.map(opt => (
+            <button
+              key={opt.value}
+              type="button"
+              className={`${styles.segBtn}${prefillStage.dcp === opt.value ? ` ${styles.segBtnGlobalOn}` : ''}`}
+              onClick={() => onConfigure({ dcp: opt.value })}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+
+        <div className={styles.switchGroup} role="group" aria-label="快捷切换 DCP interleave size">
+          <span className={styles.switchTitle}>interleave</span>
+          {blockChoices.map(b => (
+            <button
+              key={b}
+              type="button"
+              className={`${styles.segBtn}${prefillStage.interleave === b ? ` ${styles.segBtnGlobalOn}` : ''}`}
+              onClick={() => onConfigure({ interleave: b, decodeInterleave: b })}
+            >
+              {b}
+            </button>
+          ))}
+        </div>
+
+        <div className={styles.switchGroup} role="group" aria-label="快捷切换 Prefill KV 池化">
+          <span className={styles.switchTitle}>KV 池化</span>
+          {([false, true] as const).map(on => (
+            <button
+              key={String(on)}
+              type="button"
+              className={`${styles.segBtn}${kvPool === on ? ` ${styles.segBtnGlobalOn}` : ''}`}
+              onClick={() => onConfigure({ kvPool: on })}
+            >
+              {on ? '开启' : '关闭'}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className={styles.blockStrip} role="region" aria-label="KV Cache 四层块粒度区分">
+        <div className={styles.blockTier}>
+          <div className={styles.blockTierHead}>
+            <span className={styles.blockTierName}>kernel block</span>
+            <code className={styles.blockSym}>size = {blocks.kernelBlockSize}</code>
+            {kernelChoices.length > 1 && (
+              <div className={styles.miniBtns} role="group" aria-label="选择 kernel_block_size">
+                {kernelChoices.map(k => (
+                  <button
+                    key={k}
+                    type="button"
+                    className={`${styles.miniBtn}${effectiveBk === k ? ` ${styles.miniBtnOn}` : ''}`}
+                    onClick={() => setKernelBlockOverride(k === interleave ? null : k)}
+                    title={`kernel_block_size = ${k}（整除 interleave = ${interleave}）`}
+                  >
+                    {k}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+          <p className={styles.blockTierSub}>
+            算子内核块 &amp; RDMA 传输页（P/D 必等）· 共 <b>{blocks.totalGlobalKernelBlocks}</b> 个
+            {blocks.totalGlobalKernelBlocks === 1
+              ? '（kernel block 0）'
+              : blocks.totalGlobalKernelBlocks > 1
+                ? `（kernel block 0..${blocks.totalGlobalKernelBlocks - 1}）`
+                : ''}
+          </p>
+        </div>
+
+        <div className={styles.blockTier}>
+          <div className={styles.blockTierHead}>
+            <span className={styles.blockTierName}>DCP stripe</span>
+            <code className={styles.blockSym}>interleave = {blocks.interleave}</code>
+          </div>
+          <p className={styles.blockTierSub}>
+            <code>cp_kv_cache_interleave_size</code> = {blocks.kernelBlocksPerStripe} × kernel block
+            {prefillStage.dcp > 1
+              ? ` · 每 ${blocks.interleave} tok 切 dcp_rank`
+              : ' · P DCP=1 未切分'}
+          </p>
+        </div>
+
+        <div className={styles.blockTier}>
+          <div className={styles.blockTierHead}>
+            <span className={styles.blockTierName}>physical block</span>
+            <code className={styles.blockSym}>size = {blocks.managerBlockSize}</code>
+            <div className={styles.miniBtns} role="group" aria-label="切换 P 端 physical block 倍率">
+              {([1, 2] as const).map(mult => (
+                <button
+                  key={mult}
+                  type="button"
+                  className={`${styles.miniBtn}${managerMult === mult ? ` ${styles.miniBtnOn}` : ''}`}
+                  onClick={() => setManagerMult(mult)}
+                  title={`P 端 Manager physical block size = ${mult} × interleave = ${mult * interleave}（block_size_scale = ${(mult * interleave) / effectiveBk}）`}
+                >
+                  {mult}×interleave
+                </button>
+              ))}
+            </div>
+          </div>
+          <p className={styles.blockTierSub}>
+            单卡 BlockPool 物理块（<code>block_size_scale={blocks.blockSizeScale}</code>）· P 单卡占 <b>{blocks.prefillNumVirtualBlocks}</b> 块
+            <code>[{blocks.prefillMgrPhysBlocks.slice(0, 4).map(id => `#${id}`).join(',')}{blocks.prefillNumVirtualBlocks > 4 ? ',…' : ''}]</code>，D Host 占 <b>{blocks.totalGlobalKernelBlocks}</b> 块
+          </p>
+        </div>
+
+        <div className={`${styles.blockTier} ${styles.blockTierVirtual}`}>
+          <div className={styles.blockTierHead}>
+            <span className={styles.blockTierName}>virtual block</span>
+            <code className={styles.blockSym}>size = {blocks.prefillVirtualBlockSize}</code>
+          </div>
+          <p className={styles.blockTierSub}>
+            P 端 <code>DCP({prefillStage.dcp}) × physical block</code> → <b>{blocks.prefillNumVirtualBlocks}</b> 个
+            {blocks.prefillNumVirtualBlocks === 1
+              ? '（virtual block 0）'
+              : blocks.prefillNumVirtualBlocks > 1
+                ? `（virtual block 0..${blocks.prefillNumVirtualBlocks - 1}）`
+                : ''}
+            ；D 端 <code>DCP=1</code> 退化为 <code>virtual block = kernel block = {blocks.decodeVirtualBlockSize}</code>
+          </p>
+        </div>
+      </div>
+
       <div className={styles.toolbar}>
         <div className={styles.switchGroup} role="group" aria-label="传输模式">
           <span className={styles.switchTitle}>传输模式</span>
           <button
             type="button"
             className={`${styles.segBtn}${protocol === 'push' ? ` ${styles.segBtnOn}` : ''}`}
-            onClick={() => setProtocol('push')}
+            onClick={() => onChangeProtocol('push')}
           >
             Layerwise Push（P 主动 WRITE）
           </button>
           <button
             type="button"
             className={`${styles.segBtn}${protocol === 'pull' ? ` ${styles.segBtnOn}` : ''}`}
-            onClick={() => setProtocol('pull')}
+            onClick={() => onChangeProtocol('pull')}
           >
             MemFabric Pull（D 主动 READ）
           </button>
@@ -275,33 +494,32 @@ export function HiSparseTransferAnalysis({
       <div className={styles.verdictGrid}>
         <div className={styles.verdictCard}>
           <div className={styles.verdictHead}>
-            <span className={styles.verdictTitle}>Main MLA KV → Decode Shared Host Source（CPU）</span>
+            <span className={styles.verdictTitle}>Main KV → Host Source（仅 D0 MR）</span>
             <span className={`${styles.granBadge} ${mainBadgeCls}`}>{mainBadgeText}</span>
           </div>
           <p className={styles.verdictText}>{transferPlan.mainVerdict}</p>
           <div className={styles.verdictMeta}>
             <span>
-              单层 RDMA 描述符：<code>{transferPlan.hostTotalOps}</code> 条
+              单层 <code>{transferPlan.hostTotalOps}</code> 条 RDMA
             </span>
             <span>
-              仅 D0 注册共享 Host MR，发送副本组：<code>dcp_group 0</code>（
-              {summary.hostPushRanks.map(id => `P${id}`).join('、')}）
+              发送组 <code>g0</code>（{summary.hostPushRanks.map(id => `P${id}`).join(',')}）
             </span>
+            {protocol === 'push' && kvPool && <span>栅栏 <code>wait_for_layer_reuse</code></span>}
           </div>
         </div>
 
         <div className={`${styles.verdictCard} ${styles.verdictCardIndexer}`}>
           <div className={styles.verdictHead}>
-            <span className={styles.verdictTitle}>Indexer KV → Decode 各卡 NPU Indexer</span>
+            <span className={styles.verdictTitle}>Indexer KV → D 各卡 NPU</span>
             <span className={`${styles.granBadge} ${idxBadgeCls}`}>{idxBadgeText}</span>
           </div>
           <p className={styles.verdictText}>{transferPlan.indexerVerdict}</p>
           <div className={styles.verdictMeta}>
             <span>
-              单层全 D 卡总描述符：<code>{transferPlan.indexerTotalOpsAllD}</code> 条（{decodeStage.tp} 张 D 卡）
+              单层共 <code>{transferPlan.indexerTotalOpsAllD}</code> 条 RDMA（{decodeStage.tp} 卡）
             </span>
             <span>
-              副本选主：
               {transferPlan.indexerSendersByD
                 .map(item => `D${item.dRank}←g${item.ownerGroup}{${item.pRanks.map(id => `P${id}`).join(',')}}`)
                 .join('；')}
@@ -310,20 +528,13 @@ export function HiSparseTransferAnalysis({
         </div>
       </div>
 
-      <div className={styles.sectionHeader}>
-        <strong>
-          逐页跨节点传输拆解（区间 [{startToken}, {endToken}) · 页大小 B = interleave = {transferPlan.blockSize} · P DCP = {prefillStage.dcp}）
-        </strong>
-        <span className={styles.sectionSub}>
-          {transferPlan.hostPages.length > maxCards
-            ? `展示前 ${maxCards} / ${transferPlan.hostPages.length} 页`
-            : `共 ${transferPlan.hostPages.length} 页`}
-          {' · '}
-          {protocol === 'push'
-            ? 'Prefill 复用缓冲在 wait_for_layer_reuse 等待 WRITE 完成后才可覆盖'
-            : 'Pull 模式下不支持 Prefill Layerwise 复用缓冲，由 Decode 整页 READ 后按需在 Host CPU 本地重排'}
-        </span>
-      </div>
+      {transferPlan.hostPages.length > maxCards && (
+        <div className={styles.sectionHeader}>
+          <span className={styles.sectionSub}>
+            展示前 {maxCards} / {transferPlan.hostPages.length} 页
+          </span>
+        </div>
+      )}
 
       <div className={styles.pageGrid}>
         {shownHostPages.map((hp, i) => (
@@ -334,33 +545,28 @@ export function HiSparseTransferAnalysis({
             mainLayout={mainLayout}
             indexerLayout={indexerLayout}
             protocol={protocol}
+            blockSizeScale={blocks.blockSizeScale}
           />
         ))}
       </div>
 
       {protocol === 'push' ? (
         <div className={styles.formulaBox}>
-          <div className={styles.sectionHeader}>
-            <strong>_PushDcpStripe.page_row_bounds 边界页行裁剪公式（hisparse_pd.py）</strong>
-            <span className={styles.sectionSub}>
-              因 B 整除 I，<code>(t // I) % D</code> 与 <code>map_push_blocks</code> 的 block 归属严格等价
-            </span>
-          </div>
           <div className={styles.formulaLine}>
+            <strong>_PushDcpStripe.page_row_bounds</strong>
             <span>
-              <code>owns_first = (start // I) % D == r</code> → 首页起始行{' '}
-              <code>owns_first ? start % B : 0</code>
+              <code>owns_first = (start // interleave) % dcp_size == dcp_rank</code> → <code>start % kernel_block_size : 0</code>
             </span>
             <span>
-              <code>owns_last = ((end - 1) // I) % D == r</code> → 末页结束行{' '}
-              <code>owns_last ? (end - 1) % B + 1 : B</code>
+              <code>owns_last = ((end - 1) // interleave) % dcp_size == dcp_rank</code> → <code>(end - 1) % kernel_block_size + 1 : kernel_block_size</code>
             </span>
           </div>
           <table className={styles.stripeTable}>
             <thead>
               <tr>
-                <th>dcp_rank (r)</th>
-                <th>持有全局页</th>
+                <th>dcp_rank</th>
+                <th>持有 kernel block</th>
+                <th>P physical → D Host physical</th>
                 <th>owns_first</th>
                 <th>owns_last</th>
                 <th>映射首页有效行</th>
@@ -372,12 +578,27 @@ export function HiSparseTransferAnalysis({
                 const clipped = st.pageWrites.some(w => w.clippedFirst || w.clippedLast)
                 const firstPage = st.ownedPages[0]
                 const lastPage = st.ownedPages[st.ownedPages.length - 1]
+                const rankPages = pagesByDcpRank[st.dcpRank] ?? []
+                const physSummary =
+                  rankPages.length === 0
+                    ? '—'
+                    : rankPages
+                        .slice(0, 4)
+                        .map(pg => `#${pg.prefillPhysKernelId}→#${pg.decodeHostPhysBlock}`)
+                        .join(', ') + (rankPages.length > 4 ? ', …' : '')
                 return (
                   <tr key={st.dcpRank} className={clipped ? styles.stripeRowClipped : undefined}>
                     <td>
-                      <code>r = {st.dcpRank}</code>
+                      <code>{st.dcpRank}</code>
                     </td>
-                    <td>{st.ownedPages.length ? st.ownedPages.map(p => `B${p}`).join('、') : '空 stripe（仍发 DONE）'}</td>
+                    <td>
+                      {st.ownedPages.length
+                        ? `kernel block ${st.ownedPages.join('、')}`
+                        : '空 stripe（仍发 DONE）'}
+                    </td>
+                    <td>
+                      <code>{physSummary}</code>
+                    </td>
                     <td>
                       {st.ownsFirst ? <span className={styles.yesTag}>True</span> : <span className={styles.noTag}>False</span>}
                     </td>
@@ -387,7 +608,7 @@ export function HiSparseTransferAnalysis({
                     <td>
                       {firstPage !== undefined ? (
                         <code>
-                          B{firstPage}: [{st.firstPageStartRow}, {st.ownedPages.length === 1 ? st.lastPageStopRow : st.kernelBlockSize})
+                          kernel block {firstPage}: [{st.firstPageStartRow}, {st.ownedPages.length === 1 ? st.lastPageStopRow : st.kernelBlockSize})
                         </code>
                       ) : (
                         '—'
@@ -396,7 +617,7 @@ export function HiSparseTransferAnalysis({
                     <td>
                       {lastPage !== undefined ? (
                         <code>
-                          B{lastPage}: [{st.ownedPages.length === 1 ? st.firstPageStartRow : 0}, {st.lastPageStopRow})
+                          kernel block {lastPage}: [{st.ownedPages.length === 1 ? st.firstPageStartRow : 0}, {st.lastPageStopRow})
                         </code>
                       ) : (
                         '—'
@@ -408,12 +629,7 @@ export function HiSparseTransferAnalysis({
             </tbody>
           </table>
         </div>
-      ) : (
-        <p className={styles.pullNote}>
-          <strong>Pull vs Push 核心差异：</strong>
-          MemFabric Pull（<code>_HiSparsePullThread</code>）始终以<strong>整页 / 整组件块</strong>发起 RDMA READ，不做边界页行裁剪。即使 Prefill 是 <code>Component-Major</code>（NoPE/RoPE 分离），Pull 也只需要每页 2 次整块 READ，随后在 Decode CPU 本地执行 <code>_reorder_host_pages</code> 原地重排成 Token-Fused；而 Layerwise Push 无法在远端 CPU 重排，因此 <code>Component-Major</code> 退化为逐 token 行 WRITE（<code>Token-Fused</code> 则仍按整页块合并 + 边界页切片）。
-        </p>
-      )}
+      ) : null}
     </div>
   )
 }
@@ -437,7 +653,9 @@ export function HiSparseHostLane({
   if (!decodeStage) return null
   const plan = prefillStage.plan
   const numLayers = prefillStage.layers
-  const summary = hisparseSummary(prefillStage, decodeStage)
+  const protocol: HiSparseTransferProtocol = state.config.layerwise ? 'push' : 'pull'
+  const kvPool = state.config.kvPool
+  const summary = hisparseSummary(prefillStage, decodeStage, protocol)
   const positions = indices([0, plan.prompt])
   const B = summary.blockSize
 
@@ -463,7 +681,10 @@ export function HiSparseHostLane({
   const hostSendersText = summary.hostPushRanks.length <= 4
     ? summary.hostPushRanks.map(id => `P${id}`).join(',')
     : `P${summary.hostPushRanks[0]}..P${summary.hostPushRanks[summary.hostPushRanks.length - 1]}`
-  const metaText = `仅 D0 注册共享 MR · g0(${hostSendersText}) Push · B=${B} · wait_for_layer_reuse`
+  const metaText =
+    protocol === 'push'
+      ? `仅 D0 注册 MR · g0(${hostSendersText}) 逐层 Push${kvPool ? ' · wait_for_layer_reuse' : ''}`
+      : `仅 D0 注册 MR · D0 从 g0(${hostSendersText}) 整页 Pull`
 
   return (
     <div className={laneClass} id="hisparse-host-lane" aria-label="Decode HiSparse Shared Host Source（CPU 内存）">
@@ -476,7 +697,7 @@ export function HiSparseHostLane({
           className="host-jump"
           onClick={onJumpToAnalysis}
         >
-          查看 Push/Pull 按块 vs 逐 token 分析 ↓
+          跨节点传输分析 ↓
         </button>
       </div>
       <div className="host-meta">
@@ -513,24 +734,28 @@ export function HiSparseHostLane({
             const isPushed = i < plan.prefix
             const isReplay = i === plan.prefix && i < plan.prompt
             const isNext = i === plan.prompt
-            const sender = isPushed ? hisparsePushSourceAt(prefillStage, decodeStage, 0, i, 'host') : null
+            const sender = isPushed ? hisparsePushSourceAt(prefillStage, decodeStage, 0, i, 'host', protocol) : null
             const tag = on ? (sender !== null ? `P${sender}` : 'D0') : ''
             const pageIdx = Math.floor(i / B)
             const pageBoundary = !isNext && (i + 1) % B === 0 && i < visible[visible.length - 1]
             const status = !on
               ? isReplay
-                ? '被 _PushDcpStripe 边界页裁剪跳过，待 D 首步 Replay 镜像写入 Host Source'
+                ? protocol === 'push'
+                  ? '被 _PushDcpStripe 边界页裁剪跳过，待 D 首步 Replay 镜像写入 Host Source'
+                  : '待 D 首步 Replay 镜像写入 Host Source'
                 : '尚未写入 Host Source'
               : phase === 'receiving'
-                ? `正由 P${sender} 经 MemFabric Layerwise Push 写入 Host Source（页 B${pageIdx}）`
+                ? protocol === 'push'
+                  ? `正由 P${sender} 经 MemFabric Layerwise Push 写入 Host Source（kernel block ${pageIdx}）`
+                  : `正由 D0 经 MemFabric Pull (RDMA READ) 从 P${sender} 整页拉入 Host Source（kernel block ${pageIdx}）`
                 : phase === 'reading'
-                  ? `HiSparse Top-K 命中页 B${pageIdx}：正从 CPU Host Source 加载至 D NPU`
+                  ? `HiSparse Top-K 命中 kernel block ${pageIdx}：正从 CPU Host Source 加载至 D NPU`
                   : phase === 'active'
                     ? '由 D 本地 Eager Host Mirroring 写入 Host Source'
                     : isPushed
-                      ? `已驻留 Host Source（由 P${sender} 推送，页 B${pageIdx}）`
-                      : `已驻留 Host Source（由 D0 镜像写入，页 B${pageIdx}）`
-            const title = `[L${layerIdx}] Decode Host Source · 位置 ${i}「${state.input.characters[i]}」 · 页 B${pageIdx} · ${status}`
+                      ? `已驻留 Host Source（${protocol === 'push' ? `由 P${sender} 推送` : `从 P${sender} Pull 拉取`}，kernel block ${pageIdx}）`
+                      : `已驻留 Host Source（由 D0 镜像写入，kernel block ${pageIdx}）`
+            const title = `[L${layerIdx}] Decode Host Source · 位置 ${i}「${state.input.characters[i]}」 · kernel block ${pageIdx} · ${status}`
             const phaseCls =
               phase === 'receiving'
                 ? 'receiving'

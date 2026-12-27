@@ -111,41 +111,35 @@ export function update(state: State, action: Action): State {
     c.layers = 2
   }
   if ('hisparse' in changes && changes.hisparse) {
-    // 一键对齐至 PD 分离 + Prefill(PCP + DCP + KVOffload) + Decode HiSparse 拓扑
+    // 仅对齐 Decode HiSparse 必需约束，保持 KV 池化 Store 与 Push/Pull (use_layerwise) 独立自由切换
     const adjusted: string[] = []
     if (!c.split) { c.split = true; adjusted.push('P/D 分离') }
     if (c.model !== 'mla') { c.model = 'mla'; c.kvHeads = 1; adjusted.push('MLA') }
-    if (!c.kvPool) { c.kvPool = true; adjusted.push('KV 池化 Store') }
-    if (!c.layerwise) { c.layerwise = true; adjusted.push('use_layerwise=True') }
-    if (!('layers' in changes) && c.layers < 2) { c.layers = 2 }
-    if (c.pcp < 2) { c.pcp = 2; adjusted.push('P PCP=2') }
-    if (c.dcp <= 1 || ![c.pcp, c.pcp * c.tp].includes(c.dcp)) {
-      c.dcp = c.pcp * c.tp
-      adjusted.push(`P DCP=${c.dcp}`)
-    }
-    if (c.interleave < 2 && c.tokens >= 4) { c.interleave = 4; adjusted.push('interleave=4') }
-    if (c.decodeTP !== c.tp) { c.decodeTP = c.tp; adjusted.push(`D TP=${c.tp}`) }
+    if (c.layerwise && c.decodeTP !== c.tp) { c.decodeTP = c.tp; adjusted.push(`D TP=${c.tp}`) }
     if (c.decodePCP !== 1 || c.decodeDCP !== 1) {
       c.decodePCP = 1
       c.decodeDCP = 1
       adjusted.push('D PCP=1, DCP=1')
     }
-    if (c.decodeInterleave !== c.interleave) { c.decodeInterleave = c.interleave }
+    if (c.decodeInterleave !== c.interleave) { c.decodeInterleave = c.interleave; adjusted.push(`D interleave=${c.interleave}`) }
     if (c.decodeTP === 1) c.decodeSP = false
     if (adjusted.length) {
-      notice = `已自动对齐 Decode HiSparse 所需配置：${adjusted.join('、')}。`
+      notice = `已自动对齐 Decode HiSparse 必需配置：${adjusted.join('、')}。`
     }
   } else if (c.hisparse) {
     const brokeBase =
       ('split' in changes && !c.split) ||
-      ('kvPool' in changes && !c.kvPool) ||
-      ('layerwise' in changes && !c.layerwise) ||
       ('model' in changes && c.model !== 'mla')
     if (brokeBase) {
       c.hisparse = false
-      notice = '已自动关闭 Decode HiSparse（当前演示场景要求 P/D 分离 + MLA + Prefill KVOffload + use_layerwise=True）。'
+      notice = '已自动关闭 Decode HiSparse（Decode HiSparse 要求 P/D 分离 + MLA / SFA 模型）。'
     } else {
-      if ('tp' in changes && !('decodeTP' in changes) && Number.isInteger(c.tp) && c.tp >= 1) {
+      if ('layerwise' in changes && c.layerwise && c.decodeTP !== c.tp) {
+        c.decodeTP = c.tp
+        if (c.decodeTP === 1) c.decodeSP = false
+        notice = `切至 Layerwise Push 时已自动将 Decode TP 对齐为 ${c.tp}（Push 要求 P/D TP 相等）。`
+      }
+      if ('tp' in changes && !('decodeTP' in changes) && c.layerwise && Number.isInteger(c.tp) && c.tp >= 1) {
         c.decodeTP = c.tp
         if (c.decodeTP === 1) c.decodeSP = false
         if (c.pcp > 1 && ![1, c.pcp, c.pcp * c.tp].includes(c.dcp)) {

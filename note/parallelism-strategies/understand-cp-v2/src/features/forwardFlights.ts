@@ -54,7 +54,10 @@ export function buildStepFlights(
       ? (step.hostLayers?.[op.layer ?? 0]?.fetchingPositions ?? []).filter(
           i => i === prompt || visible.includes(i),
         )
-      : op.kind === 'hisparse-push-host' || op.kind === 'hisparse-push-indexer'
+      : op.kind === 'hisparse-push-host' ||
+          op.kind === 'hisparse-push-indexer' ||
+          op.kind === 'hisparse-pull-host' ||
+          op.kind === 'hisparse-pull-indexer'
         ? visible.filter(i => i < prefix)
         : op.domain === 'decode'
           ? [prompt]
@@ -315,50 +318,58 @@ export function buildStepFlights(
       break
     }
 
-    case 'hisparse-push-host': {
+    case 'hisparse-push-host':
+    case 'hisparse-pull-host': {
       if (!decodeStage) break
-      const layer = op.layer ?? 0
-      const srcTrack = cacheTrackName(layer)
-      const dstTrack = hostTrackName(layer)
-      for (const pos of targetPositions) {
-        const srcRank = hisparsePushSourceAt(prefillStage, decodeStage, 0, pos, 'host')
-        flights.push({
-          id: `hs-host-l${layer}-${pos}-${srcRank}`,
-          kind: 'copy',
-          fromSide: 'P',
-          fromRank: srcRank,
-          fromTrack: srcTrack,
-          toSide: 'HOST',
-          toRank: 0,
-          toTrack: dstTrack,
-          pos,
-          fromColor: 'var(--cache)',
-          toColor: 'var(--host)',
-        })
+      const protocol = op.kind === 'hisparse-pull-host' ? 'pull' : 'push'
+      const targetLayers = op.layer !== undefined ? [op.layer] : sequence(prefillStage.layers || 1, l => l)
+      for (const layer of targetLayers) {
+        const srcTrack = cacheTrackName(layer)
+        const dstTrack = hostTrackName(layer)
+        for (const pos of targetPositions) {
+          const srcRank = hisparsePushSourceAt(prefillStage, decodeStage, 0, pos, 'host', protocol)
+          flights.push({
+            id: `hs-${protocol}-host-l${layer}-${pos}-${srcRank}`,
+            kind: 'copy',
+            fromSide: 'P',
+            fromRank: srcRank,
+            fromTrack: srcTrack,
+            toSide: 'HOST',
+            toRank: 0,
+            toTrack: dstTrack,
+            pos,
+            fromColor: 'var(--cache)',
+            toColor: 'var(--host)',
+          })
+        }
       }
       break
     }
 
-    case 'hisparse-push-indexer': {
+    case 'hisparse-push-indexer':
+    case 'hisparse-pull-indexer': {
       if (!decodeStage) break
-      const layer = op.layer ?? 0
-      const track = cacheTrackName(layer)
-      for (const dst of ranks) {
-        for (const pos of targetPositions) {
-          const srcRank = hisparsePushSourceAt(prefillStage, decodeStage, dst.id, pos, 'indexer')
-          flights.push({
-            id: `hs-idx-l${layer}-${pos}-${srcRank}-${dst.id}`,
-            kind: 'copy',
-            fromSide: 'P',
-            fromRank: srcRank,
-            fromTrack: track,
-            toSide: 'D',
-            toRank: dst.id,
-            toTrack: track,
-            pos,
-            fromColor: 'var(--cache)',
-            toColor: 'var(--indexer)',
-          })
+      const protocol = op.kind === 'hisparse-pull-indexer' ? 'pull' : 'push'
+      const targetLayers = op.layer !== undefined ? [op.layer] : sequence(prefillStage.layers || 1, l => l)
+      for (const layer of targetLayers) {
+        const track = cacheTrackName(layer)
+        for (const dst of ranks) {
+          for (const pos of targetPositions) {
+            const srcRank = hisparsePushSourceAt(prefillStage, decodeStage, dst.id, pos, 'indexer', protocol)
+            flights.push({
+              id: `hs-${protocol}-idx-l${layer}-${pos}-${srcRank}-${dst.id}`,
+              kind: 'copy',
+              fromSide: 'P',
+              fromRank: srcRank,
+              fromTrack: track,
+              toSide: 'D',
+              toRank: dst.id,
+              toTrack: track,
+              pos,
+              fromColor: 'var(--cache)',
+              toColor: 'var(--indexer)',
+            })
+          }
         }
       }
       break
