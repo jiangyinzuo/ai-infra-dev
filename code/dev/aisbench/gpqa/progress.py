@@ -11,6 +11,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import BinaryIO
 
+from aisbench import integrity
+
 _DATASET = "GPQA_diamond"
 # 与 AISBench 的 GPQA_Simple_Eval_postprocess 一致，取最后一个匹配。
 _ANSWER = re.compile(r"(?i)ANSWER\s*:\s*\$?([A-D])\$?")
@@ -21,7 +23,8 @@ class NoPredictions(ValueError):
 
 
 def _read_predictions(stream: Iterable[bytes], source: str, outcomes: dict[str, bool | None],
-                      predictions: dict[str, str] | None = None) -> None:
+                      predictions: dict[str, str] | None = None,
+                      output_tokens: dict[str, int] | None = None) -> None:
     failure_file = Path(source).name == f"{_DATASET}_failed.jsonl"
     for line_number, line in enumerate(stream, start=1):
         if not line.strip():
@@ -54,6 +57,8 @@ def _read_predictions(stream: Iterable[bytes], source: str, outcomes: dict[str, 
         outcomes[question] = bool(answers and answers[-1] == gold)
         if predictions is not None:
             predictions[question] = prediction
+        if output_tokens is not None and type(tokens := row.get("output_tokens")) is int:
+            output_tokens[question] = tokens
 
 
 def _model_directory(path: Path) -> Path | None:
@@ -87,29 +92,56 @@ def _prediction_files(directory: Path, stage: str | None) -> list[Path]:
 
 
 def archive_snapshot(archive: tarfile.TarFile, source: str, *, stage: str | None = None,
-                     predictions: dict[str, str] | None = None
+                     collected: dict | None = None
                      ) -> tuple[dict[str, bool | None], datetime]:
     by_model = {}
+    config_by_run: dict[Path, tuple[str, int]] = {}
     for member in archive:
+        if not member.isfile():
+            continue
         path = Path(member.name)
-        if not member.isfile() or (model := _model_directory(path)) is None or not _matches_stage(model, stage):
+        if collected is not None and path.parent.name == "configs" and path.suffix == ".py":
+            run_root = path.parent.parent
+            if stage is None or run_root.parent.name == stage:
+                prev = config_by_run.get(run_root)
+                if prev is None or path.name > prev[0]:
+                    stream = archive.extractfile(member)
+                    if stream is not None:
+                        with stream:
+                            limit = integrity.extract_max_out_len(stream.read())
+                        if limit is not None:
+                            config_by_run[run_root] = (path.name, limit)
+            continue
+        if (model := _model_directory(path)) is None or not _matches_stage(model, stage):
             continue
         stream = archive.extractfile(member)
         assert stream is not None
         outcomes: dict[str, bool | None] = {}
-        preds: dict[str, str] | None = {} if predictions is not None else None
+        preds: dict[str, str] | None = {} if collected is not None else None
+        tokens: dict[str, int] | None = {} if collected is not None else None
         with stream:
-            _read_predictions(stream, str(path), outcomes, preds)
-        by_model.setdefault(model, []).append((path, member.mtime, outcomes, preds))
+            _read_predictions(stream, str(path), outcomes, preds, tokens)
+        by_model.setdefault(model, []).append((path, member.mtime, outcomes, preds, tokens))
     files = _single_model(by_model, source)
+    model_dir = next(iter(by_model))
     merged: dict[str, bool | None] = {}
-    for _, _, rows, preds in sorted(files, key=lambda entry: (entry[0].parent.name == "tmp", entry[0])):
+    merged_preds: dict[str, str] | None = {} if collected is not None else None
+    merged_tokens: dict[str, int] | None = {} if collected is not None else None
+    for _, _, rows, preds, tokens in sorted(files, key=lambda entry: (entry[0].parent.name == "tmp", entry[0])):
         for question, grade in rows.items():
             if merged.get(question) is None:
                 merged[question] = grade
-                if predictions is not None and preds is not None and question in preds:
-                    predictions[question] = preds[question]
-    return merged, datetime.fromtimestamp(max(mtime for _, mtime, _, _ in files), timezone.utc)
+                if merged_preds is not None and preds is not None and question in preds:
+                    merged_preds[question] = preds[question]
+                if merged_tokens is not None and tokens is not None and question in tokens:
+                    merged_tokens[question] = tokens[question]
+    if collected is not None:
+        collected["predictions"] = merged_preds
+        collected["output_tokens"] = merged_tokens
+        run_root = model_dir.parent.parent if model_dir.parent.name == "predictions" else None
+        if run_root is not None and run_root in config_by_run:
+            collected["max_out_len"] = config_by_run[run_root][1]
+    return merged, datetime.fromtimestamp(max(mtime for _, mtime, _, _, _ in files), timezone.utc)
 
 
 def _snapshot_lines(stream: BinaryIO, remaining: int) -> Iterator[bytes]:
@@ -120,24 +152,35 @@ def _snapshot_lines(stream: BinaryIO, remaining: int) -> Iterator[bytes]:
 
 
 def snapshot(source: str, observed_at: datetime | None, *, stage: str | None = None,
-             predictions: dict[str, str] | None = None
+             collected: dict | None = None
              ) -> tuple[dict[str, bool | None], datetime | None]:
     outcomes: dict[str, bool | None] = {}
+    predictions: dict[str, str] | None = {} if collected is not None else None
+    output_tokens: dict[str, int] | None = {} if collected is not None else None
     if source == "-":
-        _read_predictions(sys.stdin.buffer, "stdin", outcomes, predictions)
+        _read_predictions(sys.stdin.buffer, "stdin", outcomes, predictions, output_tokens)
+        if collected is not None:
+            collected["predictions"] = predictions
+            collected["output_tokens"] = output_tokens
         return outcomes, observed_at
     path = Path(source).expanduser()
     if path.name.endswith((".tar", ".tar.gz", ".tgz")) and path.is_file():
         with tarfile.open(path, "r|*") as archive:
-            outcomes, write_time = archive_snapshot(archive, str(path), stage=stage, predictions=predictions)
+            outcomes, write_time = archive_snapshot(archive, str(path), stage=stage, collected=collected)
         return outcomes, observed_at or write_time
     files = _prediction_files(path, stage) if path.is_dir() else [path]
     latest_write = 0.0
     for file in files:
         with file.open("rb") as stream:
             stat = os.fstat(stream.fileno())
-            _read_predictions(_snapshot_lines(stream, stat.st_size), str(file), outcomes, predictions)
+            _read_predictions(_snapshot_lines(stream, stat.st_size), str(file), outcomes, predictions, output_tokens)
             latest_write = max(latest_write, stat.st_mtime)
+    if collected is not None:
+        collected["predictions"] = predictions
+        collected["output_tokens"] = output_tokens
+        if files and (model := _model_directory(files[0])) is not None and model.parent.name == "predictions":
+            if (limit := integrity.max_out_len_in_dir(model.parent.parent)) is not None:
+                collected["max_out_len"] = limit
     return outcomes, observed_at or datetime.fromtimestamp(latest_write, timezone.utc)
 
 

@@ -343,7 +343,7 @@ def test_raw_pd_perf_waits_then_uses_archived_native_config_and_counts(tmp_path)
 
 
 def test_accuracy_status_reports_inference_integrity_for_gpqa_and_generic(tmp_path):
-    # 1. Generic archived AISBench accuracy (GLM-style implicit <think> + all 4 anomaly kinds).
+    # 1. Generic archived AISBench accuracy (splits truncated_think by output_tokens vs max_out_len).
     group = tmp_path / 'leval' / 'bug1'
     group.mkdir(parents=True)
     (tmp_path / 'leval' / 'deployment.yaml').write_text(json.dumps({
@@ -357,22 +357,39 @@ def test_accuracy_status_reports_inference_integrity_for_gpqa_and_generic(tmp_pa
         }
     }))
     preds = [
-        {'data_abbr': 'LEval_coursera', 'id': 0, 'success': True, 'prediction': 'Normal reasoning. </think>\nAnswer: A'},
-        {'data_abbr': 'LEval_coursera', 'id': 1, 'success': True, 'prediction': 'Cutoff reasoning without closing tag'},
-        {'data_abbr': 'LEval_coursera', 'id': 2, 'success': True, 'prediction': ('Repeat phrase forever. ' * 30) + '</think> B'},
-        {'data_abbr': 'LEval_coursera', 'id': 3, 'success': True, 'prediction': 'Corrupted \ufffd token </think> C'},
-        {'data_abbr': 'LEval_coursera', 'id': 4, 'success': True, 'prediction': 'Done thinking </think>   '},
+        {'data_abbr': 'LEval_coursera', 'id': 0, 'success': True, 'output_tokens': 50, 'prediction': 'Normal reasoning. </think>\nAnswer: A'},
+        {'data_abbr': 'LEval_coursera', 'id': 1, 'success': True, 'output_tokens': 8192, 'prediction': 'Hit max_out_len without closing tag'},
+        {'data_abbr': 'LEval_coursera', 'id': 2, 'success': True, 'output_tokens': 1200, 'prediction': 'Stopped prematurely before closing tag'},
+        {'data_abbr': 'LEval_coursera', 'id': 3, 'success': True, 'output_tokens': 400, 'prediction': ('Repeat phrase forever. ' * 30) + '</think> B'},
+        {'data_abbr': 'LEval_coursera', 'id': 4, 'success': True, 'output_tokens': 40, 'prediction': 'Corrupted \ufffd token </think> C'},
+        {'data_abbr': 'LEval_coursera', 'id': 5, 'success': True, 'output_tokens': 40, 'prediction': 'Done thinking </think>   '},
     ]
     pred_file = tmp_path / 'LEval_coursera.jsonl'
     pred_file.write_text(''.join(json.dumps(row) + '\n' for row in preds))
+    cfg_file = tmp_path / 'run_cfg.py'
+    cfg_file.write_text("cli_args = dict({'max_out_len': None})\nmodels = [dict(max_out_len=8192)]\n")
     with tarfile.open(group / 'aisbench-results.tar.gz', 'w:gz') as archive:
+        archive.add(cfg_file, arcname='run/bug1/accuracy-leval-hit/native/configs/20261227_000001.py')
         archive.add(pred_file, arcname='run/bug1/accuracy-leval-hit/native/predictions/model/LEval_coursera.jsonl')
 
     report = _report(group, '--stage', 'accuracy-leval-hit')
     assert report['integrity'] == {
-        'checked': 5,
-        'counts': {'truncated_think': 1, 'repetition_loop': 1, 'garbled': 1, 'empty': 1},
-        'anomalous_ids': {'truncated_think': [1], 'repetition_loop': [2], 'garbled': [3], 'empty': [4]},
+        'checked': 6,
+        'max_out_len': 8192,
+        'counts': {
+            'truncated_think_max_len': 1,
+            'truncated_think_premature': 1,
+            'repetition_loop': 1,
+            'garbled': 1,
+            'empty': 1,
+        },
+        'anomalous_ids': {
+            'truncated_think_max_len': [1],
+            'truncated_think_premature': [2],
+            'repetition_loop': [3],
+            'garbled': [4],
+            'empty': [5],
+        },
     }
     assert report['datasets']['LEval_coursera']['integrity'] == report['integrity']
 
@@ -385,6 +402,12 @@ def test_accuracy_status_reports_inference_integrity_for_gpqa_and_generic(tmp_pa
     gpqa_report = _report(gpqa_file)
     assert gpqa_report['integrity'] == {
         'checked': 3,
-        'counts': {'truncated_think': 0, 'repetition_loop': 0, 'garbled': 0, 'empty': 0},
+        'counts': {
+            'truncated_think_max_len': 0,
+            'truncated_think_premature': 0,
+            'repetition_loop': 0,
+            'garbled': 0,
+            'empty': 0,
+        },
         'anomalous_ids': {},
     }

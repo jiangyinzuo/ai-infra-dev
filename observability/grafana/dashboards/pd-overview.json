@@ -622,9 +622,9 @@
         {
           "id": 54,
           "type": "table",
-          "title": "推理完整性异常汇总（截断 / 复读 / 乱码 / 空答）",
-          "description": "自动扫描已落盘预测文本：思维链未闭合（truncated_think）、低熵复读死循环（repetition_loop）、乱码控制符（garbled）、空最终回答（empty）；0 为绿色正常，>0 告警。",
-          "gridPos": {"x": 0, "y": 43, "w": 14, "h": 8},
+          "title": "推理完整性异常汇总（触顶 / 提前截断 / 复读 / 乱码 / 空答）",
+          "description": "自动扫描已落盘预测文本：触顶截断（output_tokens ≥ max_out_len，偏长度预算提示）、提前截断（< max_out_len 未闭合 </think>，强告警）、复读死循环、乱码控制符、空最终回答。",
+          "gridPos": {"x": 0, "y": 43, "w": 15, "h": 8},
           "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
           "targets": [
             {
@@ -643,10 +643,15 @@
               "id": "organize",
               "options": {
                 "excludeByName": {"Time": true},
-                "indexByName": {"dataset": 0, "group": 1, "stage": 2, "truncated_think": 3, "repetition_loop": 4, "garbled": 5, "empty": 6, "experiment": 7},
+                "indexByName": {
+                  "dataset": 0, "group": 1, "stage": 2,
+                  "truncated_think_max_len": 3, "truncated_think_premature": 4,
+                  "repetition_loop": 5, "garbled": 6, "empty": 7, "experiment": 8
+                },
                 "renameByName": {
                   "dataset": "精度榜单", "group": "实验组", "stage": "阶段",
-                  "truncated_think": "思维链截断", "repetition_loop": "复读死循环", "garbled": "乱码", "empty": "空回答",
+                  "truncated_think_max_len": "触顶截断 (≥max_out)", "truncated_think_premature": "提前截断 (<max_out)",
+                  "repetition_loop": "复读死循环", "garbled": "乱码", "empty": "空回答",
                   "experiment": "运行 ID"
                 }
               }
@@ -656,16 +661,25 @@
             "defaults": {"custom": {"minWidth": 80}},
             "overrides": [
               {
-                "matcher": {"id": "byRegexp", "options": "/^(思维链截断|复读死循环|乱码|空回答)$/"},
+                "matcher": {"id": "byName", "options": "触顶截断 (≥max_out)"},
                 "properties": [
                   {"id": "decimals", "value": 0},
-                  {"id": "custom.width", "value": 92},
+                  {"id": "custom.width", "value": 122},
                   {"id": "custom.cellOptions", "value": {"type": "color-text"}},
-                  {"id": "thresholds", "value": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "orange", "value": 1}, {"color": "red", "value": 5}]}}
+                  {"id": "thresholds", "value": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "yellow", "value": 1}]}}
                 ]
               },
-              {"matcher": {"id": "byName", "options": "精度榜单"}, "properties": [{"id": "custom.width", "value": 145}]},
-              {"matcher": {"id": "byName", "options": "运行 ID"}, "properties": [{"id": "custom.width", "value": 230}]}
+              {
+                "matcher": {"id": "byRegexp", "options": "/^(提前截断 \\(<max_out\\)|复读死循环|乱码|空回答)$/"},
+                "properties": [
+                  {"id": "decimals", "value": 0},
+                  {"id": "custom.width", "value": 110},
+                  {"id": "custom.cellOptions", "value": {"type": "color-text"}},
+                  {"id": "thresholds", "value": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "orange", "value": 1}, {"color": "red", "value": 3}]}}
+                ]
+              },
+              {"matcher": {"id": "byName", "options": "精度榜单"}, "properties": [{"id": "custom.width", "value": 135}]},
+              {"matcher": {"id": "byName", "options": "运行 ID"}, "properties": [{"id": "custom.width", "value": 215}]}
             ]
           },
           "options": {"showHeader": true, "cellHeight": "sm", "footer": {"show": false}}
@@ -674,8 +688,8 @@
           "id": 55,
           "type": "timeseries",
           "title": "推理完整性异常数趋势",
-          "description": "实时与历史各阶段 4 类推理完整性异常题数变化。",
-          "gridPos": {"x": 14, "y": 43, "w": 10, "h": 8},
+          "description": "实时与历史各阶段 5 类推理完整性异常题数变化。",
+          "gridPos": {"x": 15, "y": 43, "w": 9, "h": 8},
           "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
           "fieldConfig": {"defaults": {"min": 0, "decimals": 0, "unit": "short"}},
           "targets": [

@@ -5,6 +5,7 @@ Uses only the Python standard library so it can also run directly inside remote 
 
 from __future__ import annotations
 
+import ast
 import json
 import re
 import sys
@@ -14,12 +15,72 @@ from collections.abc import Iterable, Mapping
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
-ANOMALY_KINDS = ("truncated_think", "repetition_loop", "garbled", "empty")
+ANOMALY_KINDS = (
+    "truncated_think_max_len",
+    "truncated_think_premature",
+    "repetition_loop",
+    "garbled",
+    "empty",
+)
 _GARBLED_RE = re.compile(r"[\ufffd\x00-\x08\x0b\x0c\x0e-\x1f]")
 _WS_RE = re.compile(r"\s+")
 _REPETITION_MIN_BYTES = 256
 _REPETITION_WINDOW = 1024
 _REPETITION_MAX_RATIO = 0.18
+
+
+def _dict_mapping(node: ast.AST | None) -> dict[str, ast.AST]:
+    if isinstance(node, ast.Dict):
+        return {
+            key.value: value
+            for key, value in zip(node.keys, node.values)
+            if isinstance(key, ast.Constant) and isinstance(key.value, str)
+        }
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "dict":
+        mapping = _dict_mapping(node.args[0]) if len(node.args) == 1 else {}
+        mapping.update({kw.arg: kw.value for kw in node.keywords if kw.arg})
+        return mapping
+    return {}
+
+
+def extract_max_out_len(content: bytes) -> int | None:
+    """Extract effective max_out_len from an AISBench dumped Python config without importing it."""
+    try:
+        tree = ast.parse(content)
+    except SyntaxError:
+        return None
+    fields = {
+        target.id: stmt.value
+        for stmt in tree.body
+        if isinstance(stmt, ast.Assign)
+        for target in stmt.targets
+        if isinstance(target, ast.Name)
+    }
+    cli_val = _dict_mapping(fields.get("cli_args")).get("max_out_len")
+    if isinstance(cli_val, ast.Constant) and type(cli_val.value) is int and cli_val.value > 0:
+        return cli_val.value
+    models = fields.get("models")
+    if isinstance(models, (ast.List, ast.Tuple)) and models.elts:
+        values = set()
+        for model in models.elts:
+            val = _dict_mapping(model).get("max_out_len")
+            if isinstance(val, ast.Constant) and type(val.value) is int and val.value > 0:
+                values.add(val.value)
+        if len(values) == 1:
+            return next(iter(values))
+    return None
+
+
+def max_out_len_in_dir(run_dir: Path) -> int | None:
+    """Read max_out_len from the latest AISBench config dump under <run_dir>/configs/."""
+    for path in sorted(run_dir.glob("configs/*.py"), reverse=True):
+        try:
+            value = extract_max_out_len(path.read_bytes())
+        except OSError:
+            continue
+        if value is not None:
+            return value
+    return None
 
 
 def _has_repetition_loop(text: str) -> bool:
@@ -48,26 +109,47 @@ def _id_sort_key(question_id: int | str) -> tuple[int, int | str]:
     return (0, normalized) if isinstance(normalized, int) else (1, str(normalized))
 
 
-def summarize(predictions: Mapping[int | str, str]) -> dict:
+def summarize(
+    predictions: Mapping[int | str, str],
+    *,
+    output_tokens: Mapping[int | str, int] | None = None,
+    max_out_len: int | None = None,
+) -> dict:
     """Summarize output-integrity anomalies across successful predictions."""
     has_think_mode = any("<think>" in text or "</think>" in text for text in predictions.values())
     buckets: dict[str, list[int | str]] = {kind: [] for kind in ANOMALY_KINDS}
+    unknown_truncated: list[int | str] = []
     for question_id in sorted(predictions, key=_id_sort_key):
         text = predictions[question_id]
         normalized = _normalize_id(question_id)
         if not text.strip() or ("</think>" in text and not text.rsplit("</think>", 1)[1].strip()):
             buckets["empty"].append(normalized)
         if ("<think>" in text and "</think>" not in text) or (has_think_mode and "</think>" not in text):
-            buckets["truncated_think"].append(normalized)
+            tokens = output_tokens.get(question_id) if output_tokens is not None else None
+            if max_out_len is not None and type(tokens) is int:
+                if tokens >= max_out_len:
+                    buckets["truncated_think_max_len"].append(normalized)
+                else:
+                    buckets["truncated_think_premature"].append(normalized)
+            else:
+                unknown_truncated.append(normalized)
         if _has_repetition_loop(text):
             buckets["repetition_loop"].append(normalized)
         if _GARBLED_RE.search(text):
             buckets["garbled"].append(normalized)
-    return {
+    counts = {kind: len(ids) for kind, ids in buckets.items()}
+    anomalous_ids = {kind: ids for kind, ids in buckets.items() if ids}
+    if unknown_truncated:
+        counts["truncated_think"] = len(unknown_truncated)
+        anomalous_ids["truncated_think"] = unknown_truncated
+    result: dict = {
         "checked": len(predictions),
-        "counts": {kind: len(ids) for kind, ids in buckets.items()},
-        "anomalous_ids": {kind: ids for kind, ids in buckets.items() if ids},
+        "counts": counts,
+        "anomalous_ids": anomalous_ids,
     }
+    if max_out_len is not None:
+        result["max_out_len"] = max_out_len
+    return result
 
 
 def merge_dataset_integrity(datasets: Mapping[str, Mapping]) -> dict | None:
@@ -77,16 +159,26 @@ def merge_dataset_integrity(datasets: Mapping[str, Mapping]) -> dict | None:
         return None
     if len(entries) == 1:
         return dict(entries[0][1])
-    counts = {kind: 0 for kind in ANOMALY_KINDS}
+    counts: dict[str, int] = {kind: 0 for kind in ANOMALY_KINDS}
     anomalous_ids: dict[str, list[str]] = {}
     checked = 0
+    max_lens: set[int] = set()
     for dataset, item in entries:
         checked += int(item.get("checked", 0))
-        for kind in ANOMALY_KINDS:
-            counts[kind] += int((item.get("counts") or {}).get(kind, 0))
-            if ids := (item.get("anomalous_ids") or {}).get(kind):
+        if type(limit := item.get("max_out_len")) is int:
+            max_lens.add(limit)
+        for kind, value in (item.get("counts") or {}).items():
+            counts[kind] = counts.get(kind, 0) + int(value)
+        for kind, ids in (item.get("anomalous_ids") or {}).items():
+            if ids:
                 anomalous_ids.setdefault(kind, []).extend(f"{dataset}:{qid}" for qid in ids)
-    return {"checked": checked, "counts": counts, "anomalous_ids": anomalous_ids}
+    result: dict = {"checked": checked, "counts": counts, "anomalous_ids": anomalous_ids}
+    if len(max_lens) == 1:
+        result["max_out_len"] = next(iter(max_lens))
+    return result
+
+
+_RowEntry = tuple[bool, str | None, int | None]
 
 
 def _collect_prediction_lines(
@@ -94,7 +186,7 @@ def _collect_prediction_lines(
     *,
     failed_file: bool,
     fallback_ds: str | None,
-    rows_by_ds: dict[str, dict[int | str, tuple[bool, str | None]]],
+    rows_by_ds: dict[str, dict[int | str, _RowEntry]],
 ) -> None:
     for line in lines:
         if not line.strip():
@@ -111,24 +203,30 @@ def _collect_prediction_lines(
         if not isinstance(dataset, str) or not dataset or type(idx) not in (int, str) or type(success) is not bool:
             continue
         prediction = row.get("prediction") if success and isinstance(row.get("prediction"), str) else None
+        out_tokens = row.get("output_tokens") if success and type(row.get("output_tokens")) is int else None
         bucket = rows_by_ds.setdefault(dataset, {})
         previous = bucket.get(idx)
         if previous is None or (success and not previous[0]):
-            bucket[idx] = (success, prediction)
+            bucket[idx] = (success, prediction, out_tokens)
 
 
-def _finalize_datasets(rows_by_ds: Mapping[str, Mapping[int | str, tuple[bool, str | None]]]) -> dict[str, dict]:
+def _finalize_datasets(
+    rows_by_ds: Mapping[str, Mapping[int | str, _RowEntry]],
+    *,
+    max_out_len: int | None = None,
+) -> dict[str, dict]:
     datasets: dict[str, dict] = {}
     for dataset, bucket in rows_by_ds.items():
-        successful = sum(1 for ok, _ in bucket.values() if ok)
+        successful = sum(1 for ok, _, _ in bucket.values() if ok)
         entry: dict = {
             "completed": len(bucket),
             "successful": successful,
             "failed": len(bucket) - successful,
         }
-        predictions = {idx: text for idx, (ok, text) in bucket.items() if ok and text is not None}
+        predictions = {idx: text for idx, (ok, text, _) in bucket.items() if ok and text is not None}
+        output_tokens = {idx: tok for idx, (ok, text, tok) in bucket.items() if ok and text is not None and tok is not None}
         if predictions:
-            entry["integrity"] = summarize(predictions)
+            entry["integrity"] = summarize(predictions, output_tokens=output_tokens, max_out_len=max_out_len)
         datasets[dataset] = entry
     return datasets
 
@@ -160,9 +258,10 @@ def generic_directory_snapshot(root: Path, reuse: str = "") -> dict:
             latest_mtime = mtime
 
     for run in candidates:
+        max_out_len = max_out_len_in_dir(run)
         pred_root = run / "predictions"
         if pred_root.is_dir():
-            rows_by_ds: dict[str, dict[int | str, tuple[bool, str | None]]] = {}
+            rows_by_ds: dict[str, dict[int | str, _RowEntry]] = {}
             for model_dir in sorted(p for p in pred_root.iterdir() if p.is_dir()):
                 files = sorted(model_dir.glob("*.jsonl")) + sorted(model_dir.glob("tmp/tmp_*.jsonl"))
                 for file in files:
@@ -174,7 +273,7 @@ def generic_directory_snapshot(root: Path, reuse: str = "") -> dict:
                     except OSError:
                         continue
                     _collect_prediction_lines(lines, failed_file=failed_file, fallback_ds=fallback_ds, rows_by_ds=rows_by_ds)
-            datasets.update(_finalize_datasets(rows_by_ds))
+            datasets.update(_finalize_datasets(rows_by_ds, max_out_len=max_out_len))
 
         res_root = run / "results"
         if res_root.is_dir():
@@ -199,11 +298,30 @@ def generic_directory_snapshot(root: Path, reuse: str = "") -> dict:
 def generic_archive_snapshot(archive_path: Path, *, stage: str | None = None, group: str | None = None) -> dict:
     """Read archived generic AISBench predictions and integrity from aisbench-results.tar.gz."""
     by_run: dict[tuple[str, ...], list[tuple[bool, str, float, list[str]]]] = {}
+    config_by_run: dict[tuple[str, ...], tuple[str, int]] = {}
     with tarfile.open(archive_path, "r|*") as archive:
         for member in archive:
             if not member.isfile():
                 continue
             parts = PurePosixPath(member.name).parts
+            if "configs" in parts:
+                cfg_idx = parts.index("configs")
+                if stage is not None and (cfg_idx < 2 or parts[cfg_idx - 2] != stage):
+                    continue
+                if group is not None and (cfg_idx < 3 or parts[cfg_idx - 3] != group):
+                    continue
+                rest = parts[cfg_idx + 1:]
+                if len(rest) == 1 and rest[0].endswith(".py"):
+                    run_key = parts[:cfg_idx]
+                    prev = config_by_run.get(run_key)
+                    if prev is None or rest[0] > prev[0]:
+                        stream = archive.extractfile(member)
+                        if stream is not None:
+                            with stream:
+                                limit = extract_max_out_len(stream.read())
+                            if limit is not None:
+                                config_by_run[run_key] = (rest[0], limit)
+                continue
             if "predictions" not in parts:
                 continue
             pred_idx = parts.index("predictions")
@@ -228,14 +346,15 @@ def generic_archive_snapshot(archive_path: Path, *, stage: str | None = None, gr
         return {}
     latest_run = max(by_run)
     entries = sorted(by_run[latest_run], key=lambda item: (item[0], item[1]))
-    rows_by_ds: dict[str, dict[int | str, tuple[bool, str | None]]] = {}
+    rows_by_ds: dict[str, dict[int | str, _RowEntry]] = {}
     latest_mtime = max(item[2] for item in entries)
     for is_tmp, filename, _, lines in entries:
         failed_file = filename.endswith("_failed.jsonl")
         fallback_ds = None if is_tmp else Path(filename).stem.removesuffix("_failed")
         _collect_prediction_lines(lines, failed_file=failed_file, fallback_ds=fallback_ds, rows_by_ds=rows_by_ds)
+    max_out_len = config_by_run[latest_run][1] if latest_run in config_by_run else None
     return {
-        "datasets": _finalize_datasets(rows_by_ds),
+        "datasets": _finalize_datasets(rows_by_ds, max_out_len=max_out_len),
         "observed_at": datetime.fromtimestamp(latest_mtime, tz=timezone.utc).isoformat(),
     }
 

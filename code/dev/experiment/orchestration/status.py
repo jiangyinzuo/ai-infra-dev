@@ -71,7 +71,7 @@ def _performance(source: RunSource) -> dict:
 
 
 def _remote_accuracy(decode: tuple[str, str], directory: str, reuse: str | None = None,
-                     predictions: dict[str, str] | None = None):
+                     collected: dict | None = None):
     from ..remote_process import in_container
 
     script = """\
@@ -90,6 +90,11 @@ else:
     predictions = candidates[:1]
 with tarfile.open(fileobj=sys.stdout.buffer, mode='w|') as archive:
     for path in predictions:
+        for file in sorted((path.parent / 'configs').glob('*.py'), reverse=True)[:1]:
+            try:
+                archive.add(file, arcname=str(file.relative_to(path.parent)), recursive=False)
+            except FileNotFoundError:
+                pass
         for pattern in ('*/GPQA_diamond.jsonl', '*/GPQA_diamond_failed.jsonl', '*/tmp/tmp_*.jsonl'):
             for file in path.glob(pattern):
                 try:
@@ -103,7 +108,7 @@ with tarfile.open(fileobj=sys.stdout.buffer, mode='w|') as archive:
         output.seek(0)
         with tarfile.open(fileobj=output, mode="r|") as archive:
             try:
-                return accuracy.archive_snapshot(archive, directory, predictions=predictions)
+                return accuracy.archive_snapshot(archive, directory, collected=collected)
             except accuracy.NoPredictions:
                 # The stage root can exist before AISBench creates its native timestamp.
                 return {}, None
@@ -145,23 +150,27 @@ def _accuracy(args: argparse.Namespace, source: RunSource) -> dict:
         path = directory or (str(source.group_dir) if source.group_dir else None)
         return {**result, "mode": "accuracy", "source": path, "unit": source.unit, "group": source.group,
                 "stage": source.stage, "status": status}
-    predictions: dict[str, str] = {}
+    collected: dict = {}
     if directory is None:
         rows, observed_at = {}, args.at
     elif source.decode is not None:
-        rows, write_time = _remote_accuracy(source.decode, directory, source.reused_run, predictions)
+        rows, write_time = _remote_accuracy(source.decode, directory, source.reused_run, collected)
         observed_at = args.at or write_time
     else:
         try:
             rows, observed_at = accuracy.snapshot(directory, args.at, stage=source.stage if source.archive else None,
-                                                  predictions=predictions)
+                                                  collected=collected)
         except accuracy.NoPredictions:
             if not (source.stage or (source.directory and source.directory.is_dir())):
                 raise
             rows, observed_at = {}, args.at
     report = {"source": directory, "unit": source.unit, **accuracy.report(args, rows, observed_at, stage=source.stage)}
-    if predictions:
-        report["integrity"] = integrity.summarize(predictions)
+    if collected.get("predictions"):
+        report["integrity"] = integrity.summarize(
+            collected["predictions"],
+            output_tokens=collected.get("output_tokens"),
+            max_out_len=collected.get("max_out_len"),
+        )
     if source.stage and source.stage != "accuracy":
         report.update(mode="accuracy", stage=source.stage)
     if source.stage or source.mode == "accuracy":

@@ -193,9 +193,17 @@ def _archived_integrity(archive_str: str, mtime_ns: int, stage: str, group: str,
     del mtime_ns
     try:
         if is_gpqa:
-            predictions: dict[str, str] = {}
-            gpqa_progress.snapshot(archive_str, None, stage=stage, predictions=predictions)
-            return {"GPQA_diamond": integrity.summarize(predictions)["counts"]} if predictions else {}
+            collected: dict = {}
+            gpqa_progress.snapshot(archive_str, None, stage=stage, collected=collected)
+            preds = collected.get("predictions") or {}
+            if not preds:
+                return {}
+            summary = integrity.summarize(
+                preds,
+                output_tokens=collected.get("output_tokens"),
+                max_out_len=collected.get("max_out_len"),
+            )
+            return {"GPQA_diamond": summary["counts"]}
         snapshot = integrity.generic_archive_snapshot(pathlib.Path(archive_str), stage=stage, group=group)
         return {
             ds_name: info["integrity"]["counts"]
