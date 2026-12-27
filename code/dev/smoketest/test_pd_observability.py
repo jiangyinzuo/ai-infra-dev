@@ -385,6 +385,8 @@ def test_collector_generalizes_accuracy_datasets_live_and_archived(tmp_path, mon
         assert 'aisbench_accuracy_percent{dataset="LEval_coursera"} 86.67' in warm_text
         assert 'aisbench_accuracy_questions{dataset="LEval_coursera",state="total"} 3' in warm_text
         assert 'aisbench_accuracy_questions{dataset="LEval_coursera",state="correct"} 3' in warm_text
+        assert 'aisbench_accuracy_output_tokens{dataset="LEval_coursera",stat="mean"} 3147.3' in warm_text
+        assert 'aisbench_accuracy_output_tokens{dataset="LEval_coursera",stat="p95"} 1200' in warm_text
         assert 'aisbench_accuracy_anomalies{dataset="LEval_coursera",kind="truncated_think_max_len"} 1' in warm_text
         assert 'aisbench_accuracy_anomalies{dataset="LEval_coursera",kind="truncated_think_premature"} 1' in warm_text
         assert 'aisbench_accuracy_anomalies{dataset="LEval_coursera",kind="repetition_loop"} 0' in warm_text

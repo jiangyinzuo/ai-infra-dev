@@ -149,6 +149,16 @@ def summarize(
         "counts": counts,
         "anomalous_ids": anomalous_ids,
     }
+    if output_tokens is not None:
+        token_counts = sorted(
+            tokens for qid in predictions if type(tokens := output_tokens.get(qid)) is int and tokens >= 0
+        )
+        if token_counts:
+            result["output_tokens"] = {
+                "mean": round(sum(token_counts) / len(token_counts), 1),
+                "p95": token_counts[int(0.95 * (len(token_counts) - 1))],
+                "max": token_counts[-1],
+            }
     if max_out_len is not None:
         result["max_out_len"] = max_out_len
     return result

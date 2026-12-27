@@ -586,7 +586,7 @@
           "id": 53,
           "type": "table",
           "title": "精度测评汇总表（GPQA / L-Eval Coursera 等）",
-          "description": "汇总当前运行与历史归档的官方精度分数与题数（答对题数 / 总题数），按榜单（dataset）、模型、实验组、阶段分别展示。",
+          "description": "汇总当前运行与历史归档的官方精度分数、题数（答对题数 / 总题数）及输出长度分布（平均 / P95 输出 token），按榜单（dataset）、模型、实验组、阶段分别展示。",
           "gridPos": {"x": 0, "y": 35, "w": 24, "h": 8},
           "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
           "targets": [
@@ -603,6 +603,13 @@
               "format": "time_series",
               "instant": true,
               "range": false
+            },
+            {
+              "refId": "C",
+              "expr": "label_replace(aisbench_accuracy_output_tokens{job=\"aisbench\",stat=~\"mean|p95\",site=~\"${site:regex}\",group=~\"${group:regex}\",dataset=~\"${dataset:regex}\"}, \"metric\", \"output_tokens_$1\", \"stat\", \"(.+)\")",
+              "format": "time_series",
+              "instant": true,
+              "range": false
             }
           ],
           "transformations": [
@@ -613,20 +620,36 @@
               "id": "organize",
               "options": {
                 "excludeByName": {"Time": true},
-                "includeByName": {"dataset": true, "model": true, "group": true, "stage": true, "correct": true, "total": true, "accuracy_percent": true, "site": true, "experiment": true},
-                "indexByName": {"dataset": 0, "model": 1, "group": 2, "stage": 3, "correct": 4, "total": 5, "accuracy_percent": 6, "site": 7, "experiment": 8},
-                "renameByName": {"dataset": "精度榜单", "model": "模型", "group": "实验组", "stage": "阶段", "correct": "答对题数", "total": "总题数", "accuracy_percent": "准确率 (%)", "site": "站点", "experiment": "运行 ID"}
+                "includeByName": {
+                  "dataset": true, "model": true, "group": true, "stage": true,
+                  "correct": true, "total": true, "accuracy_percent": true,
+                  "output_tokens_mean": true, "output_tokens_p95": true,
+                  "site": true, "experiment": true
+                },
+                "indexByName": {
+                  "dataset": 0, "model": 1, "group": 2, "stage": 3,
+                  "correct": 4, "total": 5, "accuracy_percent": 6,
+                  "output_tokens_mean": 7, "output_tokens_p95": 8,
+                  "site": 9, "experiment": 10
+                },
+                "renameByName": {
+                  "dataset": "精度榜单", "model": "模型", "group": "实验组", "stage": "阶段",
+                  "correct": "答对题数", "total": "总题数", "accuracy_percent": "准确率 (%)",
+                  "output_tokens_mean": "平均输出 tok", "output_tokens_p95": "P95 输出 tok",
+                  "site": "站点", "experiment": "运行 ID"
+                }
               }
             }
           ],
           "fieldConfig": {
-            "defaults": {"custom": {"minWidth": 85}, "noValue": "—"},
+            "defaults": {"custom": {"minWidth": 82}, "noValue": "—"},
             "overrides": [
-              {"matcher": {"id": "byRegexp", "options": "/^(答对题数|总题数)$/"}, "properties": [{"id": "unit", "value": "short"}, {"id": "decimals", "value": 0}, {"id": "custom.width", "value": 88}]},
-              {"matcher": {"id": "byName", "options": "准确率 (%)"}, "properties": [{"id": "unit", "value": "percent"}, {"id": "decimals", "value": 2}, {"id": "custom.width", "value": 110}]},
-              {"matcher": {"id": "byName", "options": "精度榜单"}, "properties": [{"id": "custom.width", "value": 140}]},
-              {"matcher": {"id": "byName", "options": "模型"}, "properties": [{"id": "custom.width", "value": 220}]},
-              {"matcher": {"id": "byName", "options": "运行 ID"}, "properties": [{"id": "custom.width", "value": 225}]}
+              {"matcher": {"id": "byRegexp", "options": "/^(答对题数|总题数|P95 输出 tok)$/"}, "properties": [{"id": "unit", "value": "short"}, {"id": "decimals", "value": 0}, {"id": "custom.width", "value": 92}]},
+              {"matcher": {"id": "byName", "options": "平均输出 tok"}, "properties": [{"id": "unit", "value": "short"}, {"id": "decimals", "value": 1}, {"id": "custom.width", "value": 100}]},
+              {"matcher": {"id": "byName", "options": "准确率 (%)"}, "properties": [{"id": "unit", "value": "percent"}, {"id": "decimals", "value": 2}, {"id": "custom.width", "value": 105}]},
+              {"matcher": {"id": "byName", "options": "精度榜单"}, "properties": [{"id": "custom.width", "value": 135}]},
+              {"matcher": {"id": "byName", "options": "模型"}, "properties": [{"id": "custom.width", "value": 210}]},
+              {"matcher": {"id": "byName", "options": "运行 ID"}, "properties": [{"id": "custom.width", "value": 220}]}
             ]
           },
           "options": {"showHeader": true, "cellHeight": "sm", "footer": {"show": false}}

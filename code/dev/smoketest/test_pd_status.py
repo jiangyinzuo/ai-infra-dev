@@ -376,6 +376,7 @@ def test_accuracy_status_reports_inference_integrity_for_gpqa_and_generic(tmp_pa
     assert report['integrity'] == {
         'checked': 6,
         'max_out_len': 8192,
+        'output_tokens': {'mean': 1653.7, 'p95': 1200, 'max': 8192},
         'counts': {
             'truncated_think_max_len': 1,
             'truncated_think_premature': 1,
