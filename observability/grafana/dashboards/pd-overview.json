@@ -49,7 +49,7 @@
         "label": "精度榜单",
         "type": "query",
         "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
-        "query": "label_values({__name__=~\"aisbench_accuracy_(questions|percent)\",site=~\"${site:regex}\",group=~\"${group:regex}\"}, dataset)",
+        "query": "label_values(dataset)",
         "refresh": 2,
         "multi": true,
         "includeAll": true,
