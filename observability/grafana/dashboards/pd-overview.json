@@ -618,6 +618,73 @@
             ]
           },
           "options": {"showHeader": true, "cellHeight": "sm", "footer": {"show": false}}
+        },
+        {
+          "id": 54,
+          "type": "table",
+          "title": "推理完整性异常汇总（截断 / 复读 / 乱码 / 空答）",
+          "description": "自动扫描已落盘预测文本：思维链未闭合（truncated_think）、低熵复读死循环（repetition_loop）、乱码控制符（garbled）、空最终回答（empty）；0 为绿色正常，>0 告警。",
+          "gridPos": {"x": 0, "y": 43, "w": 14, "h": 8},
+          "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "aisbench_accuracy_anomalies{job=\"aisbench\",site=~\"${site:regex}\",group=~\"${group:regex}\",dataset=~\"${dataset:regex}\"}",
+              "format": "time_series",
+              "instant": true,
+              "range": false
+            }
+          ],
+          "transformations": [
+            {"id": "labelsToFields", "options": {"mode": "columns", "keepLabels": ["experiment", "dataset", "group", "stage", "kind"], "valueLabel": "kind"}},
+            {"id": "merge", "options": {}},
+            {"id": "sortBy", "options": {"sort": [{"field": "experiment", "desc": true}, {"field": "dataset"}, {"field": "group"}, {"field": "stage"}]}},
+            {
+              "id": "organize",
+              "options": {
+                "excludeByName": {"Time": true},
+                "indexByName": {"dataset": 0, "group": 1, "stage": 2, "truncated_think": 3, "repetition_loop": 4, "garbled": 5, "empty": 6, "experiment": 7},
+                "renameByName": {
+                  "dataset": "精度榜单", "group": "实验组", "stage": "阶段",
+                  "truncated_think": "思维链截断", "repetition_loop": "复读死循环", "garbled": "乱码", "empty": "空回答",
+                  "experiment": "运行 ID"
+                }
+              }
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {"custom": {"minWidth": 80}},
+            "overrides": [
+              {
+                "matcher": {"id": "byRegexp", "options": "/^(思维链截断|复读死循环|乱码|空回答)$/"},
+                "properties": [
+                  {"id": "decimals", "value": 0},
+                  {"id": "custom.width", "value": 92},
+                  {"id": "custom.cellOptions", "value": {"type": "color-text"}},
+                  {"id": "thresholds", "value": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "orange", "value": 1}, {"color": "red", "value": 5}]}}
+                ]
+              },
+              {"matcher": {"id": "byName", "options": "精度榜单"}, "properties": [{"id": "custom.width", "value": 145}]},
+              {"matcher": {"id": "byName", "options": "运行 ID"}, "properties": [{"id": "custom.width", "value": 230}]}
+            ]
+          },
+          "options": {"showHeader": true, "cellHeight": "sm", "footer": {"show": false}}
+        },
+        {
+          "id": 55,
+          "type": "timeseries",
+          "title": "推理完整性异常数趋势",
+          "description": "实时与历史各阶段 4 类推理完整性异常题数变化。",
+          "gridPos": {"x": 14, "y": 43, "w": 10, "h": 8},
+          "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
+          "fieldConfig": {"defaults": {"min": 0, "decimals": 0, "unit": "short"}},
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "aisbench_accuracy_anomalies{job=\"aisbench\",site=~\"${site:regex}\",group=~\"${group:regex}\",dataset=~\"${dataset:regex}\"}",
+              "legendFormat": "[{{dataset}}] {{group}} ({{stage}}) · {{kind}}"
+            }
+          ]
         }
       ]
     },

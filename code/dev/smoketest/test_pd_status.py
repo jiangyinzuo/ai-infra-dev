@@ -340,3 +340,51 @@ def test_raw_pd_perf_waits_then_uses_archived_native_config_and_counts(tmp_path)
         archive.add(native, arcname=f'id/group/{stage}/native')
     report = _report(group)
     assert (report['stage'], report['status'], report['concurrency'], report['total']) == (stage, 'finished', 7, 11)
+
+
+def test_accuracy_status_reports_inference_integrity_for_gpqa_and_generic(tmp_path):
+    # 1. Generic archived AISBench accuracy (GLM-style implicit <think> + all 4 anomaly kinds).
+    group = tmp_path / 'leval' / 'bug1'
+    group.mkdir(parents=True)
+    (tmp_path / 'leval' / 'deployment.yaml').write_text(json.dumps({
+        'groups': {'bug1': {}},
+        'benchmark': {'tasks': [{'name': 'leval-hit', 'config': 'leval.py', 'aisbench_args': ['--mode', 'all']}]},
+    }))
+    (group / 'benchmark-results.json').write_text(json.dumps({
+        'accuracy-leval-hit': {
+            'scores': {'model/LEval_coursera': {'accuracy': 60.0}},
+            'scored': True, 'complete': True,
+        }
+    }))
+    preds = [
+        {'data_abbr': 'LEval_coursera', 'id': 0, 'success': True, 'prediction': 'Normal reasoning. </think>\nAnswer: A'},
+        {'data_abbr': 'LEval_coursera', 'id': 1, 'success': True, 'prediction': 'Cutoff reasoning without closing tag'},
+        {'data_abbr': 'LEval_coursera', 'id': 2, 'success': True, 'prediction': ('Repeat phrase forever. ' * 30) + '</think> B'},
+        {'data_abbr': 'LEval_coursera', 'id': 3, 'success': True, 'prediction': 'Corrupted \ufffd token </think> C'},
+        {'data_abbr': 'LEval_coursera', 'id': 4, 'success': True, 'prediction': 'Done thinking </think>   '},
+    ]
+    pred_file = tmp_path / 'LEval_coursera.jsonl'
+    pred_file.write_text(''.join(json.dumps(row) + '\n' for row in preds))
+    with tarfile.open(group / 'aisbench-results.tar.gz', 'w:gz') as archive:
+        archive.add(pred_file, arcname='run/bug1/accuracy-leval-hit/native/predictions/model/LEval_coursera.jsonl')
+
+    report = _report(group, '--stage', 'accuracy-leval-hit')
+    assert report['integrity'] == {
+        'checked': 5,
+        'counts': {'truncated_think': 1, 'repetition_loop': 1, 'garbled': 1, 'empty': 1},
+        'anomalous_ids': {'truncated_think': [1], 'repetition_loop': [2], 'garbled': [3], 'empty': [4]},
+    }
+    assert report['datasets']['LEval_coursera']['integrity'] == report['integrity']
+
+    # 2. GPQA non-thinking predictions must not false-positive on truncated_think.
+    gpqa_file = tmp_path / 'GPQA_diamond.jsonl'
+    gpqa_file.write_text(''.join(json.dumps({
+        'data_abbr': 'GPQA_diamond', 'id': idx, 'success': True, 'gold': 'A',
+        'prediction': f'Plain non-thinking explanation {idx}. Answer: A',
+    }) + '\n' for idx in range(3)))
+    gpqa_report = _report(gpqa_file)
+    assert gpqa_report['integrity'] == {
+        'checked': 3,
+        'counts': {'truncated_think': 0, 'repetition_loop': 0, 'garbled': 0, 'empty': 0},
+        'anomalous_ids': {},
+    }

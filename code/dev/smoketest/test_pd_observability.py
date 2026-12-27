@@ -335,7 +335,14 @@ def test_collector_generalizes_accuracy_datasets_live_and_archived(tmp_path, mon
 
         monkeypatch.setattr(collect, "_status", lambda *_args, **_kw: {
             "mode": "accuracy", "stage": "accuracy-leval-hit", "total": 45,
-            "datasets": {"LEval_coursera": {"completed": 30, "successful": 30, "failed": 0}},
+            "datasets": {"LEval_coursera": {
+                "completed": 30, "successful": 30, "failed": 0,
+                "integrity": {
+                    "checked": 30,
+                    "counts": {"truncated_think": 2, "repetition_loop": 0, "garbled": 1, "empty": 0},
+                    "anomalous_ids": {"truncated_think": [7, 20], "garbled": [11]},
+                },
+            }},
             "scores": {"vllm-api-stream-chat/LEval_coursera": {"accuracy": 84.44}},
             "observed_at": "2026-12-27T05:00:00+00:00",
         })
@@ -345,15 +352,33 @@ def test_collector_generalizes_accuracy_datasets_live_and_archived(tmp_path, mon
         assert 'aisbench_accuracy_questions{dataset="LEval_coursera",state="total"} 45' in live_text
         assert 'aisbench_accuracy_questions{dataset="LEval_coursera",state="completed"} 30' in live_text
         assert 'aisbench_accuracy_percent{dataset="LEval_coursera"} 84.44' in live_text
+        assert 'aisbench_accuracy_anomalies{dataset="LEval_coursera",kind="truncated_think"} 2' in live_text
+        assert 'aisbench_accuracy_anomalies{dataset="LEval_coursera",kind="garbled"} 1' in live_text
 
+        _archive(group, {
+            "accuracy-leval-warm/native/predictions/model/LEval_coursera.jsonl": (
+                json.dumps({"data_abbr": "LEval_coursera", "id": 0, "success": True,
+                            "prediction": "Thinking </think> A"}) + "\n"
+                + json.dumps({"data_abbr": "LEval_coursera", "id": 1, "success": True,
+                              "prediction": "Still thinking without close"}) + "\n"
+            ),
+            "accuracy/native/predictions/model/GPQA_diamond.jsonl": (
+                json.dumps({"data_abbr": "GPQA_diamond", "id": 0, "success": True,
+                            "gold": "A", "prediction": "Answer: A"}) + "\n"
+            ),
+        })
         status, warm_payload = routes[by_stage["accuracy-leval-warm"]].read()
         assert status == 200
-        assert 'aisbench_accuracy_percent{dataset="LEval_coursera"} 86.67' in warm_payload.decode()
+        warm_text = warm_payload.decode()
+        assert 'aisbench_accuracy_percent{dataset="LEval_coursera"} 86.67' in warm_text
+        assert 'aisbench_accuracy_anomalies{dataset="LEval_coursera",kind="truncated_think"} 1' in warm_text
+        assert 'aisbench_accuracy_anomalies{dataset="LEval_coursera",kind="repetition_loop"} 0' in warm_text
 
         status, gpqa_payload = routes[by_stage["accuracy"]].read()
         assert status == 200
         gpqa_text = gpqa_payload.decode()
         assert 'aisbench_accuracy_percent{dataset="GPQA_diamond"} 88.89' in gpqa_text
         assert 'aisbench_accuracy_questions{dataset="GPQA_diamond",state="total"} 198' in gpqa_text
+        assert 'aisbench_accuracy_anomalies{dataset="GPQA_diamond",kind="truncated_think"} 0' in gpqa_text
     finally:
         deadline.finish()

@@ -7,6 +7,7 @@ import tarfile
 import tempfile
 from pathlib import Path
 
+from aisbench import integrity
 from aisbench.gpqa import progress as accuracy
 from aisbench.perf import progress as perf
 from aisbench.plan import stage_kind, tasks
@@ -69,7 +70,8 @@ def _performance(source: RunSource) -> dict:
             "group": source.group, "stage": source.stage, **data}
 
 
-def _remote_accuracy(decode: tuple[str, str], directory: str, reuse: str | None = None):
+def _remote_accuracy(decode: tuple[str, str], directory: str, reuse: str | None = None,
+                     predictions: dict[str, str] | None = None):
     from ..remote_process import in_container
 
     script = """\
@@ -101,7 +103,7 @@ with tarfile.open(fileobj=sys.stdout.buffer, mode='w|') as archive:
         output.seek(0)
         with tarfile.open(fileobj=output, mode="r|") as archive:
             try:
-                return accuracy.archive_snapshot(archive, directory)
+                return accuracy.archive_snapshot(archive, directory, predictions=predictions)
             except accuracy.NoPredictions:
                 # The stage root can exist before AISBench creates its native timestamp.
                 return {}, None
@@ -110,94 +112,7 @@ with tarfile.open(fileobj=sys.stdout.buffer, mode='w|') as archive:
 def _remote_generic_accuracy(decode: tuple[str, str], directory: str, reuse: str | None = None) -> dict:
     from ..remote_process import in_container
 
-    script = """\
-import json
-import sys
-from datetime import datetime, timezone
-from pathlib import Path
-
-root = Path(sys.argv[1])
-reuse = sys.argv[2]
-base = root / reuse if reuse else root
-candidates = [base] if (base / 'predictions').is_dir() or (base / 'results').is_dir() else sorted(
-    (p for p in base.iterdir() if p.is_dir() and ((p / 'predictions').is_dir() or (p / 'results').is_dir())),
-    reverse=True,
-)[:1]
-datasets = {}
-scores = {}
-latest_mtime = None
-
-def note_time(path):
-    global latest_mtime
-    try:
-        mtime = path.stat().st_mtime
-    except OSError:
-        return
-    if latest_mtime is None or mtime > latest_mtime:
-        latest_mtime = mtime
-
-for run in candidates:
-    pred_root = run / 'predictions'
-    if pred_root.is_dir():
-        for model_dir in sorted(p for p in pred_root.iterdir() if p.is_dir()):
-            rows_by_ds = {}
-            files = (
-                list(model_dir.glob('*.jsonl'))
-                + list(model_dir.glob('tmp/tmp_*.jsonl'))
-            )
-            for file in files:
-                note_time(file)
-                failed_file = file.name.endswith('_failed.jsonl')
-                fallback_ds = file.stem.removesuffix('_failed') if file.parent == model_dir else None
-                try:
-                    lines = file.read_text(encoding='utf-8', errors='replace').splitlines()
-                except OSError:
-                    continue
-                for line in lines:
-                    if not line.strip():
-                        continue
-                    try:
-                        row = json.loads(line)
-                    except ValueError:
-                        continue
-                    if not isinstance(row, dict):
-                        continue
-                    ds = row.get('data_abbr') or fallback_ds
-                    idx = row.get('id')
-                    success = False if failed_file and 'success' not in row else row.get('success')
-                    if not isinstance(ds, str) or not ds or type(idx) is not int or type(success) is not bool:
-                        continue
-                    bucket = rows_by_ds.setdefault(ds, {})
-                    prev = bucket.get(idx)
-                    if prev is None or (success and not prev):
-                        bucket[idx] = success
-            for ds, bucket in rows_by_ds.items():
-                succ = sum(1 for ok in bucket.values() if ok)
-                datasets[ds] = {
-                    'completed': len(bucket),
-                    'successful': succ,
-                    'failed': len(bucket) - succ,
-                }
-    res_root = run / 'results'
-    if res_root.is_dir():
-        for res_file in sorted(res_root.glob('*/*.json')):
-            note_time(res_file)
-            ds = res_file.stem
-            key = f'{res_file.parent.name}/{ds}'
-            try:
-                data = json.loads(res_file.read_text(encoding='utf-8'))
-            except (OSError, ValueError):
-                continue
-            if isinstance(data, dict) and not data.get('error'):
-                metrics = {k: v for k, v in data.items() if k != 'details' and type(v) in (int, float)}
-                if metrics:
-                    scores[key] = metrics
-                    datasets.setdefault(ds, {})['scores'] = metrics
-
-observed_at = datetime.fromtimestamp(latest_mtime, tz=timezone.utc).isoformat() if latest_mtime else None
-print(json.dumps({'datasets': datasets, 'scores': scores, 'observed_at': observed_at}))
-"""
-    command = in_container(*decode, "python3", "-c", script, directory, reuse or "")
+    command = in_container(*decode, "python3", "-I", "-c", Path(integrity.__file__).read_text(), directory, reuse or "")
     return json.loads(subprocess.check_output(command, timeout=30))
 
 
@@ -205,13 +120,22 @@ def _accuracy(args: argparse.Namespace, source: RunSource) -> dict:
     directory = str(source.directory) if source.directory is not None else None
     if source.generic_accuracy:
         result = dict(source.result or {})
-        live = _remote_generic_accuracy(source.decode, directory, source.reused_run) if directory and source.decode else {}
+        if directory and source.decode:
+            live = _remote_generic_accuracy(source.decode, directory, source.reused_run)
+        elif source.archive and source.stage:
+            live = integrity.generic_archive_snapshot(source.archive, stage=source.stage, group=source.group)
+        elif source.directory and source.directory.is_dir():
+            live = integrity.generic_directory_snapshot(source.directory)
+        else:
+            live = {}
         if live.get("scores") and not result.get("scores"):
             result["scores"] = live["scores"]
         if live.get("datasets"):
             result["datasets"] = live["datasets"]
         if live.get("observed_at"):
             result["observed_at"] = live["observed_at"]
+        if summary := integrity.merge_dataset_integrity(result.get("datasets") or {}):
+            result["integrity"] = summary
         if source.expected is not None and "total" not in result:
             result["total"] = source.expected
         has_live_rows = any(item.get("completed", 0) > 0 for item in (result.get("datasets") or {}).values())
@@ -221,19 +145,23 @@ def _accuracy(args: argparse.Namespace, source: RunSource) -> dict:
         path = directory or (str(source.group_dir) if source.group_dir else None)
         return {**result, "mode": "accuracy", "source": path, "unit": source.unit, "group": source.group,
                 "stage": source.stage, "status": status}
+    predictions: dict[str, str] = {}
     if directory is None:
         rows, observed_at = {}, args.at
     elif source.decode is not None:
-        rows, write_time = _remote_accuracy(source.decode, directory, source.reused_run)
+        rows, write_time = _remote_accuracy(source.decode, directory, source.reused_run, predictions)
         observed_at = args.at or write_time
     else:
         try:
-            rows, observed_at = accuracy.snapshot(directory, args.at, stage=source.stage if source.archive else None)
+            rows, observed_at = accuracy.snapshot(directory, args.at, stage=source.stage if source.archive else None,
+                                                  predictions=predictions)
         except accuracy.NoPredictions:
             if not (source.stage or (source.directory and source.directory.is_dir())):
                 raise
             rows, observed_at = {}, args.at
     report = {"source": directory, "unit": source.unit, **accuracy.report(args, rows, observed_at, stage=source.stage)}
+    if predictions:
+        report["integrity"] = integrity.summarize(predictions)
     if source.stage and source.stage != "accuracy":
         report.update(mode="accuracy", stage=source.stage)
     if source.stage or source.mode == "accuracy":

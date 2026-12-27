@@ -20,7 +20,8 @@ class NoPredictions(ValueError):
     """The run has not produced any GPQA prediction files."""
 
 
-def _read_predictions(stream: Iterable[bytes], source: str, outcomes: dict[str, bool | None]) -> None:
+def _read_predictions(stream: Iterable[bytes], source: str, outcomes: dict[str, bool | None],
+                      predictions: dict[str, str] | None = None) -> None:
     failure_file = Path(source).name == f"{_DATASET}_failed.jsonl"
     for line_number, line in enumerate(stream, start=1):
         if not line.strip():
@@ -51,6 +52,8 @@ def _read_predictions(stream: Iterable[bytes], source: str, outcomes: dict[str, 
             raise ValueError(f"{source} 第 {line_number} 行缺少有效的 prediction 或 gold")
         answers = _ANSWER.findall(prediction)
         outcomes[question] = bool(answers and answers[-1] == gold)
+        if predictions is not None:
+            predictions[question] = prediction
 
 
 def _model_directory(path: Path) -> Path | None:
@@ -83,7 +86,8 @@ def _prediction_files(directory: Path, stage: str | None) -> list[Path]:
     return sorted(_single_model(by_model, directory), key=lambda path: (path.parent.name == "tmp", path))
 
 
-def archive_snapshot(archive: tarfile.TarFile, source: str, *, stage: str | None = None
+def archive_snapshot(archive: tarfile.TarFile, source: str, *, stage: str | None = None,
+                     predictions: dict[str, str] | None = None
                      ) -> tuple[dict[str, bool | None], datetime]:
     by_model = {}
     for member in archive:
@@ -93,16 +97,19 @@ def archive_snapshot(archive: tarfile.TarFile, source: str, *, stage: str | None
         stream = archive.extractfile(member)
         assert stream is not None
         outcomes: dict[str, bool | None] = {}
+        preds: dict[str, str] | None = {} if predictions is not None else None
         with stream:
-            _read_predictions(stream, str(path), outcomes)
-        by_model.setdefault(model, []).append((path, member.mtime, outcomes))
+            _read_predictions(stream, str(path), outcomes, preds)
+        by_model.setdefault(model, []).append((path, member.mtime, outcomes, preds))
     files = _single_model(by_model, source)
     merged: dict[str, bool | None] = {}
-    for _, _, rows in sorted(files, key=lambda entry: (entry[0].parent.name == "tmp", entry[0])):
+    for _, _, rows, preds in sorted(files, key=lambda entry: (entry[0].parent.name == "tmp", entry[0])):
         for question, grade in rows.items():
             if merged.get(question) is None:
                 merged[question] = grade
-    return merged, datetime.fromtimestamp(max(mtime for _, mtime, _ in files), timezone.utc)
+                if predictions is not None and preds is not None and question in preds:
+                    predictions[question] = preds[question]
+    return merged, datetime.fromtimestamp(max(mtime for _, mtime, _, _ in files), timezone.utc)
 
 
 def _snapshot_lines(stream: BinaryIO, remaining: int) -> Iterator[bytes]:
@@ -112,23 +119,24 @@ def _snapshot_lines(stream: BinaryIO, remaining: int) -> Iterator[bytes]:
         yield line
 
 
-def snapshot(source: str, observed_at: datetime | None, *, stage: str | None = None
+def snapshot(source: str, observed_at: datetime | None, *, stage: str | None = None,
+             predictions: dict[str, str] | None = None
              ) -> tuple[dict[str, bool | None], datetime | None]:
     outcomes: dict[str, bool | None] = {}
     if source == "-":
-        _read_predictions(sys.stdin.buffer, "stdin", outcomes)
+        _read_predictions(sys.stdin.buffer, "stdin", outcomes, predictions)
         return outcomes, observed_at
     path = Path(source).expanduser()
     if path.name.endswith((".tar", ".tar.gz", ".tgz")) and path.is_file():
         with tarfile.open(path, "r|*") as archive:
-            outcomes, write_time = archive_snapshot(archive, str(path), stage=stage)
+            outcomes, write_time = archive_snapshot(archive, str(path), stage=stage, predictions=predictions)
         return outcomes, observed_at or write_time
     files = _prediction_files(path, stage) if path.is_dir() else [path]
     latest_write = 0.0
     for file in files:
         with file.open("rb") as stream:
             stat = os.fstat(stream.fileno())
-            _read_predictions(_snapshot_lines(stream, stat.st_size), str(file), outcomes)
+            _read_predictions(_snapshot_lines(stream, stat.st_size), str(file), outcomes, predictions)
             latest_write = max(latest_write, stat.st_mtime)
     return outcomes, observed_at or datetime.fromtimestamp(latest_write, timezone.utc)
 

@@ -11,18 +11,21 @@ import pathlib
 import re
 import subprocess
 import sys
+import tarfile
 import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
-from functools import partial
+from functools import lru_cache, partial
 from ipaddress import IPv4Address
 
 _ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_ROOT / "code/dev"))
 sys.path.insert(0, str(_ROOT / "ssh"))
 
+from aisbench import integrity
+from aisbench.gpqa import progress as gpqa_progress
 from aisbench.plan import perf_stage_parts, stage_kind, stages, tasks
 from experiment.orchestration.run_registry import (
     active_group,
@@ -86,6 +89,7 @@ def _render_accuracy_lines(
     *,
     counts: dict[str, int] | None = None,
     accuracy: float | None = None,
+    anomalies: dict[str, int] | None = None,
     observed_at: str | None = None,
     emit_legacy_gpqa: bool = False,
     declared_types: set[str] | None = None,
@@ -106,6 +110,10 @@ def _render_accuracy_lines(
     if accuracy is not None:
         declare("aisbench_accuracy_percent")
         rows.append(f"aisbench_accuracy_percent{{{ds_label}}} {float(accuracy)}")
+    if anomalies:
+        declare("aisbench_accuracy_anomalies")
+        rows.extend(f'aisbench_accuracy_anomalies{{{ds_label},kind="{kind}"}} {int(value)}'
+                    for kind, value in anomalies.items())
     if observed_at:
         ts = datetime.fromisoformat(observed_at).timestamp()
         declare("aisbench_accuracy_observed_timestamp_seconds")
@@ -135,10 +143,12 @@ def _progress(group_dir: pathlib.Path, total: int | None, stage: str) -> bytes:
         states = ("total", "completed", "successful", "correct", "failed")
         counts = {state: int(report[state]) for state in states if report.get(state) is not None}
         accuracy = report.get("accuracy_percent")
+        anomalies = (report.get("integrity") or {}).get("counts")
         rows = _render_accuracy_lines(
             "GPQA_diamond",
             counts=counts,
             accuracy=float(accuracy) if accuracy is not None else None,
+            anomalies=anomalies,
             observed_at=report.get("observed_at"),
             emit_legacy_gpqa=True,
             declared_types=declared,
@@ -166,14 +176,34 @@ def _progress(group_dir: pathlib.Path, total: int | None, stage: str) -> bytes:
             if info.get(state) is not None:
                 counts[state] = int(info[state])
         accuracy = _accuracy_score_value(info.get("scores"))
+        anomalies = (info.get("integrity") or {}).get("counts")
         rows.extend(_render_accuracy_lines(
             ds_name,
             counts=counts or None,
             accuracy=accuracy,
+            anomalies=anomalies,
             observed_at=observed_at,
             declared_types=declared,
         ))
     return ("\n".join(rows) + "\n").encode() if rows else b""
+
+
+@lru_cache(maxsize=256)
+def _archived_integrity(archive_str: str, mtime_ns: int, stage: str, group: str, is_gpqa: bool) -> dict[str, dict[str, int]]:
+    del mtime_ns
+    try:
+        if is_gpqa:
+            predictions: dict[str, str] = {}
+            gpqa_progress.snapshot(archive_str, None, stage=stage, predictions=predictions)
+            return {"GPQA_diamond": integrity.summarize(predictions)["counts"]} if predictions else {}
+        snapshot = integrity.generic_archive_snapshot(pathlib.Path(archive_str), stage=stage, group=group)
+        return {
+            ds_name: info["integrity"]["counts"]
+            for ds_name, info in (snapshot.get("datasets") or {}).items()
+            if isinstance(info.get("integrity"), dict) and isinstance(info["integrity"].get("counts"), dict)
+        }
+    except (OSError, ValueError, tarfile.TarError, gpqa_progress.NoPredictions):
+        return {}
 
 
 def _archived_accuracy(results_path: pathlib.Path, stage: str) -> bytes:
@@ -182,7 +212,13 @@ def _archived_accuracy(results_path: pathlib.Path, stage: str) -> bytes:
         return b""
     rows: list[str] = []
     declared: set[str] = set()
-    if gpqa_result(entry):
+    is_gpqa = gpqa_result(entry)
+    archive = results_path.parent / "aisbench-results.tar.gz"
+    anomalies_by_ds: dict[str, dict[str, int]] = {}
+    if archive.is_file():
+        anomalies_by_ds = _archived_integrity(str(archive), archive.stat().st_mtime_ns, stage,
+                                              results_path.parent.name, is_gpqa)
+    if is_gpqa:
         counts = {
             state: int(entry[key])
             for state, key in (("total", "expected"), ("successful", "successful"), ("failed", "failed"))
@@ -195,6 +231,7 @@ def _archived_accuracy(results_path: pathlib.Path, stage: str) -> bytes:
             "GPQA_diamond",
             counts=counts or None,
             accuracy=float(accuracy) if accuracy is not None else None,
+            anomalies=anomalies_by_ds.get("GPQA_diamond"),
             declared_types=declared,
         ))
     elif isinstance(scores := entry.get("scores"), dict):
@@ -202,7 +239,12 @@ def _archived_accuracy(results_path: pathlib.Path, stage: str) -> bytes:
             ds_name = key.rsplit("/", 1)[-1]
             accuracy = _accuracy_score_value(metrics)
             if accuracy is not None:
-                rows.extend(_render_accuracy_lines(ds_name, accuracy=accuracy, declared_types=declared))
+                rows.extend(_render_accuracy_lines(
+                    ds_name,
+                    accuracy=accuracy,
+                    anomalies=anomalies_by_ds.get(ds_name),
+                    declared_types=declared,
+                ))
     return ("\n".join(rows) + "\n").encode() if rows else b""
 
 
