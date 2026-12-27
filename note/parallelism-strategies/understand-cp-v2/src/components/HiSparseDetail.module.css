@@ -1,0 +1,452 @@
+.panel {
+  display: grid;
+  gap: 10px;
+  padding: 10px 12px 12px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.92);
+  border: 1px solid #c9dff2;
+  font-size: 12.5px;
+  color: #243b50;
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  padding-bottom: 8px;
+  border-bottom: 1px dashed #cde0f0;
+}
+
+.switchGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.switchTitle {
+  font-size: 12px;
+  font-weight: 700;
+  color: #36546e;
+}
+
+.segBtn {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 4px;
+  border: 1px solid #cad9e8;
+  background: #fff;
+  color: #3a546c;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.segBtn:hover {
+  background: #edf5fd;
+  border-color: #7eaad6;
+  color: #134a7d;
+}
+
+.segBtnOn {
+  background: #e7f2fc;
+  border-color: #2b73b8;
+  color: #0e4375;
+  box-shadow: inset 0 0 0 1px rgba(43, 115, 184, 0.18);
+}
+
+.segBtnPullOn {
+  background: #f0ecfb;
+  border-color: #7652bd;
+  color: #4a268f;
+}
+
+.verdictGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.verdictCard {
+  display: grid;
+  gap: 5px;
+  padding: 9px 11px;
+  border-radius: 7px;
+  border: 1px solid #d4e3f0;
+  background: #f8fbff;
+}
+
+.verdictCardIndexer {
+  border-color: #ddd2f2;
+  background: #faf7ff;
+}
+
+.verdictHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.verdictTitle {
+  font-size: 13px;
+  font-weight: 700;
+  color: #163a5c;
+}
+
+.verdictCardIndexer .verdictTitle {
+  color: #46237d;
+}
+
+.granBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.granBlock {
+  background: #e1f5ed;
+  border: 1px solid #8bd0b6;
+  color: #075b42;
+}
+
+.granMixed {
+  background: #fdf3dc;
+  border: 1px solid #e1be6d;
+  color: #7b4e00;
+}
+
+.granToken {
+  background: #fde8ec;
+  border: 1px solid #e69aa9;
+  color: #8f1d35;
+}
+
+.verdictText {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: #263f54;
+}
+
+.verdictMeta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  font-size: 11.5px;
+  color: #4f667a;
+}
+
+.verdictMeta code {
+  padding: 0 4px;
+  border-radius: 3px;
+  background: rgba(24, 55, 82, 0.07);
+  color: #163e66;
+  font-weight: 600;
+}
+
+.sectionHeader {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.sectionHeader strong {
+  font-size: 13px;
+  color: #14395c;
+}
+
+.sectionSub {
+  font-size: 11.5px;
+  color: #546b80;
+}
+
+.pageGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(215px, 1fr));
+  gap: 8px;
+}
+
+.pageCard {
+  display: grid;
+  gap: 6px;
+  padding: 8px 9px;
+  border-radius: 7px;
+  border: 1px solid #d2e2f0;
+  background: #fff;
+}
+
+.pageCardClipped {
+  border-color: #e0b861;
+  background: #fffdf7;
+}
+
+.pageCardToken {
+  border-color: #e2a2af;
+  background: #fffafb;
+}
+
+.pageTop {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+}
+
+.pageTag {
+  font-weight: 700;
+  color: #133c63;
+  background: #e8f2fc;
+  padding: 0 5px;
+  border-radius: 4px;
+}
+
+.rankTag {
+  font-weight: 700;
+  color: #065a46;
+  background: #e2f5ee;
+  padding: 0 5px;
+  border-radius: 4px;
+}
+
+.shardTag {
+  color: #4f667a;
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 11px;
+}
+
+.clipPill {
+  margin-left: auto;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 700;
+  background: #fbe7bd;
+  color: #7a4b00;
+}
+
+.fullPill {
+  margin-left: auto;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: #eef4fa;
+  color: #4d6479;
+}
+
+.slotLane {
+  display: grid;
+  gap: 4px;
+}
+
+.slotRow {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr);
+  align-items: center;
+  gap: 5px;
+}
+
+.slotRowLabel {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #4d6478;
+  text-align: right;
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+}
+
+.slotCells {
+  display: grid;
+  grid-template-columns: repeat(var(--b, 4), minmax(0, 1fr));
+  gap: 2px;
+}
+
+.slotCellsContiguous {
+  gap: 0;
+}
+
+.slotCell {
+  height: 21px;
+  border-radius: 3px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10.5px;
+  font-weight: 700;
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+}
+
+.slotCellJoined {
+  border-radius: 0;
+  border-right: 1px solid rgba(255, 255, 255, 0.22);
+}
+
+.slotCellJoinedFirst {
+  border-top-left-radius: 4px;
+  border-bottom-left-radius: 4px;
+  box-shadow: inset 2px 0 0 rgba(255, 255, 255, 0.45);
+}
+
+.slotCellJoinedLast {
+  border-top-right-radius: 4px;
+  border-bottom-right-radius: 4px;
+  border-right: 0;
+  box-shadow: inset -2px 0 0 rgba(255, 255, 255, 0.45);
+}
+
+.slotCellJoinedFirst.slotCellJoinedLast {
+  box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, 0.5);
+}
+
+.slotValidHost {
+  background: #1a5b94;
+  color: #fff;
+}
+
+.slotValidToken {
+  background: #b63d58;
+  color: #fff;
+  border: 1px dashed rgba(255, 255, 255, 0.72);
+  font-size: 10px;
+}
+
+.slotValidPullBlock {
+  background: #2f70a8;
+  color: #fff;
+}
+
+.slotValidIdx {
+  background: #6d3fb3;
+  color: #fff;
+}
+
+.slotValidScale {
+  background: #8a5cc9;
+  color: #fff;
+}
+
+.slotClipped {
+  background: repeating-linear-gradient(-45deg, #f5e6c4 0 3px, #fffaf0 3px 6px);
+  color: #8f5c0c;
+  border: 1px dashed #d4a64a;
+}
+
+.opSummary {
+  font-size: 11px;
+  line-height: 1.35;
+  padding: 3px 6px;
+  border-radius: 4px;
+  background: #f2f6fa;
+  color: #29465f;
+  font-weight: 600;
+}
+
+.opSummaryToken {
+  background: #fcecef;
+  color: #871c34;
+}
+
+.opSummaryReorder {
+  background: #eef4fc;
+  color: #17497e;
+}
+
+.idxSummary {
+  font-size: 11px;
+  line-height: 1.35;
+  padding: 3px 6px;
+  border-radius: 4px;
+  background: #f5f0fc;
+  color: #4f2885;
+  font-weight: 600;
+}
+
+.formulaBox {
+  display: grid;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: #f6f9fc;
+  border: 1px solid #d5e2ee;
+}
+
+.formulaLine {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 12px;
+  font-size: 11.5px;
+  color: #2c475f;
+}
+
+.formulaLine code {
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-weight: 700;
+  color: #124075;
+  background: #e7f0fb;
+  padding: 1px 5px;
+  border-radius: 3px;
+}
+
+.stripeTable {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11.5px;
+  background: #fff;
+  border: 1px solid #d8e3ee;
+  border-radius: 5px;
+  overflow: hidden;
+}
+
+.stripeTable th,
+.stripeTable td {
+  padding: 4px 8px;
+  text-align: left;
+  border-bottom: 1px solid #e7eef5;
+}
+
+.stripeTable th {
+  background: #eef4fa;
+  color: #355068;
+  font-weight: 700;
+  font-size: 11px;
+}
+
+.stripeTable tr:last-child td {
+  border-bottom: 0;
+}
+
+.stripeRowClipped {
+  background: #fffaf0;
+}
+
+.yesTag {
+  display: inline-block;
+  padding: 0 5px;
+  border-radius: 3px;
+  background: #fde8bd;
+  color: #7d4c00;
+  font-weight: 700;
+}
+
+.noTag {
+  color: #74879a;
+}
+
+.pullNote {
+  margin: 0;
+  padding: 7px 10px;
+  border-radius: 6px;
+  background: #f3effc;
+  border: 1px solid #d3c4ef;
+  color: #47257c;
+  font-size: 12px;
+  line-height: 1.5;
+}

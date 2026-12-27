@@ -54,14 +54,14 @@ describe('forward step machine & KV Pooling invariants across all presets', () =
           for (const f of flights) {
             if (step.commOp?.kind === 'pool-put') {
               assert.ok(f.fromSide === 'P' || f.fromSide === 'R')
-              assert.equal(f.fromTrack, 'cache')
+              assert.ok(isCacheTrack(f.fromTrack))
               assert.equal(f.toSide, 'POOL')
-              assert.equal(f.toTrack, 'pool')
+              assert.ok(isPoolTrack(f.toTrack))
             } else if (step.commOp?.kind === 'pool-load') {
               assert.equal(f.fromSide, 'POOL')
-              assert.equal(f.fromTrack, 'pool')
+              assert.ok(isPoolTrack(f.fromTrack))
               assert.ok(f.toSide === 'D' || f.toSide === 'R')
-              assert.equal(f.toTrack, 'cache')
+              assert.ok(isCacheTrack(f.toTrack))
             } else {
               assert.equal(
                 f.fromTrack,

@@ -4,7 +4,7 @@ import { corpusLength, defaultVocabSize, poemLength, sampleTokens, type TokenInp
 
 const initial: Config = {
   ...defaultDims, model:'mla', corpus:'jiu', qHeads:8, kvHeads:1, tokens:16, vocabSize:defaultVocabSize, split:true,
-  kvPool:false, layerwise:false, layers:1, recompute:'mla', tp:2, pcp:2, dcp:4, sp:false, interleave:2,
+  kvPool:false, layerwise:false, hisparse:false, layers:1, recompute:'mla', tp:2, pcp:2, dcp:4, sp:false, interleave:2,
   decodeTP:2, decodePCP:1, decodeDCP:1, decodeSP:false, decodeInterleave:2,
 }
 
@@ -13,6 +13,15 @@ type Example = { title: string; config: Partial<Config>; token?: number; head?: 
 export const defaultExample = 'full'
 export const examples: Record<string, Example> = {
   full: { title:'MLA · dcp_size=4', config:{} },
+  hisparse: {
+    title:'MLA · P(PCP+DCP+KVOffload) → D(HiSparse)',
+    config:{
+      split:true, kvPool:true, layerwise:true, hisparse:true, layers:2, recompute:'mla',
+      tp:2, pcp:2, dcp:4, interleave:4, decodeTP:2, decodePCP:1, decodeDCP:1, decodeInterleave:4, tokens:16,
+    },
+    token:15,
+    head:0,
+  },
   poem: { title:'《将进酒》全文 · MLA', config:{ corpus:'jiu',tokens:poemLength }, token:5 },
   sp: { title:'MLA · TP + SP + PCP', config:{ sp:true, decodeSP:true }, token:12, head:1 },
   pcp: { title:'MLA · 2× dcp_group (dcp_size=2)', config:{ dcp:2 } },
@@ -100,6 +109,53 @@ export function update(state: State, action: Action): State {
   if (c.decodeTP === 1) c.decodeSP = false
   if ('layerwise' in changes && changes.layerwise && !('layers' in changes) && c.layers < 2) {
     c.layers = 2
+  }
+  if ('hisparse' in changes && changes.hisparse) {
+    // 一键对齐至 PD 分离 + Prefill(PCP + DCP + KVOffload) + Decode HiSparse 拓扑
+    const adjusted: string[] = []
+    if (!c.split) { c.split = true; adjusted.push('P/D 分离') }
+    if (c.model !== 'mla') { c.model = 'mla'; c.kvHeads = 1; adjusted.push('MLA') }
+    if (!c.kvPool) { c.kvPool = true; adjusted.push('KV 池化 Store') }
+    if (!c.layerwise) { c.layerwise = true; adjusted.push('use_layerwise=True') }
+    if (!('layers' in changes) && c.layers < 2) { c.layers = 2 }
+    if (c.pcp < 2) { c.pcp = 2; adjusted.push('P PCP=2') }
+    if (c.dcp <= 1 || ![c.pcp, c.pcp * c.tp].includes(c.dcp)) {
+      c.dcp = c.pcp * c.tp
+      adjusted.push(`P DCP=${c.dcp}`)
+    }
+    if (c.interleave < 2 && c.tokens >= 4) { c.interleave = 4; adjusted.push('interleave=4') }
+    if (c.decodeTP !== c.tp) { c.decodeTP = c.tp; adjusted.push(`D TP=${c.tp}`) }
+    if (c.decodePCP !== 1 || c.decodeDCP !== 1) {
+      c.decodePCP = 1
+      c.decodeDCP = 1
+      adjusted.push('D PCP=1, DCP=1')
+    }
+    if (c.decodeInterleave !== c.interleave) { c.decodeInterleave = c.interleave }
+    if (c.decodeTP === 1) c.decodeSP = false
+    if (adjusted.length) {
+      notice = `已自动对齐 Decode HiSparse 所需配置：${adjusted.join('、')}。`
+    }
+  } else if (c.hisparse) {
+    const brokeBase =
+      ('split' in changes && !c.split) ||
+      ('kvPool' in changes && !c.kvPool) ||
+      ('layerwise' in changes && !c.layerwise) ||
+      ('model' in changes && c.model !== 'mla')
+    if (brokeBase) {
+      c.hisparse = false
+      notice = '已自动关闭 Decode HiSparse（当前演示场景要求 P/D 分离 + MLA + Prefill KVOffload + use_layerwise=True）。'
+    } else {
+      if ('tp' in changes && !('decodeTP' in changes) && Number.isInteger(c.tp) && c.tp >= 1) {
+        c.decodeTP = c.tp
+        if (c.decodeTP === 1) c.decodeSP = false
+        if (c.pcp > 1 && ![1, c.pcp, c.pcp * c.tp].includes(c.dcp)) {
+          c.dcp = c.pcp * c.tp
+        }
+      }
+      if ('interleave' in changes && !('decodeInterleave' in changes) && Number.isInteger(c.interleave) && c.interleave >= 1) {
+        c.decodeInterleave = c.interleave
+      }
+    }
   }
   if ('layers' in changes && Number.isFinite(c.layers)) {
     c.layers = bound(Math.round(c.layers), 1, 3)

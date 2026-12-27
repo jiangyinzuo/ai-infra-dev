@@ -1383,7 +1383,7 @@ export function findNearestPutStepConfig(
     if (base.model === 'mla' || base.model === 'mqa') {
       // Currently tp === 1: bump tp to smallest valid divisor of qHeads >= 2.
       for (let t = 2; t <= limits.tp; t++) {
-        if (base.qHeads % t === 0) candidates.push({ tp: t })
+        if (base.qHeads % t === 0) candidates.push(...withDecodeAlign({ tp: t }))
       }
       // If qHeads is 1 (or has no divisor <= limits.tp), bump qHeads alongside tp=2.
       const nextQ = Math.min(limits.qHeads, Math.max(2, base.qHeads % 2 === 0 ? base.qHeads : base.qHeads * 2))
@@ -1448,7 +1448,7 @@ export function findNearestPutStepConfig(
       candidates.push(...withDecodeAlign({ model: 'mha', kvHeads: base.qHeads }))
     } else {
       // MLA / MQA: preserve model + PCP + DCP (stays inside stacked PCP+DCP!) by setting tp = 1.
-      candidates.push({ tp: 1 })
+      candidates.push(...withDecodeAlign({ tp: 1 }))
       // Fallback if tp=1 cannot validate for any reason.
       for (let k = base.tp; k < base.qHeads; k += base.tp) {
         if (k > 1 && base.qHeads % k === 0) {

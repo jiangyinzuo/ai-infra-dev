@@ -13,12 +13,19 @@ import type { TokenInput } from '../core/tokens.ts'
 import { ownerText, rangeText, sequence, tokenLabel, within } from '../format.ts'
 import { embeddingOwner } from './embedding.ts'
 import { poolStoreSummary } from './kvPool.ts'
+import {
+  allDcpStripeBounds,
+  formatSelectedPages,
+  hisparseSummary,
+  hisparseTopKPages,
+} from './hisparse.ts'
 import { buildStepFlights, isDcpTempPrefixPos } from './forwardFlights.ts'
 import type {
   CellPhase,
   DomainTracks,
   EmbedLayoutMode,
   ForwardStep,
+  HostStepState,
   PoolStepState,
   RankTrackKind,
   StageStepState,
@@ -28,7 +35,9 @@ import type {
 export { buildStepFlights, isDcpTempPrefixPos }
 export {
   cacheTrackName,
+  hostTrackName,
   isCacheTrack,
+  isHostTrack,
   isPoolTrack,
   layerIndexOfTrack,
   poolTrackName,
@@ -41,8 +50,10 @@ export type {
   EmbedLayoutMode,
   FlightSide,
   ForwardStep,
+  HostStepState,
   InPlaceOpAnnotation,
   LayerCacheTrack,
+  LayerHostTrack,
   LayerPoolTrack,
   PoolStepState,
   ProducedToken,
@@ -86,6 +97,10 @@ function stageState(overrides: Partial<StageStepState>): StageStepState {
 
 function clonePools(arr: PoolStepState[] | undefined): PoolStepState[] | undefined {
   return arr ? arr.map(p => ({ ...p })) : undefined
+}
+
+function cloneHosts(arr: HostStepState[] | undefined): HostStepState[] | undefined {
+  return arr ? arr.map(h => ({ ...h, fetchingPositions: h.fetchingPositions?.slice() })) : undefined
 }
 
 function layerArr(n: number, fill: CellPhase): CellPhase[] {
@@ -418,6 +433,7 @@ export function buildForwardSteps(
   input: TokenInput,
   kvPool = false,
   layerwise = false,
+  hisparse = false,
 ): ForwardStep[] {
   const [prefillStage, decodeStage] = stages
   const activeDecode = decodeStage ?? prefillStage
@@ -440,9 +456,12 @@ export function buildForwardSteps(
   // Effective layerwise modes:
   // - Pool layerwise: AscendStoreConnector(use_layerwise=True)
   // - PD P2P layerwise push: MooncakeLayerwiseConnector
+  // - HiSparse mode: Prefill(PCP+DCP+AscendStore KVOffload) + MemFabric Layerwise Push -> Decode HiSparse (Shared Host Source + NPU Indexer)
+  const hisparseMode = Boolean(hisparse && decodeStage && kvPool && layerwise)
   const poolLayerwise = kvPool && layerwise
   const pdLayerwisePush = Boolean(decodeStage) && !kvPool && layerwise
   const anyLayerwiseTransfer = poolLayerwise || pdLayerwisePush
+  const hsSummary = hisparseMode && decodeStage ? hisparseSummary(prefillStage, decodeStage) : null
   // Real vllm-ascend save_kv_layer timing:
   // - Standard MHA/GQA/MQA: @maybe_transfer_kv_layer wraps unified_attention_with_output -> fires right AFTER Attention (O), BEFORE W_O!
   // - MLA: maybe_save_kv_layer_to_connector runs inside AscendMLAImpl.forward right AFTER o_proj (W_O -> Y)!
@@ -472,6 +491,9 @@ export function buildForwardSteps(
   const decodeCache: CellPhase[] = layerArr(numLayers, 'empty')
   const poolState: PoolStepState[] | undefined = kvPool
     ? sequence(numLayers, () => ({ prefill: 'empty' as CellPhase }))
+    : undefined
+  const hostState: HostStepState[] | undefined = hisparseMode
+    ? sequence(numLayers, () => ({ prefix: 'empty' as CellPhase, replay: 'empty' as CellPhase, decode: 'empty' as CellPhase }))
     : undefined
 
   const makePSettled = (caches: CellPhase[] = pCache) =>
@@ -517,6 +539,16 @@ export function buildForwardSteps(
   })
 
   const steps: ForwardStep[] = []
+  let stampedHostIdx = 0
+  const syncHostSnapshots = () => {
+    if (!hostState) return
+    while (stampedHostIdx < steps.length) {
+      if (steps[stampedHostIdx].hostLayers === undefined) {
+        steps[stampedHostIdx].hostLayers = cloneHosts(hostState)
+      }
+      stampedHostIdx++
+    }
+  }
 
   // Step 0: Initial empty state
   steps.push({
@@ -525,10 +557,11 @@ export function buildForwardSteps(
     phaseLabel: '准备',
     layerCount: numLayers,
     title: `初始状态 · 等待 Prefill${multi ? `（共 ${numLayers} 层）` : ''}`,
-    description:
-      `输入 ${prompt} 个 token（${pcpPartitionShort(prefillStage)}${plan.truncated ? `；末位 ${plan.last} 留给 D` : ''}）` +
-      `${multi ? `，展示 ${numLayers} 个 Transformer 层（${rangeLabel} 独立 KVCache Lane）` : ''}` +
-      `${anyLayerwiseTransfer ? '，已开启 use_layerwise=True 逐层流水传输' : ''}，所有激活与 KVCache${kvPool ? '（含池化 Store）' : ''}均为空。`,
+    description: hisparseMode
+      ? `D-first Proxy 已先向 Decode 分配共享 Host Source（仅 D0 注册 MR）与各卡 NPU Indexer 块并发布元数据。Prefill 开启 PCP=${prefillStage.pcp}、DCP=${prefillStage.dcp} 与 AscendStore KV Offload（复用缓冲），${multi ? `共 ${numLayers} 层（${rangeLabel}）` : ''}逐层落盘并经 MemFabric Push 直写 Decode HiSparse。`
+      : `输入 ${prompt} 个 token（${pcpPartitionShort(prefillStage)}${plan.truncated ? `；末位 ${plan.last} 留给 D` : ''}）` +
+        `${multi ? `，展示 ${numLayers} 个 Transformer 层（${rangeLabel} 独立 KVCache Lane）` : ''}` +
+        `${anyLayerwiseTransfer ? '，已开启 use_layerwise=True 逐层流水传输' : ''}，所有激活与 KVCache${kvPool ? '（含池化 Store）' : ''}均为空。`,
     stages: {
       [pSide]: emptyStage(),
       ...(decodeStage ? { D: emptyStage() } : {}),
@@ -600,15 +633,20 @@ export function buildForwardSteps(
     if (poolLayerwise && poolState) {
       const poolsNow = clonePools(poolState)!
       poolsNow[l] = { prefill: 'receiving' }
-      const unlockOnThisStep = Boolean(decodeStage) && !beforeWO && isLastLayer && plan.prefix === prompt && !prefillStage.sp
+      const unlockOnThisStep =
+        !hisparseMode && Boolean(decodeStage) && !beforeWO && isLastLayer && plan.prefix === prompt && !prefillStage.sp
       steps.push({
         id: multi ? `p-l${l}-pool-put` : 'p-pool-put',
         phase: 'handoff',
-        phaseLabel: '池化写入',
+        phaseLabel: hisparseMode ? 'P 池化写' : '池化写入',
         layer: l,
         layerCount: numLayers,
-        title: `${pSide} · 写入池化 Store (save_kv_layer)`,
-        description: `${timingNote} MemCache 逐层模式（GvaDataPlane）${poolDedupPhrase()}，通过 batch_alloc + batch_copy(L2G) 将 L${l} 的 ${plan.prefill} 行 KVCache 写入对应块级 GVA 对象（详见下方 Key 明细）。`,
+        title: hisparseMode
+          ? `${pSide} · Prefill KV Offload 写池 (AscendStore · MemCache)`
+          : `${pSide} · 写入池化 Store (save_kv_layer)`,
+        description: hisparseMode
+          ? `${timingNote} Prefill 侧 AscendStore（GvaDataPlane）按 memcache-cp-v3 独立分片 Key ${poolDedupPhrase()}，将 L${l} 的 ${plan.prefill} 行写入 MemCache（供后续 Prefill 前缀恢复；Decode HiSparse 不读池，下一步由 MemFabric Push 直写）。`
+          : `${timingNote} MemCache 逐层模式（GvaDataPlane）${poolDedupPhrase()}，通过 batch_alloc + batch_copy(L2G) 将 L${l} 的 ${plan.prefill} 行 KVCache 写入对应块级 GVA 对象（详见下方 Key 明细）。`,
         stages: prefillStages(basePrefillDom),
         pool: poolsNow[0],
         poolLayers: poolsNow,
@@ -621,6 +659,71 @@ export function buildForwardSteps(
           : undefined,
       })
       poolState[l] = { prefill: 'resident' }
+
+      if (hisparseMode && decodeStage && hostState && hsSummary) {
+        const hasPrefix = plan.prefix > 0
+        const stripes = allDcpStripeBounds(prefillStage, 0, plan.prefix)
+        const clippedTail = stripes.find(b => b.pageWrites.some(w => w.clippedLast))
+        const clipNote = clippedTail
+          ? `边界页裁剪（_PushDcpStripe）：仅持有全局末页的 dcp_rank=${clippedTail.dcpRank} 将末页裁为 [0, ${clippedTail.lastPageStopRow})（不写位置 ${plan.last} 留给 D replay），其余 DCP 分片整页写入。`
+          : `当前 [0, ${plan.prefix}) 对齐块大小 B=${hsSummary.blockSize}，各 DCP 分片均整页写入。`
+        const hostSenders = hsSummary.hostPushRanks.map(id => `P${id}`).join('、')
+        const idxSenders = hsSummary.indexerPushRanksByD
+          .map((ranks, dId) => `D${dId}←{${ranks.map(id => `P${id}`).join(',')}}`)
+          .join('；')
+
+        syncHostSnapshots()
+        const hostsNow = cloneHosts(hostState)!
+        hostsNow[l] = { ...hostsNow[l], prefix: hasPrefix ? 'receiving' : 'empty' }
+        steps.push({
+          id: multi ? `p-l${l}-hisparse-push-host` : 'p-hisparse-push-host',
+          phase: 'handoff',
+          phaseLabel: 'Push Host',
+          layer: l,
+          layerCount: numLayers,
+          title: `P → D Host · Push Main KV（共享 Host · ${plan.prefix} 行）`,
+          description: `MemFabric URMA WRITE：仅 D0 归属的 P 副本组（${hostSenders}）将 L${l} Main MLA KV 写入 Decode CPU 共享 Host Source（Token-Fused，仅 D0 注册 MR，避免重复写）。${clipNote}`,
+          stages: prefillStages(basePrefillDom),
+          pool: poolState[0],
+          poolLayers: clonePools(poolState),
+          hostLayers: hostsNow,
+          commOp: hasPrefix
+            ? { kind: 'hisparse-push-host', side: 'D', domain: 'prefill', label: `L${l} Push Main KV → Host`, layer: l }
+            : undefined,
+          handoff: 'active',
+          nextTokenReady: false,
+          justSampledNext: false,
+        })
+        stampedHostIdx = steps.length
+        hostState[l].prefix = hasPrefix ? 'resident' : 'empty'
+
+        const dPrefixNow = withLayer(dPrefixCache, l, hasPrefix ? 'receiving' : 'empty')
+        const unlockAfterIdx = !beforeWO && isLastLayer && plan.prefix === prompt && !prefillStage.sp
+        steps.push({
+          id: multi ? `p-l${l}-hisparse-push-indexer` : 'p-hisparse-push-indexer',
+          phase: 'handoff',
+          phaseLabel: 'Push Indexer',
+          layer: l,
+          layerCount: numLayers,
+          title: `P → D NPU · Push Indexer KV（各 D 卡 · ${plan.prefix} 行）`,
+          description:
+            `MemFabric URMA WRITE：按 D rank 分别由归属 P 副本组（${idxSenders}）推送 L${l} Indexer KV 至每张 Decode NPU（共用 _PushDcpStripe 边界页裁剪）。复用该层缓冲前调用 wait_for_layer_reuse 等待 WRITE 完成` +
+            (isLastLayer ? '，所有层完成后发送 DONE 通知 D 端解锁。' : `，随后安全复用缓冲推进至 L${l + 1}。`),
+          stages: prefillStages(basePrefillDom, { dPrefixOverride: dPrefixNow }),
+          pool: poolState[0],
+          poolLayers: clonePools(poolState),
+          commOp: hasPrefix
+            ? { kind: 'hisparse-push-indexer', side: 'D', domain: 'prefill', label: `L${l} Push Indexer → D NPU`, layer: l }
+            : undefined,
+          handoff: 'active',
+          nextTokenReady: unlockAfterIdx,
+          justSampledNext: unlockAfterIdx,
+          producedToken: unlockAfterIdx
+            ? { pos: prompt, char: nextChar, id: nextId, label: '首个生成 token' }
+            : undefined,
+        })
+        dPrefixCache[l] = hasPrefix ? 'resident' : 'empty'
+      }
     } else if (pdLayerwisePush && decodeStage) {
       const hasPrefix = plan.prefix > 0
       const dPrefixNow = withLayer(dPrefixCache, l, hasPrefix ? 'receiving' : 'empty')
@@ -1209,8 +1312,8 @@ export function buildForwardSteps(
         }
       }
 
-      // Layerwise Pool Load right at layer entry before L{l} Attention!
-      if (poolLayerwise && poolState && plan.prefix > 0) {
+      // Layerwise Pool Load right at layer entry before L{l} Attention (skipped in HiSparse mode since MemFabric Push already filled Host Source & NPU Indexer).
+      if (poolLayerwise && !hisparseMode && poolState && plan.prefix > 0) {
         const poolsNow = clonePools(poolState)!
         poolsNow[l] = { prefill: 'resident', prefixPhase: 'reading' }
         const dPrefixNow = withLayer(dPrefixCache, l, 'receiving')
@@ -1242,16 +1345,23 @@ export function buildForwardSteps(
         dPrefixCache[l] = 'resident'
       }
 
+      if (hisparseMode && hostState) syncHostSnapshots()
+      const replayHostActive = hisparseMode && hostState ? cloneHosts(hostState)! : undefined
+      if (replayHostActive) replayHostActive[l] = { ...replayHostActive[l], replay: 'active' }
       steps.push({
         id: lid('d-replay-qkv', l),
         phase: 'replay',
         phaseLabel: 'D 首步',
         layer: l,
         layerCount: numLayers,
-        title: `位置 ${plan.last} · ${replayNeedsPcpKvGather ? 'Q / KV 投影' : 'Q / KV 投影与写 KVCache'}`,
-        description: replayNeedsPcpKvGather
-          ? `投影位置 ${plan.last} 的 Q 与 KV，释放 X。`
-          : `投影位置 ${plan.last} 的 Q、KV，本地${targetCacheRanksText(decodeStage, plan.last)}${multi ? ` L${l}` : ''} KVCache（集齐 ${prompt} 行），释放 X。`,
+        title: hisparseMode
+          ? `位置 ${plan.last} · Q / KV 投影 → 写 NPU Indexer & 镜像写 Host Source`
+          : `位置 ${plan.last} · ${replayNeedsPcpKvGather ? 'Q / KV 投影' : 'Q / KV 投影与写 KVCache'}`,
+        description: hisparseMode
+          ? `投影位置 ${plan.last} 的 Q、Main KV 与 Indexer KV：本地写入各卡${multi ? ` L${l}` : ''} NPU Indexer，并经 Eager Host Mirroring 同步写入共享 Host Source（补齐被边界页裁剪留出的位置 ${plan.last}，共 ${prompt} 行），释放 X。`
+          : replayNeedsPcpKvGather
+            ? `投影位置 ${plan.last} 的 Q 与 KV，释放 X。`
+            : `投影位置 ${plan.last} 的 Q、KV，本地${targetCacheRanksText(decodeStage, plan.last)}${multi ? ` L${l}` : ''} KVCache（集齐 ${prompt} 行），释放 X。`,
         stages: replayStages(
           domain({
             embed: 'released',
@@ -1265,11 +1375,16 @@ export function buildForwardSteps(
         ),
         pool: poolState?.[0],
         poolLayers: clonePools(poolState),
+        hostLayers: replayHostActive,
         handoff: 'done',
         nextTokenReady: false,
         justSampledNext: false,
         focusPos: plan.last,
       })
+      if (hisparseMode && hostState) {
+        stampedHostIdx = steps.length
+        hostState[l].replay = 'resident'
+      }
 
       if (replayNeedsPcpKvGather) {
         steps.push({
@@ -1328,27 +1443,67 @@ export function buildForwardSteps(
       }
       dReplayCache[l] = 'resident'
 
+      const replaySparseSel = hisparseMode ? hisparseTopKPages(prompt, decodeStage.interleave, l) : null
+      if (hisparseMode && hostState && replaySparseSel) {
+        syncHostSnapshots()
+        const hostsFetching = cloneHosts(hostState)!
+        hostsFetching[l] = { ...hostsFetching[l], fetchingPositions: replaySparseSel.selectedPositions }
+        steps.push({
+          id: lid('d-replay-hisparse-fetch', l),
+          phase: 'replay',
+          phaseLabel: 'HiSparse 检索',
+          layer: l,
+          layerCount: numLayers,
+          title: `位置 ${plan.last} · Indexer 选 Top-K 页 → 从 Host 加载 Main KV`,
+          description: `HiSparse 稀疏检索：D 端 NPU Indexer 对全部 ${prompt} 行历史打分，选中 Top-K 页 ${formatSelectedPages(replaySparseSel)}（${replaySparseSel.selectedPositions.length}/${prompt} 行），仅将选中页从 CPU Host Source 加载至 NPU；其余 ${prompt - replaySparseSel.selectedPositions.length} 行留在 Host 跳过加载。`,
+          stages: replayStages(
+            domain({
+              embed: 'released',
+              x0: decodeStage.sp ? 'released' : 'empty',
+              x: 'released',
+              q: 'resident',
+              kv: 'receiving',
+              layerCaches: withLayer(dReplayCache, l, 'reading'),
+              hisparseFetchPositions: replaySparseSel.selectedPositions,
+            }),
+            { readingHistoryLayer: l },
+          ),
+          pool: poolState?.[0],
+          poolLayers: clonePools(poolState),
+          hostLayers: hostsFetching,
+          commOp: { kind: 'hisparse-host-fetch', side: 'D', domain: 'replay', label: `L${l} Top-K Host → NPU`, layer: l },
+          handoff: 'done',
+          nextTokenReady: false,
+          justSampledNext: false,
+          focusPos: plan.last,
+        })
+        stampedHostIdx = steps.length
+      }
+
       steps.push({
         id: lid('d-replay-attn', l),
         phase: 'replay',
         phaseLabel: 'D 首步',
         layer: l,
         layerCount: numLayers,
-        title: `位置 ${plan.last} · Attention → 输出 O`,
-        description: `读${multi ? ` L${l} ` : ''} ${prompt} 行 KVCache 完成位置 ${plan.last} 注意力${decodeStage.model === 'mla' ? '并经 W_UV 升维' : ''}得输出 O，释放临时 KV。`,
+        title: hisparseMode ? `位置 ${plan.last} · Sparse Attention → 输出 O` : `位置 ${plan.last} · Attention → 输出 O`,
+        description: hisparseMode && replaySparseSel
+          ? `HiSparse 稀疏注意力：读取已从 Host 加载的 Top-K Main KV（${replaySparseSel.selectedPositions.length}/${prompt} 行）完成位置 ${plan.last} 注意力并经 W_UV 升维得输出 O，随后释放临时加载缓冲。`
+          : `读${multi ? ` L${l} ` : ''} ${prompt} 行 KVCache 完成位置 ${plan.last} 注意力${decodeStage.model === 'mla' ? '并经 W_UV 升维' : ''}得输出 O，释放临时 KV。`,
         stages: replayStages(
           domain({
             embed: 'released',
             x0: decodeStage.sp ? 'released' : 'empty',
             x: 'released',
             q: 'reading',
-            kv: 'released',
-            layerCaches: withLayer(dReplayCache, l, 'reading'),
+            kv: hisparseMode ? 'reading' : 'released',
+            layerCaches: hisparseMode ? dReplayCache : withLayer(dReplayCache, l, 'reading'),
+            hisparseFetchPositions: replaySparseSel?.selectedPositions,
             o: 'active',
           }),
           {
             activeWeights: decodeStage.model === 'mla' ? (['W_UK_T', 'W_UV'] as WeightName[]) : [],
-            readingHistoryLayer: l,
+            readingHistoryLayer: hisparseMode ? undefined : l,
           },
         ),
         pool: poolState?.[0],
@@ -1413,7 +1568,7 @@ export function buildForwardSteps(
   }
 
   // --- Phase 3: Full Autoregressive Decode on position `prompt` (Layers 0 .. numLayers-1) ---
-  const decodeLoadsFromPool = poolLayerwise && (!decodeStage || plan.prefix === prompt)
+  const decodeLoadsFromPool = poolLayerwise && !hisparseMode && (!decodeStage || plan.prefix === prompt)
 
   const decodeBaseStages = (
     decodeDomain: DomainTracks,
@@ -1641,16 +1796,22 @@ export function buildForwardSteps(
       })
     }
 
+    if (hisparseMode && hostState) syncHostSnapshots()
+    const decodeHostActive = hisparseMode && hostState ? cloneHosts(hostState)! : undefined
+    if (decodeHostActive) decodeHostActive[l] = { ...decodeHostActive[l], decode: 'active' }
     steps.push({
       id: lid('d-kv-cache', l),
       phase: 'decode',
       phaseLabel: 'Decode',
       layer: l,
       layerCount: numLayers,
-      title: `位置 ${prompt} · 追加写入 KVCache`,
-      description:
-        `各卡本地将新行${targetCacheRanksText(activeDecode, prompt)}${multi ? ` L${l}` : ''} KVCache（全局共 ${prompt + 1} 行），随后释放临时 KV 激活` +
-        (kvPool ? '（Decode 单步新 token 默认驻留 HBM，凑满整块后可由 save_decode_cache 异步写池）。' : '。'),
+      title: hisparseMode
+        ? `位置 ${prompt} · 追加写 NPU Indexer & 镜像写 Host Source`
+        : `位置 ${prompt} · 追加写入 KVCache`,
+      description: hisparseMode
+        ? `将新生成位置 ${prompt} 的 Indexer KV 追加写入各卡${multi ? ` L${l}` : ''} NPU Indexer，并同步将 Main KV 镜像写入共享 Host Source（共 ${prompt + 1} 行），释放临时 KV 激活。`
+        : `各卡本地将新行${targetCacheRanksText(activeDecode, prompt)}${multi ? ` L${l}` : ''} KVCache（全局共 ${prompt + 1} 行），随后释放临时 KV 激活` +
+          (kvPool ? '（Decode 单步新 token 默认驻留 HBM，凑满整块后可由 save_decode_cache 异步写池）。' : '。'),
       stages: decodeBaseStages(
         domain({
           embed: 'released',
@@ -1663,11 +1824,52 @@ export function buildForwardSteps(
       ),
       pool: poolState?.[0],
       poolLayers: clonePools(poolState),
+      hostLayers: decodeHostActive,
       handoff: 'done',
       nextTokenReady: true,
       justSampledNext: false,
     })
+    if (hisparseMode && hostState) {
+      stampedHostIdx = steps.length
+      hostState[l].decode = 'resident'
+    }
     decodeCache[l] = 'resident'
+
+    const decodeSparseSel = hisparseMode ? hisparseTopKPages(prompt + 1, activeDecode.interleave, l) : null
+    if (hisparseMode && hostState && decodeSparseSel) {
+      syncHostSnapshots()
+      const hostsFetching = cloneHosts(hostState)!
+      hostsFetching[l] = { ...hostsFetching[l], fetchingPositions: decodeSparseSel.selectedPositions }
+      steps.push({
+        id: lid('d-hisparse-fetch', l),
+        phase: 'decode',
+        phaseLabel: 'HiSparse 检索',
+        layer: l,
+        layerCount: numLayers,
+        title: `位置 ${prompt} · Indexer 选 Top-K 页 → 从 Host 加载 Main KV`,
+        description: `HiSparse 稀疏检索：D 端 NPU Indexer 对全部 ${prompt + 1} 行历史打分，选中 Top-K 页 ${formatSelectedPages(decodeSparseSel)}（${decodeSparseSel.selectedPositions.length}/${prompt + 1} 行），仅将选中页从 CPU Host Source 加载至 NPU；其余 ${prompt + 1 - decodeSparseSel.selectedPositions.length} 行留在 Host 跳过加载。`,
+        stages: decodeBaseStages(
+          domain({
+            embed: 'released',
+            x0: activeDecode.sp ? 'released' : 'empty',
+            x: 'released',
+            q: 'resident',
+            kv: 'receiving',
+            layerCaches: withLayer(decodeCache, l, 'reading'),
+            hisparseFetchPositions: decodeSparseSel.selectedPositions,
+          }),
+          { readingHistoryLayer: l },
+        ),
+        pool: poolState?.[0],
+        poolLayers: clonePools(poolState),
+        hostLayers: hostsFetching,
+        commOp: { kind: 'hisparse-host-fetch', side: 'D', domain: 'decode', label: `L${l} Top-K Host → NPU`, layer: l },
+        handoff: 'done',
+        nextTokenReady: true,
+        justSampledNext: false,
+      })
+      stampedHostIdx = steps.length
+    }
 
     if (decodeExchange) {
       steps.push({
@@ -1704,25 +1906,30 @@ export function buildForwardSteps(
       phaseLabel: 'Decode',
       layer: l,
       layerCount: numLayers,
-      title: `位置 ${prompt} · ${activeDecode.dcp > 1 ? 'DCP Partial Attention → 局部 O' : '本地 Attention → 输出 O'}`,
-      description: activeDecode.dcp > 1
-        ? `各卡读取本地${multi ? ` L${l}` : ''} dcp_rank 的 KVCache（全局 ${prompt + 1} 行），在 O 行算出浅色局部输出 [Z_s, ℓ_s]。`
-        : `${activeDecode.model === 'mla' ? 'W_UKᵀ 变换 Q，' : ''}读取本地${multi ? ` L${l}` : ''} ${prompt + 1} 行 KVCache 完成注意力${activeDecode.model === 'mla' ? '并经 W_UV 升维得 O' : '得 O'}。`,
+      title: hisparseMode
+        ? `位置 ${prompt} · Sparse Attention → 输出 O`
+        : `位置 ${prompt} · ${activeDecode.dcp > 1 ? 'DCP Partial Attention → 局部 O' : '本地 Attention → 输出 O'}`,
+      description: hisparseMode && decodeSparseSel
+        ? `HiSparse 稀疏注意力：W_UKᵀ 变换 Q，仅读取从 Host Source 加载的 Top-K Main KV（${decodeSparseSel.selectedPositions.length}/${prompt + 1} 行）完成注意力并经 W_UV 升维得 O，随后释放临时加载缓冲。`
+        : activeDecode.dcp > 1
+          ? `各卡读取本地${multi ? ` L${l}` : ''} dcp_rank 的 KVCache（全局 ${prompt + 1} 行），在 O 行算出浅色局部输出 [Z_s, ℓ_s]。`
+          : `${activeDecode.model === 'mla' ? 'W_UKᵀ 变换 Q，' : ''}读取本地${multi ? ` L${l}` : ''} ${prompt + 1} 行 KVCache 完成注意力${activeDecode.model === 'mla' ? '并经 W_UV 升维得 O' : '得 O'}。`,
       stages: decodeBaseStages(
         domain({
           embed: 'released',
           x0: activeDecode.sp ? 'released' : 'empty',
           x: 'released',
           q: 'reading',
-          kv: 'released',
-          layerCaches: withLayer(decodeCache, l, 'reading'),
+          kv: hisparseMode ? 'reading' : 'released',
+          layerCaches: hisparseMode ? decodeCache : withLayer(decodeCache, l, 'reading'),
+          hisparseFetchPositions: decodeSparseSel?.selectedPositions,
           o: activeDecode.dcp > 1 ? 'partial' : 'active',
         }),
         {
           activeWeights: activeDecode.model === 'mla'
             ? (activeDecode.dcp > 1 ? (decodeExchange ? [] : ['W_UK_T']) : ['W_UK_T', 'W_UV'])
             : [],
-          readingHistoryLayer: l,
+          readingHistoryLayer: hisparseMode ? undefined : l,
         },
       ),
       pool: poolState?.[0],
@@ -1842,9 +2049,10 @@ export function buildForwardSteps(
     phaseLabel: '生成新 Token',
     layerCount: numLayers,
     title: `${dSide} Decode 完成 · 采样下一个 token`,
-    description:
-      `位置 ${prompt} 末层输出 Y 经 LM Head 采样出下一 token 并释放 Y，${multi ? `${rangeLabel} 各层 ` : ''}KVCache 持久保留 0–${prompt} 共 ${prompt + 1} 行` +
-      (kvPool ? `，池化 Store 持久保存 ${plan.prefill} 行前缀供后续复用。` : '。'),
+    description: hisparseMode
+      ? `位置 ${prompt} 末层输出 Y 经 LM Head 采样出下一 token 并释放 Y。Decode 共享 Host Source（CPU）与各卡 NPU Indexer 均已保留 0–${prompt} 共 ${prompt + 1} 行，Prefill AscendStore 池化 Store 持久保存 ${plan.prefill} 行前缀供后续复用。`
+      : `位置 ${prompt} 末层输出 Y 经 LM Head 采样出下一 token 并释放 Y，${multi ? `${rangeLabel} 各层 ` : ''}KVCache 持久保留 0–${prompt} 共 ${prompt + 1} 行` +
+        (kvPool ? `，池化 Store 持久保存 ${plan.prefill} 行前缀供后续复用。` : '。'),
     stages: decodeBaseStages(
       domain({
         embed: 'released',
@@ -1867,6 +2075,7 @@ export function buildForwardSteps(
       : { pos: afterNextPos, char: 'EOS', label: '序列结束' },
   })
 
+  syncHostSnapshots()
   return steps
 }
 
@@ -1932,6 +2141,18 @@ export function resolveCellPhase(
     return { phase: dom.embed, spGathered: false }
   }
 
+  if (style === 'kv' && s.side === 'D') {
+    const fetchDom = st.decode.hisparseFetchPositions
+      ? st.decode
+      : st.replay.hisparseFetchPositions
+        ? st.replay
+        : null
+    if (fetchDom) {
+      const hit = fetchDom.hisparseFetchPositions!.includes(pos)
+      return { phase: hit ? fetchDom.kv : 'empty', spGathered: false }
+    }
+  }
+
   if (style === 'kv' && dom.kvExpanded) {
     if (!hasTokenInput) return { phase: 'empty', spGathered: false }
     if (baseActive) return { phase: 'resident', spGathered: false }
@@ -1982,4 +2203,25 @@ export function resolvePoolCellPhase(
   if (!layerState) return 'empty'
   if (layerState.prefixPhase && pos < plan.prefix) return layerState.prefixPhase
   return layerState.prefill
+}
+
+/**
+ * Determine the lifecycle phase of a single token slot inside layer `layerIdx`'s
+ * Decode HiSparse Shared Host Source lane (CPU memory).
+ */
+export function resolveHostCellPhase(
+  step: ForwardStep | undefined,
+  plan: Stage['plan'],
+  pos: number,
+  layerIdx = 0,
+): CellPhase {
+  if (pos < 0 || pos > plan.prompt) return 'empty'
+  if (!step) return 'resident'
+  const layerState = step.hostLayers?.[layerIdx]
+  if (!layerState) return 'empty'
+  if (layerState.fetchingPositions?.includes(pos)) return 'reading'
+  if (pos < plan.prefix) return layerState.prefix
+  if (pos === plan.prefix && plan.prefix < plan.prompt) return layerState.replay
+  if (pos === plan.prompt) return layerState.decode
+  return 'empty'
 }

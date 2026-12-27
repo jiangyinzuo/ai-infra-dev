@@ -3,8 +3,9 @@ import type { Side, WeightName } from '../core/layout.ts'
 export type RankTrackKind = 'embed' | 'x0' | 'x' | 'q' | 'kv' | 'cache' | 'o' | 'y'
 export type LayerCacheTrack = 'cache' | `cache-${number}`
 export type LayerPoolTrack = 'pool' | `pool-${number}`
-export type TrackKind = Exclude<RankTrackKind, 'cache'> | LayerCacheTrack | LayerPoolTrack
-export type FlightSide = Side | 'POOL'
+export type LayerHostTrack = 'host' | `host-${number}`
+export type TrackKind = Exclude<RankTrackKind, 'cache'> | LayerCacheTrack | LayerPoolTrack | LayerHostTrack
+export type FlightSide = Side | 'POOL' | 'HOST'
 
 export function cacheTrackName(layer: number): LayerCacheTrack {
   return layer === 0 ? 'cache' : `cache-${layer}`
@@ -14,12 +15,20 @@ export function poolTrackName(layer: number): LayerPoolTrack {
   return layer === 0 ? 'pool' : `pool-${layer}`
 }
 
+export function hostTrackName(layer: number): LayerHostTrack {
+  return layer === 0 ? 'host' : `host-${layer}`
+}
+
 export function isCacheTrack(track: string): boolean {
   return track === 'cache' || track.startsWith('cache-')
 }
 
 export function isPoolTrack(track: string): boolean {
   return track === 'pool' || track.startsWith('pool-')
+}
+
+export function isHostTrack(track: string): boolean {
+  return track === 'host' || track.startsWith('host-')
 }
 
 export function layerIndexOfTrack(track: string): number {
@@ -55,6 +64,9 @@ export type CommOpKind =
   | 'tp-allreduce-y'
   | 'tp-reducescatter-y'
   | 'pd-kv-transfer'
+  | 'hisparse-push-host'
+  | 'hisparse-push-indexer'
+  | 'hisparse-host-fetch'
   | 'pool-put'
   | 'pool-load'
   | 'decode-allgather-q'
@@ -128,6 +140,8 @@ export interface DomainTracks {
   yExpanded?: boolean
   /** When true, KVCache also shows temporary DCP-gathered prefix positions for Prefill (layer 0 shorthand). */
   dcpTempPrefix?: boolean
+  /** When set on Decode HiSparse, `kv` track displays only the Top-K historical positions fetched from Host Source. */
+  hisparseFetchPositions?: number[]
 }
 
 export interface StageStepState {
@@ -145,6 +159,17 @@ export interface PoolStepState {
   prefixPhase?: CellPhase
 }
 
+export interface HostStepState {
+  /** Phase of MemFabric-pushed prefix positions `[0, plan.prefix)` in Decode HiSparse Host Source. */
+  prefix: CellPhase
+  /** Phase of D-replayed position `plan.last` (written via eager Host mirroring when `plan.prefix < plan.prompt`). */
+  replay: CellPhase
+  /** Phase of newly decoded position `plan.prompt` in Decode HiSparse Host Source. */
+  decode: CellPhase
+  /** Top-K historical token positions currently being loaded from Host Source (CPU) into NPU HBM. */
+  fetchingPositions?: number[]
+}
+
 export interface ForwardStep {
   id: string
   phase: StepPhase
@@ -158,6 +183,8 @@ export interface ForwardStep {
   pool?: PoolStepState
   /** Per-layer Pool Store lane states (length = layerCount when kvPool is enabled). */
   poolLayers?: PoolStepState[]
+  /** Per-layer Decode HiSparse Shared Host Source states (length = layerCount when hisparse is enabled). */
+  hostLayers?: HostStepState[]
   commOp?: StepCommOp
   /** In-place operator annotation (e.g. SP RMSNorm / MoE / FFN) shown right beside active blocks without cross-rank flights. */
   inPlaceOp?: InPlaceOpAnnotation

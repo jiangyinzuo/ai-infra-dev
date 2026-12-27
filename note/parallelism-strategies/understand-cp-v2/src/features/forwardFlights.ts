@@ -15,7 +15,15 @@ import { embeddingOwner } from './embedding.ts'
 import { sequenceLayout } from './sequence.ts'
 import { transferLimit, transferParts, type TransferMode } from './transfer.ts'
 import { poolReadersAt, poolWritersAt } from './kvPool.ts'
-import { cacheTrackName, poolTrackName, type BlockFlight, type ForwardStep, type TrackKind } from './forwardTypes.ts'
+import { hisparsePushSourceAt } from './hisparse.ts'
+import {
+  cacheTrackName,
+  hostTrackName,
+  poolTrackName,
+  type BlockFlight,
+  type ForwardStep,
+  type TrackKind,
+} from './forwardTypes.ts'
 
 /** Check whether position `pos` is a remote DCP shard position gathered into rank `r` during Prefill DCP AllGather. */
 export function isDcpTempPrefixPos(s: Stage, r: Rank, pos: number): boolean {
@@ -42,15 +50,21 @@ export function buildStepFlights(
   const { prompt, prefix } = s.plan
 
   const targetPositions =
-    op.domain === 'decode'
-      ? [prompt]
-      : op.domain === 'replay'
-        ? (visible.includes(prefix) ? [prefix] : [])
-        : visible.filter(i => {
-            if (op.kind === 'pd-kv-transfer') return i < prefix
-            if (op.kind === 'pool-load') return i < (decodeStage ? prefix : s.plan.prefill)
-            return i < s.plan.prefill
-          })
+    op.kind === 'hisparse-host-fetch'
+      ? (step.hostLayers?.[op.layer ?? 0]?.fetchingPositions ?? []).filter(
+          i => i === prompt || visible.includes(i),
+        )
+      : op.kind === 'hisparse-push-host' || op.kind === 'hisparse-push-indexer'
+        ? visible.filter(i => i < prefix)
+        : op.domain === 'decode'
+          ? [prompt]
+          : op.domain === 'replay'
+            ? (visible.includes(prefix) ? [prefix] : [])
+            : visible.filter(i => {
+                if (op.kind === 'pd-kv-transfer') return i < prefix
+                if (op.kind === 'pool-load') return i < (decodeStage ? prefix : s.plan.prefill)
+                return i < s.plan.prefill
+              })
 
   if (!targetPositions.length) return []
 
@@ -296,6 +310,79 @@ export function buildStepFlights(
               toColor: 'var(--cache)',
             })
           }
+        }
+      }
+      break
+    }
+
+    case 'hisparse-push-host': {
+      if (!decodeStage) break
+      const layer = op.layer ?? 0
+      const srcTrack = cacheTrackName(layer)
+      const dstTrack = hostTrackName(layer)
+      for (const pos of targetPositions) {
+        const srcRank = hisparsePushSourceAt(prefillStage, decodeStage, 0, pos, 'host')
+        flights.push({
+          id: `hs-host-l${layer}-${pos}-${srcRank}`,
+          kind: 'copy',
+          fromSide: 'P',
+          fromRank: srcRank,
+          fromTrack: srcTrack,
+          toSide: 'HOST',
+          toRank: 0,
+          toTrack: dstTrack,
+          pos,
+          fromColor: 'var(--cache)',
+          toColor: 'var(--host)',
+        })
+      }
+      break
+    }
+
+    case 'hisparse-push-indexer': {
+      if (!decodeStage) break
+      const layer = op.layer ?? 0
+      const track = cacheTrackName(layer)
+      for (const dst of ranks) {
+        for (const pos of targetPositions) {
+          const srcRank = hisparsePushSourceAt(prefillStage, decodeStage, dst.id, pos, 'indexer')
+          flights.push({
+            id: `hs-idx-l${layer}-${pos}-${srcRank}-${dst.id}`,
+            kind: 'copy',
+            fromSide: 'P',
+            fromRank: srcRank,
+            fromTrack: track,
+            toSide: 'D',
+            toRank: dst.id,
+            toTrack: track,
+            pos,
+            fromColor: 'var(--cache)',
+            toColor: 'var(--indexer)',
+          })
+        }
+      }
+      break
+    }
+
+    case 'hisparse-host-fetch': {
+      if (!decodeStage) break
+      const layer = op.layer ?? 0
+      const srcTrack = hostTrackName(layer)
+      for (const dst of ranks) {
+        for (const pos of targetPositions) {
+          flights.push({
+            id: `hs-fetch-l${layer}-${pos}-${dst.id}`,
+            kind: 'copy',
+            fromSide: 'HOST',
+            fromRank: 0,
+            fromTrack: srcTrack,
+            toSide: 'D',
+            toRank: dst.id,
+            toTrack: 'kv',
+            pos,
+            fromColor: 'var(--host)',
+            toColor: 'var(--kv)',
+          })
         }
       }
       break

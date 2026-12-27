@@ -494,6 +494,11 @@ export function buildFlightScene<T extends FlightSpec>(
     } else if (f.fromSide === 'POOL' || f.toSide === 'POOL') {
       const poolTrack = f.fromSide === 'POOL' ? f.fromTrack : f.toTrack
       key = `pool:${poolTrack}:${f.pos}`
+    } else if (f.fromSide === 'HOST' || f.toSide === 'HOST') {
+      const hostTrack = f.fromSide === 'HOST' ? f.fromTrack : f.toTrack
+      key = `host:${hostTrack}:${f.pos}`
+    } else if (f.fromSide === 'P' && f.toSide === 'D') {
+      key = `pd:${f.fromTrack}:${f.fromRank}:${f.pos}`
     }
     if (!key) continue
     const list = colGroups.get(key)

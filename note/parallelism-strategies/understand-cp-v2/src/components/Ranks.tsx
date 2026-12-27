@@ -34,6 +34,8 @@ import { Parallelism } from './Parallelism.tsx'
 import { ForwardPlayer } from './ForwardPlayer.tsx'
 import { BlockFlightOverlay } from './BlockFlightOverlay.tsx'
 import { KvPoolBody, kvPoolHeadingMeta } from './KvPoolDetail.tsx'
+import { HiSparseHostLane, HiSparseTransferAnalysis } from './HiSparseDetail.tsx'
+import { hisparsePushSourceAt } from '../features/hisparse.ts'
 import { loadSavedRanksUI, saveRanksUI } from '../features/storage.ts'
 import styles from './Ranks.module.css'
 
@@ -163,6 +165,8 @@ function Tracks({ s, r, state, dispatch, visible, source, activeStep }: StageVie
   function track(style:RankTrackKind, label:ReactNode, text:string, part?:TransferPart, layerIdx = 0) {
     const cache = style === 'cache'
     const hidden = style === 'x' || style === 'y'
+    const hisparse = Boolean(state.config.hisparse && s.side === 'D')
+    const hisparseP = Boolean(state.config.hisparse && s.side === 'P')
     const match = style === 'q' || style === 'o' ? within(head,r.q) : style === 'kv' || cache ? within(kv,part?.heads ?? r.kv) : true
     const kvPool = state.config.kvPool
     // KVCache 由 DCP 决定落点。单 token 投影、SP 层间行和查表各自有独立的归属。
@@ -185,7 +189,7 @@ function Tracks({ s, r, state, dispatch, visible, source, activeStep }: StageVie
     function stateAt(i:number) {
       return resolveCellPhase(activeStep,s,r,state.input,style,i,baseActive(i),expandedActive(i),layerIdx)
     }
-    const empty = s.side === 'D' && !cache && prefix === prompt
+    const empty = s.side === 'D' && !cache && !(hisparse && style === 'kv') && prefix === prompt
     function cell(i:number) {
       const baseOn = baseActive(i)
       const { phase, spGathered } = stateAt(i)
@@ -193,23 +197,29 @@ function Tracks({ s, r, state, dispatch, visible, source, activeStep }: StageVie
       const released = phase === 'released'
       const local = on && s.side === 'D' && i === prefix && i < prompt
       const skipped = s.side === 'P' && i >= s.tokens
-      const fromPool = cache && kvPool && s.side === 'D' && on && i < prefix
-      const from = !fromPool && part && on && i < prefix ? 'P'+part.sourceAt(i) : ''
+      const fromPool = cache && kvPool && !hisparse && s.side === 'D' && on && i < prefix
+      const hisparseSender = cache && hisparse && source && on && i < prefix
+        ? hisparsePushSourceAt(source.p, s, r.id, i, 'indexer')
+        : null
+      const from = hisparseSender !== null ? `P${hisparseSender}` : !fromPool && part && on && i < prefix ? 'P'+part.sourceAt(i) : ''
       const cellTag = fromPool ? '池' : from || (local && cache ? 'D' : '')
-      const reserveTag = cache && s.side === 'D' && baseOn && (((Boolean(part) || kvPool) && i < prefix) || (i === prefix && i < prompt))
+      const reserveTag = cache && s.side === 'D' && baseOn && (((Boolean(part) || kvPool || hisparse) && i < prefix) || (i === prefix && i < prompt))
+      const pageBoundary = (hisparse || hisparseP) && cache && i < prompt && (i + 1) % s.interleave === 0 && i < visible[visible.length - 1]
       const action = skipped ? 'P 不计算，留给 D' :
         released ? '已消费并释放' :
         phase === 'temp-gather' ? 'DCP AllGather 临时前缀' :
         phase === 'clearing' || phase === 'clearing-solid' ? 'ReduceScatter 移交给目标卡' :
-        !on ? (activeStep ? '尚未计算' : '无') :
+        !on ? (activeStep ? (hisparse && cache && i === prefix && i < prompt ? '被 P 端 _PushDcpStripe 裁剪跳过，待 D 本地写' : '尚未计算') : '无') :
         phase === 'partial' || phase === 'receiving-partial' ? '局部和（待归约）' :
         phase === 'reducing' ? '平移叠加求和' :
         phase === 'in-place' ? (activeStep?.inPlaceOp ? `原地执行 ${activeStep.inPlaceOp.formula}（SP 区间）` : '原地更新') :
         spGathered ? (style === 'kv' ? '经 PCP AllGather 从 pcp_group 其他卡收集' : '经 TP AllGather 从 tp_group 其他卡收集') :
+        hisparse && style === 'kv' && i < prompt ? 'HiSparse Top-K：从 CPU Host Source 按需加载至 NPU' :
         fromPool ? `从池化 Store L${layerIdx} 读取` :
+        hisparseSender !== null ? `经 MemFabric Layerwise Push 从 P${hisparseSender} 写入 NPU Indexer` :
         from ? '复用 '+from+' 的 KVCache' :
-        local ? (cache ? 'D 本地写入 KVCache' : truncated ? 'D 首次计算' : 'D 重算') :
-        phase === 'reading' ? '读取中' : '有'
+        local ? (cache ? (hisparse ? 'D 本地写入 NPU Indexer' : 'D 本地写入 KVCache') : truncated ? 'D 首次计算' : 'D 重算') :
+        phase === 'reading' ? (hisparse && cache ? 'Indexer 稀疏打分选 Top-K 页' : '读取中') : '有'
       const title = `${s.side}${r.id} · ${text} · 位置 ${i}「${state.input.characters[i]}」 · ID ${state.input.ids[i]} · ${action}`
       const phaseCls =
         phase === 'partial' ? 'partial' :
@@ -229,6 +239,7 @@ function Tracks({ s, r, state, dispatch, visible, source, activeStep }: StageVie
         phaseCls,
         spGathered ? 'sp-gathered' : '',
         on && match && token === i ? 'focus' : '',
+        pageBoundary ? 'page-edge' : '',
       ].filter(Boolean).join(' ')
       return <button key={i} tabIndex={-1} data-pos={i} title={title} aria-label={title}
         data-source={fromPool ? 'POOL' : from || undefined} data-local-replay={local || undefined} data-p-skipped={skipped || undefined}
@@ -253,7 +264,8 @@ function Tracks({ s, r, state, dispatch, visible, source, activeStep }: StageVie
     const trackAnchor = cache ? cacheTrackName(layerIdx) : style
     const anchorKey = `${s.side}-${r.id}-${trackAnchor}`
     const multiLayerCls = cache && s.layers > 1 ? ` layer-lane layer-lane-${layerIdx}${activeStep?.layer === layerIdx ? ' layer-lane-cur' : ''}` : ''
-    const rowClass = `data-row ${style}${multiLayerCls}${rowNew ? ' row-active' : rowReading ? ' row-reading' : ''}`
+    const hisparseCacheCls = cache && hisparse ? ' indexer-cache' : ''
+    const rowClass = `data-row ${style}${hisparseCacheCls}${multiLayerCls}${rowNew ? ' row-active' : rowReading ? ' row-reading' : ''}`
     const rowKey = `${part?.heads[0] ?? style}-l${layerIdx}`
     return <div className={rowClass} key={rowKey} data-anchor={part && part !== parts[0] ? undefined : anchorKey}>
       <span className="row-label" title={text}>{label}</span>
@@ -263,7 +275,9 @@ function Tracks({ s, r, state, dispatch, visible, source, activeStep }: StageVie
     </div>
   }
   const qLabel = 'Q 头 ' + rangeText(r.q)
-  const kvLabel = mla ? '压缩 KV' : 'KV 头 '+rangeText(r.kv)
+  const isDecodeHiSparse = Boolean(state.config.hisparse && s.side === 'D')
+  const isPrefillHiSparse = Boolean(state.config.hisparse && s.side === 'P')
+  const kvLabel = isDecodeHiSparse ? 'Top-K Main KV' : mla ? '压缩 KV' : 'KV 头 '+rangeText(r.kv)
   const parts = source ? transferParts(source.p,s,r,source.mode) : [undefined]
   const stStep = activeStep?.stages[s.side]
   const spExpandedNow = Boolean(s.sp && (stStep?.prefill.spExpanded || stStep?.replay.spExpanded || stStep?.decode.spExpanded))
@@ -283,15 +297,27 @@ function Tracks({ s, r, state, dispatch, visible, source, activeStep }: StageVie
     {track('x',<>{inputLabel}{s.sp && <small>{spExpandedNow ? 'AllGather 后' : 'AllGather 前'}</small>}</>,
       s.sp ? (spExpandedNow ? 'TP AllGather 后本卡临时补齐的输入 hidden states' : '后续 SP 层 AllGather 前的本卡输入 hidden states') : '本卡输入 hidden states')}
     {track('q',qLabel,qLabel)}
-    {track('kv',kvLabel,kvLabel)}
+    {track('kv',isDecodeHiSparse ? <>Top-K Main KV<small>Host → NPU 按需加载</small></> : kvLabel, isDecodeHiSparse ? 'HiSparse 从 CPU Host Source 加载的 Top-K Main KV 临时缓冲' : kvLabel)}
     {sequence(s.layers, layerIdx =>
       parts.map(part => {
         const prefixTag = s.layers > 1 ? <span className={`layer-tag l${layerIdx}`}>L{layerIdx}</span> : null
         const textPrefix = s.layers > 1 ? `L${layerIdx} · ` : ''
-        const labelText = textPrefix + (mla ? 'KVCache · C, K_R' : 'KVCache · KV 头 ' + rangeText(part?.heads ?? r.kv))
-        const labelNode = mla
-          ? <>{prefixTag}KVCache · C, K<sub>R</sub></>
-          : <>{prefixTag}KVCache · KV 头 {rangeText(part?.heads ?? r.kv)}</>
+        const labelText = textPrefix + (
+          isDecodeHiSparse
+            ? 'NPU Indexer · K_I, Scale'
+            : isPrefillHiSparse
+              ? '复用缓冲 · Main KV + Indexer'
+              : mla
+                ? 'KVCache · C, K_R'
+                : 'KVCache · KV 头 ' + rangeText(part?.heads ?? r.kv)
+        )
+        const labelNode = isDecodeHiSparse
+          ? <>{prefixTag}NPU Indexer · K<sub>I</sub></>
+          : isPrefillHiSparse
+            ? <>{prefixTag}复用槽 · Main+Idx</>
+            : mla
+              ? <>{prefixTag}KVCache · C, K<sub>R</sub></>
+              : <>{prefixTag}KVCache · KV 头 {rangeText(part?.heads ?? r.kv)}</>
         return track('cache', labelNode, labelText, part, layerIdx)
       }),
     )}
@@ -358,7 +384,11 @@ function RankGroup({
   const page = state.pages[s.side]
   const ids = pageRanks(s,state)
   const setPage = (v:number) => dispatch({ type:'select', side:s.side, id:(v-1)*pageSize })
-  const title = { P:'Prefill', D:'Decode', R:'Prefill 与 Decode 混部' }[s.side]
+  const title = {
+    P: state.config.hisparse ? 'Prefill（PCP + DCP + KV Offload · MemFabric Push）' : 'Prefill',
+    D: state.config.hisparse ? 'Decode · HiSparse（NPU Indexer + 共享 Host Source）' : 'Decode',
+    R: 'Prefill 与 Decode 混部',
+  }[s.side]
   const stageStep = activeStep?.stages[s.side]
   const activeWeights = stageStep && stageStep.activeWeights.length > 0 ? new Set(stageStep.activeWeights) : undefined
   const pendingNext = Boolean(activeStep && !activeStep.nextTokenReady)
@@ -390,7 +420,13 @@ function RankGroup({
         <span>TP {s.tp} · SP = {spSize(s.sp,s.tp)} · PCP {s.pcp} · DCP {s.dcp} · interleave size {s.interleave}</span>
         {s.side === 'P' && <strong>计算 {s.tokens} / {prompt} 个 prompt token</strong>}
         {s.side === 'D' && prefix < prompt && <strong>首步{truncated ? '计算' : '重算'}位置 {prefix}</strong>}
-        <span>{n/s.dcp} 个 dcp_group · 每行 {s.model === 'mla' ? '压缩 KV' : '每个 KV 头'} 存 {copiesPerKV(s)} 份</span>
+        {state.config.hisparse && s.side === 'D' ? (
+          <span>共享 Host 存 1 份 Main KV（仅 D0 MR）· 每卡存 1 份 NPU Indexer（共 {n} 份）</span>
+        ) : state.config.hisparse && s.side === 'P' ? (
+          <span>{n/s.dcp} 个 dcp_group · 复用缓冲存 Main KV + Indexer · 每行存 {copiesPerKV(s)} 份</span>
+        ) : (
+          <span>{n/s.dcp} 个 dcp_group · 每行 {s.model === 'mla' ? '压缩 KV' : '每个 KV 头'} 存 {copiesPerKV(s)} 份</span>
+        )}
       </div>
       {n > pageSize && <div className="pagebar">{ids[0]}–{ids.at(-1)} / {n} 卡
         <button aria-label="上一页 rank" disabled={!page} onClick={() => setPage(page)}>‹</button>
@@ -490,6 +526,14 @@ function RankGroup({
           aria-label={combinedTitle ?? `查看 ${s.side}${id} 的权重和分工`}>
           <span className="rank-title-row">
             <b>{s.side}{id}</b>
+            {state.config.hisparse && s.side === 'D' && (
+              <em
+                className={`hisparse-role-pill ${id === 0 ? 'hisparse-role-owner' : 'hisparse-role-peer'}`}
+                title={id === 0 ? 'TP rank 0 注册共享 Host Source 内存区域（MR），接收 Main MLA KV + 本卡 NPU Indexer' : '共享 D0 Host Source，本卡仅对外暴露并接收 NPU Indexer KV'}
+              >
+                {id === 0 ? 'Host MR 主 + Idx' : '共享 Host + Idx'}
+              </em>
+            )}
             {cmp && <em className={`kv-cmp-pill kv-cmp-${cmp.kind}`}>{cmp.badge}</em>}
             {leader && (
               <em className={`leader-pill ${leader.isLeader ? 'leader-yes' : 'leader-skip'}`} title={leader.tooltip}>
@@ -599,6 +643,7 @@ function PoolLane({
   const { layerwise } = state.config
   const summary = poolStoreSummary(stages, layerwise)
   const headingMeta = kvPoolHeadingMeta(stages, layerwise)
+  const isHiSparse = Boolean(state.config.hisparse && decodeStage)
   const positions = indices([0, plan.prompt])
 
   let anyLive = false
@@ -630,8 +675,10 @@ function PoolLane({
     <div className={laneClass} id="pool-lane" aria-label="KV 池化 Store（MemCache 后端）">
       <div className="pool-card-bar" id="kv-pool">
         <span className="stage-badge POOL">POOL</span>
-        <strong>KV 池化 Store（MemCache 后端）</strong>
-        <span className="pool-card-meta">{headingMeta}</span>
+        <strong>{isHiSparse ? 'Prefill KV Offload · AscendStore（MemCache 后端）' : 'KV 池化 Store（MemCache 后端）'}</strong>
+        <span className="pool-card-meta">
+          {isHiSparse ? `${headingMeta} · 仅 Prefill 写/恢复前缀（Decode HiSparse 不读池，走下方 MemFabric Push）` : headingMeta}
+        </span>
         <button
           type="button"
           className={`pool-jump${detailsOpen ? ' pool-jump-on' : ''}`}
@@ -741,36 +788,45 @@ function PoolLane({
 
 export function Ranks(props: View & { resetNonce?: number }) {
   const { stages, state, dispatch, resetNonce = 0 } = props
-  const { tokens, model, recompute, kvPool, layerwise, layers } = state.config
+  const { tokens, model, recompute, kvPool, layerwise, hisparse, layers } = state.config
   const [choice,setChoice] = useState<TransferMode | 'off'>('push')
   const [initialUI] = useState(loadSavedRanksUI)
   const [playback,setPlayback] = useState(initialUI.playback)
   const [animPaused,setAnimPaused] = useState(false)
   const [animNonce,setAnimNonce] = useState(0)
   const [poolDetailsOpen,setPoolDetailsOpen] = useState(initialUI.poolDetailsOpen)
+  const [hisparseDetailsOpen,setHisparseDetailsOpen] = useState(initialUI.hisparseDetailsOpen)
   const [kvCompare,setKvCompare] = useState(initialUI.kvCompare)
   const [compareRefs,setCompareRefs] = useState<Record<Side, number>>(initialUI.compareRefs)
   const prevExampleRef = useRef(state.example)
   const prevResetRef = useRef(resetNonce)
-  const steps = buildForwardSteps(stages,state.input,kvPool,layerwise)
+  const prevHisparseRef = useRef(hisparse)
+  const steps = buildForwardSteps(stages,state.input,kvPool,layerwise,hisparse)
   useEffect(() => {
     const exampleChanged = prevExampleRef.current !== state.example
     const resetTriggered = prevResetRef.current !== resetNonce
+    const hisparseTurnedOn = !prevHisparseRef.current && hisparse
     prevExampleRef.current = state.example
     prevResetRef.current = resetNonce
+    prevHisparseRef.current = hisparse
+    if (hisparseTurnedOn || (exampleChanged && state.example === 'hisparse')) {
+      setPoolDetailsOpen(false)
+      setHisparseDetailsOpen(true)
+    }
     if (resetTriggered || (exampleChanged && state.example)) {
       setPlayback({ index:0, id:'init', overview:false })
       if (resetTriggered) {
         setPoolDetailsOpen(true)
+        setHisparseDetailsOpen(true)
         setKvCompare(false)
         setCompareRefs({ P: 0, D: 0, R: 0 })
       }
       setAnimNonce(n => n + 1)
     }
-  }, [state.example, resetNonce])
+  }, [state.example, resetNonce, hisparse])
   useEffect(() => {
-    saveRanksUI({ playback, poolDetailsOpen, kvCompare, compareRefs })
-  }, [playback, poolDetailsOpen, kvCompare, compareRefs])
+    saveRanksUI({ playback, poolDetailsOpen, hisparseDetailsOpen, kvCompare, compareRefs })
+  }, [playback, poolDetailsOpen, hisparseDetailsOpen, kvCompare, compareRefs])
   const matched = steps.findIndex(item => item.id === playback.id)
   const stepIndex = matched >= 0 ? matched : Math.min(playback.index, steps.length - 1)
   const activeStep = playback.overview ? undefined : steps[stepIndex]
@@ -782,9 +838,9 @@ export function Ranks(props: View & { resetNonce?: number }) {
   const [prefill,decode] = stages
   const { prefix,truncated } = prefill.plan
   const limit = decode ? transferLimit(prefill,decode) : ''
-  const differs = decode && !kvPool && !layerwise && !limit && transferSourcesDiffer(prefill,decode)
+  const differs = decode && !kvPool && !layerwise && !hisparse && !limit && transferSourcesDiffer(prefill,decode)
   const mode = differs ? choice : 'push'
-  const source = decode && !kvPool && prefix > 0 && mode !== 'off' && !limit ? { p:prefill, mode } : undefined
+  const source = decode && (!kvPool || hisparse) && prefix > 0 && mode !== 'off' && !limit ? { p:prefill, mode } : undefined
   // 仅截取逐卡图的可见列。并行分片、通信和行数统计始终使用整个请求。
   const position = Math.min(state.token,tokens-1)
   const [start,end] = corpusVerses(state.config.corpus).find(range => within(position,range))!
@@ -792,7 +848,7 @@ export function Ranks(props: View & { resetNonce?: number }) {
   const ref = useMatrixScale('ranks')
   const flights = buildStepFlights(activeStep, stages, state.input, visible, mode === 'off' ? 'push' : mode)
   const hasAnim = Boolean(activeStep?.commOp || activeStep?.inPlaceOp)
-  const layoutKey = `${activeStep?.id ?? 'overview'}-${kvPool ? 'pool' : 'p2p'}-${poolDetailsOpen ? 'd1' : 'd0'}-${kvCompare ? 'cmp1' : 'cmp0'}-${layerwise ? 'lw' : 'bulk'}-L${layers}-${stages.map(s => `${s.side}${s.tp}x${s.pcp}x${s.dcp}${s.sp ? 's' : ''}`).join('-')}-${state.pages.P}-${state.pages.D}-${state.pages.R}-${recompute}-${mode}-${visible[0]}-${visible.at(-1)}`
+  const layoutKey = `${activeStep?.id ?? 'overview'}-${hisparse ? 'hs1' : 'hs0'}-${kvPool ? 'pool' : 'p2p'}-${poolDetailsOpen ? 'd1' : 'd0'}-${hisparseDetailsOpen ? 'h1' : 'h0'}-${kvCompare ? 'cmp1' : 'cmp0'}-${layerwise ? 'lw' : 'bulk'}-L${layers}-${stages.map(s => `${s.side}${s.tp}x${s.pcp}x${s.dcp}${s.sp ? 's' : ''}`).join('-')}-${state.pages.P}-${state.pages.D}-${state.pages.R}-${recompute}-${mode}-${visible[0]}-${visible.at(-1)}`
   const connectClass = activeStep
     ? activeStep.handoff === 'active'
       ? 'connect connect-active'
@@ -806,12 +862,37 @@ export function Ranks(props: View & { resetNonce?: number }) {
         <div className="legend">
           <span><i className="embed"/>词表 E</span><span><i className="x"/>{inputLabel}</span>
           <span><i className="q"/>Q 投影</span><span><i className="kv"/>{model === 'mla' ? '压缩 KV 投影' : 'K / V 投影'}</span>
-          <span><i className="cache"/>KVCache</span>
-          {kvPool && <span><i className="pool"/>池化 Store</span>}
+          <span><i className="cache"/>{hisparse ? 'P 复用缓冲' : 'KVCache'}</span>
+          {kvPool && <span><i className="pool"/>{hisparse ? 'P 池化 Store' : '池化 Store'}</span>}
+          {hisparse && <>
+            <span><i className="host"/>D Host Source (CPU)</span>
+            <span><i className="indexer"/>D NPU Indexer</span>
+          </>}
           <span><i className="o"/>O 注意力输出</span>
           <span><i className="y"/>{outputLabel}</span>
         </div>
         <div className="protocol-switches">
+          <div
+            className="hisparse-switch"
+            role="radiogroup"
+            aria-label="Decode HiSparse 开关"
+            title="开启 PD 分离 + Prefill(PCP + DCP + KVOffload) + Decode HiSparse（Shared Host Source + NPU Indexer + MemFabric Layerwise Push）"
+          >
+            <span>HiSparse</span>
+            {([false, true] as const).map(enabled => <label key={String(enabled)}>
+              <input
+                type="radio"
+                name="hisparse"
+                value={enabled ? 'on' : 'off'}
+                checked={hisparse === enabled}
+                onChange={() => {
+                  dispatch({ type: 'configure', changes: { hisparse: enabled } })
+                  setAnimNonce(n => n + 1)
+                }}
+              />
+              {enabled ? '开启' : '关闭'}
+            </label>)}
+          </div>
           <div className="pool-switch" role="radiogroup" aria-label="KV 池化 Store 开关">
             <span>KV 池化 Store</span>
             {([false, true] as const).map(enabled => <label key={String(enabled)}>
@@ -900,15 +981,32 @@ export function Ranks(props: View & { resetNonce?: number }) {
       <div className={`canvas${animPaused ? ' anim-paused' : ''}${kvCompare ? ' kv-compare-on' : ''}`} id="ranks" ref={ref} data-anim={animNonce % 2} style={{ '--n':visible.length } as CSSProperties}>
         {stages.map((s,i) => <Fragment key={s.side}>
           {i > 0 && (kvPool
-            ? <PoolLane
-                stages={stages}
-                state={state}
-                dispatch={dispatch}
-                visible={visible}
-                activeStep={activeStep}
-                detailsOpen={poolDetailsOpen}
-                onToggleDetails={() => setPoolDetailsOpen(open => !open)}
-              />
+            ? <>
+                <PoolLane
+                  stages={stages}
+                  state={state}
+                  dispatch={dispatch}
+                  visible={visible}
+                  activeStep={activeStep}
+                  detailsOpen={poolDetailsOpen}
+                  onToggleDetails={() => setPoolDetailsOpen(open => !open)}
+                />
+                {hisparse && (
+                  <HiSparseHostLane
+                    stages={stages}
+                    state={state}
+                    dispatch={dispatch}
+                    visible={visible}
+                    activeStep={activeStep}
+                    onJumpToAnalysis={() => {
+                      setHisparseDetailsOpen(true)
+                      requestAnimationFrame(() =>
+                        document.getElementById('hisparse-analysis-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' }),
+                      )
+                    }}
+                  />
+                )}
+              </>
             : <div className={connectClass}>↓<span><b>{layerwise ? 'P → D Layerwise Push（MooncakeLayerwiseConnector 逐层推送）' : truncated ? '前缀 KVCache 与递归状态交接' : 'KVCache 交接'}</b>{limit ? <>　{limit}</> : <>
                 {source && <>　绿格 P 卡号为复用来源{layerwise ? '（逐层 Push）' : differs ? (mode === 'push' ? '（Push 按接收卡选择）' : '（Pull 按请求轮换）') : ''}</>}
                 {prefix < tokens && <> · 位置 {prefix} 由 D 本地写入</>}
@@ -947,6 +1045,23 @@ export function Ranks(props: View & { resetNonce?: number }) {
           layoutKey={layoutKey}
         />
       </div>
+      {hisparse && decode && (
+        <div className="hisparse-analysis-wrap" id="hisparse-analysis-section">
+          <div className="hisparse-analysis-bar">
+            <span className="stage-badge HOST">HOST</span>
+            <strong>跨节点 KV 传输分析：Push vs Pull · 按块 vs 逐 token · PCP/DCP 边界页裁剪</strong>
+            <button
+              type="button"
+              className={`host-jump${hisparseDetailsOpen ? ' host-jump-on' : ''}`}
+              aria-expanded={hisparseDetailsOpen}
+              onClick={() => setHisparseDetailsOpen(open => !open)}
+            >
+              {hisparseDetailsOpen ? '收起分析面板 ▴' : '展开分析面板 ▾'}
+            </button>
+          </div>
+          {hisparseDetailsOpen && <HiSparseTransferAnalysis prefillStage={prefill} decodeStage={decode} />}
+        </div>
+      )}
       <div className="guide" id="guide">
         点击格子追踪 token，点击卡号切换 rank；白点标记当前追踪位置与 Q 头。
       </div>

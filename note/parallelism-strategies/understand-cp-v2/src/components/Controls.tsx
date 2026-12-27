@@ -5,7 +5,7 @@ import { clearSavedSession } from '../features/storage.ts'
 import { MarkdownNotes } from './MarkdownNotes.tsx'
 import styles from './Controls.module.css'
 
-type NumberKey = Exclude<keyof Config,'model'|'corpus'|'split'|'kvPool'|'layerwise'|'layers'|'sp'|'decodeSP'|'recompute'>
+type NumberKey = Exclude<keyof Config,'model'|'corpus'|'split'|'kvPool'|'layerwise'|'hisparse'|'layers'|'sp'|'decodeSP'|'recompute'>
 const models: Model[] = ['mla','gqa','mqa','mha']
 
 function Frac({ num, den, floor = false }: { num: React.ReactNode; den: React.ReactNode; floor?: boolean }) {
@@ -82,7 +82,7 @@ export function Controls({ state, dispatch, error, explain, onReset, children }:
     }
     return <div id={decode ? 'dConfig' : undefined} className={decode ? `${styles.parallelGroup} ${styles.decode}` : styles.parallelGroup} role="group" aria-labelledby={label}>
       <div className={styles.parallel}>
-        <b id={label}>{decode ? 'Decode' : c.split ? 'Prefill' : '混部'}</b>
+        <b id={label}>{decode ? (c.hisparse ? 'Decode · HiSparse' : 'Decode') : c.split ? (c.hisparse ? 'Prefill · Offload+Push' : 'Prefill') : '混部'}</b>
         {field(decode ? 'decodeTP' : 'tp','TP')}
         <label className={styles.spControl} title={available ? 'Sequence Parallelism，复用 tp_group 切分 token 行' : 'SP 需要 TP 大于 1'}>
           <input id={id} type="checkbox" checked={c[id]} disabled={!available} onChange={e => change({ [id]:e.target.checked })}/>

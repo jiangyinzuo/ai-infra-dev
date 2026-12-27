@@ -20,6 +20,7 @@ export interface SavedStatePayload {
 export interface SavedRanksUI {
   playback: { index: number; id: string; overview: boolean }
   poolDetailsOpen: boolean
+  hisparseDetailsOpen: boolean
   kvCompare: boolean
   compareRefs: Record<Side, number>
 }
@@ -186,6 +187,7 @@ export function saveChapters(chapters: readonly string[]): void {
 const defaultRanksUI: SavedRanksUI = {
   playback: { index: 0, id: 'init', overview: false },
   poolDetailsOpen: true,
+  hisparseDetailsOpen: true,
   kvCompare: false,
   compareRefs: { P: 0, D: 0, R: 0 },
 }
@@ -201,6 +203,7 @@ export function deserializeRanksUI(raw: unknown): SavedRanksUI {
       ? { index: Math.max(0, Math.round(pb.index)), id: pb.id, overview: pb.overview }
       : defaultRanksUI.playback
   const poolDetailsOpen = typeof parsed.poolDetailsOpen === 'boolean' ? parsed.poolDetailsOpen : true
+  const hisparseDetailsOpen = typeof parsed.hisparseDetailsOpen === 'boolean' ? parsed.hisparseDetailsOpen : true
   const kvCompare = typeof parsed.kvCompare === 'boolean' ? parsed.kvCompare : false
   const refsRaw = parsed.compareRefs as Partial<Record<Side, unknown>> | undefined
   const sanitizeRef = (v: unknown) =>
@@ -210,7 +213,7 @@ export function deserializeRanksUI(raw: unknown): SavedRanksUI {
     D: sanitizeRef(refsRaw?.D),
     R: sanitizeRef(refsRaw?.R),
   }
-  return { playback, poolDetailsOpen, kvCompare, compareRefs }
+  return { playback, poolDetailsOpen, hisparseDetailsOpen, kvCompare, compareRefs }
 }
 
 export function loadSavedRanksUI(): SavedRanksUI {
