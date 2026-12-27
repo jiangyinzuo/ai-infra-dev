@@ -7,13 +7,30 @@ services:
     pid: host
     volumes:
       - /sys:/host/sys:ro
+      - /proc:/host/proc:ro
+      - /:/host/root:ro,rslave
+      - ${OBSERVABILITY_STATE_DIR:-${HOME}/ai-infra-dev-runtime-data/observability}/textfile:/host/textfile:ro
     command:
       - --path.sysfs=/host/sys
+      - --path.procfs=/host/proc
+      - --path.rootfs=/host/root
       - --web.listen-address=${NODE_EXPORTER_ADDR:?Set NODE_EXPORTER_ADDR to the host IP and port}
       - --collector.disable-defaults
       - --collector.netdev
       - --collector.netclass
       - --collector.infiniband
+      - --collector.cpu
+      - --collector.loadavg
+      - --collector.meminfo
+      - --collector.vmstat
+      - --collector.filesystem
+      - --collector.filesystem.mount-points-exclude=^/(dev|proc|run|sys|var/lib/docker|var/lib/containers|var/tmp/.*bindfs.*)($|/)
+      - --collector.filesystem.fs-types-exclude=^(autofs|binfmt_misc|bpf|cgroup2?|configfs|debugfs|devpts|devtmpfs|fuse\.bindfs|fusectl|hugetlbfs|iso9660|mqueue|nsfs|overlay|proc|procfs|pstore|rpc_pipefs|securityfs|selinuxfs|squashfs|sysfs|tmpfs|tracefs)$
+      - --collector.nfs
+      - --collector.netstat
+      - --collector.pressure
+      - --collector.textfile
+      - --collector.textfile.directory=/host/textfile
 
   prometheus:
     image: m.daocloud.io/docker.io/prom/prometheus:v3.5.0
