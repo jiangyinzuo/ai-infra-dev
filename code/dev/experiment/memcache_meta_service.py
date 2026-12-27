@@ -14,6 +14,8 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from serve_config.native import scenario_file
 
+from .topology import backend_roles
+
 if TYPE_CHECKING:
     from .remote_process import ActiveProcess
 
@@ -86,7 +88,7 @@ def _has_memcache_store(value: object) -> bool:
 
 
 def memcache_roles(config: Mapping[str, Any], groups: Sequence[str], directory: Path) -> tuple[str, ...]:
-    """Return P/D roles in the selected groups that configure AscendStoreConnector(backend='memcache')."""
+    """Return deployment roles in the selected groups that configure AscendStoreConnector(backend='memcache')."""
     def uses_memcache(role: str, name: str) -> bool:
         group = config["groups"][name]
         if role not in group:
@@ -97,7 +99,12 @@ def memcache_roles(config: Mapping[str, Any], groups: Sequence[str], directory: 
             scenario, _ = scenario_file(scenario, directory)
         return _has_memcache_store(scenario)
 
-    return tuple(role for role in ("prefill", "decode") if any(uses_memcache(role, name) for name in groups))
+    roles = (
+        backend_roles(config)
+        if any(config.get(role) is not None for role in ("server", "prefill", "decode"))
+        else ("server", "prefill", "decode")
+    )
+    return tuple(role for role in roles if any(uses_memcache(role, name) for name in groups))
 
 
 def managed_memcache_meta_service(config: Mapping[str, Any], groups: Sequence[str], directory: Path) -> dict | None:
@@ -120,6 +127,9 @@ def validate_memcache_meta_service(config: Mapping[str, Any], directory: Path) -
     service = config.get("memcache_meta_service")
     if service is None:
         return
+    allowed_roles = backend_roles(config)
+    if service.get("role") not in allowed_roles:
+        raise ValueError(f"memcache_meta_service.role 必须是当前部署角色之一：{', '.join(allowed_roles)}")
     generated = _is_generated_mode(service)
     clients = memcache_roles(config, list(config["groups"]), directory)
     if not clients:

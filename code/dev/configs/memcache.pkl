@@ -13,7 +13,7 @@ class MemcachePorts {
 }
 
 class MemcacheMetaService {
-  role: String(matches(Regex("^(prefill|decode)$")))
+  role: String(matches(Regex("^(prefill|decode|server)$")))
   // Specify an existing container config file, or configure `mmc-local.conf` (and optional `mmc-meta.conf`)
   // to have experiment run render both files. `{address}` is substituted at runtime with the resolved node IP.
   config: Text(startsWith("/"))?

@@ -445,6 +445,34 @@ def test_validate_memcache_meta_service_orchestration_rules(monkeypatch, tmp_pat
     with pytest.raises(ValueError, match="由 experiment run 生成"):
         validate_memcache_meta_service(generated, tmp_path)
 
+    # Standalone server deployment with role="server" is supported and binds 127.0.0.1.
+    from experiment.memcache_meta_service import build_memcache_plan
+    standalone = {
+        "server": {"host": "h1", "container": "c1", "env": {}},
+        "memcache_meta_service": {**generated["memcache_meta_service"], "role": "server"},
+        "groups": {
+            "pool": {
+                "server": {
+                    "config": {
+                        "kv-transfer-config": {
+                            "kv_connector": "AscendStoreConnector",
+                            "kv_role": "kv_both",
+                            "kv_connector_extra_config": {"backend": "memcache", "use_layerwise": True},
+                        }
+                    }
+                }
+            }
+        },
+    }
+    validate_memcache_meta_service(standalone, tmp_path)
+    plan = build_memcache_plan(standalone, ["pool"], tmp_path, {"server": Path("/runtime/server")}, preview=True)
+    assert plan is not None and plan.owner_role == "server" and plan.client_roles == ("server",)
+    assert plan.address == "127.0.0.1"
+
+    bad_role = {**standalone, "memcache_meta_service": {**standalone["memcache_meta_service"], "role": "prefill"}}
+    with pytest.raises(ValueError, match="部署角色"):
+        validate_memcache_meta_service(bad_role, tmp_path)
+
 
 def test_memcache_ports_helper_on_real_loopback_sockets(monkeypatch):
     monkeypatch.syspath_prepend(str(DEV))

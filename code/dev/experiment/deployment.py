@@ -110,8 +110,6 @@ def _check_deployment(config: dict, directory: Path) -> None:
         if config.pop("coordinator", None) is not None:
             raise ValueError("coordinator 仅适用于 P/D 部署")
         config.pop("coordinators", None)
-        if config.get("memcache_meta_service") is not None:
-            raise ValueError("memcache_meta_service 需要 P/D 部署")
     else:
         for role in roles:
             for port in ("rpc_port", "kv_port"):

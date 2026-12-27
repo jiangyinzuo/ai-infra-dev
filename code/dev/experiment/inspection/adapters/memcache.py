@@ -18,6 +18,7 @@ from ...memcache_meta_service import (
     meta_service_command,
 )
 from ...records import launch_services, read_object
+from ...topology import backend_roles
 from ..context import Context
 from ..report import Command, Report
 
@@ -72,7 +73,7 @@ def _clients(ctx: Context, group: str) -> tuple[str, ...]:
     if ctx.evidence_directory is None:
         return memcache_roles(ctx.config, [group], ctx.manifest.parent)
     scenarios = {}
-    for role in ("prefill", "decode"):
+    for role in backend_roles(ctx.config):
         archived = ctx.evidence_directory / group / f"{role}.yaml"
         if ctx.actual_run and archived.is_file() and archived.resolve().is_relative_to(ctx.evidence_directory):
             scenarios[role] = {"config": str(archived)}
@@ -229,7 +230,8 @@ def _meta_service(
 
 def build(ctx: Context, report: Report) -> None:
     config = ctx.config
-    if "prefill" not in config or "decode" not in config:
+    roles = backend_roles(config)
+    if not all(config.get(role) is not None for role in roles):
         return
     run = ctx.evidence_directory if ctx.actual_run else None
     record = read_object(run / "memcache-meta-launch.json") if run else {}
@@ -239,7 +241,7 @@ def build(ctx: Context, report: Report) -> None:
         return
     generated: dict[Path, str] = {}
     if ctx.evidence_directory is None:
-        roots = {role: ctx.role_runtime(role) for role in ("prefill", "decode")}
+        roots = {role: ctx.role_runtime(role) for role in roles}
         plan = build_memcache_plan(config, ctx.groups, ctx.manifest.parent, roots, preview=True)
         if plan is not None:
             # Apply the preview plan so downstream engine adapters inspect the same MMC_LOCAL_CONFIG_PATH.
