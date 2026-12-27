@@ -1,8 +1,8 @@
 import "connectors.pkl"
 import "profiles.pkl"
 
-// PCP + DCP + KVOffload + Push + D(HiSparse) 特性配方（芯片无关）。
-// P 端 DCP 复用 PCP × TP ranks，不额外增加卡数。
+// PCP + 可选 DCP（1 / PCP / PCP×TP）+ KVOffload + Push + D(HiSparse) 特性配方（芯片无关）。
+// P 端 DCP 复用 PCP × TP ranks，不额外增加卡数；prefillDcp = 1 时即纯 PCP + KVOffload 对照。
 local function mooncake(
   profile: profiles.Profile,
   tp: Int(this > 0),
@@ -23,12 +23,13 @@ function prefill(
   tp: Int(this > 0),
   prefillDp: Int(this > 0),
   prefillPcp: Int(this > 0),
+  prefillDcp: Int(this > 0),
   decodeDp: Int(this > 0),
 ): Dynamic = (profiles.prefillBase(profile)) {
   `tensor-parallel-size` = tp
   `data-parallel-size` = prefillDp
   `prefill-context-parallel-size` = prefillPcp
-  `decode-context-parallel-size` = prefillPcp * tp
+  `decode-context-parallel-size` = prefillDcp
   `kv-transfer-config` = connectors.multi(
     "kv_producer",
     List(
@@ -66,8 +67,9 @@ function group(
   tp: Int(this > 0),
   prefillDp: Int(this > 0),
   prefillPcp: Int(this > 0),
+  prefillDcp: Int(this > 0),
   decodeDp: Int(this > 0),
 ): Dynamic = new {
-  prefill = module.prefill(profile, tp, prefillDp, prefillPcp, decodeDp)
+  prefill = module.prefill(profile, tp, prefillDp, prefillPcp, prefillDcp, decodeDp)
   decode = module.decode(profile, tp, prefillDp, prefillPcp, decodeDp)
 }

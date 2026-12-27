@@ -1,0 +1,51 @@
+amends "../../groups/a5-pool.pkl"
+import "../../../aisbench/plan-schema.pkl" as planSchema
+import "../../sites/hidevlab.pkl" as site
+
+// HideVLab A5 多档位性能对比清单（32K 冷启动 + 64K 超长文显存墙 + 32K/24K 共享前缀复用）。
+// 各档并发使用互斥合成样本切片，避免 MemCache 外池在冷启动档位产生跨并发意外命中。
+runtime_dir = "~/ai-infra-dev-runtime-data/glm53-perf-multiload-hidevlab"
+env { ...site.env }
+prefill { ...site.prefill }
+decode { ...site.decode }
+proxy { port = site.proxyPort }
+memcache_meta_service { `mmc-local.conf` { ["ock.mmc.local_service.protocol"] = site.memcache_protocol } }
+
+// 对齐全集群 Decode 并发预算（DP=4 组为 4×20=80，dcp-4 为 DP=2 故提升单 rank 上限至 40）。
+groups {
+  ["dcp-4"] {
+    decode { `max-num-seqs` = 40 }
+  }
+}
+
+local function perfStage(
+  stageName: String,
+  configPath: String,
+  preparerPath: String,
+  n: Int(this > 0),
+): planSchema.Task = new {
+  name = stageName
+  config = configPath
+  preparer = preparerPath
+  aisbench_args { "--mode"; "perf"; "--batch-size"; "\(n)"; "--num-prompts"; "\(n)" }
+}
+
+local cold32kPreparer = "repo:code/dev/aisbench/perf/cold32k/preparer.py"
+local cold64kPreparer = "repo:code/dev/aisbench/perf/cold64k/preparer.py"
+local prefix24kPreparer = "repo:code/dev/aisbench/perf/prefix24k/preparer.py"
+
+benchmark {
+  tasks = new {
+    perfStage("warmup", "repo:code/dev/aisbench/perf/cold32k/warmup.py", cold32kPreparer, 1)
+    for (n in List(1, 8, 16, 32, 48, 64)) {
+      perfStage("cold32k", "repo:code/dev/aisbench/perf/cold32k/c\(n.toString().padStart(2, "0")).py", cold32kPreparer, n)
+    }
+    for (n in List(1, 4, 8, 16, 32)) {
+      perfStage("cold64k", "repo:code/dev/aisbench/perf/cold64k/c\(n.toString().padStart(2, "0")).py", cold64kPreparer, n)
+    }
+    perfStage("prefix24k-warm", "repo:code/dev/aisbench/perf/prefix24k/warm.py", prefix24kPreparer, 1)
+    for (n in List(1, 8, 16, 32)) {
+      perfStage("prefix24k-hit", "repo:code/dev/aisbench/perf/prefix24k/c\(n.toString().padStart(2, "0")).py", prefix24kPreparer, n)
+    }
+  }
+}

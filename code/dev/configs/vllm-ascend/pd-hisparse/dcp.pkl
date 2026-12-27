@@ -2,16 +2,27 @@ import "connectors.pkl"
 import "profiles.pkl"
 
 // 单 DCP 特性配方（P 端开启 DCP + MemCache 预取，D 端开启 HiSparse；芯片无关）。
-local function mooncakeTopology(tp: Int(this > 0), dp: Int(this > 0)): Dynamic = new {
-  prefill { tp_size = tp; dp_size = dp; pcp_size = 1; pp_size = 1 }
-  decode { tp_size = tp; dp_size = dp; dcp_size = 1 }
-}
+// 默认 group() 走 Pull 路径；pushGroup() 走 Layerwise Push 路径（与 PCP+KVOffload 控平传输方式）。
+local function mooncake(
+  profile: profiles.Profile,
+  tp: Int(this > 0),
+  dp: Int(this > 0),
+  useLayerwise: Boolean,
+): Dynamic = connectors.mooncake(
+  if (useLayerwise) (profile.transferProtocol ?? "device_urma") else profile.transferProtocol,
+  useLayerwise,
+  new Dynamic {
+    prefill { tp_size = tp; dp_size = dp; pcp_size = 1; pp_size = 1 }
+    decode { tp_size = tp; dp_size = dp; dcp_size = 1; when (useLayerwise) { pp_size = 1 } }
+  },
+)
 
-function prefill(
+local function buildPrefill(
   profile: profiles.Profile,
   tp: Int(this > 0),
   dp: Int(this > 0),
   dcpSize: Int(this > 0),
+  useLayerwise: Boolean,
 ): Dynamic = (profiles.prefillBase(profile)) {
   `tensor-parallel-size` = tp
   `data-parallel-size` = dp
@@ -19,28 +30,46 @@ function prefill(
   `kv-transfer-config` = connectors.multi(
     "kv_producer",
     List(
-      connectors.mooncake(profile.transferProtocol, false, mooncakeTopology(tp, dp)),
+      mooncake(profile, tp, dp, useLayerwise),
       connectors.ascendStore(false),
     ),
   )
 }
 
+local function buildDecode(
+  profile: profiles.Profile,
+  tp: Int(this > 0),
+  dp: Int(this > 0),
+  useLayerwise: Boolean,
+): Dynamic = (profiles.decodeBase(profile)) {
+  `tensor-parallel-size` = tp
+  `data-parallel-size` = dp
+  `attention-config` { hisparse_config = profiles.hisparseConfig(profile, useLayerwise) }
+  `kv-transfer-config` = (connectors.multi(
+    "kv_consumer",
+    List(
+      connectors.hiSparse(64),
+      mooncake(profile, tp, dp, useLayerwise),
+    ),
+  )) {
+    when (useLayerwise) {
+      kv_load_failure_policy = "fail"
+    }
+  }
+}
+
+function prefill(
+  profile: profiles.Profile,
+  tp: Int(this > 0),
+  dp: Int(this > 0),
+  dcpSize: Int(this > 0),
+): Dynamic = buildPrefill(profile, tp, dp, dcpSize, false)
+
 function decode(
   profile: profiles.Profile,
   tp: Int(this > 0),
   dp: Int(this > 0),
-): Dynamic = (profiles.decodeBase(profile)) {
-  `tensor-parallel-size` = tp
-  `data-parallel-size` = dp
-  `attention-config` { hisparse_config = profiles.hisparseConfig(profile, false) }
-  `kv-transfer-config` = connectors.multi(
-    "kv_consumer",
-    List(
-      connectors.hiSparse(64),
-      connectors.mooncake(profile.transferProtocol, false, mooncakeTopology(tp, dp)),
-    ),
-  )
-}
+): Dynamic = buildDecode(profile, tp, dp, false)
 
 function group(
   profile: profiles.Profile,
@@ -50,4 +79,14 @@ function group(
 ): Dynamic = new {
   prefill = module.prefill(profile, tp, dp, dcpSize)
   decode = module.decode(profile, tp, dp)
+}
+
+function pushGroup(
+  profile: profiles.Profile,
+  tp: Int(this > 0),
+  dp: Int(this > 0),
+  dcpSize: Int(this > 0),
+): Dynamic = new {
+  prefill = buildPrefill(profile, tp, dp, dcpSize, true)
+  decode = buildDecode(profile, tp, dp, true)
 }

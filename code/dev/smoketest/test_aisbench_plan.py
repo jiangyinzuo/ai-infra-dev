@@ -152,3 +152,59 @@ def test_leval_coursera_preparer_and_reset_prefix_cache_flag(tmp_path, monkeypat
         "p-host", "p-box", "curl", "--noproxy", "*", "-fsS", "-X", "POST", "--max-time", "30",
         "http://172.27.5.151:18301/reset_prefix_cache?reset_running_requests=false&reset_external=false",
     ]]
+
+
+def test_multiload_perf_manifest_groups_and_disjoint_slices(monkeypatch):
+    import itertools
+
+    monkeypatch.syspath_prepend(str(DEV))
+    from aisbench.plan import perf_stage_parts, stages
+    from aisbench.prepare import load_preparer
+    from conftest import load_manifest_offline
+    from experiment.orchestration import benchmark
+
+    manifest = DEV / "configs/experiment/manifests/a5-hidevlab/perf-multiload.pkl"
+    config = load_manifest_offline(manifest, monkeypatch)
+    groups = config["groups"]
+
+    # Validate DCP=1/2/4 stacked PCP+KVOffload topologies and Push DCP control.
+    for name, expected_dcp in (("pcp2-kvoffload", 1), ("pcp2-dcp2-kvoffload", 2), ("pcp2-dcp4-kvoffload", 4)):
+        prefill = groups[name]["prefill"]["config"]
+        decode = groups[name]["decode"]["config"]
+        assert prefill["prefill-context-parallel-size"] == 2
+        assert prefill["decode-context-parallel-size"] == expected_dcp
+        assert prefill["tensor-parallel-size"] == decode["tensor-parallel-size"] == 2
+        assert (prefill["data-parallel-size"], decode["data-parallel-size"]) == (2, 4)
+        p_conns = prefill["kv-transfer-config"]["kv_connector_extra_config"]["connectors"]
+        assert p_conns[0]["kv_connector_extra_config"]["use_layerwise"] is True
+        assert p_conns[1]["kv_connector_extra_config"]["layerwise_num_shared_buffers"] == 3
+
+    dcp2_push = groups["dcp2-push"]
+    assert dcp2_push["prefill"]["config"]["decode-context-parallel-size"] == 2
+    assert dcp2_push["prefill"]["config"].get("prefill-context-parallel-size", 1) == 1
+    push_conns = dcp2_push["prefill"]["config"]["kv-transfer-config"]["kv_connector_extra_config"]["connectors"]
+    assert push_conns[0]["kv_connector_extra_config"]["use_layerwise"] is True
+    assert "layerwise_num_shared_buffers" not in push_conns[1]["kv_connector_extra_config"]
+
+    # Decode cluster-wide max-num-seqs budget stays aligned at 80 across DP=4 (20) and dcp-4 DP=2 (40).
+    assert groups["dcp-4"]["decode"]["config"]["max-num-seqs"] == 40
+    assert groups["dcp-2"]["decode"]["config"]["max-num-seqs"] == 20
+
+    jobs = stages(config["benchmark"])
+    assert len(jobs) == 17
+    assert [perf_stage_parts(job.id) for job in jobs] == [
+        ("warmup", 1),
+        ("cold32k", 1), ("cold32k", 8), ("cold32k", 16), ("cold32k", 32), ("cold32k", 48), ("cold32k", 64),
+        ("cold64k", 1), ("cold64k", 4), ("cold64k", 8), ("cold64k", 16), ("cold64k", 32),
+        ("prefix24k-warm", 1),
+        ("prefix24k-hit", 1), ("prefix24k-hit", 8), ("prefix24k-hit", 16), ("prefix24k-hit", 32),
+    ]
+    benchmark.configure_inputs(config, manifest.parent, {job.id for job in jobs})
+    for name in ("cold32k", "cold64k", "prefix24k"):
+        preparer = load_preparer(DEV / f"aisbench/perf/{name}/preparer.py")
+        assert preparer.input_kind == "tokenizer"
+        assert preparer.configs
+        # Adjacent slices in each workload must cover disjoint row ranges.
+        ranges = sorted((cfg.row_offset, cfg.row_offset + cfg.request_count) for cfg in preparer.configs.values())
+        for (_, prev_end), (next_start, _) in itertools.pairwise(ranges):
+            assert prev_end <= next_start
