@@ -1,9 +1,12 @@
 amends "../../groups/a5-pool.pkl"
 import "../../../aisbench/plan-schema.pkl" as planSchema
 import "../../sites/hidevlab.pkl" as site
+import "../../../vllm-ascend/pd-hisparse/profiles.pkl" as profiles
+import "../../../vllm-ascend/pd-hisparse/dcp.pkl" as dcp
+import "../../../vllm-ascend/pd-hisparse/pcp-dcp-kvoffload.pkl" as pcpDcpKvoffload
 
 // HideVLab A5 多档位性能对比清单（32K 冷启动 + 64K 超长文显存墙 + 32K/24K 共享前缀复用）。
-// 各档并发使用互斥合成样本切片，避免 MemCache 外池在冷启动档位产生跨并发意外命中。
+// 各档并发使用互斥合成样本切片 + --num-warmups 0（由首步 warmup 统一建链），避免 MemCache 外池产生意外命中。
 // 显式对齐 .github/vllm-main-verified.commit，规避镜像自带 vLLM 0.35.0+empty 的 FULL graph 非默认流报错。
 runtime_dir = "~/ai-infra-dev-runtime-data/glm53-perf-multiload-hidevlab"
 vllm_worktree = "vllm-cd32c411e0"
@@ -13,10 +16,17 @@ decode { ...site.decode }
 proxy { port = site.proxyPort }
 memcache_meta_service { `mmc-local.conf` { ["ock.mmc.local_service.protocol"] = site.memcache_protocol } }
 
+// 优先跑实验组与同传输模式对照（DCP=4/1/2 + Push DCP），再跑 Pull 基线（dcp-2 / dcp-4）。
 // 对齐全集群 Decode 并发预算（DP=4 组为 4×20=80，dcp-4 为 DP=2 故提升单 rank 上限至 40）。
-groups {
+groups = new {
+  ["pcp2-dcp4-kvoffload"] { ...pcpDcpKvoffload.group(profiles.a5, 2, 2, 2, 4, 4) }
+  ["pcp2-kvoffload"] { ...pcpDcpKvoffload.group(profiles.a5, 2, 2, 2, 1, 4) }
+  ["pcp2-dcp2-kvoffload"] { ...pcpDcpKvoffload.group(profiles.a5, 2, 2, 2, 2, 4) }
+  ["dcp2-push"] { ...dcp.pushGroup(profiles.a5, 2, 4, 2) }
+  ["dcp-2"] { ...dcp.group(profiles.a5, 2, 4, 2) }
   ["dcp-4"] {
-    decode { `max-num-seqs` = 40 }
+    prefill = dcp.prefill(profiles.a5, 4, 2, 4)
+    decode = (dcp.decode(profiles.a5, 4, 2)) { `max-num-seqs` = 40 }
   }
 }
 
@@ -29,7 +39,7 @@ local function perfStage(
   name = stageName
   config = configPath
   preparer = preparerPath
-  aisbench_args { "--mode"; "perf"; "--batch-size"; "\(n)"; "--num-prompts"; "\(n)" }
+  aisbench_args { "--mode"; "perf"; "--num-warmups"; "0"; "--batch-size"; "\(n)"; "--num-prompts"; "\(n)" }
 }
 
 local cold32kPreparer = "repo:code/dev/aisbench/perf/cold32k/preparer.py"

@@ -187,11 +187,15 @@ def test_multiload_perf_manifest_groups_and_disjoint_slices(monkeypatch):
     assert "layerwise_num_shared_buffers" not in push_conns[1]["kv_connector_extra_config"]
 
     # Decode cluster-wide max-num-seqs budget stays aligned at 80 across DP=4 (20) and dcp-4 DP=2 (40).
+    assert list(groups) == [
+        "pcp2-dcp4-kvoffload", "pcp2-kvoffload", "pcp2-dcp2-kvoffload", "dcp2-push", "dcp-2", "dcp-4",
+    ]
     assert groups["dcp-4"]["decode"]["config"]["max-num-seqs"] == 40
     assert groups["dcp-2"]["decode"]["config"]["max-num-seqs"] == 20
 
     jobs = stages(config["benchmark"])
     assert len(jobs) == 17
+    assert all(job.args[:4] == ("--mode", "perf", "--num-warmups", "0") for job in jobs)
     assert [perf_stage_parts(job.id) for job in jobs] == [
         ("warmup", 1),
         ("cold32k", 1), ("cold32k", 8), ("cold32k", 16), ("cold32k", 32), ("cold32k", 48), ("cold32k", 64),
