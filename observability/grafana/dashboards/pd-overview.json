@@ -586,36 +586,47 @@
           "id": 53,
           "type": "table",
           "title": "精度测评汇总表（GPQA / L-Eval Coursera 等）",
-          "description": "汇总当前运行与历史归档的官方精度分数，按榜单（dataset）、实验组、阶段分别展示。",
+          "description": "汇总当前运行与历史归档的官方精度分数与题数（答对题数 / 总题数），按榜单（dataset）、模型、实验组、阶段分别展示。",
           "gridPos": {"x": 0, "y": 35, "w": 24, "h": 8},
           "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
           "targets": [
             {
               "refId": "A",
-              "expr": "aisbench_accuracy_percent{job=\"aisbench\",site=~\"${site:regex}\",group=~\"${group:regex}\",dataset=~\"${dataset:regex}\"}",
-              "format": "table",
+              "expr": "label_replace(aisbench_accuracy_percent{job=\"aisbench\",site=~\"${site:regex}\",group=~\"${group:regex}\",dataset=~\"${dataset:regex}\"}, \"metric\", \"accuracy_percent\", \"__name__\", \".+\")",
+              "format": "time_series",
+              "instant": true,
+              "range": false
+            },
+            {
+              "refId": "B",
+              "expr": "label_replace(aisbench_accuracy_questions{job=\"aisbench\",state=~\"correct|total\",site=~\"${site:regex}\",group=~\"${group:regex}\",dataset=~\"${dataset:regex}\"}, \"metric\", \"$1\", \"state\", \"(.+)\")",
+              "format": "time_series",
               "instant": true,
               "range": false
             }
           ],
           "transformations": [
-            {"id": "sortBy", "options": {"sort": [{"field": "experiment", "desc": true}, {"field": "dataset"}, {"field": "group"}, {"field": "stage"}]}},
+            {"id": "labelsToFields", "options": {"mode": "columns", "keepLabels": ["experiment", "dataset", "model", "group", "stage", "site", "metric"], "valueLabel": "metric"}},
+            {"id": "merge", "options": {}},
+            {"id": "sortBy", "options": {"sort": [{"field": "experiment", "desc": true}, {"field": "dataset"}, {"field": "model"}, {"field": "group"}, {"field": "stage"}]}},
             {
               "id": "organize",
               "options": {
-                "includeByName": {"dataset": true, "model": true, "group": true, "stage": true, "Value": true, "site": true, "experiment": true},
-                "indexByName": {"dataset": 0, "model": 1, "group": 2, "stage": 3, "Value": 4, "site": 5, "experiment": 6},
-                "renameByName": {"dataset": "精度榜单", "model": "模型", "group": "实验组", "stage": "阶段", "Value": "准确率 (%)", "site": "站点", "experiment": "运行 ID"}
+                "excludeByName": {"Time": true},
+                "includeByName": {"dataset": true, "model": true, "group": true, "stage": true, "correct": true, "total": true, "accuracy_percent": true, "site": true, "experiment": true},
+                "indexByName": {"dataset": 0, "model": 1, "group": 2, "stage": 3, "correct": 4, "total": 5, "accuracy_percent": 6, "site": 7, "experiment": 8},
+                "renameByName": {"dataset": "精度榜单", "model": "模型", "group": "实验组", "stage": "阶段", "correct": "答对题数", "total": "总题数", "accuracy_percent": "准确率 (%)", "site": "站点", "experiment": "运行 ID"}
               }
             }
           ],
           "fieldConfig": {
-            "defaults": {"custom": {"minWidth": 90}},
+            "defaults": {"custom": {"minWidth": 85}, "noValue": "—"},
             "overrides": [
+              {"matcher": {"id": "byRegexp", "options": "/^(答对题数|总题数)$/"}, "properties": [{"id": "unit", "value": "short"}, {"id": "decimals", "value": 0}, {"id": "custom.width", "value": 88}]},
               {"matcher": {"id": "byName", "options": "准确率 (%)"}, "properties": [{"id": "unit", "value": "percent"}, {"id": "decimals", "value": 2}, {"id": "custom.width", "value": 110}]},
-              {"matcher": {"id": "byName", "options": "精度榜单"}, "properties": [{"id": "custom.width", "value": 145}]},
-              {"matcher": {"id": "byName", "options": "模型"}, "properties": [{"id": "custom.width", "value": 225}]},
-              {"matcher": {"id": "byName", "options": "运行 ID"}, "properties": [{"id": "custom.width", "value": 230}]}
+              {"matcher": {"id": "byName", "options": "精度榜单"}, "properties": [{"id": "custom.width", "value": 140}]},
+              {"matcher": {"id": "byName", "options": "模型"}, "properties": [{"id": "custom.width", "value": 220}]},
+              {"matcher": {"id": "byName", "options": "运行 ID"}, "properties": [{"id": "custom.width", "value": 225}]}
             ]
           },
           "options": {"showHeader": true, "cellHeight": "sm", "footer": {"show": false}}

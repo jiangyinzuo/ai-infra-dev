@@ -383,6 +383,8 @@ def test_collector_generalizes_accuracy_datasets_live_and_archived(tmp_path, mon
         assert status == 200
         warm_text = warm_payload.decode()
         assert 'aisbench_accuracy_percent{dataset="LEval_coursera"} 86.67' in warm_text
+        assert 'aisbench_accuracy_questions{dataset="LEval_coursera",state="total"} 3' in warm_text
+        assert 'aisbench_accuracy_questions{dataset="LEval_coursera",state="correct"} 3' in warm_text
         assert 'aisbench_accuracy_anomalies{dataset="LEval_coursera",kind="truncated_think_max_len"} 1' in warm_text
         assert 'aisbench_accuracy_anomalies{dataset="LEval_coursera",kind="truncated_think_premature"} 1' in warm_text
         assert 'aisbench_accuracy_anomalies{dataset="LEval_coursera",kind="repetition_loop"} 0' in warm_text
@@ -392,6 +394,7 @@ def test_collector_generalizes_accuracy_datasets_live_and_archived(tmp_path, mon
         gpqa_text = gpqa_payload.decode()
         assert 'aisbench_accuracy_percent{dataset="GPQA_diamond"} 88.89' in gpqa_text
         assert 'aisbench_accuracy_questions{dataset="GPQA_diamond",state="total"} 198' in gpqa_text
+        assert 'aisbench_accuracy_questions{dataset="GPQA_diamond",state="correct"} 1' in gpqa_text
         assert 'aisbench_accuracy_anomalies{dataset="GPQA_diamond",kind="truncated_think_max_len"} 0' in gpqa_text
         assert 'aisbench_accuracy_anomalies{dataset="GPQA_diamond",kind="truncated_think_premature"} 0' in gpqa_text
     finally:

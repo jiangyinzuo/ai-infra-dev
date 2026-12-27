@@ -176,6 +176,10 @@ def _progress(group_dir: pathlib.Path, total: int | None, stage: str) -> bytes:
             if info.get(state) is not None:
                 counts[state] = int(info[state])
         accuracy = _accuracy_score_value(info.get("scores"))
+        if accuracy is not None and 0 <= accuracy <= 100:
+            denom = counts.get("completed") or counts.get("total")
+            if denom:
+                counts["correct"] = round(accuracy * denom / 100)
         anomalies = (info.get("integrity") or {}).get("counts")
         rows.extend(_render_accuracy_lines(
             ds_name,
@@ -189,27 +193,44 @@ def _progress(group_dir: pathlib.Path, total: int | None, stage: str) -> bytes:
 
 
 @lru_cache(maxsize=256)
-def _archived_integrity(archive_str: str, mtime_ns: int, stage: str, group: str, is_gpqa: bool) -> dict[str, dict[str, int]]:
+def _archived_details(archive_str: str, mtime_ns: int, stage: str, group: str, is_gpqa: bool) -> dict[str, dict]:
     del mtime_ns
     try:
         if is_gpqa:
             collected: dict = {}
-            gpqa_progress.snapshot(archive_str, None, stage=stage, collected=collected)
+            outcomes, _ = gpqa_progress.snapshot(archive_str, None, stage=stage, collected=collected)
             preds = collected.get("predictions") or {}
-            if not preds:
-                return {}
-            summary = integrity.summarize(
-                preds,
-                output_tokens=collected.get("output_tokens"),
-                max_out_len=collected.get("max_out_len"),
+            anomalies = (
+                integrity.summarize(
+                    preds,
+                    output_tokens=collected.get("output_tokens"),
+                    max_out_len=collected.get("max_out_len"),
+                )["counts"]
+                if preds
+                else None
             )
-            return {"GPQA_diamond": summary["counts"]}
+            failed = sum(grade is None for grade in outcomes.values())
+            counts = {
+                "completed": len(outcomes),
+                "successful": len(outcomes) - failed,
+                "failed": failed,
+                "correct": sum(grade is True for grade in outcomes.values()),
+            } if outcomes else {}
+            return {"GPQA_diamond": {"counts": counts, "anomalies": anomalies}} if (counts or anomalies) else {}
         snapshot = integrity.generic_archive_snapshot(pathlib.Path(archive_str), stage=stage, group=group)
-        return {
-            ds_name: info["integrity"]["counts"]
-            for ds_name, info in (snapshot.get("datasets") or {}).items()
-            if isinstance(info.get("integrity"), dict) and isinstance(info["integrity"].get("counts"), dict)
-        }
+        details: dict[str, dict] = {}
+        for ds_name, info in (snapshot.get("datasets") or {}).items():
+            counts = {
+                state: int(info[state])
+                for state in ("completed", "successful", "failed")
+                if info.get(state) is not None
+            }
+            if "completed" in counts:
+                counts["total"] = counts["completed"]
+            anomalies = (info.get("integrity") or {}).get("counts")
+            if counts or anomalies:
+                details[ds_name] = {"counts": counts, "anomalies": anomalies}
+        return details
     except (OSError, ValueError, tarfile.TarError, gpqa_progress.NoPredictions):
         return {}
 
@@ -222,24 +243,26 @@ def _archived_accuracy(results_path: pathlib.Path, stage: str) -> bytes:
     declared: set[str] = set()
     is_gpqa = gpqa_result(entry)
     archive = results_path.parent / "aisbench-results.tar.gz"
-    anomalies_by_ds: dict[str, dict[str, int]] = {}
+    details_by_ds: dict[str, dict] = {}
     if archive.is_file():
-        anomalies_by_ds = _archived_integrity(str(archive), archive.stat().st_mtime_ns, stage,
-                                              results_path.parent.name, is_gpqa)
+        details_by_ds = _archived_details(str(archive), archive.stat().st_mtime_ns, stage,
+                                          results_path.parent.name, is_gpqa)
     if is_gpqa:
-        counts = {
-            state: int(entry[key])
-            for state, key in (("total", "expected"), ("successful", "successful"), ("failed", "failed"))
-            if entry.get(key) is not None
-        }
+        archive_entry = details_by_ds.get("GPQA_diamond") or {}
+        counts = dict(archive_entry.get("counts") or {})
+        for state, key in (("total", "expected"), ("successful", "successful"), ("failed", "failed")):
+            if entry.get(key) is not None:
+                counts[state] = int(entry[key])
         if "successful" in counts and "failed" in counts:
             counts["completed"] = counts["successful"] + counts["failed"]
         accuracy = entry.get("accuracy_percent")
+        if "correct" not in counts and accuracy is not None and (denom := counts.get("successful") or counts.get("total")):
+            counts["correct"] = round(float(accuracy) * denom / 100)
         rows.extend(_render_accuracy_lines(
             "GPQA_diamond",
             counts=counts or None,
             accuracy=float(accuracy) if accuracy is not None else None,
-            anomalies=anomalies_by_ds.get("GPQA_diamond"),
+            anomalies=archive_entry.get("anomalies"),
             declared_types=declared,
         ))
     elif isinstance(scores := entry.get("scores"), dict):
@@ -247,10 +270,15 @@ def _archived_accuracy(results_path: pathlib.Path, stage: str) -> bytes:
             ds_name = key.rsplit("/", 1)[-1]
             accuracy = _accuracy_score_value(metrics)
             if accuracy is not None:
+                archive_entry = details_by_ds.get(ds_name) or {}
+                counts = dict(archive_entry.get("counts") or {})
+                if 0 <= accuracy <= 100 and (denom := counts.get("total") or counts.get("completed")):
+                    counts["correct"] = round(accuracy * denom / 100)
                 rows.extend(_render_accuracy_lines(
                     ds_name,
+                    counts=counts or None,
                     accuracy=accuracy,
-                    anomalies=anomalies_by_ds.get(ds_name),
+                    anomalies=archive_entry.get("anomalies"),
                     declared_types=declared,
                 ))
     return ("\n".join(rows) + "\n").encode() if rows else b""
