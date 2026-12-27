@@ -1,8 +1,8 @@
 {
   "uid": "pd-overview",
-  "title": "vLLM Ascend P/D 实验总览",
-  "description": "按职责分组的折叠总览：vLLM 实时推理、P/D 网络与 KV 池、AISBench 精度（GPQA）、AISBench 性能、Ascend NPU 硬件与采集状态。",
-  "tags": ["vllm", "aisbench", "npu", "network", "kv-cache"],
+  "title": "vLLM Ascend 实验总览",
+  "description": "按特性解耦的折叠总览：vLLM 通用推理、P/D 分离、HiSparse、KV 池化、AISBench 精度、AISBench 性能、Ascend NPU 硬件与采集状态。",
+  "tags": ["vllm", "pd", "hisparse", "kv-pool", "aisbench", "npu"],
   "schemaVersion": 39,
   "time": {"from": "now-1h", "to": "now"},
   "refresh": "30s",
@@ -50,15 +50,15 @@
     {
       "id": 1,
       "type": "row",
-      "title": "vLLM 实时推理",
+      "title": "vLLM 通用推理",
       "collapsed": false,
       "gridPos": {"x": 0, "y": 0, "w": 24, "h": 1},
       "panels": []
     },
     {
-      "id": 12,
+      "id": 11,
       "type": "timeseries",
-      "title": "vLLM：运行中 / 等待中请求",
+      "title": "运行中 / 等待中请求",
       "gridPos": {"x": 0, "y": 1, "w": 12, "h": 8},
       "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
       "fieldConfig": {"defaults": {"unit": "short", "min": 0}},
@@ -76,9 +76,9 @@
       ]
     },
     {
-      "id": 13,
+      "id": 12,
       "type": "timeseries",
-      "title": "vLLM：Prefill 输入 / Decode 输出吞吐量（tokens/s）",
+      "title": "Prefill 输入 / Decode 输出吞吐量（tokens/s）",
       "description": "按 5 分钟窗口计算；曲线包含空闲时间，不替代短测结果。",
       "gridPos": {"x": 12, "y": 1, "w": 12, "h": 8},
       "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
@@ -86,20 +86,20 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by(site, group, experiment) (rate(vllm:prompt_tokens_total{job=\"vllm\",role=\"prefill\",site=~\"${site:regex}\",group=~\"${group:regex}\"}[5m]))",
+          "expr": "sum by(site, group, experiment) (rate(vllm:prompt_tokens_total{job=\"vllm\",role=~\"prefill|server\",site=~\"${site:regex}\",group=~\"${group:regex}\"}[5m]))",
           "legendFormat": "{{site}} / {{group}} · prompt"
         },
         {
           "refId": "B",
-          "expr": "sum by(site, group, experiment) (rate(vllm:generation_tokens_total{job=\"vllm\",role=\"decode\",site=~\"${site:regex}\",group=~\"${group:regex}\"}[5m]))",
+          "expr": "sum by(site, group, experiment) (rate(vllm:generation_tokens_total{job=\"vllm\",role=~\"decode|server\",site=~\"${site:regex}\",group=~\"${group:regex}\"}[5m]))",
           "legendFormat": "{{site}} / {{group}} · generation"
         }
       ]
     },
     {
-      "id": 14,
+      "id": 13,
       "type": "timeseries",
-      "title": "vLLM：KV Cache 使用率",
+      "title": "NPU KV Cache 使用率",
       "gridPos": {"x": 0, "y": 9, "w": 8, "h": 8},
       "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
       "fieldConfig": {"defaults": {"unit": "percentunit", "min": 0, "max": 1}},
@@ -112,17 +112,33 @@
       ]
     },
     {
-      "id": 15,
+      "id": 14,
       "type": "timeseries",
-      "title": "vLLM：Decode ITL 均值（ms）",
-      "description": "ITL = Inter-Token Latency。按 5 分钟窗口计算的 Decode 输出 Token 间隔均值。",
+      "title": "Decode ITL 均值（ms）",
+      "description": "ITL = Inter-Token Latency。按 5 分钟窗口计算的相邻输出 Token 间隔均值。",
       "gridPos": {"x": 8, "y": 9, "w": 8, "h": 8},
       "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
       "fieldConfig": {"defaults": {"unit": "ms", "min": 0}},
       "targets": [
         {
           "refId": "A",
-          "expr": "1000 * sum by(site, group, experiment) (rate(vllm:inter_token_latency_seconds_sum{job=\"vllm\",role=\"decode\",site=~\"${site:regex}\",group=~\"${group:regex}\"}[5m])) / sum by(site, group, experiment) (rate(vllm:inter_token_latency_seconds_count{job=\"vllm\",role=\"decode\",site=~\"${site:regex}\",group=~\"${group:regex}\"}[5m]) > 0)",
+          "expr": "1000 * sum by(site, group, experiment) (rate(vllm:inter_token_latency_seconds_sum{job=\"vllm\",role=~\"decode|server\",site=~\"${site:regex}\",group=~\"${group:regex}\"}[5m])) / sum by(site, group, experiment) (rate(vllm:inter_token_latency_seconds_count{job=\"vllm\",role=~\"decode|server\",site=~\"${site:regex}\",group=~\"${group:regex}\"}[5m]) > 0)",
+          "legendFormat": "{{site}} / {{group}}"
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "type": "timeseries",
+      "title": "Decode TPOT P95（ms）",
+      "description": "引擎直采，非 Proxy 端到端延迟；窗口内没有完成的请求时不显示数值。",
+      "gridPos": {"x": 16, "y": 9, "w": 8, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
+      "fieldConfig": {"defaults": {"unit": "ms", "min": 0}},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "1000 * histogram_quantile(0.95, sum by(le, site, group, experiment) (rate(vllm:request_time_per_output_token_seconds_bucket{job=\"vllm\",role=~\"decode|server\",site=~\"${site:regex}\",group=~\"${group:regex}\"}[10m])))",
           "legendFormat": "{{site}} / {{group}}"
         }
       ]
@@ -130,54 +146,33 @@
     {
       "id": 16,
       "type": "timeseries",
-      "title": "vLLM：Decode TPOT P95（ms）",
-      "description": "D 端直采，非 Proxy 端到端延迟；窗口内没有完成的请求时不显示数值。",
-      "gridPos": {"x": 16, "y": 9, "w": 8, "h": 8},
-      "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
-      "fieldConfig": {"defaults": {"unit": "ms", "min": 0}},
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "1000 * histogram_quantile(0.95, sum by(le, site, group, experiment) (rate(vllm:request_time_per_output_token_seconds_bucket{job=\"vllm\",role=\"decode\",site=~\"${site:regex}\",group=~\"${group:regex}\"}[10m])))",
-          "legendFormat": "{{site}} / {{group}}"
-        }
-      ]
-    },
-    {
-      "id": 17,
-      "type": "timeseries",
-      "title": "vLLM：Prefill 前缀缓存命中（tokens）",
-      "description": "按实验运行汇总 Prefill 各 DP engine 的累计命中 token 数（本地 HBM 与外部 KV 池）。",
-      "gridPos": {"x": 0, "y": 17, "w": 24, "h": 7},
+      "title": "本地 HBM 前缀缓存命中（tokens）",
+      "description": "vLLM 本地 HBM Prefix Cache 累计命中 token 数（不含外部 KV 池）。",
+      "gridPos": {"x": 0, "y": 17, "w": 24, "h": 6},
       "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
       "fieldConfig": {"defaults": {"unit": "locale", "min": 0, "decimals": 0}},
       "options": {"legend": {"displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull"]}},
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by(site, group, experiment) (vllm:prefix_cache_hits_total{job=\"vllm\",role=\"prefill\",site=~\"${site:regex}\",group=~\"${group:regex}\"})",
-          "legendFormat": "{{site}} / {{group}} · 本地 · {{experiment}}"
-        },
-        {
-          "refId": "B",
-          "expr": "sum by(site, group, experiment) (vllm:external_prefix_cache_hits_total{job=\"vllm\",role=\"prefill\",site=~\"${site:regex}\",group=~\"${group:regex}\"})",
-          "legendFormat": "{{site}} / {{group}} · 外部 · {{experiment}}"
+          "expr": "sum by(site, group, experiment, role) (vllm:prefix_cache_hits_total{job=\"vllm\",site=~\"${site:regex}\",group=~\"${group:regex}\"})",
+          "legendFormat": "{{site}} / {{group}} · {{role}} · {{experiment}}"
         }
       ]
     },
     {
       "id": 2,
       "type": "row",
-      "title": "P/D 网络、HiSparse 与外部 KV 池",
+      "title": "P/D 分离（网络与 Mooncake 传输）",
       "collapsed": true,
-      "gridPos": {"x": 0, "y": 24, "w": 24, "h": 1},
+      "gridPos": {"x": 0, "y": 23, "w": 24, "h": 1},
       "panels": [
         {
           "id": 21,
           "type": "timeseries",
-          "title": "Data network interface traffic (MiB/s)",
-          "description": "Host NIC counters (data0.172). Decode RX reflects P-to-D link activity plus unrelated traffic.",
-          "gridPos": {"x": 0, "y": 25, "w": 24, "h": 8},
+          "title": "数据面网卡流量 data0.172（MiB/s）",
+          "description": "宿主机 NIC 计数。Decode RX 反映 P→D 链路活跃度，同时包含其它流量。",
+          "gridPos": {"x": 0, "y": 24, "w": 24, "h": 8},
           "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
           "fieldConfig": {"defaults": {"unit": "MiB/s", "min": 0}},
           "targets": [
@@ -196,67 +191,30 @@
         {
           "id": 22,
           "type": "timeseries",
-          "title": "Decode HiSparse Host Cache & NPU KV Usage",
-          "description": "Real-time HiSparse host memory pool usage and NPU KV cache usage across engines.",
-          "gridPos": {"x": 0, "y": 33, "w": 12, "h": 8},
+          "title": "Decode P→D KV 接收速率（tokens/s）",
+          "description": "Decode 侧通过 P/D Connector 接收的外部 KV token 速率（5m 窗口）。",
+          "gridPos": {"x": 0, "y": 32, "w": 12, "h": 8},
           "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
-          "fieldConfig": {"defaults": {"unit": "percentunit", "min": 0, "max": 1}},
+          "fieldConfig": {"defaults": {"unit": "short", "min": 0}},
           "targets": [
             {
               "refId": "A",
-              "expr": "vllm:hisparse_host_cache_usage_perc{job=\"vllm\",role=\"decode\",experiment=\"\",instance=~\"${host:regex}\"}",
-              "legendFormat": "{{instance}} DP{{engine}} HiSparse Host"
+              "expr": "sum by(site, instance) (rate(vllm:external_prefix_cache_hits_total{job=\"vllm\",role=\"decode\",experiment=\"\",instance=~\"${host:regex}\"}[5m]))",
+              "legendFormat": "{{instance}} P→D KV hits/s"
             },
             {
               "refId": "B",
-              "expr": "max by(site, instance, role) (vllm:kv_cache_usage_perc{job=\"vllm\",experiment=\"\",instance=~\"${host:regex}\"})",
-              "legendFormat": "{{instance}} {{role}} NPU KV (max)"
+              "expr": "sum by(site, instance) (rate(vllm:external_prefix_cache_queries_total{job=\"vllm\",role=\"decode\",experiment=\"\",instance=~\"${host:regex}\"}[5m]))",
+              "legendFormat": "{{instance}} P→D KV queries/s"
             }
           ]
         },
         {
           "id": 23,
           "type": "timeseries",
-          "title": "Decode HiSparse Host-to-NPU restore rate",
-          "description": "KV restore rate from host memory to NPU (5m rate). Remains 0 when contexts fit in NPU HBM.",
-          "gridPos": {"x": 12, "y": 33, "w": 12, "h": 8},
-          "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
-          "fieldConfig": {"defaults": {"unit": "MiB/s", "min": 0}},
-          "targets": [
-            {
-              "refId": "A",
-              "expr": "sum by(site, instance) (rate(vllm:hisparse_host_to_device_bytes_total{job=\"vllm\",role=\"decode\",experiment=\"\",instance=~\"${host:regex}\"}[5m])) / 1024 / 1024",
-              "legendFormat": "{{site}} / {{instance}} Host → NPU"
-            }
-          ]
-        },
-        {
-          "id": 24,
-          "type": "timeseries",
-          "title": "External Prefix Cache queries & hits (tokens/s)",
-          "description": "External KV transfer/pool token lookup and hit rates (Prefill = MemCache pool lookups; Decode = P-to-D KV cache hits).",
-          "gridPos": {"x": 0, "y": 41, "w": 12, "h": 8},
-          "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
-          "fieldConfig": {"defaults": {"unit": "short", "min": 0}},
-          "targets": [
-            {
-              "refId": "A",
-              "expr": "sum by(site, instance, role) (rate(vllm:external_prefix_cache_queries_total{job=\"vllm\",experiment=\"\",instance=~\"${host:regex}\"}[5m]))",
-              "legendFormat": "{{instance}} {{role}} queries/s"
-            },
-            {
-              "refId": "B",
-              "expr": "sum by(site, instance, role) (rate(vllm:external_prefix_cache_hits_total{job=\"vllm\",experiment=\"\",instance=~\"${host:regex}\"}[5m]))",
-              "legendFormat": "{{instance}} {{role}} hits/s"
-            }
-          ]
-        },
-        {
-          "id": 25,
-          "type": "timeseries",
-          "title": "Mooncake transfer bytes/s & failed transfers",
-          "description": "Connector metrics (5m rate). Current Push path may keep bytes_transferred at 0; failed transfers should stay 0.",
-          "gridPos": {"x": 12, "y": 41, "w": 12, "h": 8},
+          "title": "Mooncake 传输字节速率与失败计数",
+          "description": "Connector 内置指标（5m 窗口）。当前 Push 路径 bytes_transferred 可能保持为 0；失败数应始终为 0。",
+          "gridPos": {"x": 12, "y": 32, "w": 12, "h": 8},
           "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
           "fieldConfig": {"defaults": {"unit": "short", "min": 0}},
           "targets": [
@@ -275,18 +233,174 @@
       ]
     },
     {
-      "id": 5,
+      "id": 3,
       "type": "row",
-      "title": "AISBench 精度（GPQA）",
+      "title": "HiSparse",
+      "collapsed": true,
+      "gridPos": {"x": 0, "y": 24, "w": 24, "h": 1},
+      "panels": [
+        {
+          "id": 31,
+          "type": "timeseries",
+          "title": "HiSparse Host Cache 使用率（按 DP 引擎）",
+          "description": "Decode 端各 DP 引擎的主机内存池占用比例。",
+          "gridPos": {"x": 0, "y": 25, "w": 12, "h": 8},
+          "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
+          "fieldConfig": {"defaults": {"unit": "percentunit", "min": 0, "max": 1}},
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "vllm:hisparse_host_cache_usage_perc{job=\"vllm\",role=\"decode\",experiment=\"\",instance=~\"${host:regex}\"}",
+              "legendFormat": "{{instance}} DP{{engine}}"
+            }
+          ]
+        },
+        {
+          "id": 32,
+          "type": "timeseries",
+          "title": "HiSparse Host → NPU 恢复速率（MiB/s）",
+          "description": "从主机内存恢复稀疏 KV 到 NPU 的带宽（5m 窗口）。上下文全驻留 NPU HBM 时保持为 0。",
+          "gridPos": {"x": 12, "y": 25, "w": 12, "h": 8},
+          "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
+          "fieldConfig": {"defaults": {"unit": "MiB/s", "min": 0}},
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by(site, instance) (rate(vllm:hisparse_host_to_device_bytes_total{job=\"vllm\",role=\"decode\",experiment=\"\",instance=~\"${host:regex}\"}[5m])) / 1024 / 1024",
+              "legendFormat": "{{site}} / {{instance}} Host → NPU"
+            }
+          ]
+        },
+        {
+          "id": 33,
+          "type": "timeseries",
+          "title": "HiSparse 缓存命中 / 未命中与在途页传输",
+          "description": "累计 cache hits / misses 以及当前 pending page transfers。",
+          "gridPos": {"x": 0, "y": 33, "w": 24, "h": 7},
+          "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
+          "fieldConfig": {"defaults": {"unit": "short", "min": 0}},
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by(site, instance) (vllm:hisparse_cache_hits_total{job=\"vllm\",role=\"decode\",experiment=\"\",instance=~\"${host:regex}\"})",
+              "legendFormat": "{{instance}} cache hits (total)"
+            },
+            {
+              "refId": "B",
+              "expr": "sum by(site, instance) (vllm:hisparse_cache_misses_total{job=\"vllm\",role=\"decode\",experiment=\"\",instance=~\"${host:regex}\"})",
+              "legendFormat": "{{instance}} cache misses (total)"
+            },
+            {
+              "refId": "C",
+              "expr": "sum by(site, instance) (vllm:hisparse_pending_page_transfers{job=\"vllm\",role=\"decode\",experiment=\"\",instance=~\"${host:regex}\"})",
+              "legendFormat": "{{instance}} pending page transfers"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "row",
+      "title": "KV 池化（AscendStore / MemCache）",
       "collapsed": true,
       "gridPos": {"x": 0, "y": 25, "w": 24, "h": 1},
       "panels": [
         {
-          "id": 10,
+          "id": 41,
+          "type": "timeseries",
+          "title": "外部 KV 池查询与命中速率（tokens/s）",
+          "description": "Prefill / 单机侧向外部 KV 池（AscendStore / MemCache）查询与命中的 token 速率（5m 窗口）。",
+          "gridPos": {"x": 0, "y": 26, "w": 12, "h": 8},
+          "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
+          "fieldConfig": {"defaults": {"unit": "short", "min": 0}},
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by(site, group, experiment) (rate(vllm:external_prefix_cache_queries_total{job=\"vllm\",role=~\"prefill|server\",site=~\"${site:regex}\",group=~\"${group:regex}\"}[5m]))",
+              "legendFormat": "{{site}} / {{group}} · pool queries/s"
+            },
+            {
+              "refId": "B",
+              "expr": "sum by(site, group, experiment) (rate(vllm:external_prefix_cache_hits_total{job=\"vllm\",role=~\"prefill|server\",site=~\"${site:regex}\",group=~\"${group:regex}\"}[5m]))",
+              "legendFormat": "{{site}} / {{group}} · pool hits/s"
+            }
+          ]
+        },
+        {
+          "id": 42,
+          "type": "timeseries",
+          "title": "外部 KV 池累计命中（tokens）与加载 Key 数",
+          "description": "累计外部前缀缓存命中 token 数及 AscendStore 加载的 key 总数。",
+          "gridPos": {"x": 12, "y": 26, "w": 12, "h": 8},
+          "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
+          "fieldConfig": {"defaults": {"unit": "locale", "min": 0, "decimals": 0}},
+          "options": {"legend": {"displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull"]}},
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by(site, group, experiment) (vllm:external_prefix_cache_hits_total{job=\"vllm\",role=~\"prefill|server\",site=~\"${site:regex}\",group=~\"${group:regex}\"})",
+              "legendFormat": "{{site}} / {{group}} · external hit tokens"
+            },
+            {
+              "refId": "B",
+              "expr": "sum by(site, group, experiment) (vllm:ascend_store_load_get_keys_total{job=\"vllm\",role=~\"prefill|server\",site=~\"${site:regex}\",group=~\"${group:regex}\"})",
+              "legendFormat": "{{site}} / {{group}} · load get keys"
+            }
+          ]
+        },
+        {
+          "id": 43,
+          "type": "timeseries",
+          "title": "AscendStore 加载平均耗时（ms）",
+          "description": "按 5 分钟窗口统计 AscendStore load_get 单次平均耗时；无加载请求时为空。",
+          "gridPos": {"x": 0, "y": 34, "w": 12, "h": 7},
+          "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
+          "fieldConfig": {"defaults": {"unit": "ms", "min": 0}},
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "1000 * sum by(site, group, experiment) (rate(vllm:ascend_store_load_get_duration_seconds_sum{job=\"vllm\",role=~\"prefill|server\",site=~\"${site:regex}\",group=~\"${group:regex}\"}[5m])) / sum by(site, group, experiment) (rate(vllm:ascend_store_load_get_duration_seconds_count{job=\"vllm\",role=~\"prefill|server\",site=~\"${site:regex}\",group=~\"${group:regex}\"}[5m]) > 0)",
+              "legendFormat": "{{site}} / {{group}} · avg load_get"
+            }
+          ]
+        },
+        {
+          "id": 44,
+          "type": "timeseries",
+          "title": "AscendStore 延迟释放（Blocks / Requests）",
+          "description": "异步写池过程中等待释放的 KV blocks 与请求数。",
+          "gridPos": {"x": 12, "y": 34, "w": 12, "h": 7},
+          "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
+          "fieldConfig": {"defaults": {"unit": "short", "min": 0}},
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by(site, group, experiment) (vllm:ascend_store_delayed_release_blocks{job=\"vllm\",role=~\"prefill|server\",site=~\"${site:regex}\",group=~\"${group:regex}\"})",
+              "legendFormat": "{{site}} / {{group}} · delayed blocks"
+            },
+            {
+              "refId": "B",
+              "expr": "sum by(site, group, experiment) (vllm:ascend_store_delayed_release_requests{job=\"vllm\",role=~\"prefill|server\",site=~\"${site:regex}\",group=~\"${group:regex}\"})",
+              "legendFormat": "{{site}} / {{group}} · delayed requests"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "row",
+      "title": "AISBench 精度（GPQA）",
+      "collapsed": true,
+      "gridPos": {"x": 0, "y": 26, "w": 24, "h": 1},
+      "panels": [
+        {
+          "id": 51,
           "type": "timeseries",
           "title": "GPQA：已落盘题数",
           "description": "包含断点续跑前已复用的预测；完成数包含已有记录的失败题。",
-          "gridPos": {"x": 0, "y": 26, "w": 14, "h": 8},
+          "gridPos": {"x": 0, "y": 27, "w": 14, "h": 8},
           "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
           "targets": [
             {
@@ -297,11 +411,11 @@
           ]
         },
         {
-          "id": 11,
+          "id": 52,
           "type": "stat",
           "title": "GPQA：阶段准确率（非最终）",
           "description": "已落盘正确题 ÷ 已落盘成功题；不把尚未完成的题算错。",
-          "gridPos": {"x": 14, "y": 26, "w": 10, "h": 8},
+          "gridPos": {"x": 14, "y": 27, "w": 10, "h": 8},
           "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
           "fieldConfig": {"defaults": {"unit": "percent", "min": 0, "max": 100}},
           "targets": [
@@ -317,17 +431,17 @@
       ]
     },
     {
-      "id": 4,
+      "id": 6,
       "type": "row",
       "title": "AISBench 性能（Perf）",
       "collapsed": true,
-      "gridPos": {"x": 0, "y": 26, "w": 24, "h": 1},
+      "gridPos": {"x": 0, "y": 27, "w": 24, "h": 1},
       "panels": [
         {
-          "id": 42,
+          "id": 61,
           "type": "table",
           "title": "AISBench 当前阶段",
-          "gridPos": {"x": 0, "y": 27, "w": 12, "h": 6},
+          "gridPos": {"x": 0, "y": 28, "w": 12, "h": 6},
           "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
           "targets": [
             {
@@ -352,10 +466,10 @@
           "options": {"showHeader": true, "cellHeight": "sm", "footer": {"show": false}}
         },
         {
-          "id": 43,
+          "id": 62,
           "type": "timeseries",
           "title": "AISBench 实时请求进度",
-          "gridPos": {"x": 12, "y": 27, "w": 12, "h": 6},
+          "gridPos": {"x": 12, "y": 28, "w": 12, "h": 6},
           "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
           "targets": [
             {
@@ -368,11 +482,11 @@
           "options": {"legend": {"displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull"]}}
         },
         {
-          "id": 44,
+          "id": 63,
           "type": "table",
           "title": "AISBench Summary",
           "description": "每次运行的每个实验组、每项任务、每档并发各占一行。历史汇总中的默认任务显示为 perf。",
-          "gridPos": {"x": 0, "y": 33, "w": 24, "h": 14},
+          "gridPos": {"x": 0, "y": 34, "w": 24, "h": 14},
           "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
           "targets": [
             {
@@ -440,18 +554,18 @@
       ]
     },
     {
-      "id": 3,
+      "id": 7,
       "type": "row",
       "title": "Ascend NPU 硬件 & 采集状态",
       "collapsed": true,
-      "gridPos": {"x": 0, "y": 27, "w": 24, "h": 1},
+      "gridPos": {"x": 0, "y": 28, "w": 24, "h": 1},
       "panels": [
         {
-          "id": 41,
+          "id": 71,
           "type": "table",
           "title": "采集状态（vLLM / AISBench）",
           "description": "检查指标读取，不发送推理请求。实验结束后对应采集会停止。",
-          "gridPos": {"x": 0, "y": 28, "w": 24, "h": 6},
+          "gridPos": {"x": 0, "y": 29, "w": 24, "h": 6},
           "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
           "targets": [
             {
@@ -491,10 +605,10 @@
           }
         },
         {
-          "id": 31,
+          "id": 72,
           "type": "stat",
           "title": "NPU exporter 采集状态",
-          "gridPos": {"x": 0, "y": 34, "w": 24, "h": 3},
+          "gridPos": {"x": 0, "y": 35, "w": 24, "h": 3},
           "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
           "targets": [
             {
@@ -507,10 +621,10 @@
           ]
         },
         {
-          "id": 32,
+          "id": 73,
           "type": "table",
           "title": "每台服务器空闲卡数、健康卡数与数据状态",
-          "gridPos": {"x": 0, "y": 37, "w": 24, "h": 7},
+          "gridPos": {"x": 0, "y": 38, "w": 24, "h": 7},
           "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
           "fieldConfig": {
             "defaults": {"custom": {"minWidth": 70, "wrapText": true}},
@@ -560,46 +674,46 @@
           ]
         },
         {
-          "id": 33,
+          "id": 74,
           "type": "timeseries",
           "title": "AI Core 利用率",
-          "gridPos": {"x": 0, "y": 44, "w": 12, "h": 8},
+          "gridPos": {"x": 0, "y": 45, "w": 12, "h": 8},
           "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
           "fieldConfig": {"defaults": {"unit": "percent", "min": 0, "max": 100}},
           "targets": [{"refId": "A", "expr": "avg by (instance) (npu_chip_info_utilization{job=\"npu\",site=~\"(?i)${site:regex}\",instance=~\"${host:regex}\"})", "legendFormat": "{{instance}}"}]
         },
         {
-          "id": 34,
+          "id": 75,
           "type": "timeseries",
           "title": "HBM 使用率",
-          "gridPos": {"x": 12, "y": 44, "w": 12, "h": 8},
+          "gridPos": {"x": 12, "y": 45, "w": 12, "h": 8},
           "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
           "fieldConfig": {"defaults": {"unit": "percentunit", "min": 0, "max": 1}},
           "targets": [{"refId": "A", "expr": "avg by (instance) (npu_chip_info_hbm_used_memory{job=\"npu\",site=~\"(?i)${site:regex}\",instance=~\"${host:regex}\"}) / (avg by (instance) (npu_chip_info_hbm_total_memory{job=\"npu\",site=~\"(?i)${site:regex}\",instance=~\"${host:regex}\"}) > 0)", "legendFormat": "{{instance}}"}]
         },
         {
-          "id": 35,
+          "id": 76,
           "type": "timeseries",
           "title": "HBM 带宽利用率",
-          "gridPos": {"x": 0, "y": 52, "w": 12, "h": 8},
+          "gridPos": {"x": 0, "y": 53, "w": 12, "h": 8},
           "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
           "fieldConfig": {"defaults": {"unit": "percent", "min": 0, "max": 100}},
           "targets": [{"refId": "A", "expr": "avg by (instance) (npu_chip_info_hbm_bandwidth_utilization{job=\"npu\",site=~\"(?i)${site:regex}\",instance=~\"${host:regex}\"})", "legendFormat": "{{instance}}"}]
         },
         {
-          "id": 36,
+          "id": 77,
           "type": "timeseries",
           "title": "芯片温度",
-          "gridPos": {"x": 12, "y": 52, "w": 12, "h": 8},
+          "gridPos": {"x": 12, "y": 53, "w": 12, "h": 8},
           "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
           "fieldConfig": {"defaults": {"unit": "celsius"}},
           "targets": [{"refId": "A", "expr": "avg by (instance) (npu_chip_info_temperature{job=\"npu\",site=~\"(?i)${site:regex}\",instance=~\"${host:regex}\"})", "legendFormat": "{{instance}}"}]
         },
         {
-          "id": 37,
+          "id": 78,
           "type": "timeseries",
           "title": "NPU 功耗",
-          "gridPos": {"x": 0, "y": 60, "w": 24, "h": 8},
+          "gridPos": {"x": 0, "y": 61, "w": 24, "h": 8},
           "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
           "fieldConfig": {"defaults": {"unit": "watt"}},
           "targets": [{"refId": "A", "expr": "avg by (instance) (npu_chip_info_power{job=\"npu\",site=~\"(?i)${site:regex}\",instance=~\"${host:regex}\"})", "legendFormat": "{{instance}}"}]
