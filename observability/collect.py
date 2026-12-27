@@ -28,6 +28,7 @@ sys.path.insert(0, str(_ROOT / "ssh"))
 from aisbench import integrity
 from aisbench.gpqa import progress as gpqa_progress
 from aisbench.plan import perf_stage_parts, stage_kind, stages, tasks
+from aisbench.summary import archive_rows as _archived_perf_rows
 from aisbench.summary import stage_row as _live_perf_stage_row
 from experiment.orchestration.run_registry import (
     active_group,
@@ -303,6 +304,24 @@ def _archived_accuracy(results_path: pathlib.Path, stage: str) -> bytes:
     return ("\n".join(rows) + "\n").encode() if rows else b""
 
 
+@lru_cache(maxsize=64)
+def _cached_archived_perf_rows(path: str, mtime_ns: int, size: int) -> tuple[dict[str, Any], ...]:
+    del mtime_ns, size
+    try:
+        return tuple(_archived_perf_rows(pathlib.Path(path)))
+    except (OSError, ValueError, tarfile.TarError):
+        return ()
+
+
+def _archived_group_perf_rows(group_dir: pathlib.Path) -> tuple[dict[str, Any], ...]:
+    archive = group_dir / "aisbench-results.tar.gz"
+    try:
+        stat = archive.stat()
+    except OSError:
+        return ()
+    return _cached_archived_perf_rows(str(archive), stat.st_mtime_ns, stat.st_size)
+
+
 def _live_performance_rows(group_dir: pathlib.Path) -> list[dict[str, Any]]:
     """Read already-completed performance stages for a live group from local AISBench work dirs."""
     metadata_dir = group_dir / ".stage-metadata"
@@ -406,13 +425,15 @@ def _active_stage(group_dir: pathlib.Path, fallback: str | None) -> str | None:
 
 def _performance_metrics(summary: pathlib.Path, group_dir: pathlib.Path, active: Callable[[], bool] | None) -> bytes:
     is_live = active is not None and active()
-    live_rows = _live_performance_rows(group_dir) if is_live else ()
-    archived = _performance_summary(summary, group_dir.name, live_rows)
+    extra_rows: Sequence[Mapping[str, Any]] = (
+        _live_performance_rows(group_dir) if is_live else _archived_group_perf_rows(group_dir)
+    )
+    archived = _performance_summary(summary, group_dir.name, extra_rows)
     if is_live:
         try:
             return archived + _performance_progress(group_dir)
         except (OSError, ValueError, subprocess.SubprocessError) as error:
-            if not summary.is_file() and not live_rows:
+            if not summary.is_file() and not extra_rows:
                 raise
             print(f"{group_dir}: {error}", file=sys.stderr, flush=True)
     return archived
@@ -500,7 +521,13 @@ def _register_run(routes, jobs, listener, output):
         for group in config["groups"]
         if (stages_found := _archived_accuracy_stages(output / group))
     }
-    if current_group is None and not summary.is_file() and not archived_accuracy:
+    benchmark = config["benchmark"]
+    has_perf = any(task["kind"] == "perf" for task in tasks(benchmark))
+    archived_perf_groups = {
+        group for group in config["groups"]
+        if has_perf and (output / group / "aisbench-results.tar.gz").is_file()
+    }
+    if current_group is None and not summary.is_file() and not archived_accuracy and not archived_perf_groups:
         return
     summary_groups = set()
     if summary.is_file():
@@ -508,8 +535,6 @@ def _register_run(routes, jobs, listener, output):
             summary_groups.update(row["group"] for row in csv.DictReader(file))
 
     run_id = (output / "run-id").read_text().strip()
-    benchmark = config["benchmark"]
-    has_perf = any(task["kind"] == "perf" for task in tasks(benchmark))
     fallback_accuracy = "accuracy" if benchmark.get("tasks") is None else None
     plan = {stage.id: stage for stage in stages(benchmark)} if "tasks" in benchmark else {}
     hosts = {f"{role}_host": config[role]["host"] for role in backend_roles(config)}
@@ -541,7 +566,8 @@ def _register_run(routes, jobs, listener, output):
         group_dir = output / group
         live = group == current_group and (group_dir / "launch.json").is_file()
         group_archived_accuracy = archived_accuracy.get(group, ())
-        if not live and group not in summary_groups and not group_archived_accuracy:
+        has_group_perf_archive = group in archived_perf_groups
+        if not live and group not in summary_groups and not group_archived_accuracy and not has_group_perf_archive:
             continue
         key = hashlib.sha256(f"{output}/{group}".encode()).hexdigest()
         labels = {"site": site, "experiment": run_id, "group": group, **model_label, **hosts}
@@ -599,10 +625,11 @@ def _register_run(routes, jobs, listener, output):
             target("aisbench", endpoint, run_id, stage=stage)
         current = _active_stage(group_dir, None) if live and has_perf else None
         live_perf = live and has_perf and (current is None or stage_kind(current) == "perf")
-        if live_perf or group in summary_groups:
+        if live_perf or group in summary_groups or has_group_perf_archive:
             endpoint = f"/aisbench-perf/{key}" + ("/live" if live_perf else "")
             routes[endpoint] = _Scrape(endpoint, partial(_performance_metrics, summary, group_dir,
-                                                          active if live_perf else None), 30)
+                                                          active if live_perf else None),
+                                       30 if live_perf else 120)
             target("aisbench_perf", endpoint, run_id)
 
 

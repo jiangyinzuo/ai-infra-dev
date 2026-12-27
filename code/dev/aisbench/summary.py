@@ -111,6 +111,11 @@ def _from_archive(path: Path) -> list[Row]:
             for (group, stage), files in stage_files.items()]
 
 
+def archive_rows(path: Path) -> list[Row]:
+    """Read performance summary rows from one group's aisbench-results.tar.gz archive."""
+    return _from_archive(path)
+
+
 def _native_files(stage: Path) -> dict[Path, str]:
     return {path: path.read_text(encoding="utf-8-sig")
             for suffix in ("csv", "json") for path in stage.glob(f"*/performances/*/*.{suffix}")}

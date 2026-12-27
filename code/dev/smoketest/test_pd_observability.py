@@ -451,3 +451,48 @@ def test_collector_streams_completed_perf_stages_before_archive_and_dashboard_sh
     summary_panel = next(p for p in perf_row["panels"] if p["id"] == 63)
     organize = next(t for t in summary_panel["transformations"] if t["id"] == "organize")
     assert organize["options"]["indexByName"]["ttft_median_ms"] < organize["options"]["indexByName"]["prefill_host"]
+
+
+def test_collector_keeps_archived_perf_groups_visible_during_multigroup_run(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(REPO))
+    monkeypatch.syspath_prepend(str(DEV))
+    from experiment.orchestration.deadline import ReturnDeadline
+    from observability import collect
+
+    output = tmp_path / "multigroup"
+    (output / "dcp-2").mkdir(parents=True)
+    (output / "dcp-4").mkdir(parents=True)
+    (output / "run-id").write_text("20261227T213210-1")
+    (output / "deployment.yaml").write_text(yaml.safe_dump({
+        "prefill": {"host": "hidevlab-3-51"},
+        "decode": {"host": "hidevlab-4-52"},
+        "groups": {"dcp-2": {}, "dcp-4": {}},
+        "benchmark": {"tasks": [
+            {"name": "cold32k", "config": "repo:code/dev/aisbench/perf/cold32k/c01.py",
+             "aisbench_args": ["--mode", "perf", "--batch-size", "1", "--num-prompts", "1"]},
+        ]},
+    }))
+    _archive(output / "dcp-2", {
+        "perf-cold32k-c01/20261227_134500/performances/model/ds.json": json.dumps({
+            "Total Requests": {"total": 1}, "Success Requests": {"total": 1}, "Failed Requests": {"total": 0},
+            "Output Token Throughput": {"total": "37.0 token/s"},
+        }),
+        "perf-cold32k-c01/20261227_134500/performances/model/ds.csv": (
+            "Performance Parameters,Stage,Median,P90,P99,N\n"
+            "TTFT,total,4416.6 ms,4416.6 ms,4416.6 ms,1\n"
+        ),
+    })
+    (output / "dcp-4" / "launch.json").write_text(json.dumps([]))
+    (output / ".active-group").symlink_to("dcp-4")
+    deadline = ReturnDeadline(output, None)
+    try:
+        routes, jobs = collect._register({output}, "127.0.0.1:19120")
+        perf_targets = {item["labels"]["group"]: item["labels"]["endpoint"] for item in jobs["aisbench_perf"]}
+        assert set(perf_targets) == {"dcp-2", "dcp-4"}
+        status, payload = routes[perf_targets["dcp-2"]].read()
+        assert status == 200
+        text = payload.decode()
+        assert 'aisbench_perf_ttft_median_ms{concurrency="1",task="cold32k"} 4416.6' in text
+        assert 'aisbench_perf_output_throughput_tok_s{concurrency="1",task="cold32k"} 37' in text
+    finally:
+        deadline.finish()
