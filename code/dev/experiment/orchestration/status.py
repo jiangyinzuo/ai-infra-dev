@@ -162,6 +162,7 @@ def _serve(source):
 
 def _sync_remote_if_needed(path: Path, probed: dict[Path, str] | None = None) -> None:
     from .remote_controller import (
+        TERMINAL_STATES,
         is_remote_controller_process,
         load_remote_controller,
         remote_controller_state,
@@ -178,11 +179,12 @@ def _sync_remote_if_needed(path: Path, probed: dict[Path, str] | None = None) ->
     record = load_remote_controller(root)
     if record is None:
         return
-    status = remote_controller_state(record)
+    state, _ = remote_controller_state(record)
     if probed is not None:
-        probed[root.resolve()] = status.state
-    if sync_remote_artifacts(root, include_logs=status.is_terminal) and status.is_terminal:
-        (root / ".remote-synced").write_text(status.state + "\n", encoding="utf-8")
+        probed[root.resolve()] = state
+    terminal = state in TERMINAL_STATES
+    if sync_remote_artifacts(root, include_logs=terminal) and terminal:
+        (root / ".remote-synced").write_text(state + "\n", encoding="utf-8")
 
 
 def _remote_controller_info(source: RunSource, probed: dict[Path, str] | None = None) -> dict | None:
@@ -203,7 +205,7 @@ def _remote_controller_info(source: RunSource, probed: dict[Path, str] | None = 
     elif probed is not None and root.resolve() in probed:
         state = probed[root.resolve()]
     else:
-        state = remote_controller_state(record).state
+        state, _ = remote_controller_state(record)
     return {"host": record.host, "unit": record.unit, "state": state, "remote_dir": record.remote_dir}
 
 

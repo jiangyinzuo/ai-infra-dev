@@ -31,7 +31,7 @@ def _read_boot_id() -> str:
         return ""
 
 
-def _query_systemd_unit(unit: str, scope: str) -> tuple[str, str, str, int | None]:
+def _query_systemd_unit(unit: str, scope: str) -> tuple[str, int | None]:
     env = dict(os.environ)
     if scope == "user":
         uid = os.getuid()
@@ -43,21 +43,17 @@ def _query_systemd_unit(unit: str, scope: str) -> tuple[str, str, str, int | Non
         "show",
         "-p", "LoadState",
         "-p", "ActiveState",
-        "-p", "Result",
         "-p", "ExecMainStatus",
         unit,
     ]
     try:
         out = subprocess.check_output(cmd, env=env, text=True, stderr=subprocess.DEVNULL, timeout=5)
     except (OSError, subprocess.SubprocessError):
-        return "", "", "", None
+        return "", None
     props = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
-    load_state = props.get("LoadState", "")
-    unit_active = props.get("ActiveState", "")
-    unit_result = props.get("Result", "")
     exec_raw = props.get("ExecMainStatus", "")
-    exec_status = int(exec_raw) if load_state == "loaded" and exec_raw.isdigit() else None
-    return load_state, unit_active, unit_result, exec_status
+    exec_status = int(exec_raw) if props.get("LoadState") == "loaded" and exec_raw.isdigit() else None
+    return props.get("ActiveState", ""), exec_status
 
 
 def probe_state(remote_dir: Path, unit: str, scope: str) -> dict[str, Any]:
@@ -81,7 +77,7 @@ def probe_state(remote_dir: Path, unit: str, scope: str) -> dict[str, Any]:
             if start is None or start != str(info.get("start_time")):
                 status = "interrupted"
 
-    load_state, unit_active, unit_result, exec_status = _query_systemd_unit(unit, scope)
+    unit_active, exec_status = _query_systemd_unit(unit, scope)
 
     exit_code = info.get("exit_code")
     if status is None:
@@ -97,14 +93,7 @@ def probe_state(remote_dir: Path, unit: str, scope: str) -> dict[str, Any]:
     elif exit_code is None and status in {"failed", "interrupted"}:
         exit_code = exec_status if exec_status not in (None, 0) else 1
 
-    return {
-        "state": status,
-        "return_at": info.get("return_at"),
-        "exit_code": exit_code,
-        "load_state": load_state,
-        "unit_active": unit_active,
-        "unit_result": unit_result,
-    }
+    return {"state": status, "exit_code": exit_code}
 
 
 if __name__ == "__main__":

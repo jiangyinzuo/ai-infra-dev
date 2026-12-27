@@ -11,7 +11,7 @@ import sys
 import tarfile
 import tempfile
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -60,17 +60,6 @@ class PeerEndpoint:
 
 
 @dataclass(frozen=True)
-class RemoteProbeResult:
-    peers: dict[str, PeerEndpoint] = field(default_factory=dict)
-    scope: Scope | None = None
-    reason: str | None = None
-
-    @property
-    def available(self) -> bool:
-        return self.scope is not None
-
-
-@dataclass(frozen=True)
 class RemoteController:
     host: str
     unit: str
@@ -97,20 +86,6 @@ class RemoteController:
         if self.scope == "system":
             return f"ssh {self.host} 'sudo journalctl -u {self.unit} --no-pager -n 40'"
         return f"ssh {self.host} 'XDG_RUNTIME_DIR=/run/user/$(id -u) journalctl --user -u {self.unit} --no-pager -n 40'"
-
-
-@dataclass(frozen=True)
-class RemoteControllerStatus:
-    state: str
-    return_at: str | None = None
-    exit_code: int | None = None
-    load_state: str = ""
-    unit_active: str = ""
-    unit_result: str = ""
-
-    @property
-    def is_terminal(self) -> bool:
-        return self.state in TERMINAL_STATES
 
 
 def is_remote_controller_process() -> bool:
@@ -181,14 +156,14 @@ def _peer_endpoints(config: dict, controller_host: str) -> dict[str, PeerEndpoin
     return peers
 
 
-def probe_remote_controller(config: dict) -> RemoteProbeResult:
+def probe_remote_controller(config: dict) -> tuple[dict[str, PeerEndpoint] | None, Scope | None, str | None]:
     """Check whether the client host can host the controller under systemd (--user or system scope)."""
     if is_remote_controller_process() or os.environ.get(LOCAL_CONTROLLER_ENV) == "1":
-        return RemoteProbeResult(reason="已显式选择本地模式")
+        return None, None, "已显式选择本地模式"
     client = config.get(client_role(config)) or {}
     controller_host = client.get("host")
     if not controller_host or not client.get("home"):
-        return RemoteProbeResult(reason="缺少远端控制节点信息")
+        return None, None, "缺少远端控制节点信息"
     peers = _peer_endpoints(config, controller_host)
     peer_checks = []
     for alias, endpoint in peers.items():
@@ -224,19 +199,19 @@ def probe_remote_controller(config: dict) -> RemoteProbeResult:
             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20, check=False,
         )
     except (OSError, subprocess.SubprocessError) as error:
-        return RemoteProbeResult(reason=f"探测远端控制节点失败：{error}")
+        return None, None, f"探测远端控制节点失败：{error}"
     if result.returncode != 0:
         detail = (result.stderr or result.stdout).strip().splitlines()[-1:]
         suffix = f"（{detail[0]}）" if detail else ""
-        return RemoteProbeResult(reason=f"无法连接远端控制节点 {controller_host}{suffix}")
+        return None, None, f"无法连接远端控制节点 {controller_host}{suffix}"
     for line in result.stdout.splitlines():
         if line.startswith("__RC_OK__"):
             scope_val = line.removeprefix("__RC_OK__").strip()
             scope: Scope = "system" if scope_val == "system" else "user"
-            return RemoteProbeResult(peers=peers, scope=scope)
+            return peers, scope, None
         if line.startswith("__RC_ERR__"):
-            return RemoteProbeResult(reason=line.removeprefix("__RC_ERR__"))
-    return RemoteProbeResult(reason=f"远端控制节点 {controller_host} 探测未返回结果")
+            return None, None, line.removeprefix("__RC_ERR__")
+    return None, None, f"远端控制节点 {controller_host} 探测未返回结果"
 
 
 def _add_bytes(archive: tarfile.TarFile, arcname: str, data: bytes) -> None:
@@ -387,8 +362,8 @@ def launch_remote_controller(
     return record
 
 
-def remote_controller_state(record: RemoteController) -> RemoteControllerStatus:
-    """Query the live controller state and return-time metadata on the remote host."""
+def remote_controller_state(record: RemoteController) -> tuple[str, int | None]:
+    """Query the live controller ``(state, exit_code)`` on the remote host."""
     script = _PROBE_SCRIPT.read_text(encoding="utf-8")
     try:
         result = subprocess.run(
@@ -396,9 +371,9 @@ def remote_controller_state(record: RemoteController) -> RemoteControllerStatus:
             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=12, check=False,
         )
     except (OSError, subprocess.SubprocessError):
-        return RemoteControllerStatus(state="unreachable")
+        return "unreachable", None
     if result.returncode != 0:
-        return RemoteControllerStatus(state="unreachable")
+        return "unreachable", None
     for line in reversed(result.stdout.splitlines()):
         line = line.strip()
         if not line.startswith("{"):
@@ -408,15 +383,8 @@ def remote_controller_state(record: RemoteController) -> RemoteControllerStatus:
         except ValueError:
             continue
         exit_code = payload.get("exit_code")
-        return RemoteControllerStatus(
-            state=str(payload.get("state") or "unknown"),
-            return_at=payload.get("return_at") if isinstance(payload.get("return_at"), str) else None,
-            exit_code=exit_code if isinstance(exit_code, int) else None,
-            load_state=str(payload.get("load_state") or ""),
-            unit_active=str(payload.get("unit_active") or ""),
-            unit_result=str(payload.get("unit_result") or ""),
-        )
-    return RemoteControllerStatus(state="unreachable")
+        return str(payload.get("state") or "unknown"), exit_code if isinstance(exit_code, int) else None
+    return "unreachable", None
 
 
 def sync_remote_artifacts(local_runtime: Path, *, include_logs: bool = False) -> bool:
@@ -555,14 +523,14 @@ def follow_remote_controller(local_runtime: Path, record: RemoteController) -> i
         )
         return 1
 
-    status = remote_controller_state(record)
-    if sync_remote_artifacts(local_runtime, include_logs=True) and status.is_terminal:
-        (local_runtime / ".remote-synced").write_text(status.state + "\n", encoding="utf-8")
-    if status.exit_code is not None:
-        final_code = status.exit_code
-    elif status.state == "finished":
+    state, exit_code = remote_controller_state(record)
+    if sync_remote_artifacts(local_runtime, include_logs=True) and state in TERMINAL_STATES:
+        (local_runtime / ".remote-synced").write_text(state + "\n", encoding="utf-8")
+    if exit_code is not None:
+        final_code = exit_code
+    elif state == "finished":
         final_code = 0
-    elif status.state == "stopped":
+    elif state == "stopped":
         final_code = 124
     else:
         final_code = 1
@@ -570,7 +538,7 @@ def follow_remote_controller(local_runtime: Path, record: RemoteController) -> i
         local_log = local_runtime / "controller.log"
         if not local_log.is_file() or local_log.stat().st_size == 0:
             print(
-                f"远端控制器异常退出（state={status.state}, exit={final_code}），日志为空；请查看：{record.journal_hint()}",
+                f"远端控制器异常退出（state={state}, exit={final_code}），日志为空；请查看：{record.journal_hint()}",
                 file=sys.stderr, flush=True,
             )
     return final_code

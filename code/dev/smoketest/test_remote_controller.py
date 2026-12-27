@@ -168,7 +168,7 @@ def test_stage_remote_runtime_normalizes_manifest_and_reuse_yaml_to_json(tmp_pat
 def test_launch_and_follow_remote_controller_detach_disconnect_and_complete(tmp_path, monkeypatch, capsys):
     monkeypatch.syspath_prepend(str(DEV))
     from experiment.orchestration import remote_controller
-    from experiment.orchestration.remote_controller import PeerEndpoint, RemoteControllerStatus
+    from experiment.orchestration.remote_controller import PeerEndpoint
 
     monkeypatch.setenv("OBSERVABILITY_STATE_DIR", str(tmp_path / "obs"))
     local_runtime = tmp_path / "run-dir"
@@ -236,10 +236,7 @@ def test_launch_and_follow_remote_controller_detach_disconnect_and_complete(tmp_
     # 3. Clean remote completion syncs artifacts, marks .remote-synced, and returns exit_code.
     synced = []
     monkeypatch.setattr(remote_controller.subprocess, "Popen", lambda *a, **kw: _FakeFollowProcess(returncode=0))
-    monkeypatch.setattr(
-        remote_controller, "remote_controller_state",
-        lambda _r: RemoteControllerStatus(state="finished", exit_code=0),
-    )
+    monkeypatch.setattr(remote_controller, "remote_controller_state", lambda _r: ("finished", 0))
     monkeypatch.setattr(
         remote_controller, "sync_remote_artifacts",
         lambda p, include_logs=False: synced.append((p, include_logs)) or True,
@@ -249,10 +246,7 @@ def test_launch_and_follow_remote_controller_detach_disconnect_and_complete(tmp_
     assert (local_runtime / ".remote-synced").read_text().strip() == "finished"
 
     # 4. Early systemd startup failure (empty log, state=failed) returns non-zero and hints journalctl.
-    monkeypatch.setattr(
-        remote_controller, "remote_controller_state",
-        lambda _r: RemoteControllerStatus(state="failed", exit_code=209),
-    )
+    monkeypatch.setattr(remote_controller, "remote_controller_state", lambda _r: ("failed", 209))
     assert remote_controller.follow_remote_controller(local_runtime, sys_record) == 209
     assert "journalctl -u" in capsys.readouterr().err
 
@@ -268,9 +262,7 @@ def test_remote_state_probe_distinguishes_unloaded_failure_and_live_process(tmp_
         lambda *_a, **_kw: "LoadState=not-found\nActiveState=inactive\nResult=success\nExecMainStatus=0\n",
     )
     missing = remote_state_probe.probe_state(remote_dir, "ai-infra-dev-exp-missing.service", "system")
-    assert missing["state"] == "failed"
-    assert missing["exit_code"] == 1
-    assert missing["load_state"] == "not-found"
+    assert missing == {"state": "failed", "exit_code": 1}
 
     # Live running process with string start_time (matching deadline.py's return-time.json format).
     pid = os.getpid()
@@ -316,7 +308,6 @@ def test_sync_remote_artifacts_clears_stale_active_markers(tmp_path, monkeypatch
 def test_return_time_and_controller_state_forward_for_remote_run(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(DEV))
     from experiment.orchestration import deadline, remote_controller
-    from experiment.orchestration.remote_controller import RemoteControllerStatus
 
     local_runtime = tmp_path / "run"
     local_runtime.mkdir()
@@ -329,10 +320,7 @@ def test_return_time_and_controller_state_forward_for_remote_run(tmp_path, monke
     deadline.return_time(local_runtime, new_at)
     assert forwarded == [(local_runtime.resolve(), new_at)]
 
-    monkeypatch.setattr(
-        remote_controller, "remote_controller_state",
-        lambda _r: RemoteControllerStatus(state="running"),
-    )
+    monkeypatch.setattr(remote_controller, "remote_controller_state", lambda _r: ("running", None))
     assert deadline.controller_state(local_runtime) == "running"
 
     # Once local return-time.json is terminal, controller_state works offline without SSH.
