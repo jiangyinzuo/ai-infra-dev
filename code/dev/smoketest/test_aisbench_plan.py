@@ -213,3 +213,86 @@ def test_multiload_perf_manifest_groups_and_disjoint_slices(monkeypatch):
         ranges = sorted((cfg.row_offset, cfg.row_offset + cfg.request_count) for cfg in preparer.configs.values())
         for (_, prev_end), (next_start, _) in itertools.pairwise(ranges):
             assert prev_end <= next_start
+
+
+def test_longctx_perf_manifests_fair_budgets_and_ablation_groups(monkeypatch):
+    import itertools
+
+    monkeypatch.syspath_prepend(str(DEV))
+    from aisbench.plan import perf_stage_parts, stages
+    from aisbench.prepare import load_preparer
+    from conftest import load_manifest_offline
+    from experiment.orchestration import benchmark
+
+    for manifest_name, expected_max_len, expected_groups, expected_stages in (
+        (
+            "perf-longctx-512k.pkl",
+            532480,
+            [
+                "pcp2-dcp4-kvoffload", "pcp2-dcp2-kvoffload", "pcp2-kvoffload",
+                "dcp2-kvoffload", "dcp2-push", "dcp-2", "dcp-4",
+            ],
+            [
+                ("warmup", 16),
+                ("cold256k", 1), ("cold256k", 4), ("cold256k", 8), ("cold256k", 16),
+                ("cold512k", 1), ("cold512k", 4), ("cold512k", 8),
+                ("prefix192k-warm", 1),
+                ("prefix192k-hit", 1), ("prefix192k-hit", 4), ("prefix192k-hit", 8),
+            ],
+        ),
+        (
+            "perf-longctx-1m.pkl",
+            1048576,
+            ["pcp2-dcp4-kvoffload", "pcp2-dcp2-kvoffload", "pcp2-kvoffload", "dcp2-kvoffload", "dcp-4"],
+            [
+                ("warmup", 16),
+                ("cold768k", 1), ("cold768k", 2),
+                ("cold1m", 1), ("cold1m", 2),
+                ("prefix768k-warm", 1),
+                ("prefix768k-hit", 1), ("prefix768k-hit", 2),
+            ],
+        ),
+    ):
+        manifest = DEV / "configs/experiment/manifests/a5-hidevlab" / manifest_name
+        config = load_manifest_offline(manifest, monkeypatch)
+        groups = config["groups"]
+        assert list(groups) == expected_groups
+        assert config["memcache_meta_service"]["mmc-local.conf"]["ock.mmc.local_service.dram.size"] == "23GB"
+
+        for name, group in groups.items():
+            assert group["vllm_worktree"] == "vllm-cd32c411e0"
+            prefill = group["prefill"]["config"]
+            decode = group["decode"]["config"]
+            assert prefill["max-model-len"] == decode["max-model-len"] == expected_max_len
+            # Decode keeps 8192 batched tokens so profile_run never wastes Decode HBM.
+            assert decode["max-num-batched-tokens"] == 8192
+            # Cluster-wide Prefill batched tokens stay aligned at 65536 across DP=2 (32768) and DP=4 (16384).
+            assert prefill["data-parallel-size"] * prefill["max-num-batched-tokens"] == 65536
+            # Cluster-wide Decode HiSparse host pool stays aligned at 384 GiB across DP=4 (96) and DP=2 (192).
+            d_hisparse = decode["kv-transfer-config"]["kv_connector_extra_config"]["connectors"][0]
+            assert decode["data-parallel-size"] * d_hisparse["kv_connector_extra_config"]["host_pool_gib"] == 384
+
+        # Verify PCP=1 ablation group (dcp2-kvoffload) keeps KVOffload + Push without PCP.
+        dcp2_off = groups["dcp2-kvoffload"]["prefill"]["config"]
+        assert dcp2_off["prefill-context-parallel-size"] == 1
+        assert dcp2_off["decode-context-parallel-size"] == 2
+        assert dcp2_off["data-parallel-size"] == 4
+        off_conns = dcp2_off["kv-transfer-config"]["kv_connector_extra_config"]["connectors"]
+        assert off_conns[0]["kv_connector_extra_config"]["use_layerwise"] is True
+        assert off_conns[1]["kv_connector_extra_config"]["layerwise_num_shared_buffers"] == 3
+
+        jobs = stages(config["benchmark"])
+        assert [perf_stage_parts(job.id) for job in jobs] == expected_stages
+        assert all(job.args[:4] == ("--mode", "perf", "--num-warmups", "0") for job in jobs)
+        benchmark.configure_inputs(config, manifest.parent, {job.id for job in jobs})
+
+    for name in ("warmup", "cold256k", "cold512k", "cold768k", "cold1m"):
+        preparer = load_preparer(DEV / f"aisbench/perf/{name}/preparer.py")
+        assert preparer.input_kind == "tokenizer"
+        seeds = [cfg.seed for cfg in preparer.configs.values()]
+        assert len(seeds) == len(set(seeds))
+    for name in ("prefix192k", "prefix768k"):
+        preparer = load_preparer(DEV / f"aisbench/perf/{name}/preparer.py")
+        ranges = sorted((cfg.row_offset, cfg.row_offset + cfg.request_count) for cfg in preparer.configs.values())
+        for (_, prev_end), (next_start, _) in itertools.pairwise(ranges):
+            assert prev_end <= next_start

@@ -5,6 +5,10 @@ import "../model_loader.pkl"
 class Profile {
   kvCacheDtype: String
   maxNumSeqs: Int(this > 0)
+  maxModelLen: Int(this > 0) = 73728
+  maxNumBatchedTokens: Int(this > 0) = 8192
+  prefillMaxNumBatchedTokens: Int(this > 0)? = null
+  hisparseHostPoolGib: Int(this > 0) = 64
   transferProtocol: String? = null
   decodeEnforceEager: Boolean? = null
   decodeAdditionalConfig: Dynamic? = null
@@ -17,8 +21,8 @@ local function baseServe(profile: Profile): Dynamic = (model_loader.nfsModelLoad
   `no-enable-prefix-caching` = true
   `enable-expert-parallel` = true
   `api-server-count` = 1
-  `max-model-len` = 73728
-  `max-num-batched-tokens` = 8192
+  `max-model-len` = profile.maxModelLen
+  `max-num-batched-tokens` = profile.maxNumBatchedTokens
   `max-num-seqs` = profile.maxNumSeqs
   `gpu-memory-utilization` = 0.9
   `reasoning-parser` = "glm47"
@@ -29,6 +33,9 @@ local function baseServe(profile: Profile): Dynamic = (model_loader.nfsModelLoad
 
 function prefillBase(profile: Profile): Dynamic = (baseServe(profile)) {
   `enforce-eager` = true
+  when (profile.prefillMaxNumBatchedTokens != null) {
+    `max-num-batched-tokens` = profile.prefillMaxNumBatchedTokens
+  }
 }
 
 function decodeBase(profile: Profile): Dynamic = (baseServe(profile)) {

@@ -48,7 +48,7 @@ local function buildDecode(
   `kv-transfer-config` = (connectors.multi(
     "kv_consumer",
     List(
-      connectors.hiSparse(64),
+      connectors.hiSparse(profile.hisparseHostPoolGib),
       mooncake(profile, tp, dp, useLayerwise),
     ),
   )) {

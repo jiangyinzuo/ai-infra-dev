@@ -34,7 +34,7 @@ function decode(
   `kv-transfer-config` = connectors.multi(
     "kv_consumer",
     List(
-      connectors.hiSparse(64),
+      connectors.hiSparse(profile.hisparseHostPoolGib),
       connectors.mooncake(profile.transferProtocol, true, mooncakeTopology(tp, dp)),
     ),
   )
