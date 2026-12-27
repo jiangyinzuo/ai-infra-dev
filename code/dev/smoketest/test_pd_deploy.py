@@ -1184,9 +1184,10 @@ def test_benchmark_preflight_checks_only_selected_inputs(tmp_path, monkeypatch, 
         assert "generator failed after writing" in captured.err
         assert not dataset.exists()
     elif missing == "dataset" and not generated:
-        assert "数据路径不存在" in captured.err and str(dataset) in captured.err
         if selection == "prepare-no-source":
-            assert "aisbench prepare --preparer" in captured.err
+            assert "使用文件型准备器，但 AISBench 任务未声明 source" in captured.err
+        else:
+            assert "数据路径不存在" in captured.err and str(dataset) in captured.err
         assert not dataset.exists()
     elif missing is None or generated:
         assert captured.out.count("已生成 AISBench 数据") == int(generated)

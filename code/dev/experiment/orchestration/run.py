@@ -453,12 +453,12 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         print(shlex.join(_run_command(args, "--runtime-dir", runtime)), flush=True)
         return 0
     if not remote_controller.is_remote_controller_process():
-        peers, scope, reason = remote_controller.probe_remote_controller(config)
-        if peers is not None and scope is not None:
+        probe = remote_controller.probe_remote_controller(config)
+        if probe.available and probe.scope is not None:
             record = remote_controller.launch_remote_controller(
-                runtime, config, source, plan.reuse, args.return_at, peers, scope=scope,
+                runtime, config, source, plan.reuse, args.return_at, probe.peers, scope=probe.scope,
             )
             return remote_controller.follow_remote_controller(runtime, record)
-        print(f"远端托管未启用（{reason}），回退本地执行", flush=True)
+        print(f"远端托管未启用（{probe.reason}），回退本地执行", flush=True)
     print(title(f"【run · 实验目录】{runtime}（ai-infra-dev {driver}）"), flush=True)
     return _execute_groups(args, config, manifest, plan, source)

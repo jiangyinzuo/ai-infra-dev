@@ -160,7 +160,7 @@ def _serve(source):
             "status": state, "startup_status": record.get("status", startup), "elapsed_seconds": record.get("elapsed_seconds")}
 
 
-def _sync_remote_if_needed(path: Path) -> None:
+def _sync_remote_if_needed(path: Path, probed: dict[Path, str] | None = None) -> None:
     from .remote_controller import (
         is_remote_controller_process,
         load_remote_controller,
@@ -178,13 +178,14 @@ def _sync_remote_if_needed(path: Path) -> None:
     record = load_remote_controller(root)
     if record is None:
         return
-    state, _ = remote_controller_state(record)
-    terminal = state in {"finished", "stopped", "failed", "interrupted"}
-    if sync_remote_artifacts(root, include_logs=terminal) and terminal:
-        (root / ".remote-synced").write_text(state + "\n", encoding="utf-8")
+    status = remote_controller_state(record)
+    if probed is not None:
+        probed[root.resolve()] = status.state
+    if sync_remote_artifacts(root, include_logs=status.is_terminal) and status.is_terminal:
+        (root / ".remote-synced").write_text(status.state + "\n", encoding="utf-8")
 
 
-def _remote_controller_info(source: RunSource) -> dict | None:
+def _remote_controller_info(source: RunSource, probed: dict[Path, str] | None = None) -> dict | None:
     from .remote_controller import (
         is_remote_controller_process,
         load_remote_controller,
@@ -199,19 +200,21 @@ def _remote_controller_info(source: RunSource) -> dict | None:
         return None
     if (root / ".remote-synced").is_file():
         state = (root / ".remote-synced").read_text(encoding="utf-8").strip() or "finished"
+    elif probed is not None and root.resolve() in probed:
+        state = probed[root.resolve()]
     else:
-        state, _ = remote_controller_state(record)
+        state = remote_controller_state(record).state
     return {"host": record.host, "unit": record.unit, "state": state, "remote_dir": record.remote_dir}
 
 
-def _inputs(args):
+def _inputs(args, probed: dict[Path, str] | None = None):
     if args.source is None:
         from .run_registry import discover
 
         return discover(args.unit, system=args.system, mode=args.mode, stage=args.stage)
     path = Path(args.source).expanduser()
     if path.is_dir():
-        _sync_remote_if_needed(path)
+        _sync_remote_if_needed(path, probed)
         if groups := experiment_sources(path, mode=args.mode, stage=args.stage):
             return groups
         if stage_kind(path.name) and args.stage in {None, path.name} and (
@@ -338,8 +341,9 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     errors = (OSError, TypeError, ValueError, subprocess.SubprocessError, tarfile.TarError)
     reports = []
     failed = False
+    probed: dict[Path, str] = {}
     try:
-        for source in _inputs(args):
+        for source in _inputs(args, probed):
             try:
                 if args.stage and source.stage != args.stage:
                     if automatic:
@@ -373,7 +377,7 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                 report = {"unit": source.unit, "group": source.group, "error": str(error)}
             if paths := _log_paths(source):
                 report["log_paths"] = paths
-            if remote_info := _remote_controller_info(source):
+            if remote_info := _remote_controller_info(source, probed):
                 report["remote_controller"] = remote_info
             reports.append(report)
     except errors as error:

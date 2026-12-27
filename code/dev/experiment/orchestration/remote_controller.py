@@ -1,4 +1,4 @@
-"""Host experiment execution on a remote systemd --user unit so laptop disconnects do not abort runs."""
+"""Host experiment execution on a remote systemd unit so laptop disconnects do not abort runs."""
 
 from __future__ import annotations
 
@@ -10,10 +10,11 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from ssh_common.config import REMOTE_USER
 from ssh_common.terminal import title
@@ -26,12 +27,16 @@ from ..yaml_compat import dump_json_yaml, safe_load
 
 REMOTE_CONTROLLER_FILE = "remote-controller.json"
 LOCAL_CONTROLLER_ENV = "AI_INFRA_LOCAL_CONTROLLER"
+TERMINAL_STATES = frozenset({"finished", "stopped", "failed", "interrupted"})
+
+Scope = Literal["user", "system"]
+
 _UNIT_PREFIX = "ai-infra-dev-exp-"
-_TERMINAL_STATES = frozenset({"finished", "stopped", "failed", "interrupted"})
 _SYSTEMD_USER_ENV = (
     'export XDG_RUNTIME_DIR="/run/user/$(id -u)" '
     'DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u)/bus"'
 )
+_PROBE_SCRIPT = Path(__file__).with_name("remote_state_probe.py")
 
 
 @dataclass(frozen=True)
@@ -45,14 +50,33 @@ class PeerEndpoint:
             data["port"] = self.port
         return data
 
+    @classmethod
+    def from_dict(cls, raw: Mapping[str, Any]) -> PeerEndpoint | None:
+        hostname = raw.get("hostname")
+        if not isinstance(hostname, str) or not hostname:
+            return None
+        port = raw.get("port")
+        return cls(hostname=hostname, port=port if isinstance(port, int) else None)
+
+
+@dataclass(frozen=True)
+class RemoteProbeResult:
+    peers: dict[str, PeerEndpoint] = field(default_factory=dict)
+    scope: Scope | None = None
+    reason: str | None = None
+
+    @property
+    def available(self) -> bool:
+        return self.scope is not None
+
 
 @dataclass(frozen=True)
 class RemoteController:
     host: str
     unit: str
-    scope: str
+    scope: Scope
     remote_dir: str
-    peer_hosts: dict[str, dict[str, Any]]
+    peer_hosts: dict[str, PeerEndpoint]
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -61,12 +85,48 @@ class RemoteController:
             "unit": self.unit,
             "scope": self.scope,
             "remote_dir": self.remote_dir,
-            "peer_hosts": self.peer_hosts,
+            "peer_hosts": {alias: ep.to_dict() for alias, ep in self.peer_hosts.items()},
         }
+
+    def stop_hint(self) -> str:
+        if self.scope == "system":
+            return f"ssh {self.host} 'sudo systemctl stop {self.unit}'"
+        return f"ssh {self.host} 'XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user stop {self.unit}'"
+
+    def journal_hint(self) -> str:
+        if self.scope == "system":
+            return f"ssh {self.host} 'sudo journalctl -u {self.unit} --no-pager -n 40'"
+        return f"ssh {self.host} 'XDG_RUNTIME_DIR=/run/user/$(id -u) journalctl --user -u {self.unit} --no-pager -n 40'"
+
+
+@dataclass(frozen=True)
+class RemoteControllerStatus:
+    state: str
+    return_at: str | None = None
+    exit_code: int | None = None
+    load_state: str = ""
+    unit_active: str = ""
+    unit_result: str = ""
+
+    @property
+    def is_terminal(self) -> bool:
+        return self.state in TERMINAL_STATES
 
 
 def is_remote_controller_process() -> bool:
     return bool(os.environ.get(CONTROLLER_HOST_ENV))
+
+
+def _parse_peers(raw: Any) -> dict[str, PeerEndpoint]:
+    if not isinstance(raw, Mapping):
+        return {}
+    peers: dict[str, PeerEndpoint] = {}
+    for alias, entry in raw.items():
+        if isinstance(alias, str) and isinstance(entry, Mapping):
+            endpoint = PeerEndpoint.from_dict(entry)
+            if endpoint is not None:
+                peers[alias] = endpoint
+    return peers
 
 
 def load_remote_controller(output: Path) -> RemoteController | None:
@@ -75,12 +135,13 @@ def load_remote_controller(output: Path) -> RemoteController | None:
         return None
     if not isinstance(raw.get("remote_dir"), str):
         return None
+    scope: Scope = "system" if raw.get("scope") == "system" else "user"
     return RemoteController(
         host=raw["host"],
         unit=raw["unit"],
-        scope=str(raw.get("scope") or "user"),
+        scope=scope,
         remote_dir=raw["remote_dir"],
-        peer_hosts=raw.get("peer_hosts") if isinstance(raw.get("peer_hosts"), dict) else {},
+        peer_hosts=_parse_peers(raw.get("peer_hosts")),
     )
 
 
@@ -109,40 +170,37 @@ def resolve_ssh_endpoint(host: str) -> PeerEndpoint:
     return PeerEndpoint(hostname=hostname, port=port)
 
 
-def _peer_endpoints(config: dict, controller_host: str) -> dict[str, dict[str, Any]]:
-    peers: dict[str, dict[str, Any]] = {}
+def _peer_endpoints(config: dict, controller_host: str) -> dict[str, PeerEndpoint]:
+    peers: dict[str, PeerEndpoint] = {}
     for role in backend_roles(config):
         node = config.get(role) or {}
         host = node.get("host")
         if not host or host == controller_host or host in peers:
             continue
-        endpoint = resolve_ssh_endpoint(host)
-        peers[host] = endpoint.to_dict()
+        peers[host] = resolve_ssh_endpoint(host)
     return peers
 
 
-def probe_remote_controller(config: dict) -> tuple[dict[str, dict[str, Any]] | None, str | None, str | None]:
+def probe_remote_controller(config: dict) -> RemoteProbeResult:
     """Check whether the client host can host the controller under systemd (--user or system scope)."""
     if is_remote_controller_process() or os.environ.get(LOCAL_CONTROLLER_ENV) == "1":
-        return None, None, "已显式选择本地模式"
+        return RemoteProbeResult(reason="已显式选择本地模式")
     client = config.get(client_role(config)) or {}
     controller_host = client.get("host")
     if not controller_host or not client.get("home"):
-        return None, None, "缺少远端控制节点信息"
+        return RemoteProbeResult(reason="缺少远端控制节点信息")
     peers = _peer_endpoints(config, controller_host)
     peer_checks = []
-    for alias, entry in peers.items():
-        hostname = entry["hostname"]
-        port = entry.get("port")
-        port_args = ["-p", str(port)] if port and port != 22 else []
+    for alias, endpoint in peers.items():
+        port_args = ["-p", str(endpoint.port)] if endpoint.port and endpoint.port != 22 else []
         ssh_cmd = shlex.join([
             "ssh", "-T", "-oBatchMode=yes", "-oConnectTimeout=5",
             "-oStrictHostKeyChecking=accept-new", *port_args,
-            f"{REMOTE_USER}@{hostname}", "true",
+            f"{REMOTE_USER}@{endpoint.hostname}", "true",
         ])
         peer_checks.append(
             f'if ! {ssh_cmd} >/dev/null 2>&1; then printf "__RC_ERR__无法免密 SSH 访问对端 %s (%s)\\n" '
-            f'{shlex.quote(alias)} {shlex.quote(hostname)}; exit 0; fi'
+            f'{shlex.quote(alias)} {shlex.quote(endpoint.hostname)}; exit 0; fi'
         )
     script = "\n".join([
         "set -u",
@@ -156,7 +214,7 @@ def probe_remote_controller(config: dict) -> tuple[dict[str, dict[str, Any]] | N
         '|| systemctl --user is-system-running >/dev/null 2>&1; then scope=user; '
         'elif sudo -n systemd-run --version >/dev/null 2>&1; then scope=system; fi',
         'if [ -z "$scope" ]; then '
-        f'printf "__RC_ERR__宿主机既无可用 systemd --user 也无免密 sudo systemd-run\\n"; exit 0; fi',
+        'printf "__RC_ERR__宿主机既无可用 systemd --user 也无免密 sudo systemd-run\\n"; exit 0; fi',
         *peer_checks,
         'printf "__RC_OK__%s\\n" "$scope"',
     ])
@@ -166,17 +224,19 @@ def probe_remote_controller(config: dict) -> tuple[dict[str, dict[str, Any]] | N
             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20, check=False,
         )
     except (OSError, subprocess.SubprocessError) as error:
-        return None, None, f"探测远端控制节点失败：{error}"
+        return RemoteProbeResult(reason=f"探测远端控制节点失败：{error}")
     if result.returncode != 0:
         detail = (result.stderr or result.stdout).strip().splitlines()[-1:]
-        return None, None, f"无法连接远端控制节点 {controller_host}" + (f"（{detail[0]}）" if detail else "")
+        suffix = f"（{detail[0]}）" if detail else ""
+        return RemoteProbeResult(reason=f"无法连接远端控制节点 {controller_host}{suffix}")
     for line in result.stdout.splitlines():
         if line.startswith("__RC_OK__"):
-            scope = line.removeprefix("__RC_OK__").strip() or "user"
-            return peers, scope, None
+            scope_val = line.removeprefix("__RC_OK__").strip()
+            scope: Scope = "system" if scope_val == "system" else "user"
+            return RemoteProbeResult(peers=peers, scope=scope)
         if line.startswith("__RC_ERR__"):
-            return None, None, line.removeprefix("__RC_ERR__")
-    return None, None, f"远端控制节点 {controller_host} 探测未返回结果"
+            return RemoteProbeResult(reason=line.removeprefix("__RC_ERR__"))
+    return RemoteProbeResult(reason=f"远端控制节点 {controller_host} 探测未返回结果")
 
 
 def _add_bytes(archive: tarfile.TarFile, arcname: str, data: bytes) -> None:
@@ -246,9 +306,9 @@ def launch_remote_controller(
     source: dict,
     plan_reuse: Path | None,
     return_at: datetime | None,
-    peer_hosts: dict[str, dict[str, Any]],
+    peer_hosts: Mapping[str, PeerEndpoint],
     *,
-    scope: str = "user",
+    scope: Scope = "user",
 ) -> RemoteController:
     """Stage the prepared runtime and start it on the remote host under systemd."""
     from .run_registry import register
@@ -267,7 +327,7 @@ def launch_remote_controller(
         unit=unit,
         scope=scope,
         remote_dir=remote_dir,
-        peer_hosts=peer_hosts,
+        peer_hosts=dict(peer_hosts),
     )
     (local_runtime / REMOTE_CONTROLLER_FILE).write_text(
         json.dumps(record.to_dict(), indent=2, ensure_ascii=False) + "\n", encoding="utf-8",
@@ -298,6 +358,10 @@ def launch_remote_controller(
         systemd_prefix = ["systemd-run", "--user"]
         env_setup = f"{_SYSTEMD_USER_ENV}\n"
 
+    peer_json = json.dumps(
+        {alias: ep.to_dict() for alias, ep in record.peer_hosts.items()},
+        separators=(",", ":"),
+    )
     # Redirect inside the user process instead of StandardOutput=append:, which SELinux
     # blocks systemd PID 1 from opening under /home on enforcing hosts (status=209/STDOUT).
     # Omit --collect so failed units retain ExecMainStatus / Result for diagnostics.
@@ -306,7 +370,7 @@ def launch_remote_controller(
         f"--unit={unit}",
         f"--working-directory={remote_repo}",
         f"--setenv={CONTROLLER_HOST_ENV}={controller_host}",
-        f"--setenv={PEER_HOSTS_ENV}={json.dumps(peer_hosts, separators=(',', ':'))}",
+        f"--setenv={PEER_HOSTS_ENV}={peer_json}",
         "--",
         "/bin/bash", "-c", 'exec >>"$1" 2>&1; shift; exec "$@"', "remote-controller",
         controller_log,
@@ -323,104 +387,36 @@ def launch_remote_controller(
     return record
 
 
-def remote_controller_state(record: RemoteController) -> tuple[str, dict[str, Any]]:
+def remote_controller_state(record: RemoteController) -> RemoteControllerStatus:
     """Query the live controller state and return-time metadata on the remote host."""
-    script = r'''
-import json, os, subprocess, sys
-from pathlib import Path
-
-remote_dir = Path(sys.argv[1])
-unit = sys.argv[2]
-scope = sys.argv[3]
-state_path = remote_dir / "return-time.json"
-info = {}
-if state_path.is_file():
-    try:
-        info = json.loads(state_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        info = {}
-
-status = info.get("status")
-if status in {"running", "stopping"}:
-    boot_id = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
-    if info.get("boot_id") and info["boot_id"] != boot_id:
-        status = "interrupted"
-    else:
-        pid = info.get("pid")
-        try:
-            stat = Path(f"/proc/{pid}/stat").read_text()
-            start = stat.rsplit(")", 1)[1].split()[19]
-        except (OSError, ValueError, IndexError):
-            start = None
-        if start is None or str(start) != str(info.get("start_time")):
-            status = "interrupted"
-
-env = dict(os.environ)
-uid = os.getuid()
-if scope == "user":
-    env["XDG_RUNTIME_DIR"] = f"/run/user/{uid}"
-    env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path=/run/user/{uid}/bus"
-load_state = ""
-unit_active = ""
-unit_result = ""
-exec_status = None
-systemctl_cmd = ["systemctl", *(["--user"] if scope == "user" else []), "show",
-                 "-p", "LoadState", "-p", "ActiveState", "-p", "Result", "-p", "ExecMainStatus", unit]
-try:
-    out = subprocess.check_output(
-        systemctl_cmd,
-        env=env, text=True, stderr=subprocess.DEVNULL, timeout=5,
-    )
-    props = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
-    load_state = props.get("LoadState", "")
-    unit_active = props.get("ActiveState", "")
-    unit_result = props.get("Result", "")
-    if load_state == "loaded" and props.get("ExecMainStatus", "").isdigit():
-        exec_status = int(props["ExecMainStatus"])
-except (OSError, subprocess.SubprocessError):
-    pass
-
-exit_code = info.get("exit_code")
-if status is None:
-    if unit_active in {"active", "activating"}:
-        status = "running"
-    else:
-        # The controller always writes return-time.json before starting work; if the unit
-        # exited without creating it, startup failed (never treat unloaded ExecMainStatus=0 as success).
-        status = "failed"
-        exit_code = exec_status if exec_status not in (None, 0) else 1
-elif status == "finished" and exit_code not in (None, 0):
-    status = "failed"
-elif exit_code is None and status in {"failed", "interrupted"}:
-    exit_code = exec_status if exec_status not in (None, 0) else 1
-
-print(json.dumps({
-    "state": status,
-    "return_at": info.get("return_at"),
-    "exit_code": exit_code,
-    "load_state": load_state,
-    "unit_active": unit_active,
-    "unit_result": unit_result,
-}))
-'''
+    script = _PROBE_SCRIPT.read_text(encoding="utf-8")
     try:
         result = subprocess.run(
             on_host(record.host, "python3", "-c", script, record.remote_dir, record.unit, record.scope),
             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=12, check=False,
         )
     except (OSError, subprocess.SubprocessError):
-        return "unreachable", {}
+        return RemoteControllerStatus(state="unreachable")
     if result.returncode != 0:
-        return "unreachable", {}
+        return RemoteControllerStatus(state="unreachable")
     for line in reversed(result.stdout.splitlines()):
         line = line.strip()
-        if line.startswith("{"):
-            try:
-                payload = json.loads(line)
-                return str(payload.get("state") or "unknown"), payload
-            except ValueError:
-                pass
-    return "unreachable", {}
+        if not line.startswith("{"):
+            continue
+        try:
+            payload = json.loads(line)
+        except ValueError:
+            continue
+        exit_code = payload.get("exit_code")
+        return RemoteControllerStatus(
+            state=str(payload.get("state") or "unknown"),
+            return_at=payload.get("return_at") if isinstance(payload.get("return_at"), str) else None,
+            exit_code=exit_code if isinstance(exit_code, int) else None,
+            load_state=str(payload.get("load_state") or ""),
+            unit_active=str(payload.get("unit_active") or ""),
+            unit_result=str(payload.get("unit_result") or ""),
+        )
+    return RemoteControllerStatus(state="unreachable")
 
 
 def sync_remote_artifacts(local_runtime: Path, *, include_logs: bool = False) -> bool:
@@ -497,18 +493,13 @@ def sync_remote_artifacts(local_runtime: Path, *, include_logs: bool = False) ->
 
 def follow_remote_controller(local_runtime: Path, record: RemoteController) -> int:
     """Attach read-only to the remote controller log until exit; Ctrl-C detaches without stopping remote."""
-    stop_hint = (
-        f"ssh {record.host} 'sudo systemctl stop {record.unit}'"
-        if record.scope == "system"
-        else f"ssh {record.host} 'XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user stop {record.unit}'"
-    )
     print(title(f"【run · 远端托管】{record.host} · {record.unit} ({record.scope})"), flush=True)
     print(f"  本地目录：{local_runtime}", flush=True)
     print(f"  远端目录：{record.host}:{record.remote_dir}", flush=True)
     print("  本地仅只读跟随（断电/Ctrl-C 均不中断远端）", flush=True)
     print(f"  查看状态：python3 code/dev experiment status {local_runtime}", flush=True)
     print(f"  调整归还：python3 code/dev experiment return-time {local_runtime} --at <ISO8601>", flush=True)
-    print(f"  提前停止：{stop_hint}", flush=True)
+    print(f"  提前停止：{record.stop_hint()}", flush=True)
 
     is_active_cmd = "systemctl --user is-active" if record.scope == "user" else "systemctl is-active"
     follow_script = "\n".join([
@@ -564,28 +555,24 @@ def follow_remote_controller(local_runtime: Path, record: RemoteController) -> i
         )
         return 1
 
-    state, info = remote_controller_state(record)
-    if sync_remote_artifacts(local_runtime, include_logs=True) and state in _TERMINAL_STATES:
-        (local_runtime / ".remote-synced").write_text(state + "\n", encoding="utf-8")
-    exit_code = info.get("exit_code")
-    if isinstance(exit_code, int):
-        final_code = exit_code
-    elif state == "finished":
+    status = remote_controller_state(record)
+    if sync_remote_artifacts(local_runtime, include_logs=True) and status.is_terminal:
+        (local_runtime / ".remote-synced").write_text(status.state + "\n", encoding="utf-8")
+    if status.exit_code is not None:
+        final_code = status.exit_code
+    elif status.state == "finished":
         final_code = 0
-    elif state == "stopped":
+    elif status.state == "stopped":
         final_code = 124
     else:
         final_code = 1
     if final_code != 0:
         local_log = local_runtime / "controller.log"
         if not local_log.is_file() or local_log.stat().st_size == 0:
-            journal_cmd = (
-                f"ssh {record.host} 'sudo journalctl -u {record.unit} --no-pager -n 40'"
-                if record.scope == "system"
-                else f"ssh {record.host} 'XDG_RUNTIME_DIR=/run/user/$(id -u) journalctl --user -u {record.unit} --no-pager -n 40'"
+            print(
+                f"远端控制器异常退出（state={status.state}, exit={final_code}），日志为空；请查看：{record.journal_hint()}",
+                file=sys.stderr, flush=True,
             )
-            print(f"远端控制器异常退出（state={state}, exit={final_code}），日志为空；请查看：{journal_cmd}",
-                  file=sys.stderr, flush=True)
     return final_code
 
 

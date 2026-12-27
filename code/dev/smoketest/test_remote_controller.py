@@ -3,18 +3,41 @@
 import argparse
 import io
 import json
+import os
 import subprocess
 import sys
 import tarfile
 from datetime import UTC, datetime
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
 DEV = Path(__file__).resolve().parents[1]
 REPO = DEV.parents[1]
 SSH = REPO / "ssh"
+
+
+class _FakeFollowProcess:
+    def __init__(self, returncode: int = 0, *, interrupt_once: bool = False) -> None:
+        self._returncode = returncode
+        self._interrupt_once = interrupt_once
+        self.terminated = False
+        self._exited: int | None = None
+
+    def poll(self) -> int | None:
+        return self._exited
+
+    def wait(self, timeout: float | None = None) -> int:
+        if self._interrupt_once and not self.terminated:
+            raise KeyboardInterrupt
+        self._exited = -15 if self.terminated else self._returncode
+        return self._exited
+
+    def terminate(self) -> None:
+        self.terminated = True
+
+    def kill(self) -> None:
+        self.terminated = True
 
 
 def test_execute_modules_work_without_pyyaml_or_pkl_cli(tmp_path):
@@ -35,7 +58,7 @@ sys.meta_path.insert(0, BlockYaml())
 sys.path[:0] = [{str(DEV)!r}, {str(SSH)!r}, {str(REPO)!r}]
 
 from experiment.deployment import load_snapshot
-from experiment.orchestration import benchmark, deadline, remote_controller, results, run, run_source, status
+from experiment.orchestration import benchmark, deadline, remote_controller, remote_state_probe, results, run, run_source, status
 from experiment.yaml_compat import YAMLError, dump_json_yaml, safe_dump, safe_load
 from serve_config.native import render_scenario, scenario_file
 
@@ -59,6 +82,7 @@ assert parsed == {{"block-size": 128}} and json.loads(raw)["block-size"] == 128
 assert run_source._deployment(tmp)["served_model"] == "glm"
 assert safe_load(safe_dump({{"a": 1}})) == {{"a": 1}}
 assert YAMLError is json.JSONDecodeError
+assert callable(remote_state_probe.probe_state)
 print("STDLIB_ONLY_OK")
 """
     result = subprocess.run(
@@ -106,12 +130,12 @@ def test_stage_remote_runtime_normalizes_manifest_and_reuse_yaml_to_json(tmp_pat
     (reuse_group / "aisbench-results.tar.gz").write_bytes(b"fake-archive")
     (reuse_group / "launch.json").write_text("[]")
 
-    captured_tar = {}
+    captured_tar: dict[str, object] = {}
 
     def fake_run(cmd, *, input=None, **_kwargs):
         captured_tar["cmd"] = cmd
         captured_tar["bytes"] = input
-        return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+        return subprocess.CompletedProcess(cmd, 0, b"", b"")
 
     monkeypatch.setattr(remote_controller.subprocess, "run", fake_run)
     config = {"served_model": "glm", "groups": {"pcp2-dcp4-kvoffload": {}}}
@@ -123,7 +147,9 @@ def test_stage_remote_runtime_normalizes_manifest_and_reuse_yaml_to_json(tmp_pat
     remote_dir = "/home/jiangyinzuo/runtime/20261227T100000-1/controller"
     remote_controller.stage_remote_runtime(local_runtime, config, source, reuse_group, "hidevlab-4-52", remote_dir)
 
-    with tarfile.open(fileobj=io.BytesIO(captured_tar["bytes"]), mode="r:gz") as archive:
+    raw_bytes = captured_tar["bytes"]
+    assert isinstance(raw_bytes, bytes)
+    with tarfile.open(fileobj=io.BytesIO(raw_bytes), mode="r:gz") as archive:
         names = set(archive.getnames())
         assert "deployment.yaml" in names
         assert "runtime.json" in names
@@ -141,7 +167,8 @@ def test_stage_remote_runtime_normalizes_manifest_and_reuse_yaml_to_json(tmp_pat
 
 def test_launch_and_follow_remote_controller_detach_disconnect_and_complete(tmp_path, monkeypatch, capsys):
     monkeypatch.syspath_prepend(str(DEV))
-    from experiment.orchestration import remote_controller, run_registry
+    from experiment.orchestration import remote_controller
+    from experiment.orchestration.remote_controller import PeerEndpoint, RemoteControllerStatus
 
     monkeypatch.setenv("OBSERVABILITY_STATE_DIR", str(tmp_path / "obs"))
     local_runtime = tmp_path / "run-dir"
@@ -153,14 +180,14 @@ def test_launch_and_follow_remote_controller_detach_disconnect_and_complete(tmp_
         "groups": {"g1": {}},
     }
     source = {"runtime_id": "20261227T103000-99", "ai_infra_dev_commit": "a" * 40}
-    peers = {"hidevlab-3-51": {"hostname": "195.161.3.51", "port": 22}}
+    peers = {"hidevlab-3-51": PeerEndpoint(hostname="195.161.3.51", port=22)}
 
     launch_calls = []
     monkeypatch.setattr(remote_controller, "stage_remote_runtime", lambda *a, **kw: None)
 
     def fake_run(cmd, **_kwargs):
         launch_calls.append(cmd)
-        return SimpleNamespace(returncode=0, stdout="", stderr="")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
 
     monkeypatch.setattr(remote_controller.subprocess, "run", fake_run)
     record = remote_controller.launch_remote_controller(
@@ -195,89 +222,65 @@ def test_launch_and_follow_remote_controller_detach_disconnect_and_complete(tmp_
     assert "--setenv=HOME=/home/jiangyinzuo" in sys_shell
 
     # 1. Single Ctrl-C detaches locally without touching the remote systemd unit.
-    class InterruptingProcess:
-        def __init__(self):
-            self.terminated = False
-            self._rc = None
-
-        def poll(self):
-            return self._rc
-
-        def wait(self, timeout=None):
-            if not self.terminated:
-                raise KeyboardInterrupt
-            self._rc = -15
-            return self._rc
-
-        def terminate(self):
-            self.terminated = True
-
-    proc = InterruptingProcess()
+    proc = _FakeFollowProcess(interrupt_once=True)
     monkeypatch.setattr(remote_controller.subprocess, "Popen", lambda *a, **kw: proc)
     assert remote_controller.follow_remote_controller(local_runtime, record) == 130
     assert proc.terminated
     assert "远端实验仍在运行" in capsys.readouterr().out
 
     # 2. SSH disconnect (255) reports failure so an agent can wait for reboot and resume.
-    monkeypatch.setattr(remote_controller.subprocess, "Popen", lambda *a, **kw: SimpleNamespace(wait=lambda: 255))
+    monkeypatch.setattr(remote_controller.subprocess, "Popen", lambda *a, **kw: _FakeFollowProcess(returncode=255))
     assert remote_controller.follow_remote_controller(local_runtime, record) == 1
     assert "与远端控制器失联" in capsys.readouterr().err
 
     # 3. Clean remote completion syncs artifacts, marks .remote-synced, and returns exit_code.
     synced = []
-    monkeypatch.setattr(remote_controller.subprocess, "Popen", lambda *a, **kw: SimpleNamespace(wait=lambda: 0))
-    monkeypatch.setattr(remote_controller, "remote_controller_state", lambda _r: ("finished", {"exit_code": 0}))
-    monkeypatch.setattr(remote_controller, "sync_remote_artifacts",
-                        lambda p, include_logs=False: synced.append((p, include_logs)) or True)
+    monkeypatch.setattr(remote_controller.subprocess, "Popen", lambda *a, **kw: _FakeFollowProcess(returncode=0))
+    monkeypatch.setattr(
+        remote_controller, "remote_controller_state",
+        lambda _r: RemoteControllerStatus(state="finished", exit_code=0),
+    )
+    monkeypatch.setattr(
+        remote_controller, "sync_remote_artifacts",
+        lambda p, include_logs=False: synced.append((p, include_logs)) or True,
+    )
     assert remote_controller.follow_remote_controller(local_runtime, record) == 0
     assert synced == [(local_runtime, True)]
     assert (local_runtime / ".remote-synced").read_text().strip() == "finished"
 
     # 4. Early systemd startup failure (empty log, state=failed) returns non-zero and hints journalctl.
-    monkeypatch.setattr(remote_controller, "remote_controller_state", lambda _r: ("failed", {"exit_code": 209}))
+    monkeypatch.setattr(
+        remote_controller, "remote_controller_state",
+        lambda _r: RemoteControllerStatus(state="failed", exit_code=209),
+    )
     assert remote_controller.follow_remote_controller(local_runtime, sys_record) == 209
     assert "journalctl -u" in capsys.readouterr().err
 
 
-def test_remote_controller_state_treats_unloaded_unit_without_return_time_as_failed(tmp_path, monkeypatch):
+def test_remote_state_probe_distinguishes_unloaded_failure_and_live_process(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(DEV))
-    from experiment.orchestration import remote_controller
+    from experiment.orchestration import remote_state_probe
 
-    # Execute the actual embedded probe script locally against a fake systemctl returning LoadState=not-found.
-    fake_bin = tmp_path / "bin"
-    fake_bin.mkdir()
-    systemctl = fake_bin / "systemctl"
-    systemctl.write_text("#!/bin/sh\nprintf 'LoadState=not-found\\nActiveState=inactive\\nResult=success\\nExecMainStatus=0\\n'\n")
-    systemctl.chmod(0o755)
     remote_dir = tmp_path / "ctrl"
     remote_dir.mkdir()
-
-    real_run = subprocess.run
-
-    def run_locally(cmd, **kwargs):
-        # Replace ssh wrapper (on_host) with direct local python3 invocation and fake PATH.
-        idx = cmd.index("python3")
-        env = {"PATH": f"{fake_bin}:/usr/bin:/bin"}
-        return real_run(cmd[idx:], env=env, **kwargs)
-
-    monkeypatch.setattr(remote_controller, "on_host", lambda _host, *argv: list(argv))
-    monkeypatch.setattr(remote_controller.subprocess, "run", run_locally)
-    record = remote_controller.RemoteController("h", "ai-infra-dev-exp-missing.service", "system", str(remote_dir), {})
-    state, payload = remote_controller.remote_controller_state(record)
-    assert state == "failed"
-    assert payload["exit_code"] == 1
-    assert payload["load_state"] == "not-found"
+    monkeypatch.setattr(
+        remote_state_probe.subprocess, "check_output",
+        lambda *_a, **_kw: "LoadState=not-found\nActiveState=inactive\nResult=success\nExecMainStatus=0\n",
+    )
+    missing = remote_state_probe.probe_state(remote_dir, "ai-infra-dev-exp-missing.service", "system")
+    assert missing["state"] == "failed"
+    assert missing["exit_code"] == 1
+    assert missing["load_state"] == "not-found"
 
     # Live running process with string start_time (matching deadline.py's return-time.json format).
-    import os
     pid = os.getpid()
     proc_start = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
     boot_id = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
     (remote_dir / "return-time.json").write_text(json.dumps({
         "return_at": None, "status": "running", "pid": pid, "start_time": proc_start, "boot_id": boot_id,
     }))
-    state, _payload = remote_controller.remote_controller_state(record)
-    assert state == "running"
+    live = remote_state_probe.probe_state(remote_dir, "ai-infra-dev-exp-live.service", "system")
+    assert live["state"] == "running"
 
 
 def test_sync_remote_artifacts_clears_stale_active_markers(tmp_path, monkeypatch):
@@ -299,9 +302,9 @@ def test_sync_remote_artifacts_clears_stale_active_markers(tmp_path, monkeypatch
         info.size = len(data)
         archive.addfile(info, io.BytesIO(data))
 
-    def fake_run(_cmd, *, stdout=None, **_kwargs):
+    def fake_run(cmd, *, stdout=None, **_kwargs):
         stdout.write(tar_buf.getvalue())
-        return SimpleNamespace(returncode=0)
+        return subprocess.CompletedProcess(cmd, 0)
 
     monkeypatch.setattr(remote_controller.subprocess, "run", fake_run)
     assert remote_controller.sync_remote_artifacts(local_runtime, include_logs=True) is True
@@ -313,6 +316,7 @@ def test_sync_remote_artifacts_clears_stale_active_markers(tmp_path, monkeypatch
 def test_return_time_and_controller_state_forward_for_remote_run(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(DEV))
     from experiment.orchestration import deadline, remote_controller
+    from experiment.orchestration.remote_controller import RemoteControllerStatus
 
     local_runtime = tmp_path / "run"
     local_runtime.mkdir()
@@ -325,7 +329,10 @@ def test_return_time_and_controller_state_forward_for_remote_run(tmp_path, monke
     deadline.return_time(local_runtime, new_at)
     assert forwarded == [(local_runtime.resolve(), new_at)]
 
-    monkeypatch.setattr(remote_controller, "remote_controller_state", lambda _r: ("running", {}))
+    monkeypatch.setattr(
+        remote_controller, "remote_controller_state",
+        lambda _r: RemoteControllerStatus(state="running"),
+    )
     assert deadline.controller_state(local_runtime) == "running"
 
     # Once local return-time.json is terminal, controller_state works offline without SSH.
@@ -368,9 +375,9 @@ def test_recover_archive_pulls_missing_archive_with_host_fallback_and_plan_accep
     def fake_run(cmd, *, stdout=None, **_kwargs):
         calls.append(cmd)
         if len(calls) == 1:
-            return SimpleNamespace(returncode=1)
+            return subprocess.CompletedProcess(cmd, 1)
         stdout.write(b"recovered-tar-bytes")
-        return SimpleNamespace(returncode=0)
+        return subprocess.CompletedProcess(cmd, 0)
 
     monkeypatch.setattr(benchmark, "in_container", lambda h, c, *a: ["in_container", h, c, *a])
     monkeypatch.setattr(benchmark, "on_host", lambda h, *a: ["on_host", h, *a])
@@ -383,8 +390,8 @@ def test_recover_archive_pulls_missing_archive_with_host_fallback_and_plan_accep
     assert calls[1][0] == "on_host"
 
 
-def test_gpqa_questions_matches_aisbench_sequential_brace_substitution(monkeypatch):
-    monkeypatch.syspath_prepend(str(DEV))
+def test_gpqa_questions_matches_aisbench_sequential_brace_substitution():
+    sys.path.insert(0, str(DEV))
     from experiment.orchestration.results import gpqa_questions
 
     csv_data = (

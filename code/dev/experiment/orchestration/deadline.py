@@ -50,8 +50,7 @@ def controller_state(output: Path) -> str:
             local_state = {}
         if local_state.get("status") in {"finished", "stopped"}:
             return local_state["status"]
-        state, _ = remote_controller_state(record)
-        return state
+        return remote_controller_state(record).state
     try:
         state = json.loads((output / _STATE).read_bytes())
     except FileNotFoundError:
