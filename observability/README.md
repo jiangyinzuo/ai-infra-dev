@@ -49,6 +49,6 @@ sudo install -d -o 65534 -g 65534 "$data_dir/prometheus-data"
 sudo install -d -o 472 -g 0 "$data_dir/grafana-data"
 ```
 
-`node_exporter` 默认开启网卡、CPU/负载、内存、`vmstat`、文件系统、NFS、TCP 统计、PSI 压力及 `textfile`（目录为 `$data_dir/textfile`）采集器；如需扩展自定义指标，将 `.prom` 文件原子写入 `textfile/` 目录即可。
+`node_exporter` 默认开启网卡、CPU/负载、内存、`vmstat`、文件系统、NFS、TCP 统计及 `textfile`（目录为 `$data_dir/textfile`）采集器；如需扩展自定义指标，将 `.prom` 文件原子写入 `textfile/` 目录即可。
 
 网卡速率包含接口上的其它流量，不能代表精确的 P→D KV payload 速率。HiSparse `host_to_device_bytes` 表示 Decode 从主机内存恢复 KV 到 NPU 的流量。

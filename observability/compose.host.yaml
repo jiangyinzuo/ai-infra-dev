@@ -28,7 +28,6 @@ services:
       - --collector.filesystem.fs-types-exclude=^(autofs|binfmt_misc|bpf|cgroup2?|configfs|debugfs|devpts|devtmpfs|fuse\.bindfs|fusectl|hugetlbfs|iso9660|mqueue|nsfs|overlay|proc|procfs|pstore|rpc_pipefs|securityfs|selinuxfs|squashfs|sysfs|tmpfs|tracefs)$
       - --collector.nfs
       - --collector.netstat
-      - --collector.pressure
       - --collector.textfile
       - --collector.textfile.directory=/host/textfile
 

@@ -1,7 +1,7 @@
 {
   "uid": "pd-overview",
   "title": "vLLM Ascend 实验总览",
-  "description": "按特性解耦的折叠总览：vLLM 通用推理、P/D 分离、HiSparse、KV 池化、AISBench 精度、AISBench 性能、Ascend NPU 硬件与采集状态。",
+  "description": "按特性解耦的折叠总览：vLLM 通用推理、P/D 分离、HiSparse、KV 池化、AISBench 精度、AISBench 性能、Ascend NPU 硬件与宿主机资源。",
   "tags": ["vllm", "pd", "hisparse", "kv-pool", "aisbench", "npu"],
   "schemaVersion": 39,
   "time": {"from": "now-1h", "to": "now"},
@@ -717,6 +717,153 @@
           "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
           "fieldConfig": {"defaults": {"unit": "watt"}},
           "targets": [{"refId": "A", "expr": "avg by (instance) (npu_chip_info_power{job=\"npu\",site=~\"(?i)${site:regex}\",instance=~\"${host:regex}\"})", "legendFormat": "{{instance}}"}]
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "row",
+      "title": "宿主机资源（node_exporter）",
+      "collapsed": true,
+      "gridPos": {"x": 0, "y": 29, "w": 24, "h": 1},
+      "panels": [
+        {
+          "id": 81,
+          "type": "timeseries",
+          "title": "CPU 使用率（%）",
+          "gridPos": {"x": 0, "y": 30, "w": 12, "h": 8},
+          "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
+          "fieldConfig": {"defaults": {"unit": "percent", "min": 0, "max": 100}},
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "100 * (1 - avg by (instance) (rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",instance=~\"${host:regex}\"}[1m])))",
+              "legendFormat": "{{instance}} total"
+            },
+            {
+              "refId": "B",
+              "expr": "100 * avg by (instance) (rate(node_cpu_seconds_total{job=\"node\",mode=\"iowait\",instance=~\"${host:regex}\"}[1m]))",
+              "legendFormat": "{{instance}} iowait"
+            },
+            {
+              "refId": "C",
+              "expr": "100 * avg by (instance) (rate(node_cpu_seconds_total{job=\"node\",mode=\"system\",instance=~\"${host:regex}\"}[1m]))",
+              "legendFormat": "{{instance}} system"
+            }
+          ]
+        },
+        {
+          "id": 82,
+          "type": "timeseries",
+          "title": "宿主机内存使用（Used / Available / PageCache）",
+          "description": "HiSparse Host Cache 与 MemCache KV 池均占用宿主机内存；关注 Available 防止触发 OOM / Swap。",
+          "gridPos": {"x": 12, "y": 30, "w": 12, "h": 8},
+          "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
+          "fieldConfig": {"defaults": {"unit": "bytes", "min": 0}},
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "node_memory_MemTotal_bytes{job=\"node\",instance=~\"${host:regex}\"} - node_memory_MemAvailable_bytes{job=\"node\",instance=~\"${host:regex}\"}",
+              "legendFormat": "{{instance}} used"
+            },
+            {
+              "refId": "B",
+              "expr": "node_memory_MemAvailable_bytes{job=\"node\",instance=~\"${host:regex}\"}",
+              "legendFormat": "{{instance}} available"
+            },
+            {
+              "refId": "C",
+              "expr": "node_memory_Cached_bytes{job=\"node\",instance=~\"${host:regex}\"}",
+              "legendFormat": "{{instance}} page cache"
+            }
+          ]
+        },
+        {
+          "id": 83,
+          "type": "timeseries",
+          "title": "磁盘空间使用率（/、/home、/mnt/share）",
+          "gridPos": {"x": 0, "y": 38, "w": 12, "h": 8},
+          "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
+          "fieldConfig": {"defaults": {"unit": "percentunit", "min": 0, "max": 1}},
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "1 - node_filesystem_avail_bytes{job=\"node\",instance=~\"${host:regex}\",mountpoint=~\"/|/home|/mnt/share\"} / node_filesystem_size_bytes{job=\"node\",instance=~\"${host:regex}\",mountpoint=~\"/|/home|/mnt/share\"}",
+              "legendFormat": "{{instance}} {{mountpoint}}"
+            }
+          ]
+        },
+        {
+          "id": 84,
+          "type": "timeseries",
+          "title": "内存压力（Major Page Fault / Swap / OOM Kill）",
+          "gridPos": {"x": 12, "y": 38, "w": 12, "h": 8},
+          "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
+          "fieldConfig": {"defaults": {"unit": "short", "min": 0}},
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "rate(node_vmstat_pgmajfault{job=\"node\",instance=~\"${host:regex}\"}[1m])",
+              "legendFormat": "{{instance}} pgmajfault/s"
+            },
+            {
+              "refId": "B",
+              "expr": "rate(node_vmstat_pswpin{job=\"node\",instance=~\"${host:regex}\"}[1m]) + rate(node_vmstat_pswpout{job=\"node\",instance=~\"${host:regex}\"}[1m])",
+              "legendFormat": "{{instance}} swap pages/s"
+            },
+            {
+              "refId": "C",
+              "expr": "node_vmstat_oom_kill{job=\"node\",instance=~\"${host:regex}\"}",
+              "legendFormat": "{{instance}} oom_kill (total)"
+            }
+          ]
+        },
+        {
+          "id": 85,
+          "type": "timeseries",
+          "title": "NFS RPC 读写速率（/mnt/share，ops/s）",
+          "description": "反映共享盘模型权重加载、数据集读写压力。",
+          "gridPos": {"x": 0, "y": 46, "w": 12, "h": 8},
+          "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
+          "fieldConfig": {"defaults": {"unit": "ops", "min": 0}},
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by (instance) (rate(node_nfs_requests_total{job=\"node\",method=\"Read\",instance=~\"${host:regex}\"}[1m]))",
+              "legendFormat": "{{instance}} NFS Read"
+            },
+            {
+              "refId": "B",
+              "expr": "sum by (instance) (rate(node_nfs_requests_total{job=\"node\",method=\"Write\",instance=~\"${host:regex}\"}[1m]))",
+              "legendFormat": "{{instance}} NFS Write"
+            }
+          ]
+        },
+        {
+          "id": 86,
+          "type": "timeseries",
+          "title": "TCP 重传与超时速率（/s）",
+          "description": "反映控制面 / 跨机 TCP 链路的丢包与抖动情况。",
+          "gridPos": {"x": 12, "y": 46, "w": 12, "h": 8},
+          "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
+          "fieldConfig": {"defaults": {"unit": "short", "min": 0}},
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "rate(node_netstat_Tcp_RetransSegs{job=\"node\",instance=~\"${host:regex}\"}[1m])",
+              "legendFormat": "{{instance}} TCP Retrans/s"
+            },
+            {
+              "refId": "B",
+              "expr": "rate(node_netstat_TcpExt_TCPTimeouts{job=\"node\",instance=~\"${host:regex}\"}[1m])",
+              "legendFormat": "{{instance}} TCP Timeouts/s"
+            },
+            {
+              "refId": "C",
+              "expr": "rate(node_netstat_TcpExt_TCPSynRetrans{job=\"node\",instance=~\"${host:regex}\"}[1m])",
+              "legendFormat": "{{instance}} SYN Retrans/s"
+            }
+          ]
         }
       ]
     }
