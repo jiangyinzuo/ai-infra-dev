@@ -1326,6 +1326,85 @@ def test_gpqa_reuses_successes_and_checks_native_artifacts(tmp_path, monkeypatch
             benchmark.main()
 
 
+def test_resume_drops_premature_truncated_think_only_from_incomplete_archives(tmp_path, monkeypatch):
+    import tarfile
+
+    monkeypatch.syspath_prepend(str(DEV))
+    from aisbench.plan import Stage
+    from experiment.orchestration.results import gpqa_questions, native_config_digest, resume_predictions
+
+    csv_content = (
+        "a,b,c,d,e,f,g,Question,Correct Answer,Incorrect Answer 1,Incorrect Answer 2,Incorrect Answer 3\n"
+        + "".join(f"0,0,0,0,0,0,0,Question {i},Right {i},W1,W2,W3\n" for i in range(4))
+    ).encode()
+    questions = gpqa_questions(csv_content)
+    config_file = tmp_path / "gpqa.py"
+    config_file.write_text("models = [dict(max_out_len=8192)]\n")
+    stage = Stage("accuracy", "accuracy", str(config_file), (), gpqa_dataset="gpqa.csv")
+    previous = tmp_path / "previous"
+    previous.mkdir()
+    (previous / "server.yaml").write_text("port: 8000\n")
+    (previous / "launch.json").write_text(json.dumps([
+        {"role": "server", "commit": "abc123", "core_commit": "def456", "command": ["vllm", "serve", "m"]},
+    ]))
+    digest = hashlib.sha256(csv_content).hexdigest()
+    (previous / stage.input_file).write_text(json.dumps({
+        "expected": 4,
+        "dataset_sha256": digest,
+        "model": {"served": "m", "tokenizer": "m", "server": "m"},
+        "native_config_sha256": native_config_digest(config_file),
+        "aisbench_args": [],
+    }))
+
+    def make_row(idx, prediction, tokens, *, success=True):
+        prompt, gold = questions[idx]
+        return {
+            "data_abbr": "GPQA_diamond", "id": idx, "success": success,
+            "uuid": f"u-{idx}", "origin_prompt": [{"prompt": prompt}],
+            "prediction": prediction, "output_tokens": tokens, "gold": gold,
+        }
+
+    # Incomplete archive: q0 normal, q1 hit max_out_len (keep), q2 premature cutoff (drop), q3 failed.
+    rows = [
+        make_row(0, "Reasoning done </think>\nAnswer: A", 400),
+        make_row(1, "Long reasoning hitting cap", 8192),
+        make_row(2, "Cut off mid-word during crash", 1500),
+        make_row(3, "", 0, success=False),
+    ]
+    pred_file = tmp_path / "GPQA_diamond.jsonl"
+    pred_file.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    cfg_dump = tmp_path / "20261227_000001.py"
+    cfg_dump.write_text("cli_args = dict({'max_out_len': None})\nmodels = [dict(max_out_len=8192)]\n")
+    with tarfile.open(previous / "aisbench-results.tar.gz", "w:gz") as archive:
+        archive.add(cfg_dump, arcname="run/g/accuracy/native/configs/20261227_000001.py")
+        archive.add(pred_file, arcname="run/g/accuracy/native/predictions/test-model/GPQA_diamond.jsonl")
+
+    resumed = resume_predictions(
+        previous, stage, config_file, {"server": previous / "server.yaml"},
+        {"served": "m", "tokenizer": "m", "server": "m"}, ["abc123"], digest, questions, core_commits=["def456"],
+    )
+    assert sorted(resumed.predictions) == [0, 1]
+    assert resumed.dropped_premature_ids == [2]
+    assert resumed.max_out_len == 8192
+
+    # Complete archive must preserve every prediction without dropping anything.
+    rows[3] = make_row(3, "Done </think>\nAnswer: A", 300)
+    pred_file.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    score_file = tmp_path / "GPQA_diamond.json"
+    score_file.write_text(json.dumps({"accuracy": 75.0}))
+    with tarfile.open(previous / "aisbench-results.tar.gz", "w:gz") as archive:
+        archive.add(cfg_dump, arcname="run/g/accuracy/native/configs/20261227_000001.py")
+        archive.add(pred_file, arcname="run/g/accuracy/native/predictions/test-model/GPQA_diamond.jsonl")
+        archive.add(score_file, arcname="run/g/accuracy/native/results/test-model/GPQA_diamond.json")
+
+    completed = resume_predictions(
+        previous, stage, config_file, {"server": previous / "server.yaml"},
+        {"served": "m", "tokenizer": "m", "server": "m"}, ["abc123"], digest, questions, core_commits=["def456"],
+    )
+    assert sorted(completed.predictions) == [0, 1, 2, 3]
+    assert completed.dropped_premature_ids == []
+
+
 @pytest.mark.parametrize("target", [5, None])
 def test_archive_keeps_named_accuracy_separate_and_checks_request_target(tmp_path, monkeypatch, target):
     monkeypatch.syspath_prepend(str(DEV))

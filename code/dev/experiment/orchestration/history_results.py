@@ -128,6 +128,7 @@ def _accuracy(directory: Path, stage: str, metadata: dict) -> dict:
             print(f"{previous_path}: {error}", file=sys.stderr)
             previous = {}
         prior = {question for question, grade in previous.items() if grade is not None}
+        prior -= {str(qid) for qid in (metadata.get("reused_dropped_premature_ids") or ())}
         overlap = successful & prior
         if len(prior) == reused and all(rows[i] == previous[i] for i in overlap):
             reused_saved = len(overlap)

@@ -10,6 +10,7 @@ import tarfile
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
+from aisbench import integrity
 from aisbench.config_files import config_files
 from aisbench.plan import Stage
 from experiment.records import launch_services
@@ -25,6 +26,8 @@ class Accuracy:
     model: str
     predictions: dict[int, dict] = field(default_factory=dict)
     score: dict | None = None
+    max_out_len: int | None = None
+    dropped_premature_ids: list[int] = field(default_factory=list)
 
     def report(self, expected: int, *, require_details: bool = True) -> dict:
         successful = {i for i, row in self.predictions.items() if row["success"] is True}
@@ -154,17 +157,28 @@ def read_artifacts(path: Path, selected: dict[str, Stage]) -> tuple[dict[str, Ac
     """Read only the selected stages, keeping each model's native scores within its stage."""
     gpqa = {}
     gpqa_runs = {}
+    gpqa_configs: dict[tuple[str, str], tuple[str, int]] = {}
     native_scores = {label: _NativeScores() for label, stage in selected.items() if stage.kind == "accuracy" and not stage.gpqa_dataset}
     perf_json = {}
     perf_csv = set()
     with tarfile.open(path, "r|*") as archive:
         for item in archive:
             parts = PurePosixPath(item.name).parts
-            if not item.isfile() or len(parts) not in (7, 8):
+            if not item.isfile() or len(parts) not in (6, 7, 8):
                 continue
-            label, run_id, kind, model, *filename = parts[2:]
+            label, run_id, kind = parts[2:5]
             if (stage := selected.get(label)) is None:
                 continue
+            if len(parts) == 6:
+                if stage.kind == "accuracy" and stage.gpqa_dataset and kind == "configs" and parts[5].endswith(".py"):
+                    prev = gpqa_configs.get((label, run_id))
+                    if prev is None or parts[5] > prev[0]:
+                        with archive.extractfile(item) as stream:
+                            limit = integrity.extract_max_out_len(stream.read())
+                        if limit is not None:
+                            gpqa_configs[(label, run_id)] = (parts[5], limit)
+                continue
+            model, *filename = parts[5:]
             file = filename[-1]
             if stage.kind == "perf" and kind == "performances" and len(filename) == 1:
                 if file.endswith(".csv"):
@@ -192,6 +206,9 @@ def read_artifacts(path: Path, selected: dict[str, Stage]) -> tuple[dict[str, Ac
                         _prediction_rows(stream, item.name, run)
                     else:
                         run.score = json.load(stream)
+    for label, (run_id, _model) in gpqa_runs.items():
+        if (config_entry := gpqa_configs.get((label, run_id))) is not None:
+            gpqa[label].max_out_len = config_entry[1]
     performance = {}
     for member in perf_json.keys() & perf_csv:
         stage, metrics = member[2], perf_json[member]
@@ -305,6 +322,7 @@ def resume_predictions(previous: Path, stage: Stage, config_file: Path, scenario
     gpqa, _, _ = read_artifacts(previous / _ARCHIVE, {stage.id: stage})
     if (run := gpqa.get(stage.id)) is None:
         raise ValueError(f"{previous}: 未找到 GPQA 预测")
+    was_complete = run.report(len(questions), require_details=False)["complete"]
     run.predictions = {i: row for i, row in run.predictions.items() if row["success"]}
     if not run.predictions:
         raise ValueError(f"{previous}: 未找到成功的 GPQA 预测")
@@ -319,4 +337,18 @@ def resume_predictions(previous: Path, stage: Stage, config_file: Path, scenario
                 or not prompt[0]["prompt"].endswith(questions[index][0]) or row.get("gold") != questions[index][1]):
             raise ValueError(f"GPQA 已保存的题目 {index} 无法与当前数据匹配")
         uuids.add(uuid)
+    if not was_complete and run.max_out_len is not None:
+        summary = integrity.summarize(
+            {i: row["prediction"] for i, row in run.predictions.items()},
+            output_tokens={i: row["output_tokens"] for i, row in run.predictions.items()
+                           if type(row.get("output_tokens")) is int},
+            max_out_len=run.max_out_len,
+        )
+        dropped = [i for i in summary["anomalous_ids"].get("truncated_think_premature", ()) if i in run.predictions]
+        if dropped:
+            for index in dropped:
+                run.predictions.pop(index)
+            run.dropped_premature_ids = dropped
+            if not run.predictions:
+                raise ValueError(f"{previous}: 剔除提前截断的异常预测 {dropped} 后没有可复用的 GPQA 预测")
     return run

@@ -484,6 +484,15 @@ with path.open('xb') as file:
         metadata["reused_predictions_path"] = str(target)
         metadata["reused"] = len(previous.predictions)
         metadata["reused_from"] = str(reuse)
+        if previous.dropped_premature_ids:
+            metadata["reused_dropped_premature_ids"] = previous.dropped_premature_ids
+            print(
+                f"警告：{reuse} 存在 {len(previous.dropped_premature_ids)} 条未达 max_out_len（{previous.max_out_len}）"
+                f"即截断思考的预测，已自动剔除并重跑（题号：{previous.dropped_premature_ids}；"
+                "详见 https://github.com/jiangyinzuo/ai-infra-dev/issues/20）",
+                file=sys.stderr,
+                flush=True,
+            )
     (logs / stage.input_file).write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
     return metadata
 
