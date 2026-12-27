@@ -118,7 +118,8 @@ def stages(settings: dict) -> list[Stage]:
         else:
             label = "accuracy" if name == "accuracy" else f"accuracy-{name}"
             dataset = settings.get("gpqa_inputs", {}).get(label, task.get("gpqa_dataset"))
-            stage = Stage(label, kind, config, gpqa_dataset=dataset, args=argv,
+            stage = Stage(label, kind, config, num_prompts=_integer_option(argv, "--num-prompts"),
+                          gpqa_dataset=dataset, args=argv,
                           preparer=task.get("preparer"), source=task.get("source"),
                           reset_prefix_cache=reset_prefix_cache)
         if stage.id in ids:

@@ -64,17 +64,146 @@ def _status(group_dir: pathlib.Path, mode: str, *options: str) -> dict:
                             str(group_dir), "--mode", mode, *options, timeout=35))
 
 
-def _progress(group_dir: pathlib.Path, total: int, stage: str) -> bytes:
-    report = _status(group_dir, "accuracy", "--total", str(total), "--stage", stage)
-    states = ("total", "completed", "successful", "correct", "failed")
-    rows = ["# TYPE aisbench_gpqa_questions gauge"]
-    rows.extend(f'aisbench_gpqa_questions{{state="{state}"}} {int(report[state])}' for state in states)
-    if (accuracy := report["accuracy_percent"]) is not None:
-        rows += ["# TYPE aisbench_gpqa_accuracy_percent gauge", f"aisbench_gpqa_accuracy_percent {float(accuracy)}"]
-    if timestamp := report["observed_at"]:
-        rows += ["# TYPE aisbench_gpqa_prediction_timestamp_seconds gauge",
-                 f"aisbench_gpqa_prediction_timestamp_seconds {datetime.fromisoformat(timestamp).timestamp()}"]
-    return ("\n".join(rows) + "\n").encode()
+def _prom_label(value: str) -> str:
+    return json.dumps(value, ensure_ascii=False)
+
+
+def _accuracy_score_value(metrics: dict) -> float | None:
+    if not isinstance(metrics, dict):
+        return None
+    for key in ("accuracy", "exact_match", "score"):
+        value = metrics.get(key)
+        if type(value) in (int, float) and math.isfinite(value):
+            return float(value)
+    for value in metrics.values():
+        if type(value) in (int, float) and math.isfinite(value):
+            return float(value)
+    return None
+
+
+def _render_accuracy_lines(
+    dataset: str,
+    *,
+    counts: dict[str, int] | None = None,
+    accuracy: float | None = None,
+    observed_at: str | None = None,
+    emit_legacy_gpqa: bool = False,
+    declared_types: set[str] | None = None,
+) -> list[str]:
+    ds_label = f"dataset={_prom_label(dataset)}"
+    rows: list[str] = []
+    seen = declared_types if declared_types is not None else set()
+
+    def declare(metric: str) -> None:
+        if metric not in seen:
+            seen.add(metric)
+            rows.append(f"# TYPE {metric} gauge")
+
+    if counts:
+        declare("aisbench_accuracy_questions")
+        rows.extend(f'aisbench_accuracy_questions{{{ds_label},state="{state}"}} {int(value)}'
+                    for state, value in counts.items())
+    if accuracy is not None:
+        declare("aisbench_accuracy_percent")
+        rows.append(f"aisbench_accuracy_percent{{{ds_label}}} {float(accuracy)}")
+    if observed_at:
+        ts = datetime.fromisoformat(observed_at).timestamp()
+        declare("aisbench_accuracy_observed_timestamp_seconds")
+        rows.append(f"aisbench_accuracy_observed_timestamp_seconds{{{ds_label}}} {ts}")
+    if emit_legacy_gpqa:
+        if counts:
+            declare("aisbench_gpqa_questions")
+            rows.extend(f'aisbench_gpqa_questions{{state="{state}"}} {int(value)}'
+                        for state, value in counts.items())
+        if accuracy is not None:
+            declare("aisbench_gpqa_accuracy_percent")
+            rows.append(f"aisbench_gpqa_accuracy_percent {float(accuracy)}")
+        if observed_at:
+            ts = datetime.fromisoformat(observed_at).timestamp()
+            declare("aisbench_gpqa_prediction_timestamp_seconds")
+            rows.append(f"aisbench_gpqa_prediction_timestamp_seconds {ts}")
+    return rows
+
+
+def _progress(group_dir: pathlib.Path, total: int | None, stage: str) -> bytes:
+    options = ["--stage", stage]
+    if total is not None:
+        options += ["--total", str(total)]
+    report = _status(group_dir, "accuracy", *options)
+    declared: set[str] = set()
+    if "correct" in report:
+        states = ("total", "completed", "successful", "correct", "failed")
+        counts = {state: int(report[state]) for state in states if report.get(state) is not None}
+        accuracy = report.get("accuracy_percent")
+        rows = _render_accuracy_lines(
+            "GPQA_diamond",
+            counts=counts,
+            accuracy=float(accuracy) if accuracy is not None else None,
+            observed_at=report.get("observed_at"),
+            emit_legacy_gpqa=True,
+            declared_types=declared,
+        )
+        return ("\n".join(rows) + "\n").encode()
+
+    datasets = report.get("datasets") or {}
+    scores = report.get("scores") or {}
+    expected = report.get("total") if report.get("total") is not None else total
+    observed_at = report.get("observed_at")
+    seen_datasets: dict[str, dict] = {name: dict(info) for name, info in datasets.items()}
+    for key, metrics in scores.items():
+        ds_name = key.rsplit("/", 1)[-1]
+        seen_datasets.setdefault(ds_name, {})["scores"] = metrics
+    if not seen_datasets:
+        fallback_name = stage.removeprefix("accuracy-") if stage.startswith("accuracy-") else stage
+        seen_datasets[fallback_name] = {}
+
+    rows: list[str] = []
+    for ds_name, info in sorted(seen_datasets.items()):
+        counts: dict[str, int] = {}
+        if expected is not None:
+            counts["total"] = int(expected)
+        for state in ("completed", "successful", "failed"):
+            if info.get(state) is not None:
+                counts[state] = int(info[state])
+        accuracy = _accuracy_score_value(info.get("scores"))
+        rows.extend(_render_accuracy_lines(
+            ds_name,
+            counts=counts or None,
+            accuracy=accuracy,
+            observed_at=observed_at,
+            declared_types=declared,
+        ))
+    return ("\n".join(rows) + "\n").encode() if rows else b""
+
+
+def _archived_accuracy(results_path: pathlib.Path, stage: str) -> bytes:
+    entry = read_object(results_path).get(stage)
+    if not isinstance(entry, dict):
+        return b""
+    rows: list[str] = []
+    declared: set[str] = set()
+    if gpqa_result(entry):
+        counts = {
+            state: int(entry[key])
+            for state, key in (("total", "expected"), ("successful", "successful"), ("failed", "failed"))
+            if entry.get(key) is not None
+        }
+        if "successful" in counts and "failed" in counts:
+            counts["completed"] = counts["successful"] + counts["failed"]
+        accuracy = entry.get("accuracy_percent")
+        rows.extend(_render_accuracy_lines(
+            "GPQA_diamond",
+            counts=counts or None,
+            accuracy=float(accuracy) if accuracy is not None else None,
+            declared_types=declared,
+        ))
+    elif isinstance(scores := entry.get("scores"), dict):
+        for key, metrics in sorted(scores.items()):
+            ds_name = key.rsplit("/", 1)[-1]
+            accuracy = _accuracy_score_value(metrics)
+            if accuracy is not None:
+                rows.extend(_render_accuracy_lines(ds_name, accuracy=accuracy, declared_types=declared))
+    return ("\n".join(rows) + "\n").encode() if rows else b""
 
 
 def _performance_summary(path: pathlib.Path, group: str) -> bytes:
@@ -212,20 +341,38 @@ def _register(runs: set[pathlib.Path], listener: str) -> tuple[dict[str, _Scrape
     return routes, jobs
 
 
+def _archived_accuracy_stages(group_dir: pathlib.Path) -> list[str]:
+    saved = read_object(group_dir / "benchmark-results.json")
+    return [
+        stage for stage, entry in saved.items()
+        if stage_kind(stage) == "accuracy" and isinstance(entry, dict)
+        and (
+            (gpqa_result(entry) and entry.get("accuracy_percent") is not None)
+            or (isinstance(entry.get("scores"), dict) and any(_accuracy_score_value(m) is not None for m in entry["scores"].values()))
+        )
+    ]
+
+
 def _register_run(routes, jobs, listener, output):
     summary = output / "aisbench-performance-summary.csv"
     current_group = active_group(output)
-    if current_group is None and not summary.is_file():
+    from experiment.deployment import load_snapshot
+    from experiment.topology import backend_roles, client_role
+
+    config = load_snapshot(output / "deployment.yaml")
+    archived_accuracy = {
+        group: stages_found
+        for group in config["groups"]
+        if (stages_found := _archived_accuracy_stages(output / group))
+    }
+    if current_group is None and not summary.is_file() and not archived_accuracy:
         return
     summary_groups = set()
     if summary.is_file():
         with summary.open(encoding="utf-8-sig", newline="") as file:
             summary_groups.update(row["group"] for row in csv.DictReader(file))
-    from experiment.deployment import load_snapshot
-    from experiment.topology import backend_roles, client_role
 
     run_id = (output / "run-id").read_text().strip()
-    config = load_snapshot(output / "deployment.yaml")
     benchmark = config["benchmark"]
     has_perf = any(task["kind"] == "perf" for task in tasks(benchmark))
     fallback_accuracy = "accuracy" if benchmark.get("tasks") is None else None
@@ -237,7 +384,8 @@ def _register_run(routes, jobs, listener, output):
     for group in config["groups"]:
         group_dir = output / group
         live = group == current_group and (group_dir / "launch.json").is_file()
-        if not live and group not in summary_groups:
+        group_archived_accuracy = archived_accuracy.get(group, ())
+        if not live and group not in summary_groups and not group_archived_accuracy:
             continue
         key = hashlib.sha256(f"{output}/{group}".encode()).hexdigest()
         labels = {"site": site, "experiment": run_id, "group": group, **hosts}
@@ -250,6 +398,7 @@ def _register_run(routes, jobs, listener, output):
                 **labels, "endpoint": endpoint, "instance": instance, **extra,
             }})
 
+        live_accuracy_stage = None
         if live:
             for role, node in launch_services(group_dir).items():
                 if role == "proxy":
@@ -258,9 +407,9 @@ def _register_run(routes, jobs, listener, output):
                 routes[endpoint] = _Scrape(endpoint, partial(_metrics, node), 55, active)
                 target("vllm", endpoint, node["host"], role=role)
             accuracy_stage = _active_stage(group_dir, fallback_accuracy)
-            total = None
             if accuracy_stage and stage_kind(accuracy_stage) == "accuracy":
                 spec = plan.get(accuracy_stage)
+                total = None
                 input_path = accuracy_input(group_dir, accuracy_stage)
                 if input_path.is_file():
                     total = read_object(input_path).get("expected")
@@ -268,16 +417,30 @@ def _register_run(routes, jobs, listener, output):
                     result = read_object(group_dir / "benchmark-results.json").get(accuracy_stage, {})
                     if (spec and spec.gpqa_dataset) or gpqa_result(result):
                         total = result.get("expected") or result.get("expected_questions")
-            if total is not None:
-                total = int(total)
+                    elif spec is not None and spec.num_prompts is not None:
+                        total = spec.num_prompts
+                is_known_stage = (
+                    total is not None
+                    or spec is not None
+                    or (group_dir / ".stage-metadata" / f"{accuracy_stage}.json").is_file()
+                )
+                if is_known_stage:
+                    live_accuracy_stage = accuracy_stage
+                    expected_total = int(total) if total is not None else None
 
-                def active_accuracy(stage=accuracy_stage, group_dir=group_dir, active=active):
-                    return active() and _active_stage(group_dir, fallback_accuracy) == stage
+                    def active_accuracy(stage=accuracy_stage, group_dir=group_dir, active=active):
+                        return active() and _active_stage(group_dir, fallback_accuracy) == stage
 
-                endpoint = f"/aisbench/{key}" if accuracy_stage == "accuracy" else f"/aisbench/{key}/{accuracy_stage}"
-                routes[endpoint] = _Scrape(endpoint, partial(_progress, group_dir, total, accuracy_stage),
-                                            115, active_accuracy)
-                target("aisbench", endpoint, run_id, stage=accuracy_stage)
+                    endpoint = f"/aisbench/{key}" if accuracy_stage == "accuracy" else f"/aisbench/{key}/{accuracy_stage}"
+                    routes[endpoint] = _Scrape(endpoint, partial(_progress, group_dir, expected_total, accuracy_stage),
+                                                115, active_accuracy)
+                    target("aisbench", endpoint, run_id, stage=accuracy_stage)
+        for stage in group_archived_accuracy:
+            if stage == live_accuracy_stage:
+                continue
+            endpoint = f"/aisbench-archived/{key}/{stage}"
+            routes[endpoint] = _Scrape(endpoint, partial(_archived_accuracy, group_dir / "benchmark-results.json", stage), 120)
+            target("aisbench", endpoint, run_id, stage=stage)
         current = _active_stage(group_dir, None) if live and has_perf else None
         live_perf = live and has_perf and (current is None or stage_kind(current) == "perf")
         if live_perf or group in summary_groups:

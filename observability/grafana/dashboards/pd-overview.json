@@ -43,6 +43,18 @@
         "includeAll": true,
         "allValue": ".+",
         "current": {"text": "All", "value": "$__all"}
+      },
+      {
+        "name": "dataset",
+        "label": "精度榜单",
+        "type": "query",
+        "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
+        "query": "label_values({__name__=~\"aisbench_accuracy_(questions|percent)\",site=~\"${site:regex}\",group=~\"${group:regex}\"}, dataset)",
+        "refresh": 2,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".+",
+        "current": {"text": "All", "value": "$__all"}
       }
     ]
   },
@@ -391,42 +403,79 @@
     {
       "id": 5,
       "type": "row",
-      "title": "AISBench 精度（GPQA）",
+      "title": "AISBench 精度（Accuracy）",
       "collapsed": true,
       "gridPos": {"x": 0, "y": 26, "w": 24, "h": 1},
       "panels": [
         {
           "id": 51,
           "type": "timeseries",
-          "title": "GPQA：已落盘题数",
-          "description": "包含断点续跑前已复用的预测；完成数包含已有记录的失败题。",
+          "title": "精度测评：已落盘题数（按榜单区分）",
+          "description": "兼容 GPQA_diamond、LEval_coursera 及所有 AISBench 精度榜单；图例前缀 [dataset] 区分榜单，括号区分阶段（如 leval-warm / leval-hit）。",
           "gridPos": {"x": 0, "y": 27, "w": 14, "h": 8},
           "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
           "targets": [
             {
               "refId": "A",
-              "expr": "aisbench_gpqa_questions{state=~\"total|completed|correct|failed\",site=~\"${site:regex}\",group=~\"${group:regex}\"}",
-              "legendFormat": "{{site}} / {{group}} · {{state}}"
+              "expr": "aisbench_accuracy_questions{state=~\"total|completed|correct|failed\",site=~\"${site:regex}\",group=~\"${group:regex}\",dataset=~\"${dataset:regex}\"}",
+              "legendFormat": "[{{dataset}}] {{site}} / {{group}} ({{stage}}) · {{state}}"
             }
           ]
         },
         {
           "id": 52,
           "type": "stat",
-          "title": "GPQA：阶段准确率（非最终）",
-          "description": "已落盘正确题 ÷ 已落盘成功题；不把尚未完成的题算错。",
+          "title": "准确率（按榜单与阶段区分）",
+          "description": "运行中显示阶段准确率（如 GPQA 实时正确率），结束后显示官方评测最终分数；支持顶部「精度榜单」下拉筛选。",
           "gridPos": {"x": 14, "y": 27, "w": 10, "h": 8},
           "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
           "fieldConfig": {"defaults": {"unit": "percent", "min": 0, "max": 100}},
           "targets": [
             {
               "refId": "A",
-              "expr": "aisbench_gpqa_accuracy_percent{site=~\"${site:regex}\",group=~\"${group:regex}\"}",
+              "expr": "aisbench_accuracy_percent{site=~\"${site:regex}\",group=~\"${group:regex}\",dataset=~\"${dataset:regex}\"}",
               "instant": true,
               "range": false,
-              "legendFormat": "{{site}} / {{group}}"
+              "legendFormat": "[{{dataset}}] {{group}} · {{stage}}"
             }
           ]
+        },
+        {
+          "id": 53,
+          "type": "table",
+          "title": "精度测评汇总表（GPQA / L-Eval Coursera 等）",
+          "description": "汇总当前运行与历史归档的官方精度分数，按榜单（dataset）、实验组、阶段分别展示。",
+          "gridPos": {"x": 0, "y": 35, "w": 24, "h": 8},
+          "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "aisbench_accuracy_percent{job=\"aisbench\",site=~\"${site:regex}\",group=~\"${group:regex}\",dataset=~\"${dataset:regex}\"}",
+              "format": "table",
+              "instant": true,
+              "range": false
+            }
+          ],
+          "transformations": [
+            {"id": "sortBy", "options": {"sort": [{"field": "experiment", "desc": true}, {"field": "dataset"}, {"field": "group"}, {"field": "stage"}]}},
+            {
+              "id": "organize",
+              "options": {
+                "includeByName": {"dataset": true, "group": true, "stage": true, "Value": true, "site": true, "experiment": true},
+                "indexByName": {"dataset": 0, "group": 1, "stage": 2, "Value": 3, "site": 4, "experiment": 5},
+                "renameByName": {"dataset": "精度榜单", "group": "实验组", "stage": "阶段", "Value": "准确率 (%)", "site": "站点", "experiment": "运行 ID"}
+              }
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {"custom": {"minWidth": 90}},
+            "overrides": [
+              {"matcher": {"id": "byName", "options": "准确率 (%)"}, "properties": [{"id": "unit", "value": "percent"}, {"id": "decimals", "value": 2}, {"id": "custom.width", "value": 115}]},
+              {"matcher": {"id": "byName", "options": "精度榜单"}, "properties": [{"id": "custom.width", "value": 160}]},
+              {"matcher": {"id": "byName", "options": "运行 ID"}, "properties": [{"id": "custom.width", "value": 245}]}
+            ]
+          },
+          "options": {"showHeader": true, "cellHeight": "sm", "footer": {"show": false}}
         }
       ]
     },

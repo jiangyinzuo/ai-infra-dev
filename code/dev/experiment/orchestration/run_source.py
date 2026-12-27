@@ -196,7 +196,7 @@ def _group_source(directory, config, unit, mode, stage):
             if known_gpqa and expected is None:
                 expected = result.get("expected")
         generic = not known_gpqa
-    decode = _decode(directory, config) if native and not archive and not generic else None
+    decode = _decode(directory, config) if native and not archive else None
     if stage_mode == "accuracy" and archive:
         native = archive
     return RunSource(unit, native, decode, directory.name, stage, stage_mode, concurrency,

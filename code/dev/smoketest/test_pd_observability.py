@@ -278,3 +278,74 @@ def test_history_recovers_gpqa_kind_from_persisted_input_and_results(tmp_path, m
     results = group_results(group, 'accuracy', {'tasks': tasks}, {})
     assert (results['from-input']['expected_questions'], results['from-result']['expected_questions']) == (3, 4)
     assert results['from-result']['successful_questions'] == results['from-input']['successful_questions'] == 1
+
+
+def test_collector_generalizes_accuracy_datasets_live_and_archived(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(REPO))
+    monkeypatch.syspath_prepend(str(DEV))
+    from experiment.orchestration.deadline import ReturnDeadline
+    from observability import collect
+
+    output = tmp_path / "leval-run"
+    group = output / "bug1"
+    group.mkdir(parents=True)
+    (output / "run-id").write_text("20261227T130000-1")
+    (output / "deployment.yaml").write_text(yaml.safe_dump({
+        "server": {"host": "hidevlab-4-52", "container": "box"},
+        "groups": {"bug1": {}},
+        "benchmark": {
+            "tasks": [
+                {"name": "leval-warm", "config": "repo:code/dev/aisbench/leval_coursera/config.py",
+                 "aisbench_args": ["--mode", "all", "--num-prompts", "45"]},
+                {"name": "leval-hit", "config": "repo:code/dev/aisbench/leval_coursera/config.py",
+                 "aisbench_args": ["--mode", "all", "--num-prompts", "45"]},
+            ]
+        },
+    }))
+    (group / "launch.json").write_text(json.dumps([{
+        "role": "server", "host": "hidevlab-4-52", "container": "box",
+        "address": "127.0.0.1", "port": 18301,
+    }]))
+    (output / ".active-group").symlink_to("bug1")
+    (group / ".active-stage").write_text("accuracy-leval-hit\n")
+    (group / "benchmark-results.json").write_text(json.dumps({
+        "accuracy-leval-warm": {
+            "scores": {"vllm-api-stream-chat/LEval_coursera": {"accuracy": 86.67}},
+            "scored": True, "complete": True,
+        },
+        "accuracy": {
+            "expected": 198, "successful": 198, "failed": 0,
+            "scored": True, "complete": True, "accuracy_percent": 88.89,
+        },
+    }))
+
+    deadline = ReturnDeadline(output, None)
+    try:
+        routes, jobs = collect._register({output}, "127.0.0.1:19120")
+        by_stage = {item["labels"]["stage"]: item["labels"]["endpoint"] for item in jobs["aisbench"]}
+        assert set(by_stage) == {"accuracy-leval-hit", "accuracy-leval-warm", "accuracy"}
+
+        monkeypatch.setattr(collect, "_status", lambda *_args, **_kw: {
+            "mode": "accuracy", "stage": "accuracy-leval-hit", "total": 45,
+            "datasets": {"LEval_coursera": {"completed": 30, "successful": 30, "failed": 0}},
+            "scores": {"vllm-api-stream-chat/LEval_coursera": {"accuracy": 84.44}},
+            "observed_at": "2026-12-27T05:00:00+00:00",
+        })
+        status, live_payload = routes[by_stage["accuracy-leval-hit"]].read()
+        assert status == 200
+        live_text = live_payload.decode()
+        assert 'aisbench_accuracy_questions{dataset="LEval_coursera",state="total"} 45' in live_text
+        assert 'aisbench_accuracy_questions{dataset="LEval_coursera",state="completed"} 30' in live_text
+        assert 'aisbench_accuracy_percent{dataset="LEval_coursera"} 84.44' in live_text
+
+        status, warm_payload = routes[by_stage["accuracy-leval-warm"]].read()
+        assert status == 200
+        assert 'aisbench_accuracy_percent{dataset="LEval_coursera"} 86.67' in warm_payload.decode()
+
+        status, gpqa_payload = routes[by_stage["accuracy"]].read()
+        assert status == 200
+        gpqa_text = gpqa_payload.decode()
+        assert 'aisbench_accuracy_percent{dataset="GPQA_diamond"} 88.89' in gpqa_text
+        assert 'aisbench_accuracy_questions{dataset="GPQA_diamond",state="total"} 198' in gpqa_text
+    finally:
+        deadline.finish()
