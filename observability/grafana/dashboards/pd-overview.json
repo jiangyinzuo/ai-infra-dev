@@ -1,7 +1,7 @@
 {
   "uid": "pd-overview",
   "title": "vLLM Ascend 实验总览",
-  "description": "按特性解耦的折叠总览：vLLM 通用推理、P/D 分离、HiSparse、KV 池化、AISBench 精度、AISBench 性能、Ascend NPU 硬件与宿主机资源。",
+  "description": "按特性解耦的折叠总览：vLLM 通用推理、P/D 分离、HiSparse、KV 池化（AscendStore）、MemCache MetaService、AISBench 精度、AISBench 性能、Ascend NPU 硬件与宿主机资源。",
   "tags": ["vllm", "pd", "hisparse", "kv-pool", "aisbench", "npu"],
   "schemaVersion": 39,
   "time": {"from": "now-1h", "to": "now"},
@@ -13,7 +13,7 @@
         "label": "站点",
         "type": "query",
         "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
-        "query": "label_values(up{job=~\"vllm|aisbench|aisbench_perf|node\",site!=\"\"}, site)",
+        "query": "label_values(up{job=~\"vllm|aisbench|aisbench_perf|memcache|node\",site!=\"\"}, site)",
         "refresh": 2,
         "multi": true,
         "includeAll": true,
@@ -25,7 +25,7 @@
         "label": "实验组",
         "type": "query",
         "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
-        "query": "label_values(up{job=~\"vllm|aisbench|aisbench_perf\",site=~\"${site:regex}\",group!=\"\"}, group)",
+        "query": "label_values(up{job=~\"vllm|aisbench|aisbench_perf|memcache\",site=~\"${site:regex}\",group!=\"\"}, group)",
         "refresh": 2,
         "multi": true,
         "includeAll": true,
@@ -314,7 +314,7 @@
     {
       "id": 4,
       "type": "row",
-      "title": "KV 池化（AscendStore / MemCache）",
+      "title": "KV 池化（AscendStore）",
       "collapsed": true,
       "gridPos": {"x": 0, "y": 25, "w": 24, "h": 1},
       "panels": [
@@ -401,11 +401,153 @@
       ]
     },
     {
+      "id": 9,
+      "type": "row",
+      "title": "MemCache MetaService",
+      "collapsed": true,
+      "gridPos": {"x": 0, "y": 26, "w": 24, "h": 1},
+      "panels": [
+        {
+          "id": 91,
+          "type": "timeseries",
+          "title": "DRAM 池容量与已用空间",
+          "description": "MemCache MetaService 服务端视角：总 DRAM 池容量与已分配字节。",
+          "gridPos": {"x": 0, "y": 27, "w": 12, "h": 8},
+          "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
+          "fieldConfig": {"defaults": {"unit": "bytes", "min": 0}},
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "memcache_allocated_bytes{job=\"memcache\",medium=\"dram\",site=~\"${site:regex}\",group=~\"${group:regex}\"}",
+              "legendFormat": "{{instance}} / {{group}} · DRAM used"
+            },
+            {
+              "refId": "B",
+              "expr": "memcache_total_capacity_bytes{job=\"memcache\",medium=\"dram\",site=~\"${site:regex}\",group=~\"${group:regex}\"}",
+              "legendFormat": "{{instance}} / {{group}} · DRAM capacity"
+            }
+          ]
+        },
+        {
+          "id": 92,
+          "type": "timeseries",
+          "title": "各 Rank DRAM 分配均衡度",
+          "description": "按 segment（rank-N-dram）展示各卡 DRAM 池占用，可直观发现 shard 漏写或偏斜。",
+          "gridPos": {"x": 12, "y": 27, "w": 12, "h": 8},
+          "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
+          "fieldConfig": {"defaults": {"unit": "bytes", "min": 0}},
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "memcache_segment_allocated_bytes{job=\"memcache\",site=~\"${site:regex}\",group=~\"${group:regex}\"}",
+              "legendFormat": "{{instance}} · {{segment}}"
+            }
+          ]
+        },
+        {
+          "id": 93,
+          "type": "timeseries",
+          "title": "元数据写操作与失败计数（Alloc / UpdateState）",
+          "description": "累计 Alloc / BatchAlloc / UpdateState 请求与失败计数；任何 failures > 0 均需关注写冲突或容量耗尽。",
+          "gridPos": {"x": 0, "y": 35, "w": 12, "h": 8},
+          "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
+          "fieldConfig": {"defaults": {"unit": "short", "min": 0}},
+          "options": {"legend": {"displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull"]}},
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "memcache_alloc_requests_total{job=\"memcache\",site=~\"${site:regex}\",group=~\"${group:regex}\"}",
+              "legendFormat": "{{group}} · alloc_requests"
+            },
+            {
+              "refId": "B",
+              "expr": "memcache_batch_alloc_requests_total{job=\"memcache\",site=~\"${site:regex}\",group=~\"${group:regex}\"}",
+              "legendFormat": "{{group}} · batch_alloc_requests"
+            },
+            {
+              "refId": "C",
+              "expr": "memcache_update_state_requests_total{job=\"memcache\",site=~\"${site:regex}\",group=~\"${group:regex}\"} + memcache_batch_update_state_requests_total{job=\"memcache\",site=~\"${site:regex}\",group=~\"${group:regex}\"}",
+              "legendFormat": "{{group}} · update_state_requests"
+            },
+            {
+              "refId": "D",
+              "expr": "memcache_alloc_failures_total{job=\"memcache\",site=~\"${site:regex}\",group=~\"${group:regex}\"} + memcache_batch_alloc_failures_total{job=\"memcache\",site=~\"${site:regex}\",group=~\"${group:regex}\"} + memcache_update_state_failures_total{job=\"memcache\",site=~\"${site:regex}\",group=~\"${group:regex}\"} + memcache_batch_update_state_failures_total{job=\"memcache\",site=~\"${site:regex}\",group=~\"${group:regex}\"}",
+              "legendFormat": "{{group}} · write failures (total)"
+            }
+          ]
+        },
+        {
+          "id": 94,
+          "type": "timeseries",
+          "title": "缓存 Key 数与查询 / 读取计数（Stored / Exist / Get）",
+          "description": "当前池内 Stored Keys 以及 BatchExistKey / BatchGet 成功与未命中累计计数。",
+          "gridPos": {"x": 12, "y": 35, "w": 12, "h": 8},
+          "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
+          "fieldConfig": {"defaults": {"unit": "short", "min": 0}},
+          "options": {"legend": {"displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull"]}},
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "memcache_stored_keys{job=\"memcache\",site=~\"${site:regex}\",group=~\"${group:regex}\"}",
+              "legendFormat": "{{group}} · stored_keys"
+            },
+            {
+              "refId": "B",
+              "expr": "memcache_batch_exist_key_successes_total{job=\"memcache\",site=~\"${site:regex}\",group=~\"${group:regex}\"}",
+              "legendFormat": "{{group}} · batch_exist_hits"
+            },
+            {
+              "refId": "C",
+              "expr": "memcache_batch_exist_key_not_found_total{job=\"memcache\",site=~\"${site:regex}\",group=~\"${group:regex}\"}",
+              "legendFormat": "{{group}} · batch_exist_miss"
+            },
+            {
+              "refId": "D",
+              "expr": "memcache_batch_get_successes_total{job=\"memcache\",site=~\"${site:regex}\",group=~\"${group:regex}\"} + memcache_get_successes_total{job=\"memcache\",site=~\"${site:regex}\",group=~\"${group:regex}\"}",
+              "legendFormat": "{{group}} · get_successes"
+            }
+          ]
+        },
+        {
+          "id": 95,
+          "type": "timeseries",
+          "title": "客户端累计传输速率（B/s）",
+          "description": "基于 memcache_bandwidth_bytes_cum_total 计算的客户端读写带宽（2m 窗口）。",
+          "gridPos": {"x": 0, "y": 43, "w": 12, "h": 8},
+          "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
+          "fieldConfig": {"defaults": {"unit": "Bps", "min": 0}},
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by(instance, group, operation) (rate(memcache_bandwidth_bytes_cum_total{job=\"memcache\",site=~\"${site:regex}\",group=~\"${group:regex}\"}[2m]))",
+              "legendFormat": "{{instance}} / {{group}} · {{operation}}"
+            }
+          ]
+        },
+        {
+          "id": 96,
+          "type": "timeseries",
+          "title": "客户端操作延迟 P99（ms）",
+          "description": "各操作（batch_put / batch_get / batch_exist）跨 rank 最大 P99 延迟。",
+          "gridPos": {"x": 12, "y": 43, "w": 12, "h": 8},
+          "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
+          "fieldConfig": {"defaults": {"unit": "ms", "min": 0}},
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "1000 * max by(instance, group, operation) (memcache_bandwidth_latency_seconds{job=\"memcache\",quantile=\"P99\",site=~\"${site:regex}\",group=~\"${group:regex}\"})",
+              "legendFormat": "{{instance}} / {{group}} · {{operation}} P99"
+            }
+          ]
+        }
+      ]
+    },
+    {
       "id": 5,
       "type": "row",
       "title": "AISBench 精度（Accuracy）",
       "collapsed": true,
-      "gridPos": {"x": 0, "y": 26, "w": 24, "h": 1},
+      "gridPos": {"x": 0, "y": 27, "w": 24, "h": 1},
       "panels": [
         {
           "id": 51,
@@ -484,7 +626,7 @@
       "type": "row",
       "title": "AISBench 性能（Perf）",
       "collapsed": true,
-      "gridPos": {"x": 0, "y": 27, "w": 24, "h": 1},
+      "gridPos": {"x": 0, "y": 28, "w": 24, "h": 1},
       "panels": [
         {
           "id": 61,
@@ -607,19 +749,19 @@
       "type": "row",
       "title": "Ascend NPU 硬件 & 采集状态",
       "collapsed": true,
-      "gridPos": {"x": 0, "y": 28, "w": 24, "h": 1},
+      "gridPos": {"x": 0, "y": 29, "w": 24, "h": 1},
       "panels": [
         {
           "id": 71,
           "type": "table",
-          "title": "采集状态（vLLM / AISBench）",
+          "title": "采集状态（vLLM / MemCache / AISBench）",
           "description": "检查指标读取，不发送推理请求。实验结束后对应采集会停止。",
           "gridPos": {"x": 0, "y": 29, "w": 24, "h": 6},
           "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
           "targets": [
             {
               "refId": "A",
-              "expr": "up{job=~\"vllm|aisbench|aisbench_perf\",site=~\"${site:regex}\",group=~\"${group:regex}\"}",
+              "expr": "up{job=~\"vllm|memcache|aisbench|aisbench_perf\",site=~\"${site:regex}\",group=~\"${group:regex}\"}",
               "format": "table",
               "instant": true,
               "range": false
@@ -774,7 +916,7 @@
       "type": "row",
       "title": "宿主机资源（node_exporter）",
       "collapsed": true,
-      "gridPos": {"x": 0, "y": 29, "w": 24, "h": 1},
+      "gridPos": {"x": 0, "y": 30, "w": 24, "h": 1},
       "panels": [
         {
           "id": 81,

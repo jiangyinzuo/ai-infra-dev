@@ -28,6 +28,13 @@ scrape_configs:
       - files: [/etc/prometheus/runtime-targets/aisbench_perf.json]
     relabel_configs: *local_exporter
 
+  - job_name: memcache
+    scrape_interval: 30s
+    scrape_timeout: 15s
+    file_sd_configs:
+      - files: [/etc/prometheus/runtime-targets/memcache.json]
+    relabel_configs: *local_exporter
+
   - job_name: npu
     scrape_interval: 2m
     scrape_timeout: 35s

@@ -332,7 +332,7 @@ def _handler(routes: dict[str, _Scrape]) -> type[http.server.BaseHTTPRequestHand
 
 def _register(runs: set[pathlib.Path], listener: str) -> tuple[dict[str, _Scrape], dict[str, list[dict]]]:
     routes = {}
-    jobs = {"vllm": [], "aisbench": [], "aisbench_perf": []}
+    jobs = {"vllm": [], "aisbench": [], "aisbench_perf": [], "memcache": []}
     for output in sorted(runs):
         try:
             _register_run(routes, jobs, listener, output)
@@ -381,6 +381,24 @@ def _register_run(routes, jobs, listener, output):
     site = config[client_role(config)]["host"].partition("-")[0]
     if site == "hidevlab":
         site = "Hidevlab"
+    if current_group is not None and (meta_path := output / "memcache-meta-launch.json").is_file():
+        meta = read_object(meta_path)
+        metrics_port = (meta.get("ports") or {}).get("metrics")
+        if meta.get("status") == "ready" and metrics_port and meta.get("host"):
+            meta_key = hashlib.sha256(f"{output}/memcache".encode()).hexdigest()
+            meta_endpoint = f"/memcache/{meta_key}"
+            meta_address = IPv4Address(meta.get("address", "127.0.0.1"))
+            routes[meta_endpoint] = _Scrape(
+                meta_endpoint,
+                partial(_remote_metrics, meta["host"], meta_address, int(metrics_port),
+                        container=meta.get("container")),
+                25,
+                lambda output=output: active_group(output) is not None,
+            )
+            jobs["memcache"].append({"targets": [listener], "labels": {
+                "site": site, "experiment": run_id, "group": current_group, **hosts,
+                "endpoint": meta_endpoint, "instance": meta["host"], "role": meta.get("role", "prefill"),
+            }})
     for group in config["groups"]:
         group_dir = output / group
         live = group == current_group and (group_dir / "launch.json").is_file()

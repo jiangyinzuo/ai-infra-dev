@@ -306,6 +306,11 @@ def test_collector_generalizes_accuracy_datasets_live_and_archived(tmp_path, mon
         "role": "server", "host": "hidevlab-4-52", "container": "box",
         "address": "127.0.0.1", "port": 18301,
     }]))
+    (output / "memcache-meta-launch.json").write_text(json.dumps({
+        "role": "server", "host": "hidevlab-4-52", "container": "box",
+        "address": "127.0.0.1", "ports": {"meta": 18650, "config_store": 18651, "metrics": 18652},
+        "status": "ready",
+    }))
     (output / ".active-group").symlink_to("bug1")
     (group / ".active-stage").write_text("accuracy-leval-hit\n")
     (group / "benchmark-results.json").write_text(json.dumps({
@@ -322,6 +327,9 @@ def test_collector_generalizes_accuracy_datasets_live_and_archived(tmp_path, mon
     deadline = ReturnDeadline(output, None)
     try:
         routes, jobs = collect._register({output}, "127.0.0.1:19120")
+        assert len(jobs["memcache"]) == 1
+        assert jobs["memcache"][0]["labels"]["instance"] == "hidevlab-4-52"
+        assert jobs["memcache"][0]["labels"]["group"] == "bug1"
         by_stage = {item["labels"]["stage"]: item["labels"]["endpoint"] for item in jobs["aisbench"]}
         assert set(by_stage) == {"accuracy-leval-hit", "accuracy-leval-warm", "accuracy"}
 
