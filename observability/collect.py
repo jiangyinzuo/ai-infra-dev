@@ -428,6 +428,9 @@ def _register_run(routes, jobs, listener, output):
     fallback_accuracy = "accuracy" if benchmark.get("tasks") is None else None
     plan = {stage.id: stage for stage in stages(benchmark)} if "tasks" in benchmark else {}
     hosts = {f"{role}_host": config[role]["host"] for role in backend_roles(config)}
+    model_path = next((config[role].get("model") for role in backend_roles(config) if config.get(role, {}).get("model")), None)
+    model = pathlib.Path(model_path).name if isinstance(model_path, str) and model_path else config.get("served_model")
+    model_label = {"model": str(model)} if model else {}
     site = config[client_role(config)]["host"].partition("-")[0]
     if site == "hidevlab":
         site = "Hidevlab"
@@ -446,7 +449,7 @@ def _register_run(routes, jobs, listener, output):
                 lambda output=output: active_group(output) is not None,
             )
             jobs["memcache"].append({"targets": [listener], "labels": {
-                "site": site, "experiment": run_id, "group": current_group, **hosts,
+                "site": site, "experiment": run_id, "group": current_group, **model_label, **hosts,
                 "endpoint": meta_endpoint, "instance": meta["host"], "role": meta.get("role", "prefill"),
             }})
     for group in config["groups"]:
@@ -456,7 +459,7 @@ def _register_run(routes, jobs, listener, output):
         if not live and group not in summary_groups and not group_archived_accuracy:
             continue
         key = hashlib.sha256(f"{output}/{group}".encode()).hexdigest()
-        labels = {"site": site, "experiment": run_id, "group": group, **hosts}
+        labels = {"site": site, "experiment": run_id, "group": group, **model_label, **hosts}
 
         def active(group=group):
             return active_group(output) == group

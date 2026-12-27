@@ -578,7 +578,7 @@
               "expr": "aisbench_accuracy_percent{site=~\"${site:regex}\",group=~\"${group:regex}\",dataset=~\"${dataset:regex}\"}",
               "instant": true,
               "range": false,
-              "legendFormat": "[{{dataset}}] {{group}} · {{stage}}"
+              "legendFormat": "[{{dataset}}] {{model}} / {{group}} · {{stage}}"
             }
           ]
         },
@@ -603,18 +603,19 @@
             {
               "id": "organize",
               "options": {
-                "includeByName": {"dataset": true, "group": true, "stage": true, "Value": true, "site": true, "experiment": true},
-                "indexByName": {"dataset": 0, "group": 1, "stage": 2, "Value": 3, "site": 4, "experiment": 5},
-                "renameByName": {"dataset": "精度榜单", "group": "实验组", "stage": "阶段", "Value": "准确率 (%)", "site": "站点", "experiment": "运行 ID"}
+                "includeByName": {"dataset": true, "model": true, "group": true, "stage": true, "Value": true, "site": true, "experiment": true},
+                "indexByName": {"dataset": 0, "model": 1, "group": 2, "stage": 3, "Value": 4, "site": 5, "experiment": 6},
+                "renameByName": {"dataset": "精度榜单", "model": "模型", "group": "实验组", "stage": "阶段", "Value": "准确率 (%)", "site": "站点", "experiment": "运行 ID"}
               }
             }
           ],
           "fieldConfig": {
             "defaults": {"custom": {"minWidth": 90}},
             "overrides": [
-              {"matcher": {"id": "byName", "options": "准确率 (%)"}, "properties": [{"id": "unit", "value": "percent"}, {"id": "decimals", "value": 2}, {"id": "custom.width", "value": 115}]},
-              {"matcher": {"id": "byName", "options": "精度榜单"}, "properties": [{"id": "custom.width", "value": 160}]},
-              {"matcher": {"id": "byName", "options": "运行 ID"}, "properties": [{"id": "custom.width", "value": 245}]}
+              {"matcher": {"id": "byName", "options": "准确率 (%)"}, "properties": [{"id": "unit", "value": "percent"}, {"id": "decimals", "value": 2}, {"id": "custom.width", "value": 110}]},
+              {"matcher": {"id": "byName", "options": "精度榜单"}, "properties": [{"id": "custom.width", "value": 145}]},
+              {"matcher": {"id": "byName", "options": "模型"}, "properties": [{"id": "custom.width", "value": 225}]},
+              {"matcher": {"id": "byName", "options": "运行 ID"}, "properties": [{"id": "custom.width", "value": 230}]}
             ]
           },
           "options": {"showHeader": true, "cellHeight": "sm", "footer": {"show": false}}
@@ -636,20 +637,20 @@
             }
           ],
           "transformations": [
-            {"id": "labelsToFields", "options": {"mode": "columns", "keepLabels": ["experiment", "dataset", "group", "stage", "kind"], "valueLabel": "kind"}},
+            {"id": "labelsToFields", "options": {"mode": "columns", "keepLabels": ["experiment", "dataset", "model", "group", "stage", "kind"], "valueLabel": "kind"}},
             {"id": "merge", "options": {}},
-            {"id": "sortBy", "options": {"sort": [{"field": "experiment", "desc": true}, {"field": "dataset"}, {"field": "group"}, {"field": "stage"}]}},
+            {"id": "sortBy", "options": {"sort": [{"field": "experiment", "desc": true}, {"field": "dataset"}, {"field": "model"}, {"field": "group"}, {"field": "stage"}]}},
             {
               "id": "organize",
               "options": {
                 "excludeByName": {"Time": true},
                 "indexByName": {
-                  "dataset": 0, "group": 1, "stage": 2,
-                  "truncated_think_max_len": 3, "truncated_think_premature": 4,
-                  "repetition_loop": 5, "garbled": 6, "empty": 7, "experiment": 8
+                  "dataset": 0, "model": 1, "group": 2, "stage": 3,
+                  "truncated_think_max_len": 4, "truncated_think_premature": 5,
+                  "repetition_loop": 6, "garbled": 7, "empty": 8, "experiment": 9
                 },
                 "renameByName": {
-                  "dataset": "精度榜单", "group": "实验组", "stage": "阶段",
+                  "dataset": "精度榜单", "model": "模型", "group": "实验组", "stage": "阶段",
                   "truncated_think_max_len": "触顶截断 (≥max_out)", "truncated_think_premature": "提前截断 (<max_out)",
                   "repetition_loop": "复读死循环", "garbled": "乱码", "empty": "空回答",
                   "experiment": "运行 ID"
@@ -679,6 +680,7 @@
                 ]
               },
               {"matcher": {"id": "byName", "options": "精度榜单"}, "properties": [{"id": "custom.width", "value": 135}]},
+              {"matcher": {"id": "byName", "options": "模型"}, "properties": [{"id": "custom.width", "value": 215}]},
               {"matcher": {"id": "byName", "options": "运行 ID"}, "properties": [{"id": "custom.width", "value": 215}]}
             ]
           },
@@ -853,8 +855,8 @@
               "id": "organize",
               "options": {
                 "excludeByName": {"Time": true, "__name__": true, "experiment": true, "platform": true, "prefill_host": true, "decode_host": true},
-                "indexByName": {"site": 0, "group": 1, "job": 2, "role": 3, "instance": 4, "Value": 5},
-                "renameByName": {"site": "站点", "group": "实验组", "job": "采集源", "role": "角色", "instance": "目标", "Value": "状态"}
+                "indexByName": {"site": 0, "model": 1, "group": 2, "job": 3, "role": 4, "instance": 5, "Value": 6},
+                "renameByName": {"site": "站点", "model": "模型", "group": "实验组", "job": "采集源", "role": "角色", "instance": "目标", "Value": "状态"}
               }
             }
           ],

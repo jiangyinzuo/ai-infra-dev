@@ -291,7 +291,8 @@ def test_collector_generalizes_accuracy_datasets_live_and_archived(tmp_path, mon
     group.mkdir(parents=True)
     (output / "run-id").write_text("20261227T130000-1")
     (output / "deployment.yaml").write_text(yaml.safe_dump({
-        "server": {"host": "hidevlab-4-52", "container": "box"},
+        "server": {"host": "hidevlab-4-52", "container": "box", "model": "/mnt/share/weight/Qwen3.8-Flash-Next-w4a8-mxfp"},
+        "served_model": "qwen38",
         "groups": {"bug1": {}},
         "benchmark": {
             "tasks": [
@@ -330,6 +331,8 @@ def test_collector_generalizes_accuracy_datasets_live_and_archived(tmp_path, mon
         assert len(jobs["memcache"]) == 1
         assert jobs["memcache"][0]["labels"]["instance"] == "hidevlab-4-52"
         assert jobs["memcache"][0]["labels"]["group"] == "bug1"
+        assert jobs["memcache"][0]["labels"]["model"] == "Qwen3.8-Flash-Next-w4a8-mxfp"
+        assert all(item["labels"]["model"] == "Qwen3.8-Flash-Next-w4a8-mxfp" for item in jobs["aisbench"])
         by_stage = {item["labels"]["stage"]: item["labels"]["endpoint"] for item in jobs["aisbench"]}
         assert set(by_stage) == {"accuracy-leval-hit", "accuracy-leval-warm", "accuracy"}
 
