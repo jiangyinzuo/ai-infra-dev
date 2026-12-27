@@ -635,7 +635,7 @@
                 "renameByName": {
                   "dataset": "精度榜单", "model": "模型", "group": "实验组", "stage": "阶段",
                   "correct": "答对题数", "total": "总题数", "accuracy_percent": "准确率 (%)",
-                  "output_tokens_mean": "平均输出 tok", "output_tokens_p95": "P95 输出 tok",
+                  "output_tokens_mean": "平均输出 token", "output_tokens_p95": "P95 输出 token",
                   "site": "站点", "experiment": "运行 ID"
                 }
               }
@@ -644,8 +644,8 @@
           "fieldConfig": {
             "defaults": {"custom": {"minWidth": 82}, "noValue": "—"},
             "overrides": [
-              {"matcher": {"id": "byRegexp", "options": "/^(答对题数|总题数|P95 输出 tok)$/"}, "properties": [{"id": "unit", "value": "short"}, {"id": "decimals", "value": 0}, {"id": "custom.width", "value": 92}]},
-              {"matcher": {"id": "byName", "options": "平均输出 tok"}, "properties": [{"id": "unit", "value": "short"}, {"id": "decimals", "value": 1}, {"id": "custom.width", "value": 100}]},
+              {"matcher": {"id": "byRegexp", "options": "/^(答对题数|总题数|P95 输出 token)$/"}, "properties": [{"id": "unit", "value": "short"}, {"id": "decimals", "value": 0}, {"id": "custom.width", "value": 108}]},
+              {"matcher": {"id": "byName", "options": "平均输出 token"}, "properties": [{"id": "unit", "value": "short"}, {"id": "decimals", "value": 1}, {"id": "custom.width", "value": 116}]},
               {"matcher": {"id": "byName", "options": "准确率 (%)"}, "properties": [{"id": "unit", "value": "percent"}, {"id": "decimals", "value": 2}, {"id": "custom.width", "value": 105}]},
               {"matcher": {"id": "byName", "options": "精度榜单"}, "properties": [{"id": "custom.width", "value": 135}]},
               {"matcher": {"id": "byName", "options": "模型"}, "properties": [{"id": "custom.width", "value": 210}]},
