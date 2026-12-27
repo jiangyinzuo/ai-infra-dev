@@ -116,6 +116,17 @@ def _native_files(stage: Path) -> dict[Path, str]:
             for suffix in ("csv", "json") for path in stage.glob(f"*/performances/*/*.{suffix}")}
 
 
+def stage_row(group: str, stage: Path) -> Row | None:
+    """Return one summary row for a completed live performance stage, or None if not finalized yet."""
+    if not (load := perf_stage_parts(stage.name)) or not stage.is_dir():
+        return None
+    files = _native_files(stage)
+    if not any(path.suffix == ".json" and path.with_suffix(".csv") in files for path in files):
+        return None
+    batches = {run: native_options(run).get("batch_size") for run in stage.iterdir() if run.is_dir()}
+    return _merged_row(group, stage.name, load, files, batches)
+
+
 def _recover(stage: Path, expected: int | None) -> tuple[dict[Path, str], dict[Path, int | None]]:
     # 截止时只完成部分请求的档位不能和完整档位比较。
     for run in sorted(stage.iterdir()):

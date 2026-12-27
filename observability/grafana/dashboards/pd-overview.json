@@ -156,11 +156,43 @@
       ]
     },
     {
+      "id": 17,
+      "type": "timeseries",
+      "title": "TTFT 均值（ms，按 P/D 分段）",
+      "description": "引擎直采 TTFT（5 分钟窗口均值）。P/D 分离下 prefill 含排队与 Prefill 计算，decode 含等/拉 KV 与首 token；端到端 TTFT 请看下方 AISBench Summary 表。",
+      "gridPos": {"x": 0, "y": 17, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
+      "fieldConfig": {"defaults": {"unit": "ms", "min": 0}},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "1000 * sum by(site, group, experiment, role) (rate(vllm:time_to_first_token_seconds_sum{job=\"vllm\",site=~\"${site:regex}\",group=~\"${group:regex}\"}[5m])) / sum by(site, group, experiment, role) (rate(vllm:time_to_first_token_seconds_count{job=\"vllm\",site=~\"${site:regex}\",group=~\"${group:regex}\"}[5m]) > 0)",
+          "legendFormat": "{{site}} / {{group}} · {{role}}"
+        }
+      ]
+    },
+    {
+      "id": 18,
+      "type": "timeseries",
+      "title": "TTFT P95（ms，按 P/D 分段）",
+      "description": "引擎直采 TTFT 直方图 P95（5 分钟窗口）。配合上方 KV Cache 使用率与等待请求数定位排队与显存墙拐点。",
+      "gridPos": {"x": 12, "y": 17, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
+      "fieldConfig": {"defaults": {"unit": "ms", "min": 0}},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "1000 * histogram_quantile(0.95, sum by(le, site, group, experiment, role) (rate(vllm:time_to_first_token_seconds_bucket{job=\"vllm\",site=~\"${site:regex}\",group=~\"${group:regex}\"}[5m])))",
+          "legendFormat": "{{site}} / {{group}} · {{role}}"
+        }
+      ]
+    },
+    {
       "id": 16,
       "type": "timeseries",
       "title": "本地 HBM 前缀缓存命中（tokens）",
       "description": "vLLM 本地 HBM Prefix Cache 累计命中 token 数（不含外部 KV 池）。",
-      "gridPos": {"x": 0, "y": 17, "w": 24, "h": 6},
+      "gridPos": {"x": 0, "y": 25, "w": 24, "h": 6},
       "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
       "fieldConfig": {"defaults": {"unit": "locale", "min": 0, "decimals": 0}},
       "options": {"legend": {"displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull"]}},
@@ -177,7 +209,7 @@
       "type": "row",
       "title": "P/D 分离（网络与 Mooncake 传输）",
       "collapsed": true,
-      "gridPos": {"x": 0, "y": 23, "w": 24, "h": 1},
+      "gridPos": {"x": 0, "y": 31, "w": 24, "h": 1},
       "panels": [
         {
           "id": 21,
@@ -249,7 +281,7 @@
       "type": "row",
       "title": "HiSparse",
       "collapsed": true,
-      "gridPos": {"x": 0, "y": 24, "w": 24, "h": 1},
+      "gridPos": {"x": 0, "y": 32, "w": 24, "h": 1},
       "panels": [
         {
           "id": 31,
@@ -316,7 +348,7 @@
       "type": "row",
       "title": "KV 池化（AscendStore）",
       "collapsed": true,
-      "gridPos": {"x": 0, "y": 25, "w": 24, "h": 1},
+      "gridPos": {"x": 0, "y": 33, "w": 24, "h": 1},
       "panels": [
         {
           "id": 41,
@@ -405,7 +437,7 @@
       "type": "row",
       "title": "MemCache MetaService",
       "collapsed": true,
-      "gridPos": {"x": 0, "y": 26, "w": 24, "h": 1},
+      "gridPos": {"x": 0, "y": 34, "w": 24, "h": 1},
       "panels": [
         {
           "id": 91,
@@ -547,7 +579,7 @@
       "type": "row",
       "title": "AISBench 精度（Accuracy）",
       "collapsed": true,
-      "gridPos": {"x": 0, "y": 27, "w": 24, "h": 1},
+      "gridPos": {"x": 0, "y": 35, "w": 24, "h": 1},
       "panels": [
         {
           "id": 53,
@@ -739,7 +771,7 @@
       "type": "row",
       "title": "AISBench 性能（Perf）",
       "collapsed": true,
-      "gridPos": {"x": 0, "y": 28, "w": 24, "h": 1},
+      "gridPos": {"x": 0, "y": 36, "w": 24, "h": 1},
       "panels": [
         {
           "id": 61,
@@ -789,7 +821,7 @@
           "id": 63,
           "type": "table",
           "title": "AISBench Summary",
-          "description": "每次运行的每个实验组、每项任务、每档并发各占一行。历史汇总中的默认任务显示为 perf。",
+          "description": "每次运行的每个实验组、每项任务、每档并发各占一行；运行中每完成一档即实时刷新，整组结束后读取归档汇总。",
           "gridPos": {"x": 0, "y": 34, "w": 24, "h": 14},
           "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
           "targets": [
@@ -818,15 +850,16 @@
               "options": {
                 "excludeByName": {"Time": true},
                 "indexByName": {
-                  "group": 0, "task": 1, "concurrency": 2, "summary_status": 3, "prefill_host": 4, "decode_host": 5, "experiment": 6,
-                  "output_throughput_tok_s": 7, "input_throughput_tok_s": 8, "total_throughput_tok_s": 9,
-                  "ttft_median_ms": 10, "ttft_p90_ms": 11, "ttft_p99_ms": 12,
-                  "tpot_median_ms": 13, "tpot_p90_ms": 14, "tpot_p99_ms": 15,
-                  "itl_median_ms": 16, "itl_p90_ms": 17, "itl_p99_ms": 18,
-                  "e2el_median_ms": 19, "e2el_p90_ms": 20, "e2el_p99_ms": 21,
-                  "total_requests": 22, "successful_requests": 23, "failed_requests": 24, "benchmark_duration_ms": 25,
-                  "input_tokens_mean": 26, "output_tokens_mean": 27,
-                  "request_output_throughput_p90_tok_s": 28, "request_prefill_throughput_p90_tok_s": 29
+                  "group": 0, "task": 1, "concurrency": 2,
+                  "ttft_median_ms": 3, "ttft_p90_ms": 4, "ttft_p99_ms": 5,
+                  "tpot_median_ms": 6, "tpot_p90_ms": 7, "tpot_p99_ms": 8,
+                  "output_throughput_tok_s": 9, "input_throughput_tok_s": 10, "total_throughput_tok_s": 11,
+                  "itl_median_ms": 12, "itl_p90_ms": 13, "itl_p99_ms": 14,
+                  "e2el_median_ms": 15, "e2el_p90_ms": 16, "e2el_p99_ms": 17,
+                  "total_requests": 18, "successful_requests": 19, "failed_requests": 20, "benchmark_duration_ms": 21,
+                  "input_tokens_mean": 22, "output_tokens_mean": 23,
+                  "request_output_throughput_p90_tok_s": 24, "request_prefill_throughput_p90_tok_s": 25,
+                  "summary_status": 26, "prefill_host": 27, "decode_host": 28, "experiment": 29
                 },
                 "renameByName": {
                   "group": "实验组", "task": "测评任务", "concurrency": "并发数", "summary_status": "Summary 状态", "prefill_host": "Prefill", "decode_host": "Decode", "experiment": "运行 ID",
@@ -862,7 +895,7 @@
       "type": "row",
       "title": "Ascend NPU 硬件 & 采集状态",
       "collapsed": true,
-      "gridPos": {"x": 0, "y": 29, "w": 24, "h": 1},
+      "gridPos": {"x": 0, "y": 37, "w": 24, "h": 1},
       "panels": [
         {
           "id": 71,
@@ -1029,7 +1062,7 @@
       "type": "row",
       "title": "宿主机资源（node_exporter）",
       "collapsed": true,
-      "gridPos": {"x": 0, "y": 30, "w": 24, "h": 1},
+      "gridPos": {"x": 0, "y": 38, "w": 24, "h": 1},
       "panels": [
         {
           "id": 81,

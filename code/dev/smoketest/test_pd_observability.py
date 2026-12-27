@@ -401,3 +401,53 @@ def test_collector_generalizes_accuracy_datasets_live_and_archived(tmp_path, mon
         assert 'aisbench_accuracy_anomalies{dataset="GPQA_diamond",kind="truncated_think_premature"} 0' in gpqa_text
     finally:
         deadline.finish()
+
+
+def test_collector_streams_completed_perf_stages_before_archive_and_dashboard_shows_ttft(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(REPO))
+    monkeypatch.syspath_prepend(str(DEV))
+    from observability import collect
+
+    group = tmp_path / "dcp-2"
+    stage_meta = group / ".stage-metadata"
+    stage_meta.mkdir(parents=True)
+
+    done_work = tmp_path / "results" / "dcp-2" / "perf-cold32k-c01"
+    perf_dir = done_work / "20261227_134500" / "performances" / "vllm-api-stream-chat"
+    perf_dir.mkdir(parents=True)
+    (perf_dir / "dataset.json").write_text(json.dumps({
+        "Total Requests": {"total": 1},
+        "Success Requests": {"total": 1},
+        "Failed Requests": {"total": 0},
+        "Output Token Throughput": {"total": "45.6 token/s"},
+    }))
+    (perf_dir / "dataset.csv").write_text(
+        "Performance Parameters,Stage,Average,Median,P90,P99,N\n"
+        "TTFT,total,3120.5 ms,3120.5 ms,3120.5 ms,3120.5 ms,1\n"
+        "TPOT,total,21.4 ms,21.4 ms,21.4 ms,21.4 ms,1\n"
+    )
+    (stage_meta / "perf-cold32k-c01.json").write_text(json.dumps({"work_dir": str(done_work)}))
+
+    # An in-progress stage without summary json/csv must be skipped rather than emitting empty metrics.
+    active_work = tmp_path / "results" / "dcp-2" / "perf-cold32k-c08"
+    (active_work / "20261227_134600" / "performances" / "vllm-api-stream-chat" / "tmp").mkdir(parents=True)
+    (stage_meta / "perf-cold32k-c08.json").write_text(json.dumps({"work_dir": str(active_work)}))
+
+    monkeypatch.setattr(collect, "_performance_progress", lambda _g: b'aisbench_perf_stage_info{stage="perf-cold32k-c08",concurrency="8",status="running"} 1\n')
+    payload = collect._performance_metrics(tmp_path / "aisbench-performance-summary.csv", group, lambda: True).decode()
+    assert 'aisbench_perf_summary_available 1' in payload
+    assert 'aisbench_perf_summary_load_available{concurrency="1",task="cold32k"} 1' in payload
+    assert 'aisbench_perf_ttft_median_ms{concurrency="1",task="cold32k"} 3120.5' in payload
+    assert 'aisbench_perf_tpot_median_ms{concurrency="1",task="cold32k"} 21.4' in payload
+    assert 'aisbench_perf_output_throughput_tok_s{concurrency="1",task="cold32k"} 45.6' in payload
+    assert 'concurrency="8",task="cold32k"' not in payload
+    assert 'aisbench_perf_stage_info{stage="perf-cold32k-c08",concurrency="8",status="running"} 1' in payload
+
+    dashboard = json.loads((REPO / "observability/grafana/dashboards/pd-overview.json").read_text(encoding="utf-8"))
+    top_panels = {panel["id"]: panel for panel in dashboard["panels"]}
+    assert "vllm:time_to_first_token_seconds_sum" in top_panels[17]["targets"][0]["expr"]
+    assert "vllm:time_to_first_token_seconds_bucket" in top_panels[18]["targets"][0]["expr"]
+    perf_row = top_panels[6]
+    summary_panel = next(p for p in perf_row["panels"] if p["id"] == 63)
+    organize = next(t for t in summary_panel["transformations"] if t["id"] == "organize")
+    assert organize["options"]["indexByName"]["ttft_median_ms"] < organize["options"]["indexByName"]["prefill_host"]

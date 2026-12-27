@@ -14,11 +14,12 @@ import sys
 import tarfile
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from functools import lru_cache, partial
 from ipaddress import IPv4Address
+from typing import Any
 
 _ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_ROOT / "code/dev"))
@@ -27,6 +28,7 @@ sys.path.insert(0, str(_ROOT / "ssh"))
 from aisbench import integrity
 from aisbench.gpqa import progress as gpqa_progress
 from aisbench.plan import perf_stage_parts, stage_kind, stages, tasks
+from aisbench.summary import stage_row as _live_perf_stage_row
 from experiment.orchestration.run_registry import (
     active_group,
     historical_runs,
@@ -301,35 +303,71 @@ def _archived_accuracy(results_path: pathlib.Path, stage: str) -> bytes:
     return ("\n".join(rows) + "\n").encode() if rows else b""
 
 
-def _performance_summary(path: pathlib.Path, group: str) -> bytes:
+def _live_performance_rows(group_dir: pathlib.Path) -> list[dict[str, Any]]:
+    """Read already-completed performance stages for a live group from local AISBench work dirs."""
+    metadata_dir = group_dir / ".stage-metadata"
+    if not metadata_dir.is_dir():
+        return []
+    rows: list[dict[str, Any]] = []
+    for path in sorted(metadata_dir.glob("perf*.json")):
+        try:
+            metadata = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        work_dir = metadata.get("work_dir")
+        if not isinstance(work_dir, str) or not work_dir:
+            continue
+        try:
+            row = _live_perf_stage_row(group_dir.name, pathlib.Path(work_dir))
+        except (OSError, ValueError):
+            continue
+        if row is not None:
+            rows.append(row)
+    return rows
+
+
+def _performance_summary(
+    path: pathlib.Path,
+    group: str,
+    live_rows: Sequence[Mapping[str, Any]] = (),
+) -> bytes:
     samples: dict[str, list[tuple[str, float]]] = {}
     loads: dict[str, bool] = {}
+
+    def ingest(row: Mapping[str, Any]) -> None:
+        if row.get("group") != group:
+            return
+        raw_concurrency = row.get("concurrency")
+        concurrency = "" if raw_concurrency is None else str(raw_concurrency)
+        if concurrency and not concurrency.isdecimal():
+            return
+        labels = f'concurrency="{concurrency}"'
+        if task := row.get("task"):
+            labels += f",task={json.dumps(str(task), ensure_ascii=False)}"
+        if (stage := row.get("stage")) and (load := perf_stage_parts(str(stage))) and load[1] is None:
+            labels += f",stage={json.dumps(str(stage), ensure_ascii=False)}"
+        if labels in loads:
+            return
+        loads[labels] = False
+        for column, value in row.items():
+            if column in {"group", "task", "concurrency", "stage"} or value in (None, ""):
+                continue
+            if not re.fullmatch(r"[a-zA-Z_:][a-zA-Z0-9_:]*", column):
+                raise ValueError(f"invalid AISBench summary column: {column!r}")
+            try:
+                number = float(value)
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(number):
+                samples.setdefault(f"aisbench_perf_{column}", []).append((labels, number))
+                loads[labels] = True
+
     if path.is_file():
         with path.open(encoding="utf-8-sig", newline="") as file:
             for row in csv.DictReader(file):
-                if row.get("group") != group:
-                    continue
-                concurrency = row.get("concurrency") or ""
-                if concurrency and not concurrency.isdecimal():
-                    continue
-                labels = f'concurrency="{concurrency}"'
-                if task := row.get("task"):
-                    labels += f",task={json.dumps(task, ensure_ascii=False)}"
-                if (stage := row.get("stage")) and (load := perf_stage_parts(stage)) and load[1] is None:
-                    labels += f",stage={json.dumps(stage, ensure_ascii=False)}"
-                loads[labels] = False
-                for column, value in row.items():
-                    if column in {"group", "task", "concurrency", "stage"} or not value:
-                        continue
-                    if not re.fullmatch(r"[a-zA-Z_:][a-zA-Z0-9_:]*", column):
-                        raise ValueError(f"invalid AISBench summary column: {column!r}")
-                    try:
-                        number = float(value)
-                    except ValueError:
-                        continue
-                    if math.isfinite(number):
-                        samples.setdefault(f"aisbench_perf_{column}", []).append((labels, number))
-                        loads[labels] = True
+                ingest(row)
+    for row in live_rows:
+        ingest(row)
 
     lines = ["# TYPE aisbench_perf_summary_available gauge", f"aisbench_perf_summary_available {int(bool(loads))}"]
     if loads:
@@ -367,12 +405,14 @@ def _active_stage(group_dir: pathlib.Path, fallback: str | None) -> str | None:
 
 
 def _performance_metrics(summary: pathlib.Path, group_dir: pathlib.Path, active: Callable[[], bool] | None) -> bytes:
-    archived = _performance_summary(summary, group_dir.name)
-    if active is not None and active():
+    is_live = active is not None and active()
+    live_rows = _live_performance_rows(group_dir) if is_live else ()
+    archived = _performance_summary(summary, group_dir.name, live_rows)
+    if is_live:
         try:
             return archived + _performance_progress(group_dir)
         except (OSError, ValueError, subprocess.SubprocessError) as error:
-            if not summary.is_file():
+            if not summary.is_file() and not live_rows:
                 raise
             print(f"{group_dir}: {error}", file=sys.stderr, flush=True)
     return archived
