@@ -586,7 +586,7 @@
           "id": 53,
           "type": "table",
           "title": "精度测评汇总表（GPQA / L-Eval Coursera 等）",
-          "description": "汇总当前运行与历史归档的官方精度分数、题数（答对题数 / 总题数）及输出长度分布（平均 / P95 输出 token），按榜单（dataset）、模型、实验组、阶段分别展示。",
+          "description": "选择题作答在正常情况下，输出token会比较短。输出token过高，可能是因bug漏掉了system prompt（开头的block）的约束",
           "gridPos": {"x": 0, "y": 35, "w": 24, "h": 8},
           "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
           "targets": [
