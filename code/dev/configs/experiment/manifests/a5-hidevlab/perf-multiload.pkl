@@ -4,7 +4,9 @@ import "../../sites/hidevlab.pkl" as site
 
 // HideVLab A5 多档位性能对比清单（32K 冷启动 + 64K 超长文显存墙 + 32K/24K 共享前缀复用）。
 // 各档并发使用互斥合成样本切片，避免 MemCache 外池在冷启动档位产生跨并发意外命中。
+// 显式对齐 .github/vllm-main-verified.commit，规避镜像自带 vLLM 0.35.0+empty 的 FULL graph 非默认流报错。
 runtime_dir = "~/ai-infra-dev-runtime-data/glm53-perf-multiload-hidevlab"
+vllm_worktree = "vllm-cd32c411e0"
 env { ...site.env }
 prefill { ...site.prefill }
 decode { ...site.decode }
