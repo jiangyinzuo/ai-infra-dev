@@ -16,6 +16,7 @@ from ..records import launch_services, read_object, service_log_path
 from ..topology import backend_roles
 from .run_source import (
     RunSource,
+    accuracy_input,
     experiment_sources,
     native_source,
     service_only,
@@ -171,6 +172,10 @@ def _accuracy(args: argparse.Namespace, source: RunSource) -> dict:
             output_tokens=collected.get("output_tokens"),
             max_out_len=collected.get("max_out_len"),
         )
+    if source.group_dir is not None:
+        dropped = read_object(accuracy_input(source.group_dir, source.stage or "accuracy")).get("reused_dropped_premature_ids")
+        if dropped:
+            report["reused_dropped_premature_ids"] = dropped
     if source.stage and source.stage != "accuracy":
         report.update(mode="accuracy", stage=source.stage)
     if source.stage or source.mode == "accuracy":

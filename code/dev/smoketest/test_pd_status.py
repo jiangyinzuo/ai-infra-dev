@@ -393,13 +393,25 @@ def test_accuracy_status_reports_inference_integrity_for_gpqa_and_generic(tmp_pa
     }
     assert report['datasets']['LEval_coursera']['integrity'] == report['integrity']
 
-    # 2. GPQA non-thinking predictions must not false-positive on truncated_think.
+    # 2. GPQA non-thinking predictions must not false-positive on truncated_think,
+    #    and resumed runs surface reused_dropped_premature_ids from gpqa-input.json.
+    gpqa_group = tmp_path / 'gpqa_resumed' / 'g'
+    gpqa_group.mkdir(parents=True)
+    (tmp_path / 'gpqa_resumed' / 'deployment.yaml').write_text(json.dumps({
+        'groups': {'g': {}},
+        'benchmark': {'accuracy_config': 'gpqa.py'},
+    }))
+    (gpqa_group / 'gpqa-input.json').write_text(json.dumps({
+        'expected': 3, 'reused': 2, 'reused_dropped_premature_ids': [2],
+    }))
     gpqa_file = tmp_path / 'GPQA_diamond.jsonl'
     gpqa_file.write_text(''.join(json.dumps({
         'data_abbr': 'GPQA_diamond', 'id': idx, 'success': True, 'gold': 'A',
         'prediction': f'Plain non-thinking explanation {idx}. Answer: A',
     }) + '\n' for idx in range(3)))
-    gpqa_report = _report(gpqa_file)
+    with tarfile.open(gpqa_group / 'aisbench-results.tar.gz', 'w:gz') as archive:
+        archive.add(gpqa_file, arcname='run/g/accuracy/native/predictions/model/GPQA_diamond.jsonl')
+    gpqa_report = _report(gpqa_group)
     assert gpqa_report['integrity'] == {
         'checked': 3,
         'counts': {
@@ -411,3 +423,4 @@ def test_accuracy_status_reports_inference_integrity_for_gpqa_and_generic(tmp_pa
         },
         'anomalous_ids': {},
     }
+    assert gpqa_report['reused_dropped_premature_ids'] == [2]
