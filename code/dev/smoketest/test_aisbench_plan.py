@@ -111,3 +111,44 @@ def test_plan_rejects_duplicate_output_directories(tmp_path, monkeypatch, tasks)
     result = preview(plan)
     assert result.returncode == 2 and "重复" in result.stderr
     assert not (tmp_path / "results").exists()
+
+
+def test_leval_coursera_preparer_and_reset_prefix_cache_flag(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(DEV))
+    from aisbench.plan import stages
+    from aisbench.prepare import load_preparer
+    from experiment.orchestration import benchmark
+
+    preparer = load_preparer(DEV / "aisbench/leval_coursera/preparer.py")
+    source = tmp_path / "coursera.jsonl"
+    source.write_text('{"input":"long lecture","instructions":["Q1?"],"outputs":["A"]}\n', encoding="utf-8")
+    target = tmp_path / "out.jsonl"
+    preparer.prepare(source, target)
+    assert target.read_text(encoding="utf-8") == source.read_text(encoding="utf-8")
+
+    bad = tmp_path / "bad.jsonl"
+    bad.write_text('{"input":"missing questions"}\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="无效的 L-Eval Coursera"):
+        preparer.prepare(bad, tmp_path / "bad-out.jsonl")
+
+    plan = tmp_path / "leval.pkl"
+    plan.write_text(f'amends "{SCHEMA.as_uri()}"\n' + '''tasks {
+  new { name = "warm"; config = "repo:code/dev/aisbench/leval_coursera/config.py"; aisbench_args { "--mode"; "all" } }
+  new { name = "hit"; config = "repo:code/dev/aisbench/leval_coursera/config.py"; reset_prefix_cache = true; aisbench_args { "--mode"; "all" } }
+}
+''')
+    jobs = stages(deployment_for(plan, monkeypatch)["benchmark"])
+    assert [(j.id, j.reset_prefix_cache) for j in jobs] == [("accuracy-warm", False), ("accuracy-hit", True)]
+
+    calls = []
+    monkeypatch.setattr(benchmark, "service_network", lambda _cfg, _role: type("Net", (), {"address": "172.27.5.151"})())
+    monkeypatch.setattr(benchmark, "in_container", lambda host, box, *cmd: [host, box, *cmd])
+    monkeypatch.setattr(benchmark.subprocess, "run", lambda cmd, **_kw: calls.append(cmd))
+    benchmark._reset_prefix_cache({
+        "prefill": {"host": "p-host", "container": "p-box", "port": 18301},
+        "decode": {"host": "d-host", "container": "d-box", "port": 18302},
+    })
+    assert calls == [[
+        "p-host", "p-box", "curl", "--noproxy", "*", "-fsS", "-X", "POST", "--max-time", "30",
+        "http://172.27.5.151:18301/reset_prefix_cache?reset_running_requests=false&reset_external=false",
+    ]]

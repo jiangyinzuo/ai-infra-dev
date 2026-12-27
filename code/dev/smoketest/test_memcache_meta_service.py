@@ -312,9 +312,16 @@ def test_meta_service_starts_waits_and_records_ready_status(monkeypatch, tmp_pat
     def fake_popen(command, *args, **kwargs):
         return process if command == ["remote-launch"] else probe
 
+    def fake_run(command, *args, stdout=None, **kwargs):
+        events.append(("metrics", command))
+        if stdout is not None:
+            stdout.write(b"memcache_alloc_requests_total 4\n")
+        return subprocess.CompletedProcess(command, 0)
+
     monkeypatch.setattr(remote_process, "launch", launch)
     monkeypatch.setattr(remote_process, "in_container", in_container)
     monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(subprocess, "run", fake_run)
     monkeypatch.setattr(remote_process, "close_process", lambda proc, name, log: events.append(("close", proc, name, log)))
 
     config = _config()
@@ -333,8 +340,10 @@ def test_meta_service_starts_waits_and_records_ready_status(monkeypatch, tmp_pat
         assert active.log == tmp_path / "logs" / "memcache-meta.log"
         events.append(("benchmark",))
 
-    assert [event[0] for event in events] == ["launch", "helper", "check", "check", "benchmark", "close"]
+    assert [event[0] for event in events] == ["launch", "helper", "check", "check", "benchmark", "helper", "metrics", "close"]
     assert events[1][3][-5:] == (expected_ip, "30", "18650", "18651", "18652")
+    assert events[5][3][-1] == f"http://{expected_ip}:18652/metrics"
+    assert (tmp_path / "logs" / "memcache-meta-metrics.txt").read_text() == "memcache_alloc_requests_total 4\n"
 
     _, host, container, command, log, kwargs = events[0]
     assert (host, container) == ("prefill-host", "prefill-container")

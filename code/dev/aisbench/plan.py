@@ -20,6 +20,7 @@ class Stage:
     args: tuple[str, ...] = ()
     preparer: str | None = None
     source: str | None = None
+    reset_prefix_cache: bool = False
 
     @property
     def input_file(self) -> str:
@@ -105,18 +106,21 @@ def stages(settings: dict) -> list[Stage]:
         argv = tuple(task.get("aisbench_args", ()))
         if "--" in argv or any(arg == "--work-dir" or arg.startswith(("--work-dir=", "-w")) for arg in argv):
             raise ValueError(f"{name} 的 config 位置参数和 --work-dir 由编排器提供，请从 aisbench_args 移除冲突参数")
+        reset_prefix_cache = bool(task.get("reset_prefix_cache", False))
         if kind == "perf":
             batch = _integer_option(argv, "--batch-size")
             count = _integer_option(argv, "--num-prompts")
             prefix = "perf" if name == "perf" else f"perf-{name}"
             suffix = f"{batch:02}" if batch is not None else "auto"
             stage = Stage(f"{prefix}-c{suffix}", kind, config, batch, count, args=argv,
-                          preparer=task.get("preparer"), source=task.get("source"))
+                          preparer=task.get("preparer"), source=task.get("source"),
+                          reset_prefix_cache=reset_prefix_cache)
         else:
             label = "accuracy" if name == "accuracy" else f"accuracy-{name}"
             dataset = settings.get("gpqa_inputs", {}).get(label, task.get("gpqa_dataset"))
             stage = Stage(label, kind, config, gpqa_dataset=dataset, args=argv,
-                          preparer=task.get("preparer"), source=task.get("source"))
+                          preparer=task.get("preparer"), source=task.get("source"),
+                          reset_prefix_cache=reset_prefix_cache)
         if stage.id in ids:
             raise ValueError(f"重复的测评阶段 {stage.id}，请为不同调用指定不同的 name")
         ids.add(stage.id)

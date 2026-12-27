@@ -7,6 +7,8 @@ class Task {
   preparer: String(!isBlank)? = null
   // Relative path to a reusable source file under dataset_source_dir.
   source: String(!isBlank)? = null
+  // Optional: POST /reset_prefix_cache (local HBM only, keep external KV pool) before this task.
+  reset_prefix_cache: Boolean = false
   // One native ais_bench invocation. Each entry is a single argument, including values with spaces.
   aisbench_args: Listing<String>
 }

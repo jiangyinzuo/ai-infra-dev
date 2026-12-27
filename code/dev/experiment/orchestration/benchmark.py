@@ -45,6 +45,19 @@ from experiment.topology import backend_roles, client_role, endpoint_port
 from experiment.yaml_compat import YAMLError
 
 
+def _reset_prefix_cache(config: dict) -> None:
+    """Clear local HBM prefix cache on the prefill/server role while preserving external KV pools."""
+    role = "server" if "server" in config else "prefill"
+    node = config[role]
+    address = service_network(config, role).address
+    url = f"http://{address}:{node['port']}/reset_prefix_cache?reset_running_requests=false&reset_external=false"
+    command = in_container(
+        node["host"], node["container"], "curl", "--noproxy", "*", "-fsS", "-X", "POST", "--max-time", "30", url,
+    )
+    print(f"重置 {role} 本地 HBM 前缀缓存（保留外部 KV 池）：{url}", flush=True)
+    subprocess.run(command, stdin=subprocess.DEVNULL, check=True, timeout=45)
+
+
 def _run(
     host: str,
     container: str,
@@ -566,7 +579,8 @@ def main() -> int:
         for step, stage, _, command in commands:
             if args.reuse is not None:
                 _inject_resume(command, stage)
-            print(f"  Step {step} [{stage.id}]  {shlex.join(command)}")
+            suffix = "  [reset_prefix_cache]" if stage.reset_prefix_cache else ""
+            print(f"  Step {step} [{stage.id}]  {shlex.join(command)}{suffix}")
         return 0
     signal.signal(signal.SIGTERM, interrupt_on_signal)
     logs.mkdir(parents=True, exist_ok=True)
@@ -585,6 +599,8 @@ def main() -> int:
                               environment, config_file, host=node["host"], container=node["container"])
         print(f"Step {step} {args.group}/{label} started", flush=True)
         try:
+            if stage.reset_prefix_cache:
+                _reset_prefix_cache(config)
             pending.write_text(label + "\n", encoding="utf-8")
             pending.replace(active)
             status[label] = _run(

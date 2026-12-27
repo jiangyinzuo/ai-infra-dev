@@ -331,6 +331,26 @@ def _wait_ports_ready(
                     stream.close()
 
 
+def _collect_meta_metrics(
+    node: Mapping[str, Any],
+    address: str,
+    metrics_port: int | None,
+    output: Path,
+) -> None:
+    """Snapshot MemCache MetaService Prometheus metrics before teardown."""
+    if not metrics_port:
+        return
+    from .remote_process import in_container
+
+    command = in_container(
+        node["host"], node["container"], "curl", "--noproxy", "*", "-fsS",
+        "--max-time", "5", f"http://{address}:{metrics_port}/metrics",
+    )
+    with suppress(OSError, subprocess.SubprocessError):
+        with output.open("wb") as stream:
+            subprocess.run(command, stdin=subprocess.DEVNULL, stdout=stream, timeout=12, check=False)
+
+
 @contextmanager
 def hold_memcache_meta_service(
     config: Mapping[str, Any],
@@ -383,6 +403,7 @@ def hold_memcache_meta_service(
         label="run · 启动 MemCache MetaService",
     )
     print(f"等待 MemCache MetaService 就绪：{address}，端口 {','.join(map(str, ports))}", flush=True)
+    ready = False
     try:
         try:
             elapsed = _wait_ports_ready(node, checkout, address, ports, timeout, process, log, check)
@@ -398,6 +419,9 @@ def hold_memcache_meta_service(
             check()
         _write_launch_record(record, {**launch_payload, "status": "ready", "ready_seconds": round(elapsed, 3)})
         print(f"MemCache MetaService 就绪（{elapsed:.1f}s）", flush=True)
+        ready = True
         yield ActiveProcess(process, "MemCache MetaService", log)
     finally:
+        if ready and process.poll() is None:
+            _collect_meta_metrics(node, address, service["ports"].get("metrics"), logs / "memcache-meta-metrics.txt")
         close_process(process, "MemCache MetaService", log)

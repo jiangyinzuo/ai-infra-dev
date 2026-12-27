@@ -13,3 +13,5 @@ GPQA Diamond 原始文件位于共享盘：
 JSONL 每行需要包含 `Question`、`Correct Answer` 和三个 `Incorrect Answer` 字段。
 
 其他任务可以在任务计划中声明各自的 `source` 相对路径，并复用同一个 `dataset_source_dir`。文件型准备器通过 `DatasetPreparer.input_kind = "file"` 声明此输入类型。
+
+`leval_coursera/` 提供 L-Eval Coursera 长上下文多选题配置（`coursera.jsonl`，每篇长文稿下连续多道客观选择题，适合验证跨多 DCP block 的外部 KV 池写入与读回精度）；开启本地 `--enable-prefix-caching` 的部署可在后续任务设置 `reset_prefix_cache = true`，在执行前清理本地 HBM 前缀缓存并保留外部 KV 池。
