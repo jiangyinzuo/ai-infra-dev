@@ -9,7 +9,6 @@ import json
 import math
 import pathlib
 import re
-import shlex
 import subprocess
 import sys
 import threading
@@ -20,10 +19,9 @@ from datetime import datetime
 from functools import partial
 from ipaddress import IPv4Address
 
-from yaml import YAMLError
-
 _ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_ROOT / "code/dev"))
+sys.path.insert(0, str(_ROOT / "ssh"))
 
 from aisbench.plan import perf_stage_parts, stage_kind, stages, tasks
 from experiment.orchestration.run_registry import (
@@ -34,6 +32,8 @@ from experiment.orchestration.run_registry import (
 )
 from experiment.orchestration.run_source import accuracy_input, gpqa_result
 from experiment.records import launch_services, read_object
+from experiment.remote_process import on_host
+from experiment.yaml_compat import YAMLError
 
 
 def _read(*command: str, timeout: int = 5) -> bytes:
@@ -56,10 +56,7 @@ def _remote_metrics(host: str, address: IPv4Address, port: int, *, timeout: int 
     command = ["curl", "--noproxy", "*", "-fsS", "--max-time", str(timeout - 3), url]
     if container is not None:
         command = ["docker", "exec", "--", container, *command]
-    return _read(str(_ROOT / "ssh/ssh2"), "-T", "-oBatchMode=yes", "-oConnectTimeout=5",
-                 f"jiangyinzuo@{host}",
-                 shlex.join(command),
-                 timeout=timeout)
+    return _read(*on_host(host, *command), timeout=timeout)
 
 
 def _status(group_dir: pathlib.Path, mode: str, *options: str) -> dict:
