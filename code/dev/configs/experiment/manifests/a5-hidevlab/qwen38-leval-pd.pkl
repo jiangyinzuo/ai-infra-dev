@@ -1,0 +1,128 @@
+amends "../../platforms/a5-pd.pkl"
+
+import "../../../memcache.pkl" as memcache
+import "../../sites/hidevlab.pkl" as site
+import "../../../vllm-ascend/pd-hisparse/connectors.pkl" as connectors
+import "../../../vllm-ascend/model_loader.pkl" as modelLoader
+
+// HideVLab A5 Qwen3.8-Flash-Next 双机 P/D + MemCache + LEval_coursera（warm + reset_prefix_cache + hit）通用模板。
+// 通过 --worktree / --group 指定源码分支与并行组；kv_port 避开 Linux 临时端口段（32768-60999）。
+local qwenModel = "/mnt/share/weight/Qwen3.8-Flash-Next-w4a8-mxfp"
+
+runtime_dir = "~/ai-infra-dev-runtime-data/qwen38-leval-hidevlab"
+served_model = "qwen38"
+
+env {
+  ...site.env
+  ["PYTHONHASHSEED"] = "0"
+  ["VLLM_SERVER_DEV_MODE"] = "1"
+  ["VLLM_KV_CACHE_LAYOUT"] = "LBHNC"
+  ["VLLM_ENGINE_READY_TIMEOUT_S"] = "1800"
+}
+
+prefill {
+  host = site.prefill.host
+  port = site.prefill.port
+  rpc_port = site.prefill.rpc_port
+  kv_port = 26000
+  model = qwenModel
+}
+decode {
+  host = site.decode.host
+  port = site.decode.port
+  rpc_port = site.decode.rpc_port
+  kv_port = 26100
+  model = qwenModel
+}
+proxy { port = site.proxyPort }
+
+memcache_meta_service = (memcache.pool) {
+  `mmc-local.conf` {
+    ["ock.mmc.local_service.protocol"] = site.memcache_protocol
+  }
+}
+
+local function qwenBase(): Dynamic = (modelLoader.nfsModelLoader) {
+  quantization = "ascend"
+  `trust-remote-code` = true
+  `enable-expert-parallel` = true
+  `enable-prefix-caching` = true
+  `enforce-eager` = true
+  `api-server-count` = 1
+  `max-model-len` = 65536
+  `max-num-batched-tokens` = 8192
+  `max-num-seqs` = 16
+  `gpu-memory-utilization` = 0.85
+  `block-size` = 1024
+  `mamba-ssm-cache-dtype` = "bfloat16"
+  `engram-config` {
+    cpu_offload = true
+    dp_shared_memory = true
+  }
+  `additional-config` {
+    enable_fused_mc2 = 0
+  }
+}
+
+local function qwenMooncake(tp: Int, prefillDp: Int, prefillPcp: Int, decodeDp: Int): Dynamic = connectors.mooncake(
+  site.memcache_protocol,
+  true,
+  new Dynamic {
+    prefill { tp_size = tp; dp_size = prefillDp; pcp_size = prefillPcp; pp_size = 1 }
+    decode { tp_size = tp; dp_size = decodeDp; dcp_size = 1; pp_size = 1 }
+  },
+)
+
+local function qwenGroup(tp: Int, prefillDp: Int, prefillPcp: Int, decodeDp: Int): Dynamic = new {
+  prefill = (qwenBase()) {
+    `tensor-parallel-size` = tp
+    `data-parallel-size` = prefillDp
+    `prefill-context-parallel-size` = prefillPcp
+    `decode-context-parallel-size` = prefillPcp
+    `cp-kv-cache-interleave-size` = 1024
+    `kv-transfer-config` = connectors.multi(
+      "kv_producer",
+      List(
+        qwenMooncake(tp, prefillDp, prefillPcp, decodeDp),
+        connectors.ascendStore(false),
+      ),
+    )
+  }
+  decode = (qwenBase()) {
+    `tensor-parallel-size` = tp
+    `data-parallel-size` = decodeDp
+    `prefill-context-parallel-size` = 1
+    `decode-context-parallel-size` = 1
+    `kv-transfer-config` = (qwenMooncake(tp, prefillDp, prefillPcp, decodeDp)) {
+      kv_role = "kv_consumer"
+    }
+  }
+}
+
+groups {
+  // TP=2, num_kv_heads=2 → put_step=1（无 TP 副本，检验 stacked PCP+DCP 分片隔离）
+  ["tp2-pcp2-dcp2"] { ...qwenGroup(2, 2, 2, 4) }
+  // TP=4 > num_kv_heads=2 → put_step=2（含 TP 副本 + PLE/GDN 混合缓存组）
+  ["tp4-pcp2-dcp2"] { ...qwenGroup(4, 1, 2, 2) }
+}
+
+benchmark {
+  dataset_source_dir = "~/ai-infra-dev-runtime-data/datasets/leval"
+  tasks = new {
+    new {
+      name = "leval-warm"
+      config = "repo:code/dev/aisbench/leval_coursera/config.py"
+      preparer = "repo:code/dev/aisbench/leval_coursera/preparer.py"
+      source = "coursera.jsonl"
+      aisbench_args { "--mode"; "all"; "--dump-eval-details"; "--num-prompts"; "45" }
+    }
+    new {
+      name = "leval-hit"
+      config = "repo:code/dev/aisbench/leval_coursera/config.py"
+      preparer = "repo:code/dev/aisbench/leval_coursera/preparer.py"
+      source = "coursera.jsonl"
+      reset_prefix_cache = true
+      aisbench_args { "--mode"; "all"; "--dump-eval-details"; "--num-prompts"; "45" }
+    }
+  }
+}
