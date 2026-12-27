@@ -160,6 +160,50 @@ def _serve(source):
             "status": state, "startup_status": record.get("status", startup), "elapsed_seconds": record.get("elapsed_seconds")}
 
 
+def _sync_remote_if_needed(path: Path) -> None:
+    from .remote_controller import (
+        is_remote_controller_process,
+        load_remote_controller,
+        remote_controller_state,
+        sync_remote_artifacts,
+    )
+
+    if is_remote_controller_process():
+        return
+    root = path if load_remote_controller(path) is not None else (
+        path.parent if load_remote_controller(path.parent) is not None else None
+    )
+    if root is None or (root / ".remote-synced").is_file():
+        return
+    record = load_remote_controller(root)
+    if record is None:
+        return
+    state, _ = remote_controller_state(record)
+    terminal = state in {"finished", "stopped", "failed", "interrupted"}
+    if sync_remote_artifacts(root, include_logs=terminal) and terminal:
+        (root / ".remote-synced").write_text(state + "\n", encoding="utf-8")
+
+
+def _remote_controller_info(source: RunSource) -> dict | None:
+    from .remote_controller import (
+        is_remote_controller_process,
+        load_remote_controller,
+        remote_controller_state,
+    )
+
+    if is_remote_controller_process() or source.group_dir is None:
+        return None
+    root = source.group_dir.parent
+    record = load_remote_controller(root)
+    if record is None:
+        return None
+    if (root / ".remote-synced").is_file():
+        state = (root / ".remote-synced").read_text(encoding="utf-8").strip() or "finished"
+    else:
+        state, _ = remote_controller_state(record)
+    return {"host": record.host, "unit": record.unit, "state": state, "remote_dir": record.remote_dir}
+
+
 def _inputs(args):
     if args.source is None:
         from .run_registry import discover
@@ -167,6 +211,7 @@ def _inputs(args):
         return discover(args.unit, system=args.system, mode=args.mode, stage=args.stage)
     path = Path(args.source).expanduser()
     if path.is_dir():
+        _sync_remote_if_needed(path)
         if groups := experiment_sources(path, mode=args.mode, stage=args.stage):
             return groups
         if stage_kind(path.name) and args.stage in {None, path.name} and (
@@ -230,9 +275,8 @@ def _log_paths(source: RunSource) -> dict[str, str | list[str]]:
 def _history(mode: str) -> list[dict]:
     import sys
 
-    import yaml
-
     from ..deployment import load_snapshot
+    from ..yaml_compat import YAMLError
     from .deadline import controller_state
     from .history_results import group_results, summary_rows
     from .run_registry import historical_runs, registered_runs, state_dir
@@ -240,11 +284,12 @@ def _history(mode: str) -> list[dict]:
     reports = []
     for output in historical_runs() | registered_runs(state_dir()):
         try:
+            _sync_remote_if_needed(output)
             run_id = (output / "run-id").read_text().strip()
             config = load_snapshot(output / "deployment.yaml")
             status = controller_state(output)
             hosts = {f"{role}_host": config[role]["host"] for role in backend_roles(config) if role in config}
-        except (OSError, ValueError, TypeError, KeyError, yaml.YAMLError) as error:
+        except (OSError, ValueError, TypeError, KeyError, YAMLError) as error:
             print(f"{output}: {error}", file=sys.stderr)
             continue
         benchmark = config.get("benchmark", {})
@@ -328,6 +373,8 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                 report = {"unit": source.unit, "group": source.group, "error": str(error)}
             if paths := _log_paths(source):
                 report["log_paths"] = paths
+            if remote_info := _remote_controller_info(source):
+                report["remote_controller"] = remote_info
             reports.append(report)
     except errors as error:
         parser.error(str(error))

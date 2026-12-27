@@ -10,10 +10,10 @@ import tarfile
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
-import yaml
 from aisbench.config_files import config_files
 from aisbench.plan import Stage
 from experiment.records import launch_services
+from experiment.yaml_compat import safe_load
 
 _ARCHIVE = "aisbench-results.tar.gz"
 _GPQA = "GPQA_diamond"
@@ -255,7 +255,7 @@ def check_resume_config(previous: Path, stage: Stage, config_file: Path, scenari
         saved = (previous / f"{role}.yaml").read_bytes()
         current = scenario.read_bytes() if isinstance(scenario, Path) else scenario
         # 配置由 Pkl 生成后，格式和字段顺序可以不同，但值及其类型必须相同。
-        if saved != current and json.dumps(yaml.safe_load(saved), sort_keys=True) != json.dumps(yaml.safe_load(current), sort_keys=True):
+        if saved != current and json.dumps(safe_load(saved), sort_keys=True) != json.dumps(safe_load(current), sort_keys=True):
             raise ValueError(f"续跑要求部署配置一致：{role}.yaml")
     previous_args = ()  # Legacy runs used the fixed --mode all --dump-eval-details command.
     if recorded is not None:

@@ -1,6 +1,7 @@
 """脚本之间的就绪交接，以及 SSH 容器进程的启动与回收。"""
 
 import hashlib
+import json
 import os
 import select
 import shlex
@@ -18,9 +19,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "ssh"))
 from container_command import container_exec
+from ssh_common.config import REMOTE_USER
 from ssh_common.remote import REPO_ROOT, ssh_arguments
 
 CLEANUP_FAILED = 70
+CONTROLLER_HOST_ENV = "AI_INFRA_CONTROLLER_HOST"
+PEER_HOSTS_ENV = "AI_INFRA_PEER_HOSTS"
 
 
 def checkout_path(home: Path) -> Path:
@@ -112,7 +116,35 @@ class CleanupError(RuntimeError):
     """远端进程或资源的回收未获确认。"""
 
 
+def _peer_target(host: str) -> tuple[str, int | None] | None:
+    raw = os.environ.get(PEER_HOSTS_ENV)
+    if not raw:
+        return None
+    try:
+        mapping = json.loads(raw)
+    except ValueError:
+        return None
+    entry = mapping.get(host) if isinstance(mapping, dict) else None
+    if not isinstance(entry, dict) or not entry.get("hostname"):
+        return None
+    port = entry.get("port")
+    return str(entry["hostname"]), int(port) if port is not None else None
+
+
 def on_host(host: str, *command: str) -> list[str]:
+    if os.environ.get(CONTROLLER_HOST_ENV) == host:
+        return list(command)
+    if target := _peer_target(host):
+        hostname, port = target
+        args = [
+            "ssh", "-T", "-oBatchMode=yes", "-oConnectTimeout=8",
+            "-oServerAliveInterval=15", "-oServerAliveCountMax=3",
+            "-oStrictHostKeyChecking=accept-new",
+        ]
+        if port is not None and port != 22:
+            args.extend(["-p", str(port)])
+        args.extend([f"{REMOTE_USER}@{hostname}", shlex.join(command)])
+        return args
     transport = ssh_arguments(host, shlex.join(command), tty=False)
     transport[1:1] = ["-oBatchMode=yes", "-oConnectTimeout=8", "-oServerAliveInterval=15", "-oServerAliveCountMax=3"]
     return transport

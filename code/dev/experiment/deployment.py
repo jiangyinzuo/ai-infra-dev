@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import yaml
-
 from aisbench.plan import stages
 from pkl_config import evaluate
 from tiny_random import read_tiny_preset
@@ -14,6 +12,7 @@ from .coordinators import DEFAULT_COORDINATOR, EXAMPLE_PROXY, coordinator_spec
 from .image_selection import BuildIterator, HostProber, resolve_deployment_images
 from .network import deployment_networks
 from .topology import backend_roles
+from .yaml_compat import safe_load
 
 SCHEMA_PATH = Path(__file__).resolve().parents[1] / "configs/experiment/schema.pkl"
 _REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -89,7 +88,7 @@ def load_deployment(
 
 def load_snapshot(path: Path) -> dict:
     """Read the resolved deployment manifest stored in a runtime directory."""
-    config = yaml.safe_load(path.read_bytes())
+    config = safe_load(path.read_bytes())
     if not isinstance(config, dict):
         raise TypeError(f"{path} 必须是展开后的部署清单")
     if backend_roles(config) != ("server",) and config.get("coordinator") is None:

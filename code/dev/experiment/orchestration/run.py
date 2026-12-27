@@ -13,7 +13,6 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-import yaml
 from ssh_common.terminal import color, title
 
 from aisbench.plan import numbered_stages, stages
@@ -40,7 +39,8 @@ from ..remote_process import (
 )
 from ..topology import backend_roles, client_role
 from ..vllm_serve_config_validate import validate_vllm_serve_group
-from . import benchmark, host_prepare, source_prepare
+from ..yaml_compat import safe_dump
+from . import benchmark, host_prepare, remote_controller, source_prepare
 from .deadline import ReturnDeadline, ReturnTimeReached
 from .run_registry import register
 from .systemd_source import launching_service
@@ -107,7 +107,7 @@ def _plan(args: argparse.Namespace, config: dict, source: dict) -> _Plan:
         if len(requested) != 1 or not any(s.id == args.stage and benchmark.full_gpqa_stage(s) for s in measurements):
             raise ValueError("--reuse 需要指定 --group（仅限一个）和可复用的 GPQA --stage")
         previous = args.reuse.expanduser().resolve() / requested[0]
-        if not (previous / "aisbench-results.tar.gz").is_file():
+        if not benchmark.has_recoverable_archive(previous):
             raise ValueError(f"未找到 GPQA 续跑归档：{previous / 'aisbench-results.tar.gz'}")
     return _Plan(selected, stage_ids, step, args.stage, previous, False)
 
@@ -231,7 +231,7 @@ def _setup(args: argparse.Namespace, config: dict, manifest: Path, runtime: Path
         if plan.reuse is not None:
             _validate_reuse(config, manifest.parent, runtime, plan, revisions, core_revisions, source_dirs)
     resolved = runtime / "deployment.yaml"
-    resolved.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
+    resolved.write_text(safe_dump(config, sort_keys=False), encoding="utf-8")
     source = {"ai_infra_dev_commit": driver, "source_manifest": str(manifest), "source_manifest_sha256": source_hash,
               "runtime_id": run_id, "groups": groups, "stage_ids": sorted(plan.stage_ids), "run_options": _options(args),
               "revisions": revisions, "core_revisions": core_revisions}
@@ -263,6 +263,7 @@ def _validate_reuse(config: dict, config_directory: Path, runtime: Path, plan: _
                     source_dirs: dict[str, Path]) -> None:
     if plan.reuse is None:
         return
+    benchmark.recover_archive(plan.reuse)
     group = plan.groups[0][1]
     stage = next(stage for stage in stages(config["benchmark"]) if stage.id == plan.stage)
     if not benchmark.full_gpqa_stage(stage):
@@ -311,6 +312,7 @@ def _execute_groups(args: argparse.Namespace, config: dict, manifest: Path, plan
     deadline = ReturnDeadline(logs, args.return_at)
     previous_handler = signal.signal(signal.SIGTERM, interrupt_on_signal)
     failed = False
+    result_code = 1
     try:
         (logs / "run-id").write_text(run_id + "\n", encoding="utf-8")
         entry = {**source, "run_invocation": _run_command(args, "--runtime-dir", logs)}
@@ -324,7 +326,8 @@ def _execute_groups(args: argparse.Namespace, config: dict, manifest: Path, plan
         deadline.check()
         checkouts = {role: checkout_path(Path(config[role]["home"])) for role in backend_roles(config)}
         source_manifest = source.get("source_manifest")
-        config_dir = Path(source_manifest).expanduser().resolve().parent if source_manifest else logs
+        source_dir = Path(source_manifest).expanduser().resolve().parent if source_manifest else None
+        config_dir = source_dir if source_dir is not None and source_dir.is_dir() else logs
         with hold_memcache_meta_service(config, [group for _, group in plan.groups], checkouts, logs,
                                         directory=config_dir, check=deadline.check) as memcache:
             background = (memcache,) if memcache is not None else ()
@@ -371,19 +374,22 @@ def _execute_groups(args: argparse.Namespace, config: dict, manifest: Path, plan
                 deadline.check()
                 if failed:
                     break
+        result_code = int(failed)
     except ReturnTimeReached as error:
         print(title(f"【run 停测】{error}"), flush=True)
-        return 124
+        result_code = 124
+        return result_code
     except KeyboardInterrupt:
-        return 130
+        result_code = 130
+        return result_code
     finally:
         signal.signal(signal.SIGTERM, previous_handler)
-        deadline.finish()
+        deadline.finish(exit_code=result_code)
         if not plan.serve_only and write_summary(logs, summary := logs / SUMMARY_NAME):
             print(summary, flush=True)
     if not failed:
         print(title(f"【run 完成】{logs}"), flush=True)
-    return int(failed)
+    return result_code
 
 
 def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
@@ -416,7 +422,7 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
 
     driver = require_controller_revision(source.get("ai_infra_dev_commit"))
     if source:
-        if (runtime / "return-time.json").exists():
+        if (runtime / "return-time.json").exists() or (runtime / remote_controller.REMOTE_CONTROLLER_FILE).exists():
             raise ValueError(f"{runtime} 已开始执行，请用 --config 开启新运行。可用 --step 重跑测评或用 --reuse 复用 GPQA 预测。")
         source_prepare.check_remote_controller(config, driver)
         if plan.stage_ids:
@@ -427,7 +433,8 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             _check_reuse(config, plan)
             if plan.reuse is not None:
                 original = source.get("source_manifest")
-                config_directory = Path(original).expanduser().resolve().parent if original else runtime
+                source_dir = Path(original).expanduser().resolve().parent if original else None
+                config_directory = source_dir if source_dir is not None and source_dir.is_dir() else runtime
                 _validate_reuse(
                     config, config_directory, runtime, plan, source.get("revisions", {}),
                     source.get("core_revisions", {}), _source_dirs(config, run_id),
@@ -445,5 +452,13 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         print(title(f"【环境就绪，等待 NPU】{runtime}"), flush=True)
         print(shlex.join(_run_command(args, "--runtime-dir", runtime)), flush=True)
         return 0
+    if not remote_controller.is_remote_controller_process():
+        peers, scope, reason = remote_controller.probe_remote_controller(config)
+        if peers is not None and scope is not None:
+            record = remote_controller.launch_remote_controller(
+                runtime, config, source, plan.reuse, args.return_at, peers, scope=scope,
+            )
+            return remote_controller.follow_remote_controller(runtime, record)
+        print(f"远端托管未启用（{reason}），回退本地执行", flush=True)
     print(title(f"【run · 实验目录】{runtime}（ai-infra-dev {driver}）"), flush=True)
     return _execute_groups(args, config, manifest, plan, source)

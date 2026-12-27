@@ -56,13 +56,13 @@ def gpqa_result(result: dict) -> bool:
 
 
 def _deployment(directory):
-    import yaml
+    from ..yaml_compat import YAMLError, safe_load
 
     path = directory / "deployment.yaml"
     if path.is_file():
         try:
-            return yaml.safe_load(path.read_bytes()) or {}
-        except yaml.YAMLError as error:
+            return safe_load(path.read_bytes()) or {}
+        except YAMLError as error:
             raise ValueError(f"{path}: {error}") from error
     return {}
 

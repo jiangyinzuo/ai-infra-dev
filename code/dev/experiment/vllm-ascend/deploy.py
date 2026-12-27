@@ -17,9 +17,8 @@ from math import prod
 from pathlib import Path
 from threading import Event
 
-import yaml
-
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from experiment.yaml_compat import YAMLError
 from experiment.cli import add_deployment_arguments, deployment_overrides
 from experiment.coordinators import (
     CoordinatorContext,
@@ -799,7 +798,7 @@ def main() -> int:
     except CleanupError as error:
         print(f"error: {error}", file=sys.stderr)
         return CLEANUP_FAILED
-    except (OSError, KeyError, TypeError, ValueError, RuntimeError, subprocess.SubprocessError, yaml.YAMLError) as error:
+    except (OSError, KeyError, TypeError, ValueError, RuntimeError, subprocess.SubprocessError, YAMLError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
     return 0

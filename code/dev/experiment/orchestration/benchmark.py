@@ -11,8 +11,6 @@ import tarfile
 import tempfile
 from pathlib import Path
 
-import yaml
-
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from aisbench.config_files import config_files
@@ -40,9 +38,11 @@ from experiment.remote_process import (
     in_container,
     interrupt_on_signal,
     launch,
+    on_host,
     synced_path,
 )
 from experiment.topology import backend_roles, client_role, endpoint_port
+from experiment.yaml_compat import YAMLError
 
 
 def _run(
@@ -94,20 +94,67 @@ def _commands(config, directory: Path, home: Path, run_id: str, results_dir: Pat
         )
 
 
-def _archive(decode, results: Path, group_dir: Path, logs: Path) -> int:
-    archive_path = Path(results.name) / group_dir
-    command = in_container(decode["host"], decode["container"], "tar", "-C", str(results.parent), "-czf", "-", "--", str(archive_path))
+def _archive_command(command: list[str], logs: Path, label: Path) -> int:
     with tempfile.NamedTemporaryFile(prefix="aisbench-results-", dir=logs, delete=False) as archive:
         partial = Path(archive.name)
         try:
             copy = subprocess.run(command, stdout=archive, timeout=240, check=False)
             if copy.returncode:
-                print(f"AISBench archive incomplete. Originals: {results / group_dir}", file=sys.stderr)
+                print(f"AISBench archive incomplete. Originals: {label}", file=sys.stderr)
                 return 1
             partial.replace(logs / "aisbench-results.tar.gz")
         finally:
             partial.unlink(missing_ok=True)
     return 0
+
+
+def _archive(decode, results: Path, group_dir: Path, logs: Path) -> int:
+    archive_path = Path(results.name) / group_dir
+    command = in_container(decode["host"], decode["container"], "tar", "-C", str(results.parent), "-czf", "-", "--", str(archive_path))
+    return _archive_command(command, logs, results / group_dir)
+
+
+def has_recoverable_archive(previous: Path) -> bool:
+    """Return True when a prior group either has its archive locally or can recover it from remote."""
+    if (previous / "aisbench-results.tar.gz").is_file():
+        return True
+    root = previous.parent
+    return (root / "deployment.yaml").is_file() and (root / "run-id").is_file() and (
+        previous.is_dir() or (root / "remote-controller.json").is_file()
+    )
+
+
+def recover_archive(previous: Path) -> Path:
+    """Ensure ``previous/aisbench-results.tar.gz`` exists locally, recovering from remote if interrupted."""
+    target = previous / "aisbench-results.tar.gz"
+    if target.is_file():
+        return target
+    root = previous.parent
+    manifest = root / "deployment.yaml"
+    run_id_file = root / "run-id"
+    if not (manifest.is_file() and run_id_file.is_file()):
+        raise ValueError(f"未找到 GPQA 续跑归档：{target}")
+    if (root / "remote-controller.json").is_file():
+        from experiment.orchestration.remote_controller import sync_remote_artifacts
+
+        sync_remote_artifacts(root, include_logs=True)
+        if target.is_file():
+            return target
+    old_config = load_snapshot(manifest)
+    old_run_id = run_id_file.read_text(encoding="utf-8").strip()
+    old_client = old_config[client_role(old_config)]
+    home = Path(old_client["home"]) if old_client.get("home") else container_home(old_client)
+    results = experiment_directory(old_config, home, old_run_id) / "results"
+    previous.mkdir(parents=True, exist_ok=True)
+    group_dir = Path(previous.name)
+    archive_path = Path(results.name) / group_dir
+    if _archive(old_client, results, group_dir, previous) != 0:
+        # Container may be stopped or deleted after a host reboot; fall back to host $HOME directly.
+        host_cmd = on_host(old_client["host"], "tar", "-C", str(results.parent), "-czf", "-", "--", str(archive_path))
+        if _archive_command(host_cmd, previous, results / group_dir) != 0:
+            raise ValueError(f"无法从远端补拉 GPQA 续跑归档：{results / group_dir}")
+    print(f"已从远端补拉 GPQA 归档：{target}", flush=True)
+    return target
 
 
 def _archive_and_check(config, group_dir: Path, logs: Path, run_id: str) -> int:
@@ -566,6 +613,6 @@ if __name__ == "__main__":
     except CleanupError as error:
         print(error, file=sys.stderr)
         sys.exit(CLEANUP_FAILED)
-    except (OSError, KeyError, TypeError, ValueError, RuntimeError, subprocess.SubprocessError, tarfile.TarError, yaml.YAMLError) as error:
+    except (OSError, KeyError, TypeError, ValueError, RuntimeError, subprocess.SubprocessError, tarfile.TarError, YAMLError) as error:
         print(error, file=sys.stderr)
         sys.exit(1)

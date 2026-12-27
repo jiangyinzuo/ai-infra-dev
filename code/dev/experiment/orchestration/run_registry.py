@@ -57,13 +57,27 @@ def discover(unit: str | None, *, system: bool, mode: str, stage=None):
         unit += ".service"
     reports = []
     # Registry link names are chronological run IDs, independent of output directory names.
+    from .remote_controller import (
+        is_remote_controller_process,
+        load_remote_controller,
+        sync_remote_artifacts,
+    )
+
     for entry in sorted(_entries(state_dir()), reverse=True):
         output = entry.resolve()
-        running = controller_state(output) == "running"
+        remote = None if is_remote_controller_process() else load_remote_controller(output)
+        state = controller_state(output)
+        running = state in {"running", "stopping"}
+        if remote is not None and not (output / ".remote-synced").is_file():
+            terminal = state in {"finished", "stopped", "failed", "interrupted"}
+            if sync_remote_artifacts(output, include_logs=terminal) and terminal:
+                (output / ".remote-synced").write_text(state + "\n", encoding="utf-8")
         group = _group_link(output) if running else None
         if not unit and not group:
             continue
         service = read_object(output / "run-source.json").get("systemd", {})
+        if not service and remote is not None:
+            service = {"unit": remote.unit, "scope": remote.scope}
         if (unit or system) and service.get("scope") != scope:
             continue
         if unit and service.get("unit") != unit:

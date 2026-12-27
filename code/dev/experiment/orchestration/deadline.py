@@ -37,6 +37,21 @@ def _boot_id() -> str:
 
 def controller_state(output: Path) -> str:
     """Read the controller lifecycle without confusing a reused PID with the run."""
+    from .remote_controller import (
+        is_remote_controller_process,
+        load_remote_controller,
+        remote_controller_state,
+    )
+
+    if not is_remote_controller_process() and (record := load_remote_controller(output)) is not None:
+        try:
+            local_state = json.loads((output / _STATE).read_bytes())
+        except (FileNotFoundError, ValueError):
+            local_state = {}
+        if local_state.get("status") in {"finished", "stopped"}:
+            return local_state["status"]
+        state, _ = remote_controller_state(record)
+        return state
     try:
         state = json.loads((output / _STATE).read_bytes())
     except FileNotFoundError:
@@ -89,7 +104,16 @@ def _describe(value: str | None) -> str:
 
 def return_time(output: Path, at: datetime | None) -> None:
     """Read or update the live controller's local deadline."""
+    from .remote_controller import (
+        forward_return_time,
+        is_remote_controller_process,
+        load_remote_controller,
+    )
+
     output = output.expanduser().resolve()
+    if not is_remote_controller_process() and load_remote_controller(output) is not None:
+        forward_return_time(output, at)
+        return
     path = output / _STATE
     with _locked(output):
         try:
@@ -142,8 +166,10 @@ class ReturnDeadline:
         if elapsed:
             raise ReturnTimeReached(f"已到停测时间：{_describe(value)}")
 
-    def finish(self) -> None:
+    def finish(self, exit_code: int | None = None) -> None:
         with _locked(self.path.parent):
             state = json.loads(self.path.read_text(encoding="utf-8"))
             state["status"] = "stopped" if state["status"] == "stopping" else "finished"
+            if exit_code is not None:
+                state["exit_code"] = exit_code
             _write(self.path, state)
