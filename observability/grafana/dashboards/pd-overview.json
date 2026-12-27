@@ -623,7 +623,7 @@
           "id": 54,
           "type": "table",
           "title": "推理完整性异常汇总（触顶 / 提前截断 / 复读 / 乱码 / 空答）",
-          "description": "自动扫描已落盘预测文本：触顶截断（output_tokens ≥ max_out_len，偏长度预算提示）、提前截断（< max_out_len 未闭合 </think>，强告警）、复读死循环、乱码控制符、空最终回答。",
+          "description": "自动扫描已落盘预测文本：触顶截断（output_tokens ≥ max_out_len，偏长度预算提示）、提前截断（< max_out_len 未闭合 </think>，强告警）、复读死循环、乱码控制符、空最终回答。\n\n注意：AISBench 异常终止运行（流式断连被误记为 success=True 并被续跑复用）也可能导致截断思考（truncated_think_premature），详见 [ai-infra-dev#20](https://github.com/jiangyinzuo/ai-infra-dev/issues/20)。",
           "gridPos": {"x": 0, "y": 43, "w": 15, "h": 8},
           "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
           "targets": [
@@ -688,7 +688,7 @@
           "id": 55,
           "type": "timeseries",
           "title": "推理完整性异常数趋势",
-          "description": "实时与历史各阶段 5 类推理完整性异常题数变化。",
+          "description": "实时与历史各阶段 5 类推理完整性异常题数变化。注意：AISBench 异常终止运行也可能导致截断思考（truncated_think_premature），详见 [ai-infra-dev#20](https://github.com/jiangyinzuo/ai-infra-dev/issues/20)。",
           "gridPos": {"x": 15, "y": 43, "w": 9, "h": 8},
           "datasource": {"type": "prometheus", "uid": "pd-prometheus"},
           "fieldConfig": {"defaults": {"min": 0, "decimals": 0, "unit": "short"}},

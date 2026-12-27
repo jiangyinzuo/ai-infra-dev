@@ -17,6 +17,8 @@ from pathlib import Path, PurePosixPath
 
 ANOMALY_KINDS = (
     "truncated_think_max_len",
+    # Premature cutoffs (< max_out_len) can also come from interrupted AISBench streaming runs;
+    # see https://github.com/jiangyinzuo/ai-infra-dev/issues/20
     "truncated_think_premature",
     "repetition_loop",
     "garbled",
