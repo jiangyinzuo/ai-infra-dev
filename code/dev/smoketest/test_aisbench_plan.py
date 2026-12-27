@@ -234,7 +234,7 @@ def test_longctx_perf_manifests_fair_budgets_and_ablation_groups(monkeypatch):
             ],
             [
                 ("warmup", 16),
-                ("cold256k", 1), ("cold256k", 4), ("cold256k", 8), ("cold256k", 16),
+                ("cold256k", 1), ("cold256k", 8), ("cold256k", 16),
                 ("cold512k", 1), ("cold512k", 4), ("cold512k", 8),
                 ("prefix192k-warm", 1),
                 ("prefix192k-hit", 1), ("prefix192k-hit", 4), ("prefix192k-hit", 8),
@@ -257,6 +257,7 @@ def test_longctx_perf_manifests_fair_budgets_and_ablation_groups(monkeypatch):
         config = load_manifest_offline(manifest, monkeypatch)
         groups = config["groups"]
         assert list(groups) == expected_groups
+        assert config["env"]["VLLM_MOONCAKE_ABORT_REQUEST_TIMEOUT"] == "3600"
         assert config["memcache_meta_service"]["mmc-local.conf"]["ock.mmc.local_service.dram.size"] == "23GB"
 
         for name, group in groups.items():

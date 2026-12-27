@@ -18,6 +18,8 @@ required_op_symbols {
 env {
   ...site.env
   ["PYTHONHASHSEED"] = "0"
+  // 768K / 1M 长上下文排队耗时可能超过默认 480s，拉齐 mindie-motor-coord infer_timeout=3600s 避免 Push 超时误杀。
+  ["VLLM_MOONCAKE_ABORT_REQUEST_TIMEOUT"] = "3600"
 }
 prefill { ...site.prefill }
 decode { ...site.decode }

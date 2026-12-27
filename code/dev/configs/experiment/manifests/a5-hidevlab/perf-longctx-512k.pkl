@@ -23,6 +23,8 @@ required_op_symbols {
 env {
   ...site.env
   ["PYTHONHASHSEED"] = "0"
+  // 256K c=16 / 512K c=8 排队耗时超过默认 480s，拉齐 mindie-motor-coord infer_timeout=3600s 避免 Push 超时误杀。
+  ["VLLM_MOONCAKE_ABORT_REQUEST_TIMEOUT"] = "3600"
 }
 prefill { ...site.prefill }
 decode { ...site.decode }
@@ -77,7 +79,7 @@ local prefix192kPreparer = "repo:code/dev/aisbench/perf/prefix192k/preparer.py"
 benchmark {
   tasks = new {
     perfStage("warmup", "repo:code/dev/aisbench/perf/warmup/c16.py", warmupPreparer, 16)
-    for (n in List(1, 4, 8, 16)) {
+    for (n in List(1, 8, 16)) {
       perfStage("cold256k", "repo:code/dev/aisbench/perf/cold256k/c\(n.toString().padStart(2, "0")).py", cold256kPreparer, n)
     }
     for (n in List(1, 4, 8)) {
