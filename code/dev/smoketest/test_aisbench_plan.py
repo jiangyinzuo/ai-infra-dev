@@ -412,3 +412,48 @@ def test_longctx_decode_no_hisparse_manifest(monkeypatch):
         ("prefix192k-hit", 1), ("prefix192k-hit", 4), ("prefix192k-hit", 8),
     ]
     benchmark.configure_inputs(config, manifest.parent, {job.id for job in jobs})
+
+
+def test_longctx_decode_hisparse_longgen_manifest(monkeypatch):
+    import itertools
+
+    monkeypatch.syspath_prepend(str(DEV))
+    from aisbench.plan import perf_stage_parts, stages
+    from aisbench.prepare import load_preparer
+    from conftest import load_manifest_offline
+    from experiment.orchestration import benchmark
+
+    manifest = DEV / "configs/experiment/manifests/a5-hidevlab/perf-longctx-256k-decode-hisparse-longgen.pkl"
+    config = load_manifest_offline(manifest, monkeypatch)
+    assert list(config["groups"]) == [
+        "pcp2-dcp4-kvoffload-hisparse",
+        "pcp2-dcp4-kvoffload-no-hisparse",
+    ]
+    with_hs = config["groups"]["pcp2-dcp4-kvoffload-hisparse"]["decode"]["config"]
+    no_hs = config["groups"]["pcp2-dcp4-kvoffload-no-hisparse"]["decode"]["config"]
+    assert with_hs["max-model-len"] == no_hs["max-model-len"] == 270336
+    assert with_hs["kv-transfer-config"]["kv_connector"] == "MultiConnector"
+    d_hisparse = with_hs["kv-transfer-config"]["kv_connector_extra_config"]["connectors"][0]
+    assert with_hs["data-parallel-size"] * d_hisparse["kv_connector_extra_config"]["host_pool_gib"] == 512
+    assert no_hs["kv-transfer-config"]["kv_connector"] == "MooncakeConnectorV2"
+    assert "hisparse_config" not in no_hs["attention-config"]
+
+    jobs = stages(config["benchmark"])
+    assert [(perf_stage_parts(job.id), job.num_prompts) for job in jobs] == [
+        (("warmup", 16), 16),
+        (("decode256k-warm", 1), 1),
+        (("decode256k-hit", 1), 1),
+        (("decode256k-hit", 8), 8),
+        (("decode256k-hit", 16), 32),
+        (("decode256k-hit", 24), 24),
+    ]
+    benchmark.configure_inputs(config, manifest.parent, {job.id for job in jobs})
+
+    preparer = load_preparer(DEV / "aisbench/perf/decode256k/preparer.py")
+    ranges = sorted((cfg.row_offset, cfg.row_offset + cfg.request_count) for cfg in preparer.configs.values())
+    for (_, prev_end), (next_start, _) in itertools.pairwise(ranges):
+        assert prev_end <= next_start
+    for cfg in preparer.configs.values():
+        assert cfg.prefix_len % 512 == 0
+        assert cfg.request_size % 512 == 0
+        assert cfg.request_size + 2048 < 270336

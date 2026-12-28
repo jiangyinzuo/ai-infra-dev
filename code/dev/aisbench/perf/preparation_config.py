@@ -204,3 +204,24 @@ AGENT1M_SLICES: dict[str, SyntheticPreparationConfig] = {
         seed=8400, trust_remote_code=False, request_count=16, request_size=1019904, prefix_len=1015808, row_offset=5,
     ),
 }
+
+# Decode-bound 256K long-output workload: 248Ki (253,952) shared prefix + 8Ki (8,192) unique turn = 262,144 tokens
+# (exact multiple of 512 for DCP=4 alignment, 96.9% MemCache hit), paired with 2,048-token output to shift the
+# bottleneck onto Decode and expose HiSparse's 7x-10x Decode concurrency advantage over pure HBM (4 reqs max).
+DECODE256K_SLICES: dict[str, SyntheticPreparationConfig] = {
+    "synthetic_256k_decode_warm.jsonl": SyntheticPreparationConfig(
+        seed=8500, trust_remote_code=False, request_count=1, request_size=262144, prefix_len=253952, row_offset=0,
+    ),
+    "synthetic_256k_decode_c01.jsonl": SyntheticPreparationConfig(
+        seed=8500, trust_remote_code=False, request_count=1, request_size=262144, prefix_len=253952, row_offset=1,
+    ),
+    "synthetic_256k_decode_c08.jsonl": SyntheticPreparationConfig(
+        seed=8500, trust_remote_code=False, request_count=8, request_size=262144, prefix_len=253952, row_offset=2,
+    ),
+    "synthetic_256k_decode_c16.jsonl": SyntheticPreparationConfig(
+        seed=8500, trust_remote_code=False, request_count=32, request_size=262144, prefix_len=253952, row_offset=10,
+    ),
+    "synthetic_256k_decode_c24.jsonl": SyntheticPreparationConfig(
+        seed=8500, trust_remote_code=False, request_count=24, request_size=262144, prefix_len=253952, row_offset=42,
+    ),
+}
