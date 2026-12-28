@@ -1,0 +1,72 @@
+amends "../../platforms/a5-pd.pkl"
+import "../../../aisbench/plan-schema.pkl" as planSchema
+import "../../../memcache.pkl" as memcache
+import "../../sites/hidevlab.pkl" as site
+import "../../../vllm-ascend/pd-hisparse/profiles.pkl" as profiles
+import "../../../vllm-ascend/pd-hisparse/pcp-dcp-kvoffload.pkl" as pcpDcpKvoffload
+
+// HideVLab A5 长上下文多轮 Agent 高并发前缀复用吞吐实验（+DCP vs -DCP 端到端吞吐对比）。
+// 在 80GB 级显存预算（gpu-memory-utilization=0.80 -> 76.8 GiB/卡，等价 W8A8/MTP 或 80GB 卡）下，
+// 对比 DCP=4 / DCP=2 / DCP=1 在 512K (496Ki hit + 4Ki turn, c=16) 与 1M (992Ki hit + 4Ki turn, c=8)
+// 稳态并发下的批调度能力与端到端吞吐：DCP=1 受限于 1.56M/DP 槽位只能分 3-4 波串行，DCP=4 可单波满批并发。
+runtime_dir = "~/ai-infra-dev-runtime-data/glm53-perf-longctx-agent-hidevlab"
+vllm_worktree = "vllm-cd32c411e0"
+required_op_symbols {
+  "aclnnHisparseResolveResidency"
+  "aclnnKvQuantSparseFlashAttentionVllm"
+}
+env {
+  ...site.env
+  ["PYTHONHASHSEED"] = "0"
+  ["VLLM_MOONCAKE_ABORT_REQUEST_TIMEOUT"] = "3600"
+}
+prefill { ...site.prefill }
+decode { ...site.decode }
+proxy { port = site.proxyPort }
+memcache_meta_service = memcache.forPool(site.memcache_protocol, "23GB")
+
+local agentProfile: profiles.Profile = (profiles.a5) {
+  maxModelLen = 1048576
+  prefillMaxNumBatchedTokens = 32768
+  prefillGpuMemoryUtilization = 0.8
+  // Decode 4 x 128 GiB = 512 GiB HiSparse DRAM（约 10.74M tokens），确保 c=16@512K 与 c=8@1M 零 Decode 瓶颈。
+  hisparseHostPoolGib = 128
+}
+
+groups {
+  ["pcp2-dcp4-kvoffload"] { ...pcpDcpKvoffload.group(agentProfile, 2, 2, 2, 4, 4) }
+  ["pcp2-dcp2-kvoffload"] { ...pcpDcpKvoffload.group(agentProfile, 2, 2, 2, 2, 4) }
+  ["pcp2-kvoffload"] { ...pcpDcpKvoffload.group(agentProfile, 2, 2, 2, 1, 4) }
+}
+
+local function perfStage(
+  stageName: String,
+  configPath: String,
+  preparerPath: String,
+  batchSize: Int(this > 0),
+  numPrompts: Int(this > 0),
+): planSchema.Task = new {
+  name = stageName
+  config = configPath
+  preparer = preparerPath
+  aisbench_args {
+    "--mode"; "perf"; "--num-warmups"; "0"
+    "--batch-size"; "\(batchSize)"; "--num-prompts"; "\(numPrompts)"
+  }
+}
+
+local warmupPreparer = "repo:code/dev/aisbench/perf/warmup/preparer.py"
+local agent512kPreparer = "repo:code/dev/aisbench/perf/agent512k/preparer.py"
+local agent1mPreparer = "repo:code/dev/aisbench/perf/agent1m/preparer.py"
+
+benchmark {
+  tasks = new {
+    perfStage("warmup", "repo:code/dev/aisbench/perf/warmup/c16.py", warmupPreparer, 16, 16)
+    perfStage("agent512k-warm", "repo:code/dev/aisbench/perf/agent512k/warm.py", agent512kPreparer, 1, 1)
+    perfStage("agent512k-hit", "repo:code/dev/aisbench/perf/agent512k/c08.py", agent512kPreparer, 8, 8)
+    perfStage("agent512k-hit", "repo:code/dev/aisbench/perf/agent512k/c16.py", agent512kPreparer, 16, 32)
+    perfStage("agent1m-warm", "repo:code/dev/aisbench/perf/agent1m/warm.py", agent1mPreparer, 1, 1)
+    perfStage("agent1m-hit", "repo:code/dev/aisbench/perf/agent1m/c04.py", agent1mPreparer, 4, 4)
+    perfStage("agent1m-hit", "repo:code/dev/aisbench/perf/agent1m/c08.py", agent1mPreparer, 8, 16)
+  }
+}

@@ -8,6 +8,7 @@ class Profile {
   maxModelLen: Int(this > 0) = 73728
   maxNumBatchedTokens: Int(this > 0) = 8192
   prefillMaxNumBatchedTokens: Int(this > 0)? = null
+  prefillGpuMemoryUtilization: Float(this > 0 && this <= 1)? = null
   hisparseHostPoolGib: Int(this > 0) = 64
   transferProtocol: String? = null
   decodeEnforceEager: Boolean? = null
@@ -35,6 +36,9 @@ function prefillBase(profile: Profile): Dynamic = (baseServe(profile)) {
   `enforce-eager` = true
   when (profile.prefillMaxNumBatchedTokens != null) {
     `max-num-batched-tokens` = profile.prefillMaxNumBatchedTokens
+  }
+  when (profile.prefillGpuMemoryUtilization != null) {
+    `gpu-memory-utilization` = profile.prefillGpuMemoryUtilization
   }
 }
 

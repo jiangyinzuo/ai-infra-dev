@@ -331,3 +331,49 @@ def test_longctx_1m_batch_ablation_manifest(monkeypatch):
         ("warmup", 16), ("cold768k", 1), ("cold1m", 1), ("cold1m", 2),
     ]
     benchmark.configure_inputs(config, manifest.parent, {job.id for job in jobs})
+
+
+def test_longctx_agent_throughput_manifest(monkeypatch):
+    import itertools
+
+    monkeypatch.syspath_prepend(str(DEV))
+    from aisbench.plan import perf_stage_parts, stages
+    from aisbench.prepare import load_preparer
+    from conftest import load_manifest_offline
+    from experiment.orchestration import benchmark
+
+    manifest = DEV / "configs/experiment/manifests/a5-hidevlab/perf-longctx-agent-throughput.pkl"
+    config = load_manifest_offline(manifest, monkeypatch)
+    assert list(config["groups"]) == ["pcp2-dcp4-kvoffload", "pcp2-dcp2-kvoffload", "pcp2-kvoffload"]
+    for name, expected_dcp in (("pcp2-dcp4-kvoffload", 4), ("pcp2-dcp2-kvoffload", 2), ("pcp2-kvoffload", 1)):
+        group = config["groups"][name]
+        prefill = group["prefill"]["config"]
+        decode = group["decode"]["config"]
+        assert prefill["max-model-len"] == decode["max-model-len"] == 1048576
+        assert prefill["max-num-batched-tokens"] == 32768
+        assert prefill["gpu-memory-utilization"] == 0.8
+        assert decode["gpu-memory-utilization"] == 0.9
+        assert prefill["decode-context-parallel-size"] == expected_dcp
+        d_hisparse = decode["kv-transfer-config"]["kv_connector_extra_config"]["connectors"][0]
+        assert decode["data-parallel-size"] * d_hisparse["kv_connector_extra_config"]["host_pool_gib"] == 512
+
+    jobs = stages(config["benchmark"])
+    assert [(perf_stage_parts(job.id), job.num_prompts) for job in jobs] == [
+        (("warmup", 16), 16),
+        (("agent512k-warm", 1), 1),
+        (("agent512k-hit", 8), 8),
+        (("agent512k-hit", 16), 32),
+        (("agent1m-warm", 1), 1),
+        (("agent1m-hit", 4), 4),
+        (("agent1m-hit", 8), 16),
+    ]
+    benchmark.configure_inputs(config, manifest.parent, {job.id for job in jobs})
+
+    for name in ("agent512k", "agent1m"):
+        preparer = load_preparer(DEV / f"aisbench/perf/{name}/preparer.py")
+        ranges = sorted((cfg.row_offset, cfg.row_offset + cfg.request_count) for cfg in preparer.configs.values())
+        for (_, prev_end), (next_start, _) in itertools.pairwise(ranges):
+            assert prev_end <= next_start
+        for cfg in preparer.configs.values():
+            assert cfg.prefix_len % 512 == 0
+            assert cfg.request_size % 512 == 0

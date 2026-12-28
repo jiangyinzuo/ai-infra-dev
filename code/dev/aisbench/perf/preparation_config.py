@@ -176,3 +176,31 @@ PREFIX768K_SLICES: dict[str, SyntheticPreparationConfig] = {
         seed=8200, trust_remote_code=False, request_count=2, request_size=1024000, prefix_len=786432, row_offset=2,
     ),
 }
+
+# Multi-turn 512K agent workload: 496Ki (507,904) shared prefix + 4Ki (4,096) unique turn = 512,000 tokens
+# (exact multiple of 512 for DCP=1/2/4 alignment), sustained steady-state c=16 (32 prompts).
+AGENT512K_SLICES: dict[str, SyntheticPreparationConfig] = {
+    "synthetic_512k_agent_warm.jsonl": SyntheticPreparationConfig(
+        seed=8300, trust_remote_code=False, request_count=1, request_size=512000, prefix_len=507904, row_offset=0,
+    ),
+    "synthetic_512k_agent_c08.jsonl": SyntheticPreparationConfig(
+        seed=8300, trust_remote_code=False, request_count=8, request_size=512000, prefix_len=507904, row_offset=1,
+    ),
+    "synthetic_512k_agent_c16.jsonl": SyntheticPreparationConfig(
+        seed=8300, trust_remote_code=False, request_count=32, request_size=512000, prefix_len=507904, row_offset=9,
+    ),
+}
+
+# Multi-turn 1M agent workload: 992Ki (1,015,808) shared prefix + 4Ki (4,096) unique turn = 1,019,904 tokens
+# (exact multiple of 512 under 1,048,576), sustained steady-state c=8 (16 prompts).
+AGENT1M_SLICES: dict[str, SyntheticPreparationConfig] = {
+    "synthetic_1m_agent_warm.jsonl": SyntheticPreparationConfig(
+        seed=8400, trust_remote_code=False, request_count=1, request_size=1019904, prefix_len=1015808, row_offset=0,
+    ),
+    "synthetic_1m_agent_c04.jsonl": SyntheticPreparationConfig(
+        seed=8400, trust_remote_code=False, request_count=4, request_size=1019904, prefix_len=1015808, row_offset=1,
+    ),
+    "synthetic_1m_agent_c08.jsonl": SyntheticPreparationConfig(
+        seed=8400, trust_remote_code=False, request_count=16, request_size=1019904, prefix_len=1015808, row_offset=5,
+    ),
+}
