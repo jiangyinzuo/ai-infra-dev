@@ -377,3 +377,38 @@ def test_longctx_agent_throughput_manifest(monkeypatch):
         for cfg in preparer.configs.values():
             assert cfg.prefix_len % 512 == 0
             assert cfg.request_size % 512 == 0
+
+
+def test_longctx_decode_no_hisparse_manifest(monkeypatch):
+    monkeypatch.syspath_prepend(str(DEV))
+    from aisbench.plan import perf_stage_parts, stages
+    from conftest import load_manifest_offline
+    from experiment.orchestration import benchmark
+
+    manifest = DEV / "configs/experiment/manifests/a5-hidevlab/perf-longctx-256k-decode-hisparse.pkl"
+    config = load_manifest_offline(manifest, monkeypatch)
+    assert list(config["groups"]) == [
+        "pcp2-dcp4-kvoffload-hisparse",
+        "pcp2-dcp4-kvoffload-no-hisparse",
+        "pcp2-dcp4-kvoffload-no-hisparse-512k",
+    ]
+    with_hs = config["groups"]["pcp2-dcp4-kvoffload-hisparse"]["decode"]["config"]
+    no_hs = config["groups"]["pcp2-dcp4-kvoffload-no-hisparse"]["decode"]["config"]
+    assert with_hs["kv-transfer-config"]["kv_connector"] == "MultiConnector"
+    assert "hisparse_config" in with_hs["attention-config"]
+    assert no_hs["kv-transfer-config"]["kv_connector"] == "MooncakeConnectorV2"
+    assert no_hs["kv-transfer-config"]["kv_connector_extra_config"]["use_layerwise"] is True
+    assert "hisparse_config" not in no_hs["attention-config"]
+    assert no_hs["tensor-parallel-size"] == with_hs["tensor-parallel-size"] == 2
+    assert no_hs["data-parallel-size"] == with_hs["data-parallel-size"] == 4
+    assert no_hs["decode-context-parallel-size"] == with_hs["decode-context-parallel-size"] == 1
+    assert config["groups"]["pcp2-dcp4-kvoffload-no-hisparse-512k"]["decode"]["config"]["max-model-len"] == 532480
+
+    jobs = stages(config["benchmark"])
+    assert [perf_stage_parts(job.id) for job in jobs] == [
+        ("warmup", 16),
+        ("cold256k", 1), ("cold256k", 4), ("cold256k", 8),
+        ("prefix192k-warm", 1),
+        ("prefix192k-hit", 1), ("prefix192k-hit", 4), ("prefix192k-hit", 8),
+    ]
+    benchmark.configure_inputs(config, manifest.parent, {job.id for job in jobs})

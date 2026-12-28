@@ -73,3 +73,32 @@ function group(
   prefill = module.prefill(profile, tp, prefillDp, prefillPcp, prefillDcp, decodeDp)
   decode = module.decode(profile, tp, prefillDp, prefillPcp, decodeDp)
 }
+
+function decodeNoHisparse(
+  profile: profiles.Profile,
+  tp: Int(this > 0),
+  prefillDp: Int(this > 0),
+  prefillPcp: Int(this > 0),
+  decodeDp: Int(this > 0),
+): Dynamic = (profiles.decodeBase(profile)) {
+  `tensor-parallel-size` = tp
+  `data-parallel-size` = decodeDp
+  `prefill-context-parallel-size` = 1
+  `decode-context-parallel-size` = 1
+  `kv-transfer-config` = (mooncake(profile, tp, prefillDp, prefillPcp, decodeDp)) {
+    kv_role = "kv_consumer"
+    kv_load_failure_policy = "fail"
+  }
+}
+
+function groupNoHisparse(
+  profile: profiles.Profile,
+  tp: Int(this > 0),
+  prefillDp: Int(this > 0),
+  prefillPcp: Int(this > 0),
+  prefillDcp: Int(this > 0),
+  decodeDp: Int(this > 0),
+): Dynamic = new {
+  prefill = module.prefill(profile, tp, prefillDp, prefillPcp, prefillDcp, decodeDp)
+  decode = module.decodeNoHisparse(profile, tp, prefillDp, prefillPcp, decodeDp)
+}

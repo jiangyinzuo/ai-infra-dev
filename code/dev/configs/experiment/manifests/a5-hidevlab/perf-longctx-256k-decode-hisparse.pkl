@@ -1,0 +1,72 @@
+amends "../../platforms/a5-pd.pkl"
+import "../../../aisbench/plan-schema.pkl" as planSchema
+import "../../../memcache.pkl" as memcache
+import "../../sites/hidevlab.pkl" as site
+import "../../../vllm-ascend/pd-hisparse/profiles.pkl" as profiles
+import "../../../vllm-ascend/pd-hisparse/pcp-dcp-kvoffload.pkl" as pcpDcpKvoffload
+
+// HideVLab A5：P 全开（PCP=2 + DCP=4 + KVOffload）下，D 节点开/关 HiSparse 同拓扑（TP=2, DP=4, DCP=1）消融清单。
+// D 关 HiSparse 后纯 HBM 单 DP 容量仅 ~399K tokens（HiSparse 96 GiB 池的 1/5）：
+// - 256K（max-model-len=270336）下同场对比 TPOT、c=8 并发排队与吞吐；
+// - 512K 组用于 --startup-only 实证 D 纯 HBM 在 512K 下物理无法启动。
+runtime_dir = "~/ai-infra-dev-runtime-data/glm53-perf-longctx-256k-decode-hisparse-hidevlab"
+vllm_worktree = "vllm-cd32c411e0"
+required_op_symbols {
+  "aclnnHisparseResolveResidency"
+  "aclnnKvQuantSparseFlashAttentionVllm"
+}
+env {
+  ...site.env
+  ["PYTHONHASHSEED"] = "0"
+  ["VLLM_MOONCAKE_ABORT_REQUEST_TIMEOUT"] = "3600"
+}
+prefill { ...site.prefill }
+decode { ...site.decode }
+proxy { port = site.proxyPort }
+memcache_meta_service = memcache.forPool(site.memcache_protocol, "23GB")
+
+local a5_256k: profiles.Profile = (profiles.a5) {
+  maxModelLen = 270336
+  prefillMaxNumBatchedTokens = 32768
+  hisparseHostPoolGib = 96
+}
+local a5_512k: profiles.Profile = (profiles.a5) {
+  maxModelLen = 532480
+  prefillMaxNumBatchedTokens = 32768
+  hisparseHostPoolGib = 96
+}
+
+groups {
+  ["pcp2-dcp4-kvoffload-hisparse"] { ...pcpDcpKvoffload.group(a5_256k, 2, 2, 2, 4, 4) }
+  ["pcp2-dcp4-kvoffload-no-hisparse"] { ...pcpDcpKvoffload.groupNoHisparse(a5_256k, 2, 2, 2, 4, 4) }
+  ["pcp2-dcp4-kvoffload-no-hisparse-512k"] { ...pcpDcpKvoffload.groupNoHisparse(a5_512k, 2, 2, 2, 4, 4) }
+}
+
+local function perfStage(
+  stageName: String,
+  configPath: String,
+  preparerPath: String,
+  n: Int(this > 0),
+): planSchema.Task = new {
+  name = stageName
+  config = configPath
+  preparer = preparerPath
+  aisbench_args { "--mode"; "perf"; "--num-warmups"; "0"; "--batch-size"; "\(n)"; "--num-prompts"; "\(n)" }
+}
+
+local warmupPreparer = "repo:code/dev/aisbench/perf/warmup/preparer.py"
+local cold256kPreparer = "repo:code/dev/aisbench/perf/cold256k/preparer.py"
+local prefix192kPreparer = "repo:code/dev/aisbench/perf/prefix192k/preparer.py"
+
+benchmark {
+  tasks = new {
+    perfStage("warmup", "repo:code/dev/aisbench/perf/warmup/c16.py", warmupPreparer, 16)
+    for (n in List(1, 4, 8)) {
+      perfStage("cold256k", "repo:code/dev/aisbench/perf/cold256k/c\(n.toString().padStart(2, "0")).py", cold256kPreparer, n)
+    }
+    perfStage("prefix192k-warm", "repo:code/dev/aisbench/perf/prefix192k/warm.py", prefix192kPreparer, 1)
+    for (n in List(1, 4, 8)) {
+      perfStage("prefix192k-hit", "repo:code/dev/aisbench/perf/prefix192k/c\(n.toString().padStart(2, "0")).py", prefix192kPreparer, n)
+    }
+  }
+}
