@@ -459,16 +459,25 @@ def sync_remote_artifacts(local_runtime: Path, *, include_logs: bool = False) ->
     return True
 
 
-def follow_remote_controller(local_runtime: Path, record: RemoteController) -> int:
+def follow_remote_controller(
+    local_runtime: Path,
+    record: RemoteController,
+    *,
+    tail_lines: int | None = None,
+) -> int:
     """Attach read-only to the remote controller log until exit; Ctrl-C detaches without stopping remote."""
+    if tail_lines is not None and tail_lines < 0:
+        raise ValueError("--lines 必须是非负整数")
     print(title(f"【run · 远端托管】{record.host} · {record.unit} ({record.scope})"), flush=True)
     print(f"  本地目录：{local_runtime}", flush=True)
     print(f"  远端目录：{record.host}:{record.remote_dir}", flush=True)
     print("  本地仅只读跟随（断电/Ctrl-C 均不中断远端）", flush=True)
     print(f"  查看状态：python3 code/dev experiment status {local_runtime}", flush=True)
+    print(f"  重新跟随：python3 code/dev experiment attach {local_runtime}", flush=True)
     print(f"  调整归还：python3 code/dev experiment return-time {local_runtime} --at <ISO8601>", flush=True)
     print(f"  提前停止：{record.stop_hint()}", flush=True)
 
+    tail_spec = f"-n {tail_lines}" if tail_lines else "-n +1"
     is_active_cmd = "systemctl --user is-active" if record.scope == "user" else "systemctl is-active"
     follow_script = "\n".join([
         "set -u",
@@ -481,7 +490,7 @@ def follow_remote_controller(local_runtime: Path, record: RemoteController) -> i
         '  sleep 0.2',
         'done',
         'touch "$log"',
-        'tail -n +1 -f "$log" &',
+        f'tail {tail_spec} -f "$log" &',
         'tail_pid=$!',
         'trap \'kill "$tail_pid" 2>/dev/null || true\' EXIT INT TERM HUP',
         'while true; do',
@@ -512,13 +521,14 @@ def follow_remote_controller(local_runtime: Path, record: RemoteController) -> i
                 process.wait()
         print(f"\n已断开本地跟随，远端实验仍在运行（{record.unit} @ {record.host}）。", flush=True)
         print(f"查看进度：python3 code/dev experiment status {local_runtime}", flush=True)
+        print(f"重新跟随：python3 code/dev experiment attach {local_runtime}", flush=True)
         print(f"调整归还：python3 code/dev experiment return-time {local_runtime} --at <ISO8601>", flush=True)
         return 130
 
     if returncode == 255:
         print(
             f"与远端控制器失联（{record.host}），远端可能已重启或网络中断；"
-            f"恢复后可用 experiment status {local_runtime} 检查并按需 --reuse 续跑",
+            f"恢复后可用 experiment attach {local_runtime} 重新跟随，或用 experiment status {local_runtime} 检查",
             file=sys.stderr, flush=True,
         )
         return 1
@@ -542,6 +552,17 @@ def follow_remote_controller(local_runtime: Path, record: RemoteController) -> i
                 file=sys.stderr, flush=True,
             )
     return final_code
+
+
+def attach_remote_controller(local_runtime: Path, *, tail_lines: int = 40) -> int:
+    """Re-attach read-only to an existing remote-hosted experiment directory."""
+    resolved = local_runtime.expanduser().resolve()
+    record = load_remote_controller(resolved)
+    if record is None and (parent_record := load_remote_controller(resolved.parent)) is not None:
+        resolved, record = resolved.parent, parent_record
+    if record is None:
+        raise ValueError(f"{local_runtime} 不是远端托管实验目录（缺少 {REMOTE_CONTROLLER_FILE}）")
+    return follow_remote_controller(resolved, record, tail_lines=tail_lines)
 
 
 def forward_return_time(local_runtime: Path, at: datetime | None) -> None:

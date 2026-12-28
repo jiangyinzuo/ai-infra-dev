@@ -390,3 +390,51 @@ def test_gpqa_questions_matches_aisbench_sequential_brace_substitution():
     # Row 0 rotates by 1 -> A=opt_a, B=opt_b, C=opt_c, D=ans_right; {A} in \vec{A} expands to opt_a.
     assert "(\\vecopt_a)?" in prompt
     assert gold == "D"
+
+
+def test_experiment_attach_cli_reattaches_with_tail_lines_and_rejects_local_dir(tmp_path, monkeypatch, capsys):
+    import runpy
+
+    monkeypatch.syspath_prepend(str(REPO))
+    monkeypatch.syspath_prepend(str(SSH))
+    monkeypatch.syspath_prepend(str(DEV))
+    from experiment import cli as experiment_cli
+    from experiment.orchestration import remote_controller
+
+    local_runtime = tmp_path / "run"
+    local_runtime.mkdir()
+    with pytest.raises(ValueError, match="不是远端托管实验目录"):
+        remote_controller.attach_remote_controller(local_runtime)
+
+    record = remote_controller.RemoteController("hidevlab-4-52", "ai-infra-dev-exp-attach.service", "system", "/remote/ctrl", {})
+    (local_runtime / remote_controller.REMOTE_CONTROLLER_FILE).write_text(json.dumps(record.to_dict()))
+
+    popen_cmds = []
+
+    def fake_popen(cmd, **_kwargs):
+        popen_cmds.append(cmd)
+        return _FakeFollowProcess(returncode=0)
+
+    synced = []
+    monkeypatch.setattr(remote_controller, "on_host", lambda host, *a: [host, *a])
+    monkeypatch.setattr(remote_controller.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(remote_controller, "remote_controller_state", lambda _r: ("finished", 0))
+    monkeypatch.setattr(remote_controller, "sync_remote_artifacts", lambda p, include_logs=True: synced.append((p, include_logs)) or True)
+
+    main_mod = runpy.run_path(str(DEV / "__main__.py"))
+    args, parser = main_mod["parse_args"](["experiment", "attach", str(local_runtime)])
+    assert experiment_cli.execute(args, parser) == 0
+    assert "tail -n 40 -f" in popen_cmds[0][3]
+    assert synced == [(local_runtime.resolve(), True)]
+    assert (local_runtime / ".remote-synced").read_text().strip() == "finished"
+    assert f"experiment attach {local_runtime.resolve()}" in capsys.readouterr().out
+
+    # Group subdirectory resolves to its parent run directory; --lines 0 streams from line 1; negative --lines fails.
+    group_dir = local_runtime / "pcp2-dcp4-kvoffload"
+    group_dir.mkdir()
+    args_full, parser_full = main_mod["parse_args"](["experiment", "attach", str(group_dir), "-n", "0"])
+    assert experiment_cli.execute(args_full, parser_full) == 0
+    assert "tail -n +1 -f" in popen_cmds[1][3]
+    assert synced[-1] == (local_runtime.resolve(), True)
+    with pytest.raises(ValueError, match="非负整数"):
+        remote_controller.attach_remote_controller(local_runtime, tail_lines=-1)

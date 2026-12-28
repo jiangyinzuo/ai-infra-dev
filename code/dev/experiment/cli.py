@@ -87,6 +87,11 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     deadline.add_argument("run_dir", type=Path, metavar="RUN_DIR", help="实验目录（可通过 status -a 查询）")
     deadline.add_argument("--at", type=parse_return_at, metavar="TIME", help="新归还时间，省略则只查询")
     deadline.set_defaults(command_parser=deadline)
+    attach = commands.add_parser("attach", help="重新只读跟随远端托管实验的实时日志（Ctrl-C 仅断开跟随）")
+    attach.add_argument("run_dir", type=Path, metavar="RUN_DIR", help="实验目录（可通过 status -a 查询）")
+    attach.add_argument("-n", "--lines", type=int, default=40,
+                        help="重连时先显示最近 N 行历史日志（默认 40；0 表示从头完整输出）")
+    attach.set_defaults(command_parser=attach)
     status = commands.add_parser("status", help="查看实验状态、AISBench 进度和本地服务日志路径")
     add_status_arguments(status)
     status.set_defaults(command_parser=status)
@@ -121,6 +126,10 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
 
         return_time(args.run_dir, args.at)
         return 0
+    if args.experiment_action == "attach":
+        from .orchestration.remote_controller import attach_remote_controller
+
+        return attach_remote_controller(args.run_dir, tail_lines=args.lines)
     from .orchestration.run import execute as run
 
     return run(args, parser)
