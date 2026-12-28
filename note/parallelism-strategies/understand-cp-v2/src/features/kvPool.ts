@@ -1310,7 +1310,7 @@ export function buildLayerwiseLeaderMatrix(
           ownerStage: {
             state: 'pass',
             fn: '_is_layerwise_save_owner',
-            role: '卡级门控 · 全员放行',
+            role: '卡级筛选 · 全员放行',
             expr: 'pcp_size > 1 and not _group_uses_dcp_keys(gid) ⇒ return True',
             detail: '不走 _is_layerwise_save_leader 静态选主（不再压给 pcp_rank=0），所有卡全部放行给下一级按 Block 均摊',
           },
@@ -1398,7 +1398,7 @@ export function buildLayerwiseLeaderMatrix(
           ownerStage: {
             state: 'pass',
             fn: '_is_layerwise_save_owner',
-            role: '卡级门控 · 全员放行',
+            role: '卡级筛选 · 全员放行',
             expr: 'pcp_size > 1 and not _group_uses_dcp_keys(gid) ⇒ return True',
             detail: '不走 _is_layerwise_save_leader 静态选主，全部 PCP×TP 卡放行进入 _layerwise_save_mask',
           },
@@ -1474,7 +1474,7 @@ export function buildLayerwiseLeaderMatrix(
         ownerStage: {
           state: 'active',
           fn: '_is_layerwise_save_owner',
-          role: '卡级门控 · 全员独占写',
+          role: '卡级筛选 · 全员独占写',
           expr: 'group_id in sharded_mamba_group_ids ⇒ return True',
           detail: '状态头沿 (pcp_rank, tp_rank) 切分，每张卡状态互不重叠，直接 return True 全员写入',
         },
@@ -1562,7 +1562,7 @@ export function buildLayerwiseLeaderMatrix(
         ownerStage: {
           state: 'pass',
           fn: '_is_layerwise_save_owner',
-          role: '卡级门控 · 全员放行',
+          role: '卡级筛选 · 全员放行',
           expr: 'pcp_size > 1 and not _group_uses_dcp_keys(gid) ⇒ return True',
           detail: '纯 PCP 场景不做静态卡级过滤，全员放行并交给下一级 _layerwise_save_mask 块级分摊',
         },

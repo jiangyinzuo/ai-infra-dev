@@ -401,7 +401,7 @@ export function MemcacheKeyTable({
               }`}
             >
               <div className={styles.pipelineCardHead}>
-                <span className={styles.pipelineStepNum}>Stage 1 · 卡级门控</span>
+                <span className={styles.pipelineStepNum}>Stage 1 · 卡级筛选</span>
                 <code className={styles.pipelineFn}>{leaderMatrix.savePipeline.ownerStage.fn}</code>
                 <span
                   className={`${styles.pipelineStatePill} ${
