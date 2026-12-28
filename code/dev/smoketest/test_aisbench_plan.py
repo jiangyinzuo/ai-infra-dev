@@ -297,3 +297,37 @@ def test_longctx_perf_manifests_fair_budgets_and_ablation_groups(monkeypatch):
         ranges = sorted((cfg.row_offset, cfg.row_offset + cfg.request_count) for cfg in preparer.configs.values())
         for (_, prev_end), (next_start, _) in itertools.pairwise(ranges):
             assert prev_end <= next_start
+
+
+def test_longctx_1m_batch_ablation_manifest(monkeypatch):
+    monkeypatch.syspath_prepend(str(DEV))
+    from aisbench.plan import perf_stage_parts, stages
+    from conftest import load_manifest_offline
+    from experiment.orchestration import benchmark
+
+    manifest = DEV / "configs/experiment/manifests/a5-hidevlab/perf-longctx-1m-batch.pkl"
+    config = load_manifest_offline(manifest, monkeypatch)
+    expected_tiers = [
+        ("b48k", 49152), ("b64k", 65536), ("b72k", 73728),
+        ("b80k", 81920), ("b96k", 98304), ("b128k", 131072),
+    ]
+    assert list(config["groups"]) == [
+        f"{prefix}-{tag}"
+        for tag, _ in expected_tiers
+        for prefix in ("pcp2-dcp4-kvoffload", "pcp2-kvoffload")
+    ]
+    for tag, tokens in expected_tiers:
+        for prefix, expected_dcp in (("pcp2-dcp4-kvoffload", 4), ("pcp2-kvoffload", 1)):
+            group = config["groups"][f"{prefix}-{tag}"]
+            prefill = group["prefill"]["config"]
+            decode = group["decode"]["config"]
+            assert prefill["max-model-len"] == decode["max-model-len"] == 1048576
+            assert prefill["max-num-batched-tokens"] == tokens
+            assert decode["max-num-batched-tokens"] == 8192
+            assert prefill["prefill-context-parallel-size"] == 2
+            assert prefill["decode-context-parallel-size"] == expected_dcp
+    jobs = stages(config["benchmark"])
+    assert [perf_stage_parts(job.id) for job in jobs] == [
+        ("warmup", 16), ("cold768k", 1), ("cold1m", 1), ("cold1m", 2),
+    ]
+    benchmark.configure_inputs(config, manifest.parent, {job.id for job in jobs})

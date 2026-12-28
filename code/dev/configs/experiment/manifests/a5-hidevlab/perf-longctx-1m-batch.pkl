@@ -1,0 +1,74 @@
+amends "../../platforms/a5-pd.pkl"
+import "../../../aisbench/plan-schema.pkl" as planSchema
+import "../../../memcache.pkl" as memcache
+import "../../sites/hidevlab.pkl" as site
+import "../../../vllm-ascend/pd-hisparse/profiles.pkl" as profiles
+import "../../../vllm-ascend/pd-hisparse/pcp-dcp-kvoffload.pkl" as pcpDcpKvoffload
+
+// HideVLab A5 1M 大 chunk（max-num-batched-tokens）显存换速度消融清单。
+// 对比 pcp2-dcp4-kvoffload（DCP=4）与 pcp2-kvoffload（DCP=1）在更高 Prefill batch 下的可启动上限及端到端 TTFT/吞吐：
+// 随 max-num-batched-tokens 升高，激活显存挤压剩余 KV HBM，DCP=4 凭借近 3x 的 KV 显存效率可承载更大 chunk，压低切块数。
+runtime_dir = "~/ai-infra-dev-runtime-data/glm53-perf-longctx-1m-batch-hidevlab"
+vllm_worktree = "vllm-cd32c411e0"
+required_op_symbols {
+  "aclnnHisparseResolveResidency"
+  "aclnnKvQuantSparseFlashAttentionVllm"
+}
+env {
+  ...site.env
+  ["PYTHONHASHSEED"] = "0"
+  ["VLLM_MOONCAKE_ABORT_REQUEST_TIMEOUT"] = "3600"
+}
+prefill { ...site.prefill }
+decode { ...site.decode }
+proxy { port = site.proxyPort }
+memcache_meta_service = memcache.forPool(site.memcache_protocol, "23GB")
+
+local maxLen = 1048576
+local function profileFor(tokens: Int(this > 0)): profiles.Profile = (profiles.a5) {
+  maxModelLen = maxLen
+  prefillMaxNumBatchedTokens = tokens
+  hisparseHostPoolGib = 96
+}
+
+local batchTiers = new Mapping {
+  ["b48k"] = 49152
+  ["b64k"] = 65536
+  ["b72k"] = 73728
+  ["b80k"] = 81920
+  ["b96k"] = 98304
+  ["b128k"] = 131072
+}
+
+groups {
+  for (tag, tokens in batchTiers) {
+    ["pcp2-dcp4-kvoffload-\(tag)"] { ...pcpDcpKvoffload.group(profileFor(tokens), 2, 2, 2, 4, 4) }
+    ["pcp2-kvoffload-\(tag)"] { ...pcpDcpKvoffload.group(profileFor(tokens), 2, 2, 2, 1, 4) }
+  }
+}
+
+local function perfStage(
+  stageName: String,
+  configPath: String,
+  preparerPath: String,
+  n: Int(this > 0),
+): planSchema.Task = new {
+  name = stageName
+  config = configPath
+  preparer = preparerPath
+  aisbench_args { "--mode"; "perf"; "--num-warmups"; "0"; "--batch-size"; "\(n)"; "--num-prompts"; "\(n)" }
+}
+
+local warmupPreparer = "repo:code/dev/aisbench/perf/warmup/preparer.py"
+local cold768kPreparer = "repo:code/dev/aisbench/perf/cold768k/preparer.py"
+local cold1mPreparer = "repo:code/dev/aisbench/perf/cold1m/preparer.py"
+
+benchmark {
+  tasks = new {
+    perfStage("warmup", "repo:code/dev/aisbench/perf/warmup/c16.py", warmupPreparer, 16)
+    perfStage("cold768k", "repo:code/dev/aisbench/perf/cold768k/c01.py", cold768kPreparer, 1)
+    for (n in List(1, 2)) {
+      perfStage("cold1m", "repo:code/dev/aisbench/perf/cold1m/c\(n.toString().padStart(2, "0")).py", cold1mPreparer, n)
+    }
+  }
+}
