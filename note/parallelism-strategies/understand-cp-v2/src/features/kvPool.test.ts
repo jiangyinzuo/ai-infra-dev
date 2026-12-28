@@ -251,7 +251,47 @@ describe('MemCache backend KV Pool key generation & layout', () => {
     ]) {
       assert.ok(m.keyCoord.length > 0, `${m.regime}: missing keyCoord`)
       assert.ok(m.exampleBullets.length >= 2, `${m.regime}: expected structured exampleBullets`)
+      assert.ok(m.blockUnitDesc.includes('Logical KV Block'), `${m.regime}: missing blockUnitDesc`)
+      for (const cell of m.rows.flatMap(r => r.cells)) {
+        assert.ok(cell.blockSlots && cell.blockSlots.length > 0, `${m.regime}: missing blockSlots`)
+        assert.equal(cell.blockSlots[0].label, 'Logical Block 0', `${m.regime}: expected full Logical Block label`)
+      }
     }
+
+    // 7) Decoupled block_size > cp_kv_cache_interleave_size:
+    //    block_size=4, interleave=2, dcp=2, tokens=16 ->
+    //    - DCP-sharded main group: effective_block_size=8, num_blocks=2, non-contiguous tokens [0,1,4,5] / [2,3,6,7]
+    //    - Non-DCP group: effective_block_size=4, num_blocks=4, contiguous tokens [0,1,2,3]
+    const decoupledCfg = { ...pcpBase.config, blockSize: 4, interleave: 2, kvPool: true, layerwise: true }
+    assert.equal(validate(decoupledCfg), '')
+    const [decoupledWriter, decoupledReader] = buildStages(decoupledCfg)
+    const decoupledMain = buildLayerwiseLeaderMatrix(decoupledWriter, 'main-dcp')
+    assert.equal(decoupledMain.rows[0].cells[0].blockSlots?.length, 2)
+    assert.deepEqual(decoupledMain.rows[0].cells[0].blockSlots?.[0].positions, [0, 1, 4, 5])
+    assert.equal(decoupledMain.rows[0].cells[0].blockSlots?.[0].writes, true)
+    assert.deepEqual(decoupledMain.rows[0].cells[1].blockSlots?.[0].positions, [0, 1, 4, 5])
+    assert.equal(decoupledMain.rows[0].cells[1].blockSlots?.[0].writes, false)
+    assert.deepEqual(decoupledMain.rows[1].cells[1].blockSlots?.[0].positions, [2, 3, 6, 7])
+    assert.equal(decoupledMain.rows[1].cells[1].blockSlots?.[0].writes, true)
+    assert.deepEqual(decoupledMain.rows[1].cells[1].blockSlots?.[1].positions, [10, 11, 14, 15])
+
+    const decoupledMainEntries = poolBlockEntries(decoupledWriter, decoupledReader, true)
+    assert.equal(decoupledMainEntries.length, 4) // 2 logical blocks * 2 dcp_ranks
+    assert.deepEqual(decoupledMainEntries[0].positions, [0, 1, 4, 5])
+    assert.deepEqual(decoupledMainEntries[1].positions, [2, 3, 6, 7])
+
+    const decoupledDraft = buildLayerwiseLeaderMatrix(decoupledWriter, 'non-dcp-attn')
+    assert.equal(decoupledDraft.rows[0].cells[0].blockSlots?.length, 4)
+    assert.deepEqual(decoupledDraft.rows[0].cells[0].blockSlots?.[0].positions, [0, 1, 2, 3])
+    assert.equal(decoupledDraft.rows[0].cells[0].blockSlots?.[0].writes, true)
+    assert.equal(decoupledDraft.rows[0].cells[0].blockSlots?.[1].writes, false)
+    const decoupledDraftEntries = previewGroupMemcacheEntries(decoupledWriter, decoupledReader, 'non-dcp-attn')
+    assert.equal(decoupledDraftEntries.length, 4)
+    assert.deepEqual(decoupledDraftEntries[0].positions, [0, 1, 2, 3])
+
+    // 8) VllmConfig.validate_block_size constraint when dcp > 1
+    assert.notEqual(validate({ ...decoupledCfg, blockSize: 3, interleave: 2 }), '')
+    assert.notEqual(validate({ ...decoupledCfg, blockSize: 1, interleave: 2 }), '')
 
     assert.equal(mainDcpPcp.keyHeadMode.code, 'KeyHeadMode.TP_STEP')
     assert.equal(mainDcpPcp.keyHeadMode.formula, 'head_or_tp_rank = tp_rank // put_step')

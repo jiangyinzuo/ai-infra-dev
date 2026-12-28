@@ -48,11 +48,11 @@
 .settings { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-top: 14px; padding: 12px 0; border-top: 1px solid var(--line); }
 
 .parallelGroup { flex: 1; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-.parallel { display: flex; flex: 1; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
+.parallel { display: flex; flex: 1; flex-wrap: wrap; align-items: center; gap: 6px 8px; color: var(--muted); font-size: 13px; }
 .parallel b { color: #294e7e; font-size: 15px; }
 .parallel label { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
 .parallel input[type="number"] { width: 49px; height: 30px; padding: 0 5px; font-size: 14px; }
-.settings .parallel label:last-child input { width: 58px; }
+.settings .parallel label:last-child input { width: 54px; }
 
 .decode { padding-left: 18px; border-left: 1px solid var(--line); }
 .decode .parallel > b { color: #046958; }
@@ -65,13 +65,58 @@
 
 .putStepCard,
 .dcpGroupCard,
-.copiesCard {
+.copiesCard,
+.blockFormulaCard {
   display: grid;
   gap: 3px;
   padding: 6px 10px;
   border-radius: 6px;
   font-size: 12px;
   line-height: 1.45;
+}
+
+.blockFormulaCard {
+  background: #fbf8f1;
+  border: 1px solid #e6d7b4;
+  border-left: 3px solid #a36c00;
+}
+
+.blockFormulaRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+
+.blockFormulaTitle {
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  color: #6b4500;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.blockFormulaVal {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 4px;
+  background: #f5e6c3;
+  border: 1px solid #dec17b;
+  color: #5f3d00;
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.blockFormulaCard .cardSub code,
+.blockFormulaCard .cardFootnote code {
+  padding: 0 3px;
+  border-radius: 3px;
+  background: rgba(163, 108, 0, 0.09);
+  color: #5f3d00;
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 11px;
 }
 
 .putStepCard {

@@ -87,6 +87,8 @@ export function deserializeState(raw: unknown): State {
   config.tokens = bound(Math.round(config.tokens), 1, corpusLength(config.corpus))
   if (config.tp === 1) config.sp = false
   if (config.decodeTP === 1) config.decodeSP = false
+  if (!('blockSize' in src)) config.blockSize = config.interleave
+  if (!('decodeBlockSize' in src)) config.decodeBlockSize = config.decodeInterleave
 
   // Reject any invalid/inconsistent saved config so the page can never get wedged on reload.
   if (validate(config)) return fallback

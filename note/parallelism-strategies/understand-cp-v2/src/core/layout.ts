@@ -35,16 +35,18 @@ export type Config = typeof defaultDims & {
   tp: number
   pcp: number
   dcp: number
+  blockSize: number
   interleave: number
   sp: boolean
   decodeTP: number
   decodePCP: number
   decodeDCP: number
+  decodeBlockSize: number
   decodeInterleave: number
   decodeSP: boolean
 }
 
-export type Stage = Pick<Config, 'model' | 'corpus' | 'qHeads' | 'kvHeads' | 'tokens' | 'vocabSize' | 'tp' | 'pcp' | 'dcp' | 'interleave' | 'sp' | 'layers'> & {
+export type Stage = Pick<Config, 'model' | 'corpus' | 'qHeads' | 'kvHeads' | 'tokens' | 'vocabSize' | 'tp' | 'pcp' | 'dcp' | 'blockSize' | 'interleave' | 'sp' | 'layers'> & {
   side: Side
   hisparse?: boolean
   plan: ReturnType<typeof promptPlan>
@@ -113,14 +115,16 @@ export function promptPlan({ split, tokens, recompute }: Config) {
 // 两端使用相同模型。分离时各自配置并行度和 KV 的 interleave size。
 export function stages(config: Config): Stage[] {
   const { tp, pcp, dcp, qHeads, kvHeads, interleave, model } = config
+  const blockSize = config.blockSize ?? interleave
+  const decodeBlockSize = config.decodeBlockSize ?? config.decodeInterleave
   const layers = Math.max(1, Math.min(3, Math.round(config.layers || 1)))
   const plan = promptPlan(config)
   const shared = { qHeads, kvHeads, plan, corpus:config.corpus, vocabSize:config.vocabSize, model, layers, dims: dimensions(config) }
-  const prefill: Stage = { ...shared, tokens:plan.prefill, sp: config.sp && tp > 1, tp, pcp, dcp, interleave, side: config.split ? 'P' : 'R', hisparse: config.hisparse }
+  const prefill: Stage = { ...shared, tokens:plan.prefill, sp: config.sp && tp > 1, tp, pcp, dcp, blockSize, interleave, side: config.split ? 'P' : 'R', hisparse: config.hisparse }
   if (!config.split) return [prefill]
   const decode: Stage = {
     ...shared, tokens:plan.prefix, sp: config.decodeSP && config.decodeTP > 1, side: 'D', tp: config.decodeTP, pcp: config.decodePCP,
-    dcp: config.decodeDCP, interleave: config.decodeInterleave, hisparse: config.hisparse,
+    dcp: config.decodeDCP, blockSize: decodeBlockSize, interleave: config.decodeInterleave, hisparse: config.hisparse,
   }
   return [prefill, decode]
 }
@@ -174,13 +178,16 @@ export function validate(config: Config) {
   for (const stage of stages(config)) {
     const { tp, pcp, dcp, qHeads, kvHeads, model } = stage
     const side = { P: 'Prefill 端', D: 'Decode 端', R: '混部实例' }[stage.side]
-    for (const key of ['qHeads','kvHeads','tokens','tp','pcp','dcp','interleave'] as const) {
+    for (const key of ['qHeads','kvHeads','tokens','tp','pcp','dcp','blockSize','interleave'] as const) {
       const n = key === 'tokens' ? config.tokens : stage[key]
-      const max = key === 'interleave' ? maxInput : key === 'tokens' ? corpusLength(config.corpus) : limits[key]
+      const max = key === 'interleave' || key === 'blockSize' ? maxInput : key === 'tokens' ? corpusLength(config.corpus) : limits[key]
       if (!Number.isInteger(n) || n < 1 || n > max) {
-        const label = {qHeads:'Q heads',kvHeads:'KV heads',tokens:'Num Tokens',interleave:'interleave size',tp:'TP',pcp:'PCP',dcp:'DCP'}[key]
+        const label = {qHeads:'Q heads',kvHeads:'KV heads',tokens:'Num Tokens',blockSize:'block_size',interleave:'cp_kv_cache_interleave_size',tp:'TP',pcp:'PCP',dcp:'DCP'}[key]
         return side + '的 ' + label + ' 应为 1 到 ' + max + ' 之间的整数。'
       }
+    }
+    if (dcp > 1 && (stage.blockSize < stage.interleave || stage.blockSize % stage.interleave !== 0)) {
+      return `${side} 的 block_size（${stage.blockSize}）必须 ≥ cp_kv_cache_interleave_size（${stage.interleave}）且能被其整除（vLLM VllmConfig.validate_block_size）。`
     }
     if (model === 'mla' && kvHeads !== 1) return 'MLA 的主 KV 使用一条共享潜向量。'
     if (model === 'mha' && kvHeads !== qHeads) return 'MHA 要求 KV heads 和 Q heads 相等。'

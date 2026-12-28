@@ -4,8 +4,8 @@ import { corpusLength, defaultVocabSize, poemLength, sampleTokens, type TokenInp
 
 const initial: Config = {
   ...defaultDims, model:'mla', corpus:'jiu', qHeads:8, kvHeads:1, tokens:16, vocabSize:defaultVocabSize, split:true,
-  kvPool:false, layerwise:false, hisparse:false, layers:1, recompute:'mla', tp:2, pcp:2, dcp:4, sp:false, interleave:2,
-  decodeTP:2, decodePCP:1, decodeDCP:1, decodeSP:false, decodeInterleave:2,
+  kvPool:false, layerwise:false, hisparse:false, layers:1, recompute:'mla', tp:2, pcp:2, dcp:4, sp:false, blockSize:2, interleave:2,
+  decodeTP:2, decodePCP:1, decodeDCP:1, decodeSP:false, decodeBlockSize:2, decodeInterleave:2,
 }
 
 type Example = { title: string; config: Partial<Config>; token?: number; head?: number }
@@ -47,6 +47,12 @@ export interface State {
 export function preset(name: string): State {
   const { config, token = 9, head = 5 } = examples[name]
   const values = { ...initial, ...config }
+  if (config.interleave !== undefined && config.blockSize === undefined) {
+    values.blockSize = config.interleave
+  }
+  if (config.decodeInterleave !== undefined && config.decodeBlockSize === undefined) {
+    values.decodeBlockSize = config.decodeInterleave
+  }
   return { config:values, example:name, notice:'', token, input:sampleTokens(values.vocabSize,values.corpus), head, pages:{ P:0,D:0,R:0 },
     focus:{ side:values.split ? 'P' : 'R', id:0 } }
 }
@@ -107,6 +113,14 @@ export function update(state: State, action: Action): State {
   }
   if (c.tp === 1) c.sp = false
   if (c.decodeTP === 1) c.decodeSP = false
+  if ('interleave' in changes && !('blockSize' in changes) && Number.isInteger(c.interleave) && c.interleave >= 1) {
+    if (c.blockSize < c.interleave || c.blockSize % c.interleave !== 0) c.blockSize = c.interleave
+  }
+  if ('decodeInterleave' in changes && !('decodeBlockSize' in changes) && Number.isInteger(c.decodeInterleave) && c.decodeInterleave >= 1) {
+    if (c.decodeBlockSize < c.decodeInterleave || c.decodeBlockSize % c.decodeInterleave !== 0) {
+      c.decodeBlockSize = c.decodeInterleave
+    }
+  }
   if ('layerwise' in changes && changes.layerwise && !('layers' in changes) && c.layers < 2) {
     c.layers = 2
   }
@@ -121,7 +135,13 @@ export function update(state: State, action: Action): State {
       c.decodeDCP = 1
       adjusted.push('D PCP=1, DCP=1')
     }
-    if (c.decodeInterleave !== c.interleave) { c.decodeInterleave = c.interleave; adjusted.push(`D interleave=${c.interleave}`) }
+    if (c.decodeInterleave !== c.interleave) {
+      c.decodeInterleave = c.interleave
+      if (c.decodeBlockSize < c.decodeInterleave || c.decodeBlockSize % c.decodeInterleave !== 0) {
+        c.decodeBlockSize = c.decodeInterleave
+      }
+      adjusted.push(`D cp_kv_cache_interleave_size=${c.interleave}`)
+    }
     if (c.decodeTP === 1) c.decodeSP = false
     if (adjusted.length) {
       notice = `已自动对齐 Decode HiSparse 必需配置：${adjusted.join('、')}。`
@@ -148,6 +168,9 @@ export function update(state: State, action: Action): State {
       }
       if ('interleave' in changes && !('decodeInterleave' in changes) && Number.isInteger(c.interleave) && c.interleave >= 1) {
         c.decodeInterleave = c.interleave
+        if (!('decodeBlockSize' in changes) && (c.decodeBlockSize < c.decodeInterleave || c.decodeBlockSize % c.decodeInterleave !== 0)) {
+          c.decodeBlockSize = c.decodeInterleave
+        }
       }
     }
   }

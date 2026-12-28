@@ -94,9 +94,19 @@ export function poolKeyHeadGroups(s: Stage): number {
   return Math.max(1, Math.round(s.tp / poolPutStep(s)))
 }
 
-/** Number of prompt tokens covered by one logical KV block in the pool. */
+/** Physical per-rank KV cache block size (`cache_config.block_size`). */
+export function stageBlockSize(s: Stage): number {
+  return Math.max(1, s.blockSize || s.interleave)
+}
+
+/**
+ * Effective logical KV block span (`resolve_dcp_kv_block_size` in vLLM):
+ * - DCP-sharded group (`dcp > 1`): `block_size × dcp_size`
+ * - Non-DCP group (`dcp == 1`): `block_size`
+ */
 export function poolBlockSpan(s: Stage): number {
-  return s.dcp > 1 ? s.dcp * s.interleave : Math.max(1, s.interleave)
+  const bs = stageBlockSize(s)
+  return s.dcp > 1 ? s.dcp * bs : bs
 }
 
 /** Display model name used as key prefix in MemCache examples. */
@@ -129,15 +139,14 @@ export function memcacheKeyMode(s: Stage, layerwise: boolean): MemcacheKeyMode {
  */
 export function poolWriteSharding(s: Stage, r: Rank): PoolWriteSharding {
   const putStep = poolPutStep(s)
+  const blockSpan = poolBlockSpan(s)
   if (s.dcp > 1) {
-    const blockSpan = s.dcp * s.interleave
     if (putStep === s.tp) {
       const groups = (s.tp * s.pcp) / s.dcp
       return { shardRank: r.group, shardSize: groups, blockSpan }
     }
     return { shardRank: 0, shardSize: 1, blockSpan }
   }
-  const blockSpan = Math.max(1, s.interleave)
   const shardRank = r.p * putStep + (r.t % putStep)
   const shardSize = s.pcp * putStep
   return { shardRank, shardSize, blockSpan }
@@ -423,7 +432,7 @@ export function previewGroupMemcacheEntries(
   const limit = writerStage.plan.prefill
   if (limit <= 0) return []
   const putStep = poolPutStep(writerStage)
-  const blockSpan = Math.max(1, writerStage.interleave)
+  const blockSpan = stageBlockSize(writerStage)
   const numBlocks = Math.ceil(limit / blockSpan)
   const modelName = poolModelName(writerStage)
   const layerSuffix = activeLayer !== undefined ? ` + L${activeLayer}` : ''
@@ -629,7 +638,7 @@ export function poolCellTooltip(
     .join('\n')
   const hbmCopies = copiesPerKV(writerStage)
   const dedupNote = hbmCopies > 1 ? ` · ${hbmCopies} 份 HBM 副本去重存 1 份` : ''
-  const header = `MemCache 池化 Store · 位置 ${pos}「${char}」 · 块 B${blockIdx} (${blockStart}..${blockEnd}) · dcp_rank=${shard}`
+  const header = `MemCache 池化 Store · 位置 ${pos}「${char}」 · Logical Block ${blockIdx} (${blockStart}..${blockEnd}) · dcp_rank=${shard}`
   return `${header}\n${statusText}${dedupNote}${keyLines ? `\n${keyLines}` : ''}`
 }
 
@@ -764,43 +773,104 @@ export interface StackedLeaderDecision {
 }
 
 export interface BlockWriteSlot {
+  /** Full logical KV block label, e.g. "Logical Block 0" */
   label: string
+  /** 0-based logical block index (-1 for ellipsis placeholder) */
+  blockIdx: number
+  /** Global logical block token range [blockStart, blockEnd] (inclusive) */
+  blockStart: number
+  blockEnd: number
+  /** Token positions held by this rank inside this logical block */
+  positions: number[]
+  /** True when this rank writes this block to MemCache */
   writes: boolean
   ellipsis?: boolean
 }
 
-function makeBlockWriteSlots(numBlocks: number, writerCount: number, writerRank: number): {
+function summarizeBlockSlots(allSlots: BlockWriteSlot[]): {
   slots: BlockWriteSlot[]
   writtenCount: number
 } {
   let writtenCount = 0
   let firstHit = -1
-  for (let b = 0; b < numBlocks; b++) {
-    if (b % writerCount === writerRank) {
+  for (let i = 0; i < allSlots.length; i++) {
+    if (allSlots[i].writes) {
       writtenCount++
-      if (firstHit < 0) firstHit = b
+      if (firstHit < 0) firstHit = i
     }
   }
+  const numBlocks = allSlots.length
   if (numBlocks <= 16) {
-    return {
-      slots: sequence(numBlocks, b => ({
-        label: `B${b}`,
-        writes: b % writerCount === writerRank,
-      })),
-      writtenCount,
-    }
+    return { slots: allSlots, writtenCount }
   }
-  // Prompt has > 16 blocks (e.g. 206-token full poem): show first 8 blocks + optional hit + ellipsis tail
-  const slots: BlockWriteSlot[] = sequence(8, b => ({
-    label: `B${b}`,
-    writes: b % writerCount === writerRank,
-  }))
+  const slots: BlockWriteSlot[] = allSlots.slice(0, 8)
   if (firstHit >= 8 && firstHit < numBlocks - 1) {
-    if (firstHit > 8) slots.push({ label: '…', writes: false, ellipsis: true })
-    slots.push({ label: `B${firstHit}`, writes: true })
+    if (firstHit > 8) {
+      slots.push({ label: '…', blockIdx: -1, blockStart: -1, blockEnd: -1, positions: [], writes: false, ellipsis: true })
+    }
+    slots.push(allSlots[firstHit])
   }
-  slots.push({ label: `…共${numBlocks}块`, writes: false, ellipsis: true })
+  slots.push({
+    label: `…共 ${numBlocks} 个 Logical Block`,
+    blockIdx: -1,
+    blockStart: -1,
+    blockEnd: -1,
+    positions: [],
+    writes: false,
+    ellipsis: true,
+  })
   return { slots, writtenCount }
+}
+
+function makeNonDcpBlockSlots(
+  limit: number,
+  blockSpan: number,
+  writesBlock: (blockIdx: number) => boolean,
+): { slots: BlockWriteSlot[]; writtenCount: number; numBlocks: number } {
+  const numBlocks = Math.max(1, Math.ceil(limit / blockSpan))
+  const allSlots: BlockWriteSlot[] = sequence(numBlocks, b => {
+    const blockStart = b * blockSpan
+    const blockEnd = Math.min((b + 1) * blockSpan, limit) - 1
+    const positions = blockStart <= blockEnd ? sequence(blockEnd - blockStart + 1, i => blockStart + i) : []
+    return {
+      label: `Logical Block ${b}`,
+      blockIdx: b,
+      blockStart,
+      blockEnd,
+      positions,
+      writes: positions.length > 0 && writesBlock(b),
+    }
+  })
+  return { ...summarizeBlockSlots(allSlots), numBlocks }
+}
+
+function makeDcpBlockSlots(
+  s: Stage,
+  shard: number,
+  isLeader: boolean,
+): { slots: BlockWriteSlot[]; writtenCount: number; numBlocks: number } {
+  const limit = s.plan.prefill
+  const blockSpan = poolBlockSpan(s)
+  const numBlocks = Math.max(1, Math.ceil(limit / blockSpan))
+  const allSlots: BlockWriteSlot[] = sequence(numBlocks, b => {
+    const blockStart = b * blockSpan
+    const blockEnd = Math.min((b + 1) * blockSpan, limit) - 1
+    const positions: number[] = []
+    for (let pos = blockStart; pos <= blockEnd; pos++) {
+      if (cachePosition(pos, s.dcp, s.interleave).shard === shard) {
+        positions.push(pos)
+      }
+    }
+    return {
+      label: `Logical Block ${b}`,
+      blockIdx: b,
+      blockStart,
+      blockEnd,
+      positions,
+      writes: isLeader && positions.length > 0,
+    }
+  })
+  return { ...summarizeBlockSlots(allSlots), numBlocks }
 }
 
 export interface LayerwiseLeaderCell {
@@ -873,6 +943,8 @@ export interface LayerwiseLeaderMatrix {
   usesBlockMask: boolean
   /** Exact top-right workload summary replacing ambiguous "共 N/N 卡参与写池" */
   statsSummary: string
+  /** Explicit block-unit definition tying Logical KV Blocks to effective_block_size and num_blocks */
+  blockUnitDesc: string
   putStep: number
   kvGroups: number
   branchTitle: string
@@ -1004,6 +1076,13 @@ export function buildLayerwiseLeaderMatrix(
 ): LayerwiseLeaderMatrix {
   const putStep = poolPutStep(s)
   const kvGroups = poolKeyHeadGroups(s)
+  const bs = stageBlockSize(s)
+  const effDcp = poolBlockSpan(s)
+  const limit = s.plan.prefill
+  const numBlocksDcp = Math.max(1, Math.ceil(limit / effDcp))
+  const numBlocksNonDcp = Math.max(1, Math.ceil(limit / bs))
+  const dcpUnitDesc = `每格 = 1 个逻辑 KV 块（Logical KV Block）：dcp_sharded=True，effective_block_size = block_size(${bs}) × dcp_size(${s.dcp}) = ${effDcp} tok，共 num_blocks = ⌈${limit}/${effDcp}⌉ = ${numBlocksDcp} 块；格内展示本卡 dcp_rank 分到的 token（cp_kv_cache_interleave_size=${s.interleave}）`
+  const nonDcpUnitDesc = `每格 = 1 个逻辑 KV 块（Logical KV Block）：dcp_sharded=False，effective_block_size = block_size = ${bs} tok，共 num_blocks = ⌈${limit}/${bs}⌉ = ${numBlocksNonDcp} 块；格内展示该逻辑块包含的完整 token`
   const isStacked = s.pcp > 1 && s.dcp > 1
   const groupKind: LayerwiseGroupKind = isStacked ? requestedGroup : 'main-dcp'
   const tpLeaderCounts = sequence(s.tp, () => 0)
@@ -1019,6 +1098,7 @@ export function buildLayerwiseLeaderMatrix(
         for (let t = 0; t < s.tp; t++) {
           const rank = rankLayout(s, p * s.tp + t)
           const d = stackedLeaderDecision(s, rank)!
+          const { slots: blockSlots } = makeDcpBlockSlots(s, rank.shard, d.isLeader)
           if (d.isLeader) {
             tpLeaderCounts[t]++
             totalLeaders++
@@ -1030,6 +1110,7 @@ export function buildLayerwiseLeaderMatrix(
             cellExpr: d.cellExpr,
             keyPrimary: `head_or_tp_rank=${d.headOrTpRank}`,
             keySecondary: `dcp_rank=${rank.shard}`,
+            blockSlots,
             tooltip: d.tooltip,
           })
         }
@@ -1043,6 +1124,7 @@ export function buildLayerwiseLeaderMatrix(
         statsSummary: dcpEqPcp
           ? `仅 ${totalLeaders} / ${s.pcp * s.tp} 卡当选写主 · 其余卡跳过`
           : `${totalLeaders} / ${s.pcp * s.tp} 卡各独占 1/${s.dcp} DCP 分片（无副本）`,
+        blockUnitDesc: dcpUnitDesc,
         putStep,
         kvGroups,
         branchTitle: dcpEqPcp ? 'DCP = PCP · 主 KV 卡级轮值选主' : 'DCP = PCP × TP · 无副本全员写',
@@ -1108,14 +1190,18 @@ export function buildLayerwiseLeaderMatrix(
 
     if (groupKind === 'non-dcp-attn') {
       const writerCount = s.pcp * putStep
-      const numBlocks = Math.max(1, Math.ceil(s.plan.prefill / Math.max(1, s.interleave)))
+      const numBlocks = numBlocksNonDcp
       for (let p = 0; p < s.pcp; p++) {
         const cells: LayerwiseLeaderCell[] = []
         for (let t = 0; t < s.tp; t++) {
           const rank = rankLayout(s, p * s.tp + t)
           const head = Math.floor(t / putStep)
           const writerRank = p * putStep + (t % putStep)
-          const { slots: blockSlots, writtenCount } = makeBlockWriteSlots(numBlocks, writerCount, writerRank)
+          const { slots: blockSlots, writtenCount } = makeNonDcpBlockSlots(
+            limit,
+            bs,
+            b => b % writerCount === writerRank,
+          )
           const isLeader = writtenCount > 0
           if (isLeader) {
             tpLeaderCounts[t] += writtenCount
@@ -1145,6 +1231,7 @@ export function buildLayerwiseLeaderMatrix(
         isStackedPcpDcp: true,
         usesBlockMask: true,
         statsSummary: `当前 Prompt 共 ${numBlocks} 块 · ${totalLeaders}/${s.pcp * s.tp} 卡命中写入（长期每卡 ~1/${writerCount}）`,
+        blockUnitDesc: nonDcpUnitDesc,
         putStep,
         kvGroups,
         branchTitle: 'DCP=1 普通组（uses_dcp_keys=False, align_state=False）· 块级哈希轮换',
@@ -1192,12 +1279,16 @@ export function buildLayerwiseLeaderMatrix(
 
     if (groupKind === 'non-dcp-align') {
       const writerCount = s.pcp
-      const numBlocks = Math.max(1, Math.ceil(s.plan.prefill / Math.max(1, s.interleave)))
+      const numBlocks = numBlocksNonDcp
       for (let p = 0; p < s.pcp; p++) {
         const cells: LayerwiseLeaderCell[] = []
         for (let t = 0; t < s.tp; t++) {
           const rank = rankLayout(s, p * s.tp + t)
-          const { slots: blockSlots, writtenCount } = makeBlockWriteSlots(numBlocks, writerCount, p)
+          const { slots: blockSlots, writtenCount } = makeNonDcpBlockSlots(
+            limit,
+            bs,
+            b => b % writerCount === p,
+          )
           const isLeader = writtenCount > 0
           if (isLeader) {
             tpLeaderCounts[t] += writtenCount
@@ -1227,6 +1318,7 @@ export function buildLayerwiseLeaderMatrix(
         isStackedPcpDcp: true,
         usesBlockMask: true,
         statsSummary: `当前 Prompt 每列共 ${numBlocks} 块 · 同列跨 ${writerCount} 张 PCP 卡轮换（长期 ~1/${writerCount}）`,
+        blockUnitDesc: nonDcpUnitDesc,
         putStep,
         kvGroups: s.tp,
         branchTitle: 'DCP=1 Align-State 组（uses_dcp_keys=False, align_state=True）· 块级哈希轮换',
@@ -1274,6 +1366,7 @@ export function buildLayerwiseLeaderMatrix(
 
     // groupKind === 'sharded-mamba'
     const totalHeadShards = s.pcp * s.tp
+    const { slots: shardedMambaSlots } = makeNonDcpBlockSlots(limit, bs, () => true)
     for (let p = 0; p < s.pcp; p++) {
       const cells: LayerwiseLeaderCell[] = []
       for (let t = 0; t < s.tp; t++) {
@@ -1287,6 +1380,7 @@ export function buildLayerwiseLeaderMatrix(
           cellExpr: 'return True',
           keyPrimary: `tp_rank=${t}`,
           keySecondary: `pcp_rank=${p}`,
+          blockSlots: shardedMambaSlots,
           writeShareBadge: `独占 1/${totalHeadShards} 状态头`,
           tooltip: `${s.side}${rank.id} 仅持有并写入自己的 1/${totalHeadShards} 状态头分片：sharded_mamba_group_ids 按 (pcp_rank=${p}, tp_rank=${t}) 切分状态头，各卡互不重叠`,
         })
@@ -1299,6 +1393,7 @@ export function buildLayerwiseLeaderMatrix(
       isStackedPcpDcp: true,
       usesBlockMask: false,
       statsSummary: `${totalHeadShards} 卡各自独占 1/${totalHeadShards} 状态头分片（非全量，互不重叠）`,
+      blockUnitDesc: nonDcpUnitDesc,
       putStep,
       kvGroups: s.tp,
       branchTitle: 'Sharded Mamba 组（group_id in sharded_mamba_group_ids）',
@@ -1346,14 +1441,18 @@ export function buildLayerwiseLeaderMatrix(
   // 2) PCP > 1, DCP = 1 (_layerwise_save_mask block-level rotation)
   if (s.pcp > 1 && s.dcp === 1) {
     const writerCount = s.pcp * putStep
-    const numBlocks = Math.max(1, Math.ceil(s.plan.prefill / Math.max(1, s.interleave)))
+    const numBlocks = numBlocksNonDcp
     for (let p = 0; p < s.pcp; p++) {
       const cells: LayerwiseLeaderCell[] = []
       for (let t = 0; t < s.tp; t++) {
         const rank = rankLayout(s, p * s.tp + t)
         const head = Math.floor(t / putStep)
         const writerRank = p * putStep + (t % putStep)
-        const { slots: blockSlots, writtenCount } = makeBlockWriteSlots(numBlocks, writerCount, writerRank)
+        const { slots: blockSlots, writtenCount } = makeNonDcpBlockSlots(
+          limit,
+          bs,
+          b => b % writerCount === writerRank,
+        )
         const isLeader = writtenCount > 0
         if (isLeader) {
           tpLeaderCounts[t] += writtenCount
@@ -1381,6 +1480,7 @@ export function buildLayerwiseLeaderMatrix(
       isStackedPcpDcp: false,
       usesBlockMask: true,
       statsSummary: `当前 Prompt 共 ${numBlocks} 块 · ${totalLeaders}/${s.pcp * s.tp} 卡命中写入（长期每卡 ~1/${writerCount}）`,
+      blockUnitDesc: nonDcpUnitDesc,
       putStep,
       kvGroups,
       branchTitle: 'PCP > 1, DCP = 1 · 按 Block 哈希轮换（_layerwise_save_mask）',
@@ -1451,6 +1551,7 @@ export function buildLayerwiseLeaderMatrix(
       const tooltip = isLeader
         ? `${s.side}${rank.id} 当选写主（Standalone DCP）：同 head=${head}、dcp_rank=${rank.shard} 的候选 TP 卡为 {${peerSet}}，选最小 rank ${minPeer} 写入${sharedGva ? `共享大 GVA 的 dcp_rank=${rank.shard} 片内偏移` : '独立 Key'}`
         : `${s.side}${rank.id} 跳过写：同 head=${head}、dcp_rank=${rank.shard} 的候选 TP 卡为 {${peerSet}}，已由最小 rank ${s.side}${minPeer} 负责写入`
+      const { slots: blockSlots } = makeDcpBlockSlots(s, rank.shard, isLeader)
       cells.push({
         rank,
         isLeader,
@@ -1458,6 +1559,7 @@ export function buildLayerwiseLeaderMatrix(
         cellExpr,
         keyPrimary: `head_or_tp_rank=${head}`,
         keySecondary: sharedGva ? `共享GVA·片${rank.shard}` : `dcp_rank=${rank.shard}`,
+        blockSlots,
         tooltip,
       })
     }
@@ -1468,6 +1570,7 @@ export function buildLayerwiseLeaderMatrix(
       isStackedPcpDcp: false,
       usesBlockMask: false,
       statsSummary: `仅 ${totalLeaders} / ${s.tp} 卡当选写主`,
+      blockUnitDesc: dcpUnitDesc,
       putStep,
       kvGroups,
       branchTitle: sharedGva
@@ -1546,12 +1649,14 @@ export function buildLayerwiseLeaderMatrix(
     const tooltip = isLeader
       ? `${s.side}${rank.id} 当选写主（PCP=1, DCP=1）：tp_rank % put_step (${t} % ${putStep} = 0) == 0，负责写入 head_or_tp_rank=${head}`
       : `${s.side}${rank.id} 跳过写：tp_rank % put_step (${t} % ${putStep} = ${tpMod}) ≠ 0，同 KV head=${head} 由 0 号副本写`
+    const { slots: blockSlots } = makeNonDcpBlockSlots(limit, bs, () => isLeader)
     cells.push({
       rank,
       isLeader,
       headOrTpRank: head,
       cellExpr,
       keyPrimary: `head_or_tp_rank=${head}`,
+      blockSlots,
       tooltip,
     })
   }
@@ -1562,6 +1667,7 @@ export function buildLayerwiseLeaderMatrix(
     isStackedPcpDcp: false,
     usesBlockMask: false,
     statsSummary: `仅 ${totalLeaders} / ${s.tp} 卡当选写主`,
+    blockUnitDesc: nonDcpUnitDesc,
     putStep,
     kvGroups,
     branchTitle: 'PCP = 1, DCP = 1 · 常规 TP 副本去重',

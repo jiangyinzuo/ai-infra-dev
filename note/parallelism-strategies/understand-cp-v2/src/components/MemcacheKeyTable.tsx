@@ -1,10 +1,12 @@
 import { Fragment, useState, type ReactNode } from 'react'
 import type { Config, Side, Stage } from '../core/layout.ts'
+import { rowLabel } from '../format.ts'
 import {
   buildLayerwiseLeaderMatrix,
   findNearestPutStepConfig,
   previewGroupMemcacheEntries,
   stackedLeaderDecision,
+  type BlockWriteSlot,
   type KeySegment,
   type LayerwiseGroupKind,
   type MemcacheBlockEntry,
@@ -259,17 +261,21 @@ export function KeySegmentsView({ segments }: { segments: KeySegment[] }) {
 
 function formatPositions(positions: number[], chars: string[]): { range: string; text: string } {
   if (!positions.length) return { range: '', text: '' }
-  const first = positions[0]
-  const last = positions[positions.length - 1]
-  const contiguous = positions.length === last - first + 1
-  const range = first === last
-    ? `${first}`
-    : contiguous
-      ? `${first}–${last}`
-      : positions.join(',')
+  const range = rowLabel(positions)
   const raw = positions.map(p => chars[p] ?? '').join('')
   const text = raw.length <= 6 ? raw : `${raw.slice(0, 5)}…`
   return { range, text }
+}
+
+function formatSlotTooltip(slot: BlockWriteSlot, chars: string[]): string {
+  if (slot.ellipsis) return slot.label
+  const globalSpan = slot.blockStart <= slot.blockEnd ? `${slot.blockStart}–${slot.blockEnd}` : '—'
+  if (!slot.positions.length) {
+    return `${slot.label}（全局 token ${globalSpan}）· 本卡此尾块未分到 token`
+  }
+  const tokenText = slot.positions.map(p => chars[p] ?? '').join('')
+  const stateText = slot.writes ? '实际写入 MemCache' : '本地持有但跳过写入'
+  return `${slot.label}（全局 token ${globalSpan}）· 本卡 token ${rowLabel(slot.positions)}「${tokenText}」· ${stateText}`
 }
 
 export function MemcacheKeyTable({
@@ -491,15 +497,16 @@ export function MemcacheKeyTable({
               </span>
             </div>
           )}
-          {leaderMatrix.usesBlockMask && (
-            <div className={styles.blockMaskLegend}>
-              <span className={styles.legendChipWrite}>B0 ✓</span>
-              <span>染色块 = 本卡实际写入 MemCache</span>
+          <div className={styles.blockMaskLegend}>
+            <div className={styles.blockUnitLine}>{leaderMatrix.blockUnitDesc}</div>
+            <div className={styles.blockLegendSwatches}>
+              <span className={styles.legendChipWrite}>Logical Block 0 ✓</span>
+              <span>染色块 = 本卡实际写入 MemCache（格内为该块对应 token）</span>
               <span className={styles.legendSep} aria-hidden="true">·</span>
-              <span className={styles.legendChipSkip}>B1</span>
-              <span>未染色块 = 本卡本地持有但跳过写入（由同组其他副本卡写）</span>
+              <span className={styles.legendChipSkip}>Logical Block 1</span>
+              <span>未染色块 = 本卡本地持有但跳过写入</span>
             </div>
-          )}
+          </div>
           <div className={styles.leaderGridWrap}>
             <table className={styles.leaderGrid}>
               <thead>
@@ -548,28 +555,64 @@ export function MemcacheKeyTable({
                           >
                             <span className={styles.leaderCellTop}>
                               <span className={styles.leaderCellName}>
-                                {hasBlockSlots ? '' : cell.isLeader ? '★ ' : ''}{writerStage.side}{cell.rank.id}
+                                {!leaderMatrix.usesBlockMask && cell.isLeader ? '★ ' : ''}{writerStage.side}{cell.rank.id}
                               </span>
                               <code className={styles.leaderCellExpr}>
                                 {cell.writeShareBadge ?? cell.cellExpr}
                               </code>
                             </span>
                             {hasBlockSlots ? (
-                              <span className={styles.blockSlotsRow} aria-label="示例 Block 写入掩码">
-                                {cell.blockSlots!.map((slot, idx) => (
-                                  <span
-                                    key={`${slot.label}-${idx}`}
-                                    className={
-                                      slot.ellipsis
-                                        ? styles.blockSlotEllipsis
-                                        : slot.writes
-                                          ? styles.blockSlotWrite
-                                          : styles.blockSlotSkip
-                                    }
-                                  >
-                                    {slot.label}{slot.writes ? '✓' : ''}
-                                  </span>
-                                ))}
+                              <span className={styles.blockSlotsRow} aria-label="逻辑 KV Block 与包含的 token">
+                                {cell.blockSlots!.map((slot, idx) => {
+                                  if (slot.ellipsis) {
+                                    return (
+                                      <span
+                                        key={`${slot.label}-${idx}`}
+                                        className={styles.blockSlotEllipsis}
+                                        title={slot.label}
+                                      >
+                                        {slot.label}
+                                      </span>
+                                    )
+                                  }
+                                  const maxChips = slot.positions.some(p => p >= 100) ? 3 : 4
+                                  const overflow = slot.positions.length > maxChips
+                                  const visiblePositions = overflow
+                                    ? slot.positions.slice(0, maxChips - 1)
+                                    : slot.positions
+                                  const hiddenCount = slot.positions.length - visiblePositions.length
+                                  return (
+                                    <span
+                                      key={`${slot.label}-${idx}`}
+                                      className={slot.writes ? styles.blockSlotWrite : styles.blockSlotSkip}
+                                      title={formatSlotTooltip(slot, chars)}
+                                    >
+                                      <span className={styles.blockSlotHead}>
+                                        <span className={styles.blockSlotTitle}>{slot.label}</span>
+                                        {slot.writes && (
+                                          <span className={styles.blockSlotCheck} aria-hidden="true">✓</span>
+                                        )}
+                                      </span>
+                                      <span className={styles.blockSlotTokens}>
+                                        {visiblePositions.length > 0 ? (
+                                          <>
+                                            {visiblePositions.map(pos => (
+                                              <span key={pos} className={styles.blockTokenChip}>
+                                                <span className={styles.blockTokenIdx}>{pos}</span>
+                                                <span className={styles.blockTokenChar}>{chars[pos] ?? ''}</span>
+                                              </span>
+                                            ))}
+                                            {hiddenCount > 0 && (
+                                              <span className={styles.blockTokenMore}>+{hiddenCount}</span>
+                                            )}
+                                          </>
+                                        ) : (
+                                          <span className={styles.blockSlotEmpty}>无分片 token</span>
+                                        )}
+                                      </span>
+                                    </span>
+                                  )
+                                })}
                               </span>
                             ) : null}
                             <span className={styles.leaderCellKey}>
@@ -635,7 +678,7 @@ export function MemcacheKeyTable({
         <table className={styles.table}>
           <thead>
             <tr>
-              <th>块 / Token</th>
+              <th>逻辑 KV 块 / Token</th>
               <th>写卡{showReaders ? ' → 读卡' : ''}</th>
               <th>MemCache 完整 Key</th>
               <th>对象布局 / 偏移</th>
@@ -661,7 +704,7 @@ export function MemcacheKeyTable({
                   title={`点击追踪位置 ${entry.positions[0]}「${chars[entry.positions[0]] ?? ''}」 · ${entry.valueNote}`}
                 >
                   <td className={styles.colBlock}>
-                    <span className={styles.blockBadge}>B{entry.blockIdx}</span>
+                    <span className={styles.blockBadge}>Logical Block {entry.blockIdx}</span>
                     <span className={styles.posRange}>{posInfo.range}</span>
                     {posInfo.text && <span className={styles.posChars}>「{posInfo.text}」</span>}
                   </td>

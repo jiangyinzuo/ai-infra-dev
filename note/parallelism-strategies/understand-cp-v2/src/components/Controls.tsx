@@ -8,19 +8,29 @@ import styles from './Controls.module.css'
 type NumberKey = Exclude<keyof Config,'model'|'corpus'|'split'|'kvPool'|'layerwise'|'hisparse'|'layers'|'sp'|'decodeSP'|'recompute'>
 const models: Model[] = ['mla','gqa','mqa','mha']
 
-function Frac({ num, den, floor = false }: { num: React.ReactNode; den: React.ReactNode; floor?: boolean }) {
+function Frac({
+  num,
+  den,
+  floor = false,
+  ceil = false,
+}: {
+  num: React.ReactNode
+  den: React.ReactNode
+  floor?: boolean
+  ceil?: boolean
+}) {
   const body = (
     <span className={styles.frac}>
       <span className={styles.fracNum}>{num}</span>
       <span className={styles.fracDen}>{den}</span>
     </span>
   )
-  if (!floor) return body
+  if (!floor && !ceil) return body
   return (
     <span className={styles.floorWrap}>
-      <span className={styles.floorBrace} aria-hidden="true">⌊</span>
+      <span className={styles.floorBrace} aria-hidden="true">{ceil ? '⌈' : '⌊'}</span>
       {body}
-      <span className={styles.floorBrace} aria-hidden="true">⌋</span>
+      <span className={styles.floorBrace} aria-hidden="true">{ceil ? '⌉' : '⌋'}</span>
     </span>
   )
 }
@@ -35,9 +45,14 @@ export function Controls({ state, dispatch, error, explain, onReset, children }:
   const change = (changes: Partial<Config>) => dispatch({ type:'configure', changes })
   const field = (id: NumberKey, label: string, title?: string, main = false) => {
     const key = id === 'decodeTP' ? 'tp' : id === 'decodePCP' ? 'pcp' : id === 'decodeDCP' ? 'dcp' : id
+    const unbounded =
+      key === 'interleave' ||
+      key === 'decodeInterleave' ||
+      key === 'blockSize' ||
+      key === 'decodeBlockSize'
     return <label className={main ? styles.field : undefined} title={title}>{label}
       <input id={id} type="number" min={id === 'vocabSize' ? minVocabSize : 1}
-        max={id === 'tokens' ? corpusLength(c.corpus) : key === 'interleave' || key === 'decodeInterleave' ? undefined : limits[key]}
+        max={id === 'tokens' ? corpusLength(c.corpus) : unbounded ? undefined : limits[key]}
         value={Number.isNaN(c[id]) ? '' : c[id]} onChange={e => change({ [id]:e.target.valueAsNumber })}/>
     </label>
   }
@@ -47,11 +62,17 @@ export function Controls({ state, dispatch, error, explain, onReset, children }:
     const tp = decode ? c.decodeTP : c.tp
     const pcp = decode ? c.decodePCP : c.pcp
     const dcp = decode ? c.decodeDCP : c.dcp
+    const blockSize = decode ? c.decodeBlockSize : c.blockSize
+    const interleave = decode ? c.decodeInterleave : c.interleave
     const available = tp > 1
     const kvHeads = mla ? 1 : c.kvHeads
     const putStep = !error && tp > 0 && kvHeads > 0 ? Math.max(1, Math.round(tp / kvHeads)) : null
     const kvCopies = putStep !== null && dcp > 0 ? Math.round((pcp * putStep) / dcp) : null
     const dcpGroups = !error && tp > 0 && pcp > 0 && dcp > 0 ? Math.round((pcp * tp) / dcp) : null
+    const effBlockDcp = !error && blockSize > 0 && dcp > 0 ? blockSize * dcp : null
+    const effBlockNonDcp = !error && blockSize > 0 ? blockSize : null
+    const numBlocksDcp = effBlockDcp !== null && c.tokens > 0 ? Math.ceil(c.tokens / effBlockDcp) : null
+    const numBlocksNonDcp = effBlockNonDcp !== null && c.tokens > 0 ? Math.ceil(c.tokens / effBlockNonDcp) : null
     const fullDcpNoReplica = !error && Number.isInteger(dcp) && dcp > 1 && dcp === pcp * tp
     const pcpEqDcp = !error && Number.isInteger(pcp) && Number.isInteger(dcp) && pcp > 1 && dcp === pcp && tp > 1
     const cancelPcpDcp = !error && Number.isInteger(pcp) && Number.isInteger(dcp) && pcp > 1 && dcp === pcp
@@ -98,7 +119,8 @@ export function Controls({ state, dispatch, error, explain, onReset, children }:
         </label>
         {field(decode ? 'decodePCP' : 'pcp','PCP')}
         {field(decode ? 'decodeDCP' : 'dcp','DCP')}
-        {field(decode ? 'decodeInterleave' : 'interleave','interleave size','cp_kv_cache_interleave_size：每个 dcp_rank 连续接收的 token 行数')}
+        {field(decode ? 'decodeBlockSize' : 'blockSize','block_size','cache_config.block_size：单张卡 HBM 上 1 个物理 KV 槽能容纳的 token 数；DCP > 1 时须 ≥ cp_kv_cache_interleave_size 且能被其整除')}
+        {field(decode ? 'decodeInterleave' : 'interleave','cp_kv_cache_interleave_size','ParallelConfig.cp_kv_cache_interleave_size：连续分给同一 dcp_rank 的 token 条带长度（=1 为 token 级轮询，=block_size 为块级对齐）')}
       </div>
       {putStep !== null && (
         <div className={styles.metricCards}>
@@ -301,6 +323,61 @@ export function Controls({ state, dispatch, error, explain, onReset, children }:
                   ))}
                 </div>
               )}
+            </div>
+          )}
+
+          {effBlockDcp !== null && effBlockNonDcp !== null && numBlocksDcp !== null && numBlocksNonDcp !== null && (
+            <div className={styles.blockFormulaCard}>
+              <div className={styles.blockFormulaRow}>
+                <span className={styles.cardExpr}>
+                  <strong className={styles.blockFormulaTitle}>effective_block_size</strong>
+                  <span className={styles.formulaInline}>
+                    {dcp > 1 ? (
+                      <>
+                        = block_size × dcp_size = {blockSize} × {dcp}
+                        <em className={styles.caseTag}>dcp_sharded=True</em>
+                      </>
+                    ) : (
+                      <>
+                        = block_size = {blockSize}
+                        <em className={styles.caseTag}>DCP = 1</em>
+                      </>
+                    )}
+                  </span>
+                </span>
+                <code className={styles.blockFormulaVal}>= {effBlockDcp} tok</code>
+              </div>
+              <div className={styles.blockFormulaRow}>
+                <span className={styles.cardExpr}>
+                  <strong className={styles.blockFormulaTitle}>num_blocks</strong>
+                  <span className={styles.formulaInline}>
+                    = <Frac num="num_tokens" den="effective_block_size" ceil />
+                    = <Frac num={c.tokens} den={effBlockDcp} ceil />
+                  </span>
+                </span>
+                <code className={styles.blockFormulaVal}>= {numBlocksDcp} 块</code>
+              </div>
+              {dcp > 1 && (
+                <p className={styles.cardSub}>
+                  非 DCP 组（<code>dcp_sharded=False</code>，如 Draft / Mamba）：
+                  <code>effective_block_size = block_size = {effBlockNonDcp}</code>，
+                  <code>num_blocks = ⌈{c.tokens} / {effBlockNonDcp}⌉ = {numBlocksNonDcp} 块</code>
+                </p>
+              )}
+              <p className={styles.cardFootnote}>
+                {dcp > 1 ? (
+                  <>
+                    约束（DCP &gt; 1）：<code>block_size ({blockSize}) ≥ cp_kv_cache_interleave_size ({interleave})</code> 且整除
+                    {blockSize === interleave
+                      ? '（当前块级对齐，单物理块 = 1 条带）'
+                      : `（单物理块含 ${blockSize / interleave} 条带）`}
+                  </>
+                ) : (
+                  <>
+                    DCP = 1 时不按 DCP 交错切分序列（<code>cp_kv_cache_interleave_size</code> 不生效），每块直接存放连续 <code>block_size = {blockSize}</code> 个 token。
+                  </>
+                )}
+              </p>
             </div>
           )}
         </div>
