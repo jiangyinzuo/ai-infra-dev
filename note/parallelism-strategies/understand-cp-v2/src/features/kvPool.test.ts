@@ -18,6 +18,7 @@ import {
   poolStoreSummary,
   poolWriterCounts,
   poolWritersAt,
+  previewGroupMemcacheEntries,
   stackedLeaderDecision,
 } from './kvPool.ts'
 
@@ -130,27 +131,103 @@ describe('MemCache backend KV Pool key generation & layout', () => {
     // 4) Generalized buildLayerwiseLeaderMatrix covers all 4 stacked group kinds + non-stacked regimes
     const mainDcpPcp = buildLayerwiseLeaderMatrix(pcpWriter, 'main-dcp')
     const mainDcpFull = buildLayerwiseLeaderMatrix(fullWriter, 'main-dcp')
+    assert.equal(mainDcpPcp.usesBlockMask, false)
+    assert.equal(mainDcpPcp.savePipeline.ownerStage.state, 'active')
+    assert.equal(mainDcpPcp.savePipeline.maskStage.state, 'bypass')
+
     const draftGroup = buildLayerwiseLeaderMatrix(pcpWriter, 'non-dcp-attn')
+    const pcpBlocks = Math.ceil(pcpWriter.plan.prefill / Math.max(1, pcpWriter.interleave))
     assert.equal(draftGroup.regime, 'stacked-non-dcp-attn')
-    assert.equal(draftGroup.totalLeaders, 1)
-    assert.equal(draftGroup.rows[0].cells[0].isLeader, true)
-    assert.equal(draftGroup.rows[0].cells[1].isLeader, false)
-    assert.equal(draftGroup.rows[1].cells[0].isLeader, false)
+    assert.equal(draftGroup.usesBlockMask, true)
+    assert.equal(draftGroup.savePipeline.ownerStage.state, 'pass')
+    assert.equal(draftGroup.savePipeline.maskStage.state, 'active')
+    assert.equal(draftGroup.totalLeaders, 4) // 8 blocks across 4 rotation slots -> all 4 cards hit 2 blocks each
+    assert.deepEqual(draftGroup.tpLeaderCounts, [4, 4])
+    assert.equal(draftGroup.footUnit, '块')
+    assert.equal(draftGroup.rows[0].cells[0].cellExpr, '槽 0/4')
+    assert.equal(draftGroup.rows[0].cells[1].cellExpr, '槽 1/4')
+    assert.equal(draftGroup.rows[1].cells[0].cellExpr, '槽 2/4')
+    assert.equal(draftGroup.rows[1].cells[1].cellExpr, '槽 3/4')
+    // Each real prompt block B0..B(pcpBlocks-1) is colored (written) on exactly 1 of the 4 cards
+    for (let b = 0; b < pcpBlocks; b++) {
+      const writers = draftGroup.rows.flatMap(r => r.cells).filter(c => c.blockSlots?.[b]?.writes)
+      assert.equal(writers.length, 1)
+    }
 
     const alignGroup = buildLayerwiseLeaderMatrix(pcpWriter, 'non-dcp-align')
     assert.equal(alignGroup.regime, 'stacked-non-dcp-align')
-    assert.equal(alignGroup.totalLeaders, 2) // pcp=0 whole TP row writes independent tp_rank keys
-    assert.deepEqual(alignGroup.tpLeaderCounts, [1, 1])
+    assert.equal(alignGroup.usesBlockMask, true)
+    assert.equal(alignGroup.savePipeline.ownerStage.state, 'pass')
+    assert.equal(alignGroup.savePipeline.maskStage.state, 'active')
+    assert.equal(alignGroup.totalLeaders, 4) // each TP column rotates pcpBlocks across 2 PCP ranks
+    assert.deepEqual(alignGroup.tpLeaderCounts, [pcpBlocks, pcpBlocks])
+    assert.equal(alignGroup.rows[0].cells[0].cellExpr, '槽 0/2')
+    assert.equal(alignGroup.rows[0].cells[1].cellExpr, '槽 0/2')
+    assert.equal(alignGroup.rows[1].cells[0].cellExpr, '槽 1/2')
+    assert.equal(alignGroup.rows[1].cells[1].cellExpr, '槽 1/2')
+    // Within each TP column, each real block is colored (written) on exactly 1 PCP rank
+    for (let t = 0; t < 2; t++) {
+      for (let b = 0; b < pcpBlocks; b++) {
+        const writers = alignGroup.rows.map(r => r.cells[t]).filter(c => c.blockSlots?.[b]?.writes)
+        assert.equal(writers.length, 1)
+      }
+    }
 
     const mambaGroup = buildLayerwiseLeaderMatrix(pcpWriter, 'sharded-mamba')
     assert.equal(mambaGroup.regime, 'stacked-sharded-mamba')
+    assert.equal(mambaGroup.usesBlockMask, false)
+    assert.equal(mambaGroup.savePipeline.ownerStage.state, 'active')
+    assert.equal(mambaGroup.savePipeline.maskStage.state, 'bypass')
     assert.equal(mambaGroup.totalLeaders, 4)
+
+    // 5) Linked MemCache Key preview entries for non-main Cache Groups match block rotation & key format
+    const expectedBlocks = Math.ceil(pcpWriter.plan.prefill / Math.max(1, pcpWriter.interleave))
+    const draftEntries = previewGroupMemcacheEntries(pcpWriter, pcpReader, 'non-dcp-attn')
+    assert.equal(draftEntries.length, expectedBlocks)
+    assert.deepEqual(
+      draftEntries.slice(0, 4).map(e => e.writer.id),
+      [0, 1, 2, 3],
+    )
+    assert.ok(draftEntries.every(e => e.key.includes('@group:1@') && !e.key.includes('@dcp_rank:') && !e.sharedAcrossDcp))
+    assert.equal(new Set(draftEntries.map(e => e.key)).size, expectedBlocks)
+
+    const alignEntries = previewGroupMemcacheEntries(pcpWriter, pcpReader, 'non-dcp-align')
+    assert.equal(alignEntries.length, expectedBlocks * pcpWriter.tp)
+    assert.deepEqual(
+      alignEntries.filter(e => e.headOrTpRank === 0).slice(0, 4).map(e => e.writer.id),
+      [0, 2, 0, 2],
+    )
+    assert.deepEqual(
+      alignEntries.filter(e => e.headOrTpRank === 1).slice(0, 4).map(e => e.writer.id),
+      [1, 3, 1, 3],
+    )
+    assert.ok(alignEntries.every(e => e.key.includes('@group:1@') && !e.key.includes('@dcp_rank:')))
+
+    const shardedEntries = previewGroupMemcacheEntries(pcpWriter, pcpReader, 'sharded-mamba')
+    assert.equal(shardedEntries.length, expectedBlocks * pcpWriter.pcp * pcpWriter.tp)
+    assert.ok(shardedEntries.every(e => e.key.includes('@pcp_size:2@pcp_rank:') && !e.key.includes('@dcp_rank:')))
+
+    // 6) Real prompt-linked block count: on an 8-block prompt with writerCount=16 (PCP=4, TP=4),
+    //    exactly 8 cards write 1/8 block each (matching the 8 rows in MemCache Key table) and 8 cards write 0/8.
+    const [bigWriter] = buildStages({ ...pcpBase.config, tp: 4, pcp: 4, dcp: 4, kvPool: true, layerwise: true })
+    const bigBlocks = Math.ceil(bigWriter.plan.prefill / Math.max(1, bigWriter.interleave))
+    const bigDraft = buildLayerwiseLeaderMatrix(bigWriter, 'non-dcp-attn')
+    const bigCells = bigDraft.rows.flatMap(r => r.cells)
+    assert.equal(bigCells.length, 16)
+    assert.ok(bigCells.every(c => c.blockSlots?.length === bigBlocks))
+    assert.equal(bigDraft.totalLeaders, Math.min(bigBlocks, 16))
+    for (let b = 0; b < bigBlocks; b++) {
+      assert.equal(bigCells.filter(c => c.blockSlots?.[b]?.writes).length, 1)
+    }
 
     const [pcpOnlyWriter] = buildStages({ ...pcpBase.config, dcp: 1, kvPool: true, layerwise: true })
     const pcpMaskMatrix = buildLayerwiseLeaderMatrix(pcpOnlyWriter)
     assert.equal(pcpMaskMatrix.regime, 'pcp-block-mask')
-    assert.equal(pcpMaskMatrix.rows[0].cells[0].cellExpr, 'writer_rank=0/4')
-    assert.equal(pcpMaskMatrix.footUnit, '次')
+    assert.equal(pcpMaskMatrix.usesBlockMask, true)
+    assert.equal(pcpMaskMatrix.savePipeline.ownerStage.state, 'pass')
+    assert.equal(pcpMaskMatrix.savePipeline.maskStage.state, 'active')
+    assert.equal(pcpMaskMatrix.rows[0].cells[0].cellExpr, '槽 0/4')
+    assert.equal(pcpMaskMatrix.footUnit, '块')
 
     const [standaloneWriter] = buildStages({ ...pcpBase.config, tp: 4, pcp: 1, dcp: 2, kvPool: true, layerwise: true })
     const standaloneMatrix = buildLayerwiseLeaderMatrix(standaloneWriter)

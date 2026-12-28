@@ -409,6 +409,140 @@ export function poolBlockEntries(
   return entries
 }
 
+/**
+ * Build MemCache Key table rows for hybrid non-main cache groups under stacked PCP+DCP
+ * (`non-dcp-attn`, `non-dcp-align`, `sharded-mamba`) so the Key table below stays in sync
+ * with the selected Cache Group tab above.
+ */
+export function previewGroupMemcacheEntries(
+  writerStage: Stage,
+  readerStage: Stage,
+  groupKind: Exclude<LayerwiseGroupKind, 'main-dcp'>,
+  activeLayer?: number,
+): MemcacheBlockEntry[] {
+  const limit = writerStage.plan.prefill
+  if (limit <= 0) return []
+  const putStep = poolPutStep(writerStage)
+  const blockSpan = Math.max(1, writerStage.interleave)
+  const numBlocks = Math.ceil(limit / blockSpan)
+  const modelName = poolModelName(writerStage)
+  const layerSuffix = activeLayer !== undefined ? ` + L${activeLayer}` : ''
+  const offsetBadge = `独立 GVA · 0${layerSuffix}`
+  const entries: MemcacheBlockEntry[] = []
+
+  const allWriterRanks = sequence(writerStage.pcp * writerStage.tp, id => rankLayout(writerStage, id))
+  const allReaderRanks = sequence(readerStage.pcp * readerStage.tp, id => rankLayout(readerStage, id))
+
+  for (let blockIdx = 0; blockIdx < numBlocks; blockIdx++) {
+    const blockStart = blockIdx * blockSpan
+    const blockEnd = Math.min((blockIdx + 1) * blockSpan, limit) - 1
+    const positions = sequence(blockEnd - blockStart + 1, i => blockStart + i)
+    const hashText = `@hash(0..${blockEnd})`
+
+    if (groupKind === 'non-dcp-attn') {
+      const kvGroups = poolKeyHeadGroups(writerStage)
+      const writerCount = writerStage.pcp * putStep
+      const slot = blockIdx % writerCount
+      const pcpRank = Math.floor(slot / putStep)
+      const tpOffset = slot % putStep
+      for (let head = 0; head < kvGroups; head++) {
+        const tpRank = head * putStep + tpOffset
+        const writer = rankLayout(writerStage, pcpRank * writerStage.tp + tpRank)
+        const readers = readerStage.side === writerStage.side
+          ? allWriterRanks.filter(r => Math.floor(r.t / putStep) === head)
+          : allReaderRanks
+        const segments: KeySegment[] = [
+          { kind: 'model', text: modelName },
+          { kind: 'meta', text: '@group:1@pp_rank:0' },
+          { kind: 'hash', text: hashText },
+          { kind: 'head', text: `@head_or_tp_rank:${head}` },
+          { kind: 'layout', text: '@layout:memcache-cp-v3:<digest>' },
+        ]
+        entries.push({
+          blockIdx,
+          blockStart,
+          blockEnd,
+          positions,
+          dcpRank: 0,
+          headOrTpRank: head,
+          writer,
+          readers,
+          segments,
+          key: formatKeySegments(segments),
+          offsetBadge,
+          valueNote: `Draft 非 DCP 组：无 @dcp_rank，_layerwise_save_mask 命中槽 ${slot}/${writerCount}（真实实现用 crc32(key)），独立 GVA 偏移 0`,
+          sharedAcrossDcp: false,
+        })
+      }
+      continue
+    }
+
+    if (groupKind === 'non-dcp-align') {
+      const pcpRank = blockIdx % writerStage.pcp
+      for (let t = 0; t < writerStage.tp; t++) {
+        const writer = rankLayout(writerStage, pcpRank * writerStage.tp + t)
+        const readers = readerStage.side === writerStage.side
+          ? allWriterRanks.filter(r => r.t === t)
+          : allReaderRanks.filter(r => r.t === t % readerStage.tp)
+        const segments: KeySegment[] = [
+          { kind: 'model', text: modelName },
+          { kind: 'meta', text: '@group:1@pp_rank:0' },
+          { kind: 'hash', text: hashText },
+          { kind: 'head', text: `@head_or_tp_rank:${t}` },
+          { kind: 'layout', text: '@layout:memcache-cp-v3:<digest>' },
+        ]
+        entries.push({
+          blockIdx,
+          blockStart,
+          blockEnd,
+          positions,
+          dcpRank: 0,
+          headOrTpRank: t,
+          writer,
+          readers,
+          segments,
+          key: formatKeySegments(segments),
+          offsetBadge,
+          valueNote: `Align-State 组（TP_RANK）：tp_rank=${t} 独立 Key、无 @dcp_rank，_layerwise_save_mask 跨 PCP 命中槽 ${pcpRank}/${writerStage.pcp}，独立 GVA 偏移 0`,
+          sharedAcrossDcp: false,
+        })
+      }
+      continue
+    }
+
+    // sharded-mamba
+    for (let p = 0; p < writerStage.pcp; p++) {
+      for (let t = 0; t < writerStage.tp; t++) {
+        const writer = rankLayout(writerStage, p * writerStage.tp + t)
+        const segments: KeySegment[] = [
+          { kind: 'model', text: modelName },
+          { kind: 'meta', text: '@group:1@pp_rank:0' },
+          { kind: 'hash', text: hashText },
+          { kind: 'head', text: `@head_or_tp_rank:${t}` },
+          { kind: 'layout', text: '@layout:memcache-cp-v3:<digest>' },
+          { kind: 'dcp', text: `@pcp_size:${writerStage.pcp}@pcp_rank:${p}` },
+        ]
+        entries.push({
+          blockIdx,
+          blockStart,
+          blockEnd,
+          positions,
+          dcpRank: p,
+          headOrTpRank: t,
+          writer,
+          readers: [writer],
+          segments,
+          key: formatKeySegments(segments),
+          offsetBadge,
+          valueNote: `Sharded Mamba：按 (pcp_rank=${p}, tp_rank=${t}) 切分状态头，带 @pcp_rank 且不含 @dcp_rank，独立 GVA 偏移 0`,
+          sharedAcrossDcp: false,
+        })
+      }
+    }
+  }
+  return entries
+}
+
 /** Return the exact MemCache Key entry/entries (one per `head_or_tp_rank`) covering token position `pos`. */
 export function poolKeysAtPosition(
   writerStage: Stage,
@@ -629,15 +763,59 @@ export interface StackedLeaderDecision {
   tooltip: string
 }
 
+export interface BlockWriteSlot {
+  label: string
+  writes: boolean
+  ellipsis?: boolean
+}
+
+function makeBlockWriteSlots(numBlocks: number, writerCount: number, writerRank: number): {
+  slots: BlockWriteSlot[]
+  writtenCount: number
+} {
+  let writtenCount = 0
+  let firstHit = -1
+  for (let b = 0; b < numBlocks; b++) {
+    if (b % writerCount === writerRank) {
+      writtenCount++
+      if (firstHit < 0) firstHit = b
+    }
+  }
+  if (numBlocks <= 16) {
+    return {
+      slots: sequence(numBlocks, b => ({
+        label: `B${b}`,
+        writes: b % writerCount === writerRank,
+      })),
+      writtenCount,
+    }
+  }
+  // Prompt has > 16 blocks (e.g. 206-token full poem): show first 8 blocks + optional hit + ellipsis tail
+  const slots: BlockWriteSlot[] = sequence(8, b => ({
+    label: `B${b}`,
+    writes: b % writerCount === writerRank,
+  }))
+  if (firstHit >= 8 && firstHit < numBlocks - 1) {
+    if (firstHit > 8) slots.push({ label: '…', writes: false, ellipsis: true })
+    slots.push({ label: `B${firstHit}`, writes: true })
+  }
+  slots.push({ label: `…共${numBlocks}块`, writes: false, ellipsis: true })
+  return { slots, writtenCount }
+}
+
 export interface LayerwiseLeaderCell {
   rank: Rank
   isLeader: boolean
   headOrTpRank: number
-  /** Compact formula / status shown on the cell's top-right (`0%2 == 2%2`, `pcp=0`, `writer_rank=0/2`, `min{0,2}==0`) */
+  /** Compact formula / status shown on the cell's top-right (`0%2 == 2%2`, `writer_rank=0/4`, `min{0,2}==0`) */
   cellExpr: string
   /** Key coordinate segments rendered cleanly on the cell's 2nd line */
   keyPrimary: string
   keySecondary?: string
+  /** Concrete per-block write mask chips (only written blocks are colored; skipped blocks stay uncolored) */
+  blockSlots?: BlockWriteSlot[]
+  /** Short share badge (e.g. "写 ~1/4 块" or "独占 1/4 状态头") */
+  writeShareBadge?: string
   tooltip: string
 }
 
@@ -673,14 +851,34 @@ function makeKeyHeadModeInfo(mode: KeyHeadModeName): KeyHeadModeInfo {
   }
 }
 
+export interface SaveStageSummary {
+  /** 'active': actively elects/filters; 'pass': returns True for all ranks and hands off to stage 2; 'bypass': returns None */
+  state: 'active' | 'pass' | 'bypass'
+  fn: string
+  role: string
+  expr: string
+  detail: string
+}
+
+export interface SavePipelineInfo {
+  ownerStage: SaveStageSummary
+  maskStage: SaveStageSummary
+}
+
 export interface LayerwiseLeaderMatrix {
   regime: LayerwiseElectionRegime
   groupKind: LayerwiseGroupKind
   isStackedPcpDcp: boolean
+  /** True when deduplication is handled per-block by `_layerwise_save_mask` instead of static per-rank election */
+  usesBlockMask: boolean
+  /** Exact top-right workload summary replacing ambiguous "共 N/N 卡参与写池" */
+  statsSummary: string
   putStep: number
   kvGroups: number
   branchTitle: string
   formulaText: string
+  /** Two-stage save decision pipeline contrasting `_is_layerwise_save_owner/leader` vs `_layerwise_save_mask` */
+  savePipeline: SavePipelineInfo
   /** KeyHeadMode mapping determining `head_or_tp_rank` and TP replica folding */
   keyHeadMode: KeyHeadModeInfo
   /** Pure monospace coordinate tuple identifying the PoolKey, e.g. `(head_or_tp_rank, dcp_rank)` */
@@ -841,12 +1039,36 @@ export function buildLayerwiseLeaderMatrix(
         regime: dcpEqPcp ? 'stacked-dcp-eq-pcp' : 'stacked-dcp-eq-pcp-tp',
         groupKind,
         isStackedPcpDcp: true,
+        usesBlockMask: false,
+        statsSummary: dcpEqPcp
+          ? `仅 ${totalLeaders} / ${s.pcp * s.tp} 卡当选写主 · 其余卡跳过`
+          : `${totalLeaders} / ${s.pcp * s.tp} 卡各独占 1/${s.dcp} DCP 分片（无副本）`,
         putStep,
         kvGroups,
-        branchTitle: dcpEqPcp ? 'DCP = PCP · 主 KV 轮值选主' : 'DCP = PCP × TP · 无副本全员写',
+        branchTitle: dcpEqPcp ? 'DCP = PCP · 主 KV 卡级轮值选主' : 'DCP = PCP × TP · 无副本全员写',
         formulaText: dcpEqPcp
           ? 'tp_rank % put_step == dcp_rank % put_step'
           : 'return True（DCP = PCP × TP，无冗余副本）',
+        savePipeline: {
+          ownerStage: {
+            state: 'active',
+            fn: '_is_layerwise_save_owner → _is_layerwise_save_leader',
+            role: '卡级选主 · 生效',
+            expr: dcpEqPcp
+              ? 'uses_dcp_keys=True ⇒ tp_rank % put_step == dcp_rank % put_step'
+              : 'uses_dcp_keys=True ⇒ return True',
+            detail: dcpEqPcp
+              ? `静态筛选写主：每行同 dcp_rank 内的 ${putStep} 张 TP 副本仅 1 张返回 True，其余卡整组跳过`
+              : `每张卡独占 1 份 dcp_rank 分片，无副本冲突，全部返回 True`,
+          },
+          maskStage: {
+            state: 'bypass',
+            fn: '_layerwise_save_mask',
+            role: '块级分摊 · 跳过',
+            expr: '_group_uses_dcp_keys(gid) == True ⇒ return None',
+            detail: '已由卡级选主完成去重，不对 Block 做哈希掩码过滤（当选卡写入全部 Block）',
+          },
+        },
         keyHeadMode: makeKeyHeadModeInfo('TP_STEP'),
         keyCoord: '(head_or_tp_rank, dcp_rank)',
         keyCoordNote: `独立 memcache-cp-v3 Key · 偏移 0${s.model === 'mla' ? '（MLA 下 head_or_tp_rank 恒为 0）' : ''}`,
@@ -885,27 +1107,24 @@ export function buildLayerwiseLeaderMatrix(
     }
 
     if (groupKind === 'non-dcp-attn') {
+      const writerCount = s.pcp * putStep
+      const numBlocks = Math.max(1, Math.ceil(s.plan.prefill / Math.max(1, s.interleave)))
       for (let p = 0; p < s.pcp; p++) {
         const cells: LayerwiseLeaderCell[] = []
         for (let t = 0; t < s.tp; t++) {
           const rank = rankLayout(s, p * s.tp + t)
           const head = Math.floor(t / putStep)
-          const tpMod = t % putStep
-          const isLeader = p === 0 && tpMod === 0
+          const writerRank = p * putStep + (t % putStep)
+          const { slots: blockSlots, writtenCount } = makeBlockWriteSlots(numBlocks, writerCount, writerRank)
+          const isLeader = writtenCount > 0
           if (isLeader) {
-            tpLeaderCounts[t]++
+            tpLeaderCounts[t] += writtenCount
             totalLeaders++
           }
-          const cellExpr = p !== 0
-            ? `pcp=${p} ≠ 0`
-            : tpMod === 0
-              ? `pcp=0 & ${t}%${putStep}==0`
-              : `pcp=0 & ${t}%${putStep}≠0`
+          const cellExpr = `槽 ${writerRank}/${writerCount}`
           const tooltip = isLeader
-            ? `${s.side}${rank.id} 当选写主：DCP=1 普通组，pcp_rank=0 且 tp_rank % put_step (${t} % ${putStep} = 0) == 0，写入共享 Key (head_or_tp_rank=${head})，不带 dcp_rank`
-            : p !== 0
-              ? `${s.side}${rank.id} 跳过写：该组 Key 不含 pcp_rank/dcp_rank，跨 PCP 仅由 pcp_rank=0 写入`
-              : `${s.side}${rank.id} 跳过写：同 pcp_rank=0 内 tp_rank % put_step = ${tpMod} ≠ 0，由同 KV head 组 0 号副本写`
+            ? `${s.side}${rank.id} 本次写入 ${writtenCount}/${numBlocks} 块（长期均摊 ~1/${writerCount}，_layerwise_save_mask）：非 DCP 组（align_state=False，tp_replicas=put_step=${putStep}），writer_rank = pcp_rank(${p}) × ${putStep} + tp_rank(${t}) % ${putStep} = ${writerRank}；染色块写入 MemCache，未染色块跳过`
+            : `${s.side}${rank.id} 本次写入 0/${numBlocks} 块（长期均摊 ~1/${writerCount}）：当前全局 Prompt 仅 ${numBlocks} 块（< 轮换槽数 ${writerCount}），槽 ${writerRank}/${writerCount} 本次未轮到，拉长序列即参与写入`
           cells.push({
             rank,
             isLeader,
@@ -913,6 +1132,8 @@ export function buildLayerwiseLeaderMatrix(
             cellExpr,
             keyPrimary: `head_or_tp_rank=${head}`,
             keySecondary: '无 dcp_rank',
+            blockSlots,
+            writeShareBadge: `写 ${writtenCount}/${numBlocks} 块`,
             tooltip,
           })
         }
@@ -922,49 +1143,70 @@ export function buildLayerwiseLeaderMatrix(
         regime: 'stacked-non-dcp-attn',
         groupKind,
         isStackedPcpDcp: true,
+        usesBlockMask: true,
+        statsSummary: `当前 Prompt 共 ${numBlocks} 块 · ${totalLeaders}/${s.pcp * s.tp} 卡命中写入（长期每卡 ~1/${writerCount}）`,
         putStep,
         kvGroups,
-        branchTitle: 'DCP=1 普通组（uses_dcp_keys=False, align_state=False）',
-        formulaText: 'pcp_rank == 0 and tp_rank % put_step == 0',
+        branchTitle: 'DCP=1 普通组（uses_dcp_keys=False, align_state=False）· 块级哈希轮换',
+        formulaText: 'crc32(key) % (pcp_size × put_step) == pcp_rank × put_step + tp_rank % put_step',
+        savePipeline: {
+          ownerStage: {
+            state: 'pass',
+            fn: '_is_layerwise_save_owner',
+            role: '卡级门控 · 全员放行',
+            expr: 'pcp_size > 1 and not _group_uses_dcp_keys(gid) ⇒ return True',
+            detail: '不走 _is_layerwise_save_leader 静态选主（不再压给 pcp_rank=0），所有卡全部放行给下一级按 Block 均摊',
+          },
+          maskStage: {
+            state: 'active',
+            fn: '_layerwise_save_mask',
+            role: '块级分摊 · 生效',
+            expr: `tp_replicas=put_step(${putStep}) ⇒ crc32(key) % ${writerCount} == pcp_rank×${putStep} + tp_rank%${putStep}`,
+            detail: `同一 head_or_tp_rank 的 ${writerCount} 张副本卡（PCP×put_step）按 Block Key 哈希各分担 1/${writerCount}，兼顾 0 冗余与负载均衡`,
+          },
+        },
         keyHeadMode: makeKeyHeadModeInfo('TP_STEP'),
         keyCoord: '(head_or_tp_rank)',
-        keyCoordNote: '不含 pcp_rank / dcp_rank',
+        keyCoordNote: `不含 pcp_rank / dcp_rank · 同组 ${writerCount} 张副本卡按 Block 哈希均摊`,
         exampleNote:
           'Eagle3 / DSpark 等投机推理 Draft 层（主模型开 PCP+DCP，Draft 层保持 DCP=1、dcp_sharded=False、align_state=False）',
         exampleBullets: [
           {
-            label: 'PCP 轴（pcp_rank == 0）',
-            text: 'DCP=1，意味着 KVCache 不沿序列（token 轴）切分，每个 pcp_rank 都保留一份完整序列的 Draft KV → 选择 pcp_rank = 0 写',
+            label: 'PCP 轴（无序列切分）',
+            text: 'DCP=1，每个 pcp_rank 都保留完整序列的 Draft KV，全部参与块级轮换（不再全压给 pcp_rank=0）',
           },
           {
-            label: 'TP 轴（tp_rank % put_step == 0）',
-            text: `TP 仍做切分（同 KV head 组有 put_step = ${putStep} 张副本）→ 选择第 0 号 TP 副本写`,
+            label: 'TP 轴（tp_replicas = put_step）',
+            text: `align_state=False ⇒ 同 KV head 组的 put_step = ${putStep} 张 TP 副本也并入轮换池（共 ${writerCount} 张副本卡长期各分摊 1/${writerCount} 的 Block）`,
           },
         ],
         showModExplain: false,
         isHybridPreview: true,
         rows,
         tpLeaderCounts,
-        footUnit: '次',
+        footUnit: '块',
         isBalanced: new Set(tpLeaderCounts).size === 1,
         totalLeaders,
       }
     }
 
     if (groupKind === 'non-dcp-align') {
+      const writerCount = s.pcp
+      const numBlocks = Math.max(1, Math.ceil(s.plan.prefill / Math.max(1, s.interleave)))
       for (let p = 0; p < s.pcp; p++) {
         const cells: LayerwiseLeaderCell[] = []
         for (let t = 0; t < s.tp; t++) {
           const rank = rankLayout(s, p * s.tp + t)
-          const isLeader = p === 0
+          const { slots: blockSlots, writtenCount } = makeBlockWriteSlots(numBlocks, writerCount, p)
+          const isLeader = writtenCount > 0
           if (isLeader) {
-            tpLeaderCounts[t]++
+            tpLeaderCounts[t] += writtenCount
             totalLeaders++
           }
-          const cellExpr = p === 0 ? 'pcp=0 · TP独立Key' : `pcp=${p} ≠ 0`
+          const cellExpr = `槽 ${p}/${writerCount}`
           const tooltip = isLeader
-            ? `${s.side}${rank.id} 当选写主：align_state 组采用 KeyHeadMode.TP_RANK（每张 TP 卡独立 Key tp_rank=${t}），跨 PCP 仅 pcp_rank=0 写，该行全部 TP 卡都需写入`
-            : `${s.side}${rank.id} 跳过写：非 sharded Mamba/align_state 组 Key 不含 pcp_rank，跨 PCP 仅由 pcp_rank=0 写`
+            ? `${s.side}${rank.id} 本次写入本列 Key 的 ${writtenCount}/${numBlocks} 块（长期均摊 ~1/${writerCount}，_layerwise_save_mask）：align_state=True 采用 KeyHeadMode.TP_RANK（每列 tp_rank=${t} 独立 Key，tp_replicas=1），染色块写入 MemCache，未染色块跳过`
+            : `${s.side}${rank.id} 本次写入 0/${numBlocks} 块（长期均摊 ~1/${writerCount}）：当前全局 Prompt 仅 ${numBlocks} 块（< PCP=${writerCount}），槽 ${p}/${writerCount} 本次未轮到`
           cells.push({
             rank,
             isLeader,
@@ -972,6 +1214,8 @@ export function buildLayerwiseLeaderMatrix(
             cellExpr,
             keyPrimary: `tp_rank=${t}`,
             keySecondary: 'align_state',
+            blockSlots,
+            writeShareBadge: `写本列 ${writtenCount}/${numBlocks} 块`,
             tooltip,
           })
         }
@@ -981,36 +1225,55 @@ export function buildLayerwiseLeaderMatrix(
         regime: 'stacked-non-dcp-align',
         groupKind,
         isStackedPcpDcp: true,
+        usesBlockMask: true,
+        statsSummary: `当前 Prompt 每列共 ${numBlocks} 块 · 同列跨 ${writerCount} 张 PCP 卡轮换（长期 ~1/${writerCount}）`,
         putStep,
         kvGroups: s.tp,
-        branchTitle: 'DCP=1 Align-State 组（uses_dcp_keys=False, align_state=True）',
-        formulaText: 'pcp_rank == 0 and group_uses_align_state[group_id]',
+        branchTitle: 'DCP=1 Align-State 组（uses_dcp_keys=False, align_state=True）· 块级哈希轮换',
+        formulaText: 'crc32(key) % pcp_size == pcp_rank',
+        savePipeline: {
+          ownerStage: {
+            state: 'pass',
+            fn: '_is_layerwise_save_owner',
+            role: '卡级门控 · 全员放行',
+            expr: 'pcp_size > 1 and not _group_uses_dcp_keys(gid) ⇒ return True',
+            detail: '不走 _is_layerwise_save_leader 静态选主，全部 PCP×TP 卡放行进入 _layerwise_save_mask',
+          },
+          maskStage: {
+            state: 'active',
+            fn: '_layerwise_save_mask',
+            role: '块级分摊 · 生效',
+            expr: `align_state=True ⇒ tp_replicas=1, crc32(key) % ${writerCount} == pcp_rank`,
+            detail: `每列 tp_rank 拥有独立 Key（TP 间不去重，小对象冗余可接受）；同列 ${writerCount} 张 PCP 卡按 Block 哈希各分担 1/${writerCount}，不再全压 pcp_rank=0`,
+          },
+        },
         keyHeadMode: makeKeyHeadModeInfo('TP_RANK'),
         keyCoord: '(tp_rank)',
-        keyCoordNote: '不含 pcp_rank / dcp_rank',
+        keyCoordNote: `不含 pcp_rank / dcp_rank · 同列 ${writerCount} 张 PCP 卡按 Block 哈希均摊`,
         exampleNote:
-          'DeepSeek-V4.1 / Kimi-K3 / Qwen3.5 中 tp_replicated=True 的 Mamba / PLE 递归状态组（DCP=1、align_state=True）',
+          'DeepSeek-V4.1 / Kimi-K3 / Qwen3.8 中 tp_replicated=True 的 Mamba / PLE 递归状态组（DCP=1、align_state=True）',
         exampleBullets: [
           {
-            label: 'PCP 轴（pcp_rank == 0）',
-            text: 'DCP=1，递归状态不沿序列（token 轴）切分，每个 pcp_rank 保留相同状态 → 选择 pcp_rank = 0 写',
+            label: 'PCP 轴（跨 PCP 块级轮换）',
+            text: `DCP=1，每个 pcp_rank 保留相同递归状态；同列 ${writerCount} 个 pcp_rank 按 crc32(key) % ${writerCount} == pcp_rank 均摊写入`,
           },
           {
-            label: 'TP 轴（align_state = True）',
-            text: '每张 TP 卡按 KeyHeadMode.TP_RANK 拥有独立 Key（tp_rank）→ pcp_rank = 0 整行全部 TP 卡都写',
+            label: 'TP 轴（tp_replicas = 1）',
+            text: 'align_state=True 采用 KeyHeadMode.TP_RANK，每张 TP 卡独立建 Key（小对象冗余可接受，无需跨 TP 合并）',
           },
         ],
         showModExplain: false,
         isHybridPreview: true,
         rows,
         tpLeaderCounts,
-        footUnit: '次',
+        footUnit: '块',
         isBalanced: new Set(tpLeaderCounts).size === 1,
         totalLeaders,
       }
     }
 
     // groupKind === 'sharded-mamba'
+    const totalHeadShards = s.pcp * s.tp
     for (let p = 0; p < s.pcp; p++) {
       const cells: LayerwiseLeaderCell[] = []
       for (let t = 0; t < s.tp; t++) {
@@ -1024,7 +1287,8 @@ export function buildLayerwiseLeaderMatrix(
           cellExpr: 'return True',
           keyPrimary: `tp_rank=${t}`,
           keySecondary: `pcp_rank=${p}`,
-          tooltip: `${s.side}${rank.id} 当选写主：sharded_mamba_group_ids 按 (pcp_rank=${p}, tp_rank=${t}) 切分状态头，每张卡状态分片互不重叠，必须全员写入`,
+          writeShareBadge: `独占 1/${totalHeadShards} 状态头`,
+          tooltip: `${s.side}${rank.id} 仅持有并写入自己的 1/${totalHeadShards} 状态头分片：sharded_mamba_group_ids 按 (pcp_rank=${p}, tp_rank=${t}) 切分状态头，各卡互不重叠`,
         })
       }
       rows.push({ pcpRank: p, cells })
@@ -1033,10 +1297,28 @@ export function buildLayerwiseLeaderMatrix(
       regime: 'stacked-sharded-mamba',
       groupKind,
       isStackedPcpDcp: true,
+      usesBlockMask: false,
+      statsSummary: `${totalHeadShards} 卡各自独占 1/${totalHeadShards} 状态头分片（非全量，互不重叠）`,
       putStep,
       kvGroups: s.tp,
       branchTitle: 'Sharded Mamba 组（group_id in sharded_mamba_group_ids）',
       formulaText: 'return True（每张卡写自己的 Mamba 状态分片）',
+      savePipeline: {
+        ownerStage: {
+          state: 'active',
+          fn: '_is_layerwise_save_owner',
+          role: '卡级门控 · 全员独占写',
+          expr: 'group_id in sharded_mamba_group_ids ⇒ return True',
+          detail: '状态头沿 (pcp_rank, tp_rank) 切分，每张卡状态互不重叠，直接 return True 全员写入',
+        },
+        maskStage: {
+          state: 'bypass',
+          fn: '_layerwise_save_mask',
+          role: '块级分摊 · 跳过',
+          expr: 'group_id in sharded_mamba_group_ids ⇒ return None',
+          detail: '不存在副本卡，显式跳过块级掩码（每卡写入全部 Block）',
+        },
+      },
       keyHeadMode: makeKeyHeadModeInfo('TP_RANK'),
       keyCoord: '(tp_rank, pcp_rank)',
       keyCoordNote: 'Layerwise 附带 PCP 后缀 · 不含 dcp_rank',
@@ -1064,22 +1346,31 @@ export function buildLayerwiseLeaderMatrix(
   // 2) PCP > 1, DCP = 1 (_layerwise_save_mask block-level rotation)
   if (s.pcp > 1 && s.dcp === 1) {
     const writerCount = s.pcp * putStep
+    const numBlocks = Math.max(1, Math.ceil(s.plan.prefill / Math.max(1, s.interleave)))
     for (let p = 0; p < s.pcp; p++) {
       const cells: LayerwiseLeaderCell[] = []
       for (let t = 0; t < s.tp; t++) {
         const rank = rankLayout(s, p * s.tp + t)
         const head = Math.floor(t / putStep)
         const writerRank = p * putStep + (t % putStep)
-        tpLeaderCounts[t]++
-        totalLeaders++
+        const { slots: blockSlots, writtenCount } = makeBlockWriteSlots(numBlocks, writerCount, writerRank)
+        const isLeader = writtenCount > 0
+        if (isLeader) {
+          tpLeaderCounts[t] += writtenCount
+          totalLeaders++
+        }
         cells.push({
           rank,
-          isLeader: true,
+          isLeader,
           headOrTpRank: head,
-          cellExpr: `writer_rank=${writerRank}/${writerCount}`,
+          cellExpr: `槽 ${writerRank}/${writerCount}`,
           keyPrimary: `head_or_tp_rank=${head}`,
           keySecondary: `writer_rank=${writerRank}`,
-          tooltip: `${s.side}${rank.id} 参与按块哈希分摊：writer_rank = pcp_rank(${p}) × put_step(${putStep}) + tp_rank(${t}) % put_step(${putStep}) = ${writerRank}，writer_count = ${writerCount}，命中 crc32(key) % ${writerCount} == ${writerRank} 的 Block 由本卡写入`,
+          blockSlots,
+          writeShareBadge: `写 ${writtenCount}/${numBlocks} 块`,
+          tooltip: isLeader
+            ? `${s.side}${rank.id} 本次写入 ${writtenCount}/${numBlocks} 块（长期均摊 ~1/${writerCount}）：writer_rank = pcp_rank(${p}) × put_step(${putStep}) + tp_rank(${t}) % put_step(${putStep}) = ${writerRank}，染色块写入 MemCache，未染色块跳过`
+            : `${s.side}${rank.id} 本次写入 0/${numBlocks} 块（长期均摊 ~1/${writerCount}）：当前 Prompt 仅 ${numBlocks} 块（< ${writerCount}），槽 ${writerRank}/${writerCount} 本次未轮到`,
         })
       }
       rows.push({ pcpRank: p, cells })
@@ -1088,10 +1379,28 @@ export function buildLayerwiseLeaderMatrix(
       regime: 'pcp-block-mask',
       groupKind: 'main-dcp',
       isStackedPcpDcp: false,
+      usesBlockMask: true,
+      statsSummary: `当前 Prompt 共 ${numBlocks} 块 · ${totalLeaders}/${s.pcp * s.tp} 卡命中写入（长期每卡 ~1/${writerCount}）`,
       putStep,
       kvGroups,
       branchTitle: 'PCP > 1, DCP = 1 · 按 Block 哈希轮换（_layerwise_save_mask）',
       formulaText: 'crc32(key) % (pcp_size × put_step) == pcp_rank × put_step + tp_rank % put_step',
+      savePipeline: {
+        ownerStage: {
+          state: 'pass',
+          fn: '_is_layerwise_save_owner',
+          role: '卡级门控 · 全员放行',
+          expr: 'pcp_size > 1 and not _group_uses_dcp_keys(gid) ⇒ return True',
+          detail: '纯 PCP 场景不做静态卡级过滤，全员放行并交给下一级 _layerwise_save_mask 块级分摊',
+        },
+        maskStage: {
+          state: 'active',
+          fn: '_layerwise_save_mask',
+          role: '块级分摊 · 生效',
+          expr: `tp_replicas=put_step(${putStep}) ⇒ crc32(key) % ${writerCount} == pcp_rank×${putStep} + tp_rank%${putStep}`,
+          detail: `同组 ${writerCount} 张副本卡按 Block Key 哈希均摊写入，避免所有块压在单张卡上`,
+        },
+      },
       keyHeadMode: makeKeyHeadModeInfo('TP_STEP'),
       keyCoord: '(head_or_tp_rank)',
       keyCoordNote: `同组 ${writerCount} 张副本卡按 Block Key 哈希分摊写任务`,
@@ -1110,7 +1419,7 @@ export function buildLayerwiseLeaderMatrix(
       isHybridPreview: false,
       rows,
       tpLeaderCounts,
-      footUnit: '次',
+      footUnit: '块',
       isBalanced: new Set(tpLeaderCounts).size === 1,
       totalLeaders,
     }
@@ -1157,12 +1466,32 @@ export function buildLayerwiseLeaderMatrix(
       regime: 'standalone-dcp',
       groupKind: 'main-dcp',
       isStackedPcpDcp: false,
+      usesBlockMask: false,
+      statsSummary: `仅 ${totalLeaders} / ${s.tp} 卡当选写主`,
       putStep,
       kvGroups,
       branchTitle: sharedGva
         ? 'Standalone (PCP=1) DCP · 同头组 min(peers) 选主（共享大 GVA）'
         : 'Standalone (PCP=1) DCP · put_step=1 每卡独立写',
       formulaText: 'peers = [t in head_group if t % dcp_size == dcp_rank]; tp_rank == min(peers)',
+      savePipeline: {
+        ownerStage: {
+          state: 'active',
+          fn: '_is_layerwise_save_owner → _is_layerwise_save_leader',
+          role: '卡级选主 · 生效',
+          expr: sharedGva ? 'tp_rank == min(peers)' : 'put_step == 1 ⇒ return True',
+          detail: sharedGva
+            ? '同 (head_or_tp_rank, dcp_rank) 的候选 TP 卡中仅最小 rank 当选写主，写入共享 GVA 对应偏移'
+            : 'put_step = 1 无 TP 副本重叠，每卡直接返回 True 写各自独立分片',
+        },
+        maskStage: {
+          state: 'bypass',
+          fn: '_layerwise_save_mask',
+          role: '块级分摊 · 跳过',
+          expr: 'pcp_size == 1 ⇒ return None',
+          detail: 'PCP = 1 不触发块级掩码，由卡级选主直接决定整批 Block 写入权',
+        },
+      },
       keyHeadMode: makeKeyHeadModeInfo('TP_STEP'),
       keyCoord: sharedGva ? '(head_or_tp_rank)' : '(head_or_tp_rank, dcp_rank)',
       keyCoordNote: sharedGva
@@ -1196,7 +1525,7 @@ export function buildLayerwiseLeaderMatrix(
       isHybridPreview: false,
       rows,
       tpLeaderCounts,
-      footUnit: '次',
+      footUnit: '卡',
       isBalanced: new Set(tpLeaderCounts).size === 1,
       totalLeaders,
     }
@@ -1231,10 +1560,31 @@ export function buildLayerwiseLeaderMatrix(
     regime: 'plain-tp',
     groupKind: 'main-dcp',
     isStackedPcpDcp: false,
+    usesBlockMask: false,
+    statsSummary: `仅 ${totalLeaders} / ${s.tp} 卡当选写主`,
     putStep,
     kvGroups,
     branchTitle: 'PCP = 1, DCP = 1 · 常规 TP 副本去重',
     formulaText: 'tp_rank % put_step == 0',
+    savePipeline: {
+      ownerStage: {
+        state: 'active',
+        fn: '_is_layerwise_save_owner → _is_layerwise_save_leader',
+        role: '卡级选主 · 生效',
+        expr: `tp_rank % ${putStep} == 0`,
+        detail:
+          putStep > 1
+            ? `同 KV head 组内 ${putStep} 张 TP 副本中仅 0 号副本返回 True，其余卡跳过`
+            : 'put_step = 1 无副本，每卡返回 True 写各自 KV head',
+      },
+      maskStage: {
+        state: 'bypass',
+        fn: '_layerwise_save_mask',
+        role: '块级分摊 · 跳过',
+        expr: 'pcp_size == 1 ⇒ return None',
+        detail: 'PCP = 1 不触发块级掩码，由卡级选主直接完成去重',
+      },
+    },
     keyHeadMode: makeKeyHeadModeInfo('TP_STEP'),
     keyCoord: '(head_or_tp_rank)',
     keyCoordNote: s.model === 'mla' ? 'MLA 下 put_step = TP，head_or_tp_rank 恒为 0' : undefined,

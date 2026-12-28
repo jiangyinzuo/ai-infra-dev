@@ -3,6 +3,7 @@ import type { Config, Side, Stage } from '../core/layout.ts'
 import {
   buildLayerwiseLeaderMatrix,
   findNearestPutStepConfig,
+  previewGroupMemcacheEntries,
   stackedLeaderDecision,
   type KeySegment,
   type LayerwiseGroupKind,
@@ -102,6 +103,7 @@ const LEADER_SUMMARY_GROUPS: LeaderSummaryGroup[] = [
           {
             id: 'dcp-draft-exception',
             text: '特例：模型开了 DCP、但局部 Attention 组（Draft 层）DCP=1（dcp_sharded=False）',
+            code: '_is_layerwise_save_owner 全员放行 → _layerwise_save_mask 按 crc32(key) 跨 PCP×put_step 均摊',
           },
         ],
       },
@@ -140,7 +142,7 @@ const LEADER_SUMMARY_GROUPS: LeaderSummaryGroup[] = [
           {
             id: 'mamba-align-dup',
             text: 'PCP rank 间去重，但 TP rank 间没去重，实际冗余存储 TP 份 Key',
-            code: 'pcp_rank == 0 整行全部 TP 卡写',
+            code: '_layerwise_save_mask 跨 PCP 按 Block 哈希均摊（tp_replicas = 1）',
             children: [
               {
                 id: 'mamba-align-small',
@@ -302,12 +304,18 @@ export function MemcacheKeyTable({
   onConfigure?: (changes: Partial<Config>) => void
 }) {
   const [groupKind, setGroupKind] = useState<LayerwiseGroupKind>('main-dcp')
-  const uniqueKeys = new Set(entries.map(e => e.key)).size
   const showReaders = readerStage.side === 'D' || !compact
-  const clipped = totalEntryCount !== undefined && totalEntryCount > entries.length
   const leaderMatrix = summary.mode !== 'bulk-pool-key'
     ? buildLayerwiseLeaderMatrix(writerStage, groupKind)
     : null
+  const activeGroupKind: LayerwiseGroupKind = leaderMatrix?.groupKind ?? 'main-dcp'
+  const displayedEntries =
+    activeGroupKind === 'main-dcp'
+      ? entries
+      : previewGroupMemcacheEntries(writerStage, readerStage, activeGroupKind)
+  const uniqueKeys = new Set(displayedEntries.map(e => e.key)).size
+  const clipped = activeGroupKind === 'main-dcp' && totalEntryCount !== undefined && totalEntryCount > entries.length
+  const activeTabLabel = STACKED_GROUP_TABS.find(t => t.kind === activeGroupKind)?.label
 
   const statusPill =
     activity === 'writing'
@@ -327,31 +335,33 @@ export function MemcacheKeyTable({
           {statusPill && <span className={`${styles.status} ${statusPill.cls}`}>{statusPill.text}</span>}
           <strong className={styles.title}>MemCache 后端 · {summary.modeTitle}</strong>
           <span className={styles.count}>
-            {clipped ? `当前可见 ${entries.length} / 共 ${totalEntryCount} 条写入` : `${entries.length} 条分片写入`}
+            {clipped
+              ? `当前可见 ${displayedEntries.length} / 共 ${totalEntryCount} 条写入`
+              : `${displayedEntries.length} 条分片写入`}
             {' → '}
             <b>{uniqueKeys} 个 MemCache Key</b>
-            {uniqueKeys < entries.length && '（同块多 dcp_rank 共享 Key / GVA）'}
+            {uniqueKeys < displayedEntries.length && '（同块多 dcp_rank 共享 Key / GVA）'}
           </span>
         </div>
         <div className={styles.note}>{summary.objectLayoutNote}</div>
       </div>
 
       {leaderMatrix && (
-        <div className={styles.leaderPanel} aria-label="Layerwise 写主选举矩阵">
+        <div className={styles.leaderPanel} aria-label="Layerwise 写池分工与写主矩阵">
           <div className={styles.leaderHeader}>
-            <span className={styles.leaderTag}>写主选举 · _is_layerwise_save_owner / _leader</span>
+            <span className={styles.leaderTag}>两级写池分工 · _is_layerwise_save_owner/leader + _layerwise_save_mask</span>
             <span className={styles.leaderRule}>
               <b>{leaderMatrix.branchTitle}</b>
               {' ⇒ '}
               <code>{leaderMatrix.formulaText}</code>
             </span>
             <span className={styles.leaderStats}>
-              共 <b>{leaderMatrix.totalLeaders}</b> / {writerStage.pcp * writerStage.tp} 卡参与写池
+              <b>{leaderMatrix.statsSummary}</b>
               {leaderMatrix.isBalanced && leaderMatrix.regime === 'stacked-dcp-eq-pcp' && (
                 <em className={styles.balancedChip}>TP 均衡：每列 {leaderMatrix.tpLeaderCounts[0]} 次</em>
               )}
-              {leaderMatrix.regime === 'pcp-block-mask' && (
-                <em className={styles.balancedChip}>按 Block 哈希轮换</em>
+              {leaderMatrix.usesBlockMask && (
+                <em className={styles.balancedChip}>按 Block 哈希轮换（_layerwise_save_mask）</em>
               )}
             </span>
           </div>
@@ -376,6 +386,55 @@ export function MemcacheKeyTable({
               ))}
             </div>
           )}
+          <div className={styles.pipelineStrip} aria-label="两级写池决策流">
+            <div
+              className={`${styles.pipelineCard} ${
+                leaderMatrix.savePipeline.ownerStage.state === 'active'
+                  ? styles.pipelineCardOwnerActive
+                  : styles.pipelineCardPass
+              }`}
+            >
+              <div className={styles.pipelineCardHead}>
+                <span className={styles.pipelineStepNum}>Stage 1 · 卡级门控</span>
+                <code className={styles.pipelineFn}>{leaderMatrix.savePipeline.ownerStage.fn}</code>
+                <span
+                  className={`${styles.pipelineStatePill} ${
+                    leaderMatrix.savePipeline.ownerStage.state === 'active'
+                      ? styles.pillOwnerActive
+                      : styles.pillPass
+                  }`}
+                >
+                  {leaderMatrix.savePipeline.ownerStage.role}
+                </span>
+              </div>
+              <code className={styles.pipelineExpr}>{leaderMatrix.savePipeline.ownerStage.expr}</code>
+              <div className={styles.pipelineDetail}>{leaderMatrix.savePipeline.ownerStage.detail}</div>
+            </div>
+            <div className={styles.pipelineArrow} aria-hidden="true">→</div>
+            <div
+              className={`${styles.pipelineCard} ${
+                leaderMatrix.savePipeline.maskStage.state === 'active'
+                  ? styles.pipelineCardMaskActive
+                  : styles.pipelineCardBypass
+              }`}
+            >
+              <div className={styles.pipelineCardHead}>
+                <span className={styles.pipelineStepNum}>Stage 2 · 块级分摊</span>
+                <code className={styles.pipelineFn}>{leaderMatrix.savePipeline.maskStage.fn}</code>
+                <span
+                  className={`${styles.pipelineStatePill} ${
+                    leaderMatrix.savePipeline.maskStage.state === 'active'
+                      ? styles.pillMaskActive
+                      : styles.pillBypass
+                  }`}
+                >
+                  {leaderMatrix.savePipeline.maskStage.role}
+                </span>
+              </div>
+              <code className={styles.pipelineExpr}>{leaderMatrix.savePipeline.maskStage.expr}</code>
+              <div className={styles.pipelineDetail}>{leaderMatrix.savePipeline.maskStage.detail}</div>
+            </div>
+          </div>
           <div className={styles.leaderExample}>
             <div className={styles.leaderMetaRow}>
               <span className={styles.leaderMetaItem}>
@@ -385,8 +444,8 @@ export function MemcacheKeyTable({
                   <span className={styles.leaderMetaSub}>{leaderMatrix.keyCoordNote}</span>
                 )}
               </span>
-              {leaderMatrix.isHybridPreview && (
-                <em className={styles.previewNotice}>辅助组选主预览（下方 Key 明细表仍为主 KV）</em>
+              {leaderMatrix.isHybridPreview && activeTabLabel && (
+                <em className={styles.previewNotice}>下方 Key 明细表已联动切换为 Group 1 · {activeTabLabel}</em>
               )}
             </div>
             <div className={styles.leaderMetaRow}>
@@ -432,6 +491,15 @@ export function MemcacheKeyTable({
               </span>
             </div>
           )}
+          {leaderMatrix.usesBlockMask && (
+            <div className={styles.blockMaskLegend}>
+              <span className={styles.legendChipWrite}>B0 ✓</span>
+              <span>染色块 = 本卡实际写入 MemCache</span>
+              <span className={styles.legendSep} aria-hidden="true">·</span>
+              <span className={styles.legendChipSkip}>B1</span>
+              <span>未染色块 = 本卡本地持有但跳过写入（由同组其他副本卡写）</span>
+            </div>
+          )}
           <div className={styles.leaderGridWrap}>
             <table className={styles.leaderGrid}>
               <thead>
@@ -458,9 +526,16 @@ export function MemcacheKeyTable({
                     </th>
                     {row.cells.map(cell => {
                       const isFocused = focusedRankId === cell.rank.id
+                      const hasBlockSlots = Boolean(cell.blockSlots?.length)
                       const cls = [
                         styles.leaderCell,
-                        cell.isLeader ? styles.leaderCellOn : styles.leaderCellSkip,
+                        hasBlockSlots
+                          ? cell.isLeader
+                            ? styles.leaderCellMask
+                            : styles.leaderCellSkip
+                          : cell.isLeader
+                            ? styles.leaderCellOn
+                            : styles.leaderCellSkip,
                         isFocused ? styles.leaderCellFocus : '',
                       ].filter(Boolean).join(' ')
                       return (
@@ -473,10 +548,30 @@ export function MemcacheKeyTable({
                           >
                             <span className={styles.leaderCellTop}>
                               <span className={styles.leaderCellName}>
-                                {cell.isLeader ? '★ ' : ''}{writerStage.side}{cell.rank.id}
+                                {hasBlockSlots ? '' : cell.isLeader ? '★ ' : ''}{writerStage.side}{cell.rank.id}
                               </span>
-                              <code className={styles.leaderCellExpr}>{cell.cellExpr}</code>
+                              <code className={styles.leaderCellExpr}>
+                                {cell.writeShareBadge ?? cell.cellExpr}
+                              </code>
                             </span>
+                            {hasBlockSlots ? (
+                              <span className={styles.blockSlotsRow} aria-label="示例 Block 写入掩码">
+                                {cell.blockSlots!.map((slot, idx) => (
+                                  <span
+                                    key={`${slot.label}-${idx}`}
+                                    className={
+                                      slot.ellipsis
+                                        ? styles.blockSlotEllipsis
+                                        : slot.writes
+                                          ? styles.blockSlotWrite
+                                          : styles.blockSlotSkip
+                                    }
+                                  >
+                                    {slot.label}{slot.writes ? '✓' : ''}
+                                  </span>
+                                ))}
+                              </span>
+                            ) : null}
                             <span className={styles.leaderCellKey}>
                               (<span className={styles.segHead}>{cell.keyPrimary}</span>
                               {cell.keySecondary && (
@@ -493,7 +588,7 @@ export function MemcacheKeyTable({
               <tfoot>
                 <tr>
                   <th scope="row" className={styles.leaderFootHead}>
-                    写主次数
+                    {leaderMatrix.usesBlockMask ? '写块数' : '写主次数'}
                   </th>
                   {leaderMatrix.tpLeaderCounts.map((count, t) => (
                     <td key={t} className={leaderMatrix.isBalanced ? styles.leaderCountBalanced : styles.leaderCount}>
@@ -547,10 +642,10 @@ export function MemcacheKeyTable({
             </tr>
           </thead>
           <tbody>
-            {entries.map(entry => {
+            {displayedEntries.map(entry => {
               const isFocused = entry.positions.includes(activePos)
               const posInfo = formatPositions(entry.positions, chars)
-              const leaderInfo = summary.mode === 'gva-stacked-cp-v3'
+              const leaderInfo = activeGroupKind === 'main-dcp' && summary.mode === 'gva-stacked-cp-v3'
                 ? stackedLeaderDecision(writerStage, entry.writer)
                 : null
               const readerText = entry.readers.length === 0
@@ -560,7 +655,7 @@ export function MemcacheKeyTable({
                   : `${readerStage.side}${entry.readers[0].id}..(${entry.readers.length}卡)`
               return (
                 <tr
-                  key={`${entry.blockIdx}-${entry.dcpRank}-${entry.headOrTpRank}`}
+                  key={`${activeGroupKind}-${entry.blockIdx}-${entry.dcpRank}-${entry.headOrTpRank}-${entry.writer.id}`}
                   className={isFocused ? styles.rowFocus : undefined}
                   onClick={() => onSelectToken(entry.positions[0])}
                   title={`点击追踪位置 ${entry.positions[0]}「${chars[entry.positions[0]] ?? ''}」 · ${entry.valueNote}`}
@@ -571,7 +666,7 @@ export function MemcacheKeyTable({
                     {posInfo.text && <span className={styles.posChars}>「{posInfo.text}」</span>}
                   </td>
                   <td className={styles.colRank}>
-                    <span className={styles.writerPill} title={leaderInfo?.tooltip}>
+                    <span className={styles.writerPill} title={leaderInfo?.tooltip ?? entry.valueNote}>
                       {writerStage.side}{entry.writer.id}
                     </span>
                     {showReaders && <span className={styles.readerText}>→ {readerText}</span>}
