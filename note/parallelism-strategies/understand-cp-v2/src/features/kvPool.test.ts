@@ -251,12 +251,17 @@ describe('MemCache backend KV Pool key generation & layout', () => {
     ]) {
       assert.ok(m.keyCoord.length > 0, `${m.regime}: missing keyCoord`)
       assert.ok(m.exampleBullets.length >= 2, `${m.regime}: expected structured exampleBullets`)
-      assert.ok(m.blockUnitDesc.includes('Logical KV Block'), `${m.regime}: missing blockUnitDesc`)
+      assert.ok(m.blockUnitDesc.includes('Physical Block') && m.blockUnitDesc.includes('Logical Block'), `${m.regime}: missing blockUnitDesc`)
+      assert.ok(m.blockSizeLegend.effectiveBlockMeaning.length > 0 && m.blockSizeLegend.physicalBlockMeaning.length > 0, `${m.regime}: missing blockSizeLegend`)
       for (const cell of m.rows.flatMap(r => r.cells)) {
         assert.ok(cell.blockSlots && cell.blockSlots.length > 0, `${m.regime}: missing blockSlots`)
-        assert.equal(cell.blockSlots[0].label, 'Logical Block 0', `${m.regime}: expected full Logical Block label`)
+        assert.equal(cell.blockSlots[0].label, 'Physical Block 0', `${m.regime}: expected full Physical Block label`)
+        assert.ok(cell.blockSlots[0].logicalLabel.startsWith('Logical Block 0'), `${m.regime}: expected Logical Block subtitle`)
       }
     }
+    assert.equal(mainDcpPcp.rows[0].cells[0].blockSlots?.[0].logicalLabel, 'Logical Block 0 · shard 0')
+    assert.equal(mainDcpPcp.rows[1].cells[1].blockSlots?.[0].logicalLabel, 'Logical Block 0 · shard 1')
+    assert.equal(draftGroup.rows[0].cells[0].blockSlots?.[0].logicalLabel, 'Logical Block 0 · 整块')
 
     // 7) Decoupled block_size > cp_kv_cache_interleave_size:
     //    block_size=4, interleave=2, dcp=2, tokens=16 ->

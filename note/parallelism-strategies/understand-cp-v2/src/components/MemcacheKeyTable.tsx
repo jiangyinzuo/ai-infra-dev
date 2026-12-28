@@ -271,11 +271,11 @@ function formatSlotTooltip(slot: BlockWriteSlot, chars: string[]): string {
   if (slot.ellipsis) return slot.label
   const globalSpan = slot.blockStart <= slot.blockEnd ? `${slot.blockStart}–${slot.blockEnd}` : '—'
   if (!slot.positions.length) {
-    return `${slot.label}（全局 token ${globalSpan}）· 本卡此尾块未分到 token`
+    return `${slot.label}（${slot.logicalLabel}，全局 token ${globalSpan}）· 本卡此尾块未分到 token`
   }
   const tokenText = slot.positions.map(p => chars[p] ?? '').join('')
   const stateText = slot.writes ? '实际写入 MemCache' : '本地持有但跳过写入'
-  return `${slot.label}（全局 token ${globalSpan}）· 本卡 token ${rowLabel(slot.positions)}「${tokenText}」· ${stateText}`
+  return `${slot.label}（${slot.logicalLabel}，全局 token ${globalSpan}）· 本卡物理块 token ${rowLabel(slot.positions)}「${tokenText}」· ${stateText}`
 }
 
 export function MemcacheKeyTable({
@@ -498,12 +498,36 @@ export function MemcacheKeyTable({
             </div>
           )}
           <div className={styles.blockMaskLegend}>
-            <div className={styles.blockUnitLine}>{leaderMatrix.blockUnitDesc}</div>
+            <div className={styles.blockSizeDefinitions}>
+              <div className={styles.blockSizeDefRow}>
+                <code className={styles.blockSizeDefKey}>effective_block_size</code>
+                <span className={styles.blockSizeDefEq}>= {leaderMatrix.blockSizeLegend.effectiveBlockFormula}</span>
+                <span className={styles.blockSizeDefText}>→ {leaderMatrix.blockSizeLegend.effectiveBlockMeaning}</span>
+              </div>
+              <div className={styles.blockSizeDefRow}>
+                <code className={styles.blockSizeDefKey}>block_size</code>
+                <span className={styles.blockSizeDefEq}>= {leaderMatrix.blockSizeLegend.physicalBlockFormula}</span>
+                <span className={styles.blockSizeDefText}>→ {leaderMatrix.blockSizeLegend.physicalBlockMeaning}</span>
+              </div>
+              <div className={styles.blockSizeDefRow}>
+                <code className={styles.blockSizeDefKey}>num_blocks</code>
+                <span className={styles.blockSizeDefEq}>= {leaderMatrix.blockSizeLegend.numBlocksFormula}</span>
+                <span className={styles.blockSizeDefText}>→ {leaderMatrix.blockSizeLegend.numBlocksMeaning}</span>
+              </div>
+            </div>
             <div className={styles.blockLegendSwatches}>
-              <span className={styles.legendChipWrite}>Logical Block 0 ✓</span>
-              <span>染色块 = 本卡实际写入 MemCache（格内为该块对应 token）</span>
+              <span className={styles.legendChipWrite}>
+                {leaderMatrix.blockSizeLegend.dcpSharded
+                  ? 'Physical Block 0 / Logical Block 0 · shard 0 ✓'
+                  : 'Physical Block 0 / Logical Block 0 · 整块 ✓'}
+              </span>
+              <span>染色块 = 本卡实际写入 MemCache（格内为本卡物理块实际存的 token）</span>
               <span className={styles.legendSep} aria-hidden="true">·</span>
-              <span className={styles.legendChipSkip}>Logical Block 1</span>
+              <span className={styles.legendChipSkip}>
+                {leaderMatrix.blockSizeLegend.dcpSharded
+                  ? 'Physical Block 1 / Logical Block 1 · shard 0'
+                  : 'Physical Block 1 / Logical Block 1 · 整块'}
+              </span>
               <span>未染色块 = 本卡本地持有但跳过写入</span>
             </div>
           </div>
@@ -581,6 +605,7 @@ export function MemcacheKeyTable({
                                     ? slot.positions.slice(0, maxChips - 1)
                                     : slot.positions
                                   const hiddenCount = slot.positions.length - visiblePositions.length
+                                  const globalRange = slot.blockStart <= slot.blockEnd ? `${slot.blockStart}–${slot.blockEnd}` : ''
                                   return (
                                     <span
                                       key={`${slot.label}-${idx}`}
@@ -591,6 +616,12 @@ export function MemcacheKeyTable({
                                         <span className={styles.blockSlotTitle}>{slot.label}</span>
                                         {slot.writes && (
                                           <span className={styles.blockSlotCheck} aria-hidden="true">✓</span>
+                                        )}
+                                      </span>
+                                      <span className={styles.blockSlotSub}>
+                                        <span className={styles.blockSlotLogical}>{slot.logicalLabel}</span>
+                                        {globalRange && (
+                                          <span className={styles.blockSlotGlobalSpan}>{globalRange}</span>
                                         )}
                                       </span>
                                       <span className={styles.blockSlotTokens}>
@@ -678,7 +709,7 @@ export function MemcacheKeyTable({
         <table className={styles.table}>
           <thead>
             <tr>
-              <th>逻辑 KV 块 / Token</th>
+              <th>逻辑 / 物理 KV 块 &amp; Token</th>
               <th>写卡{showReaders ? ' → 读卡' : ''}</th>
               <th>MemCache 完整 Key</th>
               <th>对象布局 / 偏移</th>
@@ -704,7 +735,11 @@ export function MemcacheKeyTable({
                   title={`点击追踪位置 ${entry.positions[0]}「${chars[entry.positions[0]] ?? ''}」 · ${entry.valueNote}`}
                 >
                   <td className={styles.colBlock}>
-                    <span className={styles.blockBadge}>Logical Block {entry.blockIdx}</span>
+                    <span className={styles.blockBadge}>
+                      {activeGroupKind === 'main-dcp' && writerStage.dcp > 1
+                        ? `Logical Block ${entry.blockIdx} · shard ${entry.dcpRank}`
+                        : `Physical / Logical Block ${entry.blockIdx}`}
+                    </span>
                     <span className={styles.posRange}>{posInfo.range}</span>
                     {posInfo.text && <span className={styles.posChars}>「{posInfo.text}」</span>}
                   </td>

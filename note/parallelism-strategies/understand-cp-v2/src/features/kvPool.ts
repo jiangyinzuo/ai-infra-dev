@@ -773,18 +773,38 @@ export interface StackedLeaderDecision {
 }
 
 export interface BlockWriteSlot {
-  /** Full logical KV block label, e.g. "Logical Block 0" */
+  /** Primary physical block label on this rank, e.g. "Physical Block 0" */
   label: string
-  /** 0-based logical block index (-1 for ellipsis placeholder) */
+  /** Corresponding logical block & shard label, e.g. "Logical Block 0 · shard 0" or "Logical Block 0 · 整块" */
+  logicalLabel: string
+  /** 0-based logical/physical block index (-1 for ellipsis placeholder) */
   blockIdx: number
+  /** DCP shard index when dcp_sharded=True; null for non-DCP groups */
+  dcpShard: number | null
   /** Global logical block token range [blockStart, blockEnd] (inclusive) */
   blockStart: number
   blockEnd: number
-  /** Token positions held by this rank inside this logical block */
+  /** Token positions held by this rank inside this physical block */
   positions: number[]
   /** True when this rank writes this block to MemCache */
   writes: boolean
   ellipsis?: boolean
+}
+
+export interface BlockSizeLegendInfo {
+  dcpSharded: boolean
+  blockSize: number
+  effectiveBlockSize: number
+  dcpSize: number
+  interleave: number
+  numTokens: number
+  numBlocks: number
+  effectiveBlockFormula: string
+  effectiveBlockMeaning: string
+  physicalBlockFormula: string
+  physicalBlockMeaning: string
+  numBlocksFormula: string
+  numBlocksMeaning: string
 }
 
 function summarizeBlockSlots(allSlots: BlockWriteSlot[]): {
@@ -806,13 +826,25 @@ function summarizeBlockSlots(allSlots: BlockWriteSlot[]): {
   const slots: BlockWriteSlot[] = allSlots.slice(0, 8)
   if (firstHit >= 8 && firstHit < numBlocks - 1) {
     if (firstHit > 8) {
-      slots.push({ label: '…', blockIdx: -1, blockStart: -1, blockEnd: -1, positions: [], writes: false, ellipsis: true })
+      slots.push({
+        label: '…',
+        logicalLabel: '',
+        blockIdx: -1,
+        dcpShard: null,
+        blockStart: -1,
+        blockEnd: -1,
+        positions: [],
+        writes: false,
+        ellipsis: true,
+      })
     }
     slots.push(allSlots[firstHit])
   }
   slots.push({
-    label: `…共 ${numBlocks} 个 Logical Block`,
+    label: `…共 ${numBlocks} 块`,
+    logicalLabel: '',
     blockIdx: -1,
+    dcpShard: null,
     blockStart: -1,
     blockEnd: -1,
     positions: [],
@@ -833,8 +865,10 @@ function makeNonDcpBlockSlots(
     const blockEnd = Math.min((b + 1) * blockSpan, limit) - 1
     const positions = blockStart <= blockEnd ? sequence(blockEnd - blockStart + 1, i => blockStart + i) : []
     return {
-      label: `Logical Block ${b}`,
+      label: `Physical Block ${b}`,
+      logicalLabel: `Logical Block ${b} · 整块`,
       blockIdx: b,
+      dcpShard: null,
       blockStart,
       blockEnd,
       positions,
@@ -862,8 +896,10 @@ function makeDcpBlockSlots(
       }
     }
     return {
-      label: `Logical Block ${b}`,
+      label: `Physical Block ${b}`,
+      logicalLabel: `Logical Block ${b} · shard ${shard}`,
       blockIdx: b,
+      dcpShard: shard,
       blockStart,
       blockEnd,
       positions,
@@ -945,6 +981,8 @@ export interface LayerwiseLeaderMatrix {
   statsSummary: string
   /** Explicit block-unit definition tying Logical KV Blocks to effective_block_size and num_blocks */
   blockUnitDesc: string
+  /** Structured explanation of effective_block_size (Logical Block) vs block_size (Physical Block) */
+  blockSizeLegend: BlockSizeLegendInfo
   putStep: number
   kvGroups: number
   branchTitle: string
@@ -1081,8 +1119,38 @@ export function buildLayerwiseLeaderMatrix(
   const limit = s.plan.prefill
   const numBlocksDcp = Math.max(1, Math.ceil(limit / effDcp))
   const numBlocksNonDcp = Math.max(1, Math.ceil(limit / bs))
-  const dcpUnitDesc = `每格 = 1 个逻辑 KV 块（Logical KV Block）：dcp_sharded=True，effective_block_size = block_size(${bs}) × dcp_size(${s.dcp}) = ${effDcp} tok，共 num_blocks = ⌈${limit}/${effDcp}⌉ = ${numBlocksDcp} 块；格内展示本卡 dcp_rank 分到的 token（cp_kv_cache_interleave_size=${s.interleave}）`
-  const nonDcpUnitDesc = `每格 = 1 个逻辑 KV 块（Logical KV Block）：dcp_sharded=False，effective_block_size = block_size = ${bs} tok，共 num_blocks = ⌈${limit}/${bs}⌉ = ${numBlocksNonDcp} 块；格内展示该逻辑块包含的完整 token`
+  const dcpUnitDesc = `每格 = 单卡 1 个 Physical Block（对应全局 Logical Block 的 1 个 dcp_rank shard）：effective_block_size = block_size × dcp_size = ${bs} × ${s.dcp} = ${effDcp} tok，block_size = ${bs} tok，num_blocks = ⌈${limit}/${effDcp}⌉ = ${numBlocksDcp} 块`
+  const nonDcpUnitDesc = `每格 = 单卡 1 个 Physical Block（非 DCP 组下与全局 Logical Block 1:1 整块等价）：effective_block_size = block_size = ${bs} tok，num_blocks = ⌈${limit}/${bs}⌉ = ${numBlocksNonDcp} 块`
+  const dcpBlockSizeLegend: BlockSizeLegendInfo = {
+    dcpSharded: true,
+    blockSize: bs,
+    effectiveBlockSize: effDcp,
+    dcpSize: s.dcp,
+    interleave: s.interleave,
+    numTokens: limit,
+    numBlocks: numBlocksDcp,
+    effectiveBlockFormula: `block_size × dcp_size = ${bs} × ${s.dcp} = ${effDcp} tok`,
+    effectiveBlockMeaning: '1 个全局 Logical Block（Scheduler 分配 / block_hash 粒度）覆盖的 token 总数',
+    physicalBlockFormula: `${bs} tok（cp_kv_cache_interleave_size = ${s.interleave}）`,
+    physicalBlockMeaning: '单张卡 HBM 上 1 个 Physical Block（即该 Logical Block 切给本卡 dcp_rank 的 shard）实际存放与写池的 token 数',
+    numBlocksFormula: `⌈num_tokens / effective_block_size⌉ = ⌈${limit} / ${effDcp}⌉ = ${numBlocksDcp} 块`,
+    numBlocksMeaning: `本次 Prompt 划分出的总逻辑块数（每张卡对应分配 ${numBlocksDcp} 个物理块槽）`,
+  }
+  const nonDcpBlockSizeLegend: BlockSizeLegendInfo = {
+    dcpSharded: false,
+    blockSize: bs,
+    effectiveBlockSize: bs,
+    dcpSize: 1,
+    interleave: s.interleave,
+    numTokens: limit,
+    numBlocks: numBlocksNonDcp,
+    effectiveBlockFormula: `block_size = ${bs} tok（dcp_sharded = False）`,
+    effectiveBlockMeaning: '1 个全局 Logical Block 覆盖的 token 数；因未沿 DCP 切分序列，与单卡 Physical Block 整块等价',
+    physicalBlockFormula: `${bs} tok`,
+    physicalBlockMeaning: `单张卡 HBM 上 1 个 Physical Block 实际存放的 token 数（与 Logical Block 完全一致，含该块全部 ${bs} 个连续 token）`,
+    numBlocksFormula: `⌈num_tokens / effective_block_size⌉ = ⌈${limit} / ${bs}⌉ = ${numBlocksNonDcp} 块`,
+    numBlocksMeaning: `本次 Prompt 划分出的总逻辑块 / 物理块数`,
+  }
   const isStacked = s.pcp > 1 && s.dcp > 1
   const groupKind: LayerwiseGroupKind = isStacked ? requestedGroup : 'main-dcp'
   const tpLeaderCounts = sequence(s.tp, () => 0)
@@ -1125,6 +1193,7 @@ export function buildLayerwiseLeaderMatrix(
           ? `仅 ${totalLeaders} / ${s.pcp * s.tp} 卡当选写主 · 其余卡跳过`
           : `${totalLeaders} / ${s.pcp * s.tp} 卡各独占 1/${s.dcp} DCP 分片（无副本）`,
         blockUnitDesc: dcpUnitDesc,
+        blockSizeLegend: dcpBlockSizeLegend,
         putStep,
         kvGroups,
         branchTitle: dcpEqPcp ? 'DCP = PCP · 主 KV 卡级轮值选主' : 'DCP = PCP × TP · 无副本全员写',
@@ -1232,6 +1301,7 @@ export function buildLayerwiseLeaderMatrix(
         usesBlockMask: true,
         statsSummary: `当前 Prompt 共 ${numBlocks} 块 · ${totalLeaders}/${s.pcp * s.tp} 卡命中写入（长期每卡 ~1/${writerCount}）`,
         blockUnitDesc: nonDcpUnitDesc,
+        blockSizeLegend: nonDcpBlockSizeLegend,
         putStep,
         kvGroups,
         branchTitle: 'DCP=1 普通组（uses_dcp_keys=False, align_state=False）· 块级哈希轮换',
@@ -1319,6 +1389,7 @@ export function buildLayerwiseLeaderMatrix(
         usesBlockMask: true,
         statsSummary: `当前 Prompt 每列共 ${numBlocks} 块 · 同列跨 ${writerCount} 张 PCP 卡轮换（长期 ~1/${writerCount}）`,
         blockUnitDesc: nonDcpUnitDesc,
+        blockSizeLegend: nonDcpBlockSizeLegend,
         putStep,
         kvGroups: s.tp,
         branchTitle: 'DCP=1 Align-State 组（uses_dcp_keys=False, align_state=True）· 块级哈希轮换',
@@ -1394,6 +1465,7 @@ export function buildLayerwiseLeaderMatrix(
       usesBlockMask: false,
       statsSummary: `${totalHeadShards} 卡各自独占 1/${totalHeadShards} 状态头分片（非全量，互不重叠）`,
       blockUnitDesc: nonDcpUnitDesc,
+        blockSizeLegend: nonDcpBlockSizeLegend,
       putStep,
       kvGroups: s.tp,
       branchTitle: 'Sharded Mamba 组（group_id in sharded_mamba_group_ids）',
@@ -1481,6 +1553,7 @@ export function buildLayerwiseLeaderMatrix(
       usesBlockMask: true,
       statsSummary: `当前 Prompt 共 ${numBlocks} 块 · ${totalLeaders}/${s.pcp * s.tp} 卡命中写入（长期每卡 ~1/${writerCount}）`,
       blockUnitDesc: nonDcpUnitDesc,
+        blockSizeLegend: nonDcpBlockSizeLegend,
       putStep,
       kvGroups,
       branchTitle: 'PCP > 1, DCP = 1 · 按 Block 哈希轮换（_layerwise_save_mask）',
@@ -1571,6 +1644,7 @@ export function buildLayerwiseLeaderMatrix(
       usesBlockMask: false,
       statsSummary: `仅 ${totalLeaders} / ${s.tp} 卡当选写主`,
       blockUnitDesc: dcpUnitDesc,
+        blockSizeLegend: dcpBlockSizeLegend,
       putStep,
       kvGroups,
       branchTitle: sharedGva
@@ -1668,6 +1742,7 @@ export function buildLayerwiseLeaderMatrix(
     usesBlockMask: false,
     statsSummary: `仅 ${totalLeaders} / ${s.tp} 卡当选写主`,
     blockUnitDesc: nonDcpUnitDesc,
+        blockSizeLegend: nonDcpBlockSizeLegend,
     putStep,
     kvGroups,
     branchTitle: 'PCP = 1, DCP = 1 · 常规 TP 副本去重',

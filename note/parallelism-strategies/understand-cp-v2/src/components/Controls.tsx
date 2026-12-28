@@ -335,12 +335,12 @@ export function Controls({ state, dispatch, error, explain, onReset, children }:
                     {dcp > 1 ? (
                       <>
                         = block_size × dcp_size = {blockSize} × {dcp}
-                        <em className={styles.caseTag}>dcp_sharded=True</em>
+                        <em className={styles.caseTag}>1 个 Logical Block（dcp_sharded=True）</em>
                       </>
                     ) : (
                       <>
                         = block_size = {blockSize}
-                        <em className={styles.caseTag}>DCP = 1</em>
+                        <em className={styles.caseTag}>1 个 Logical Block = Physical Block（DCP=1）</em>
                       </>
                     )}
                   </span>
@@ -359,7 +359,7 @@ export function Controls({ state, dispatch, error, explain, onReset, children }:
               </div>
               {dcp > 1 && (
                 <p className={styles.cardSub}>
-                  非 DCP 组（<code>dcp_sharded=False</code>，如 Draft / Mamba）：
+                  单卡 <b>Physical Block</b> 大小 = <code>block_size = {blockSize} tok</code>（即 1 个 Logical Block 的单个 <code>dcp_rank</code> 分片）；非 DCP 组（<code>dcp_sharded=False</code>，如 Draft / Mamba）：
                   <code>effective_block_size = block_size = {effBlockNonDcp}</code>，
                   <code>num_blocks = ⌈{c.tokens} / {effBlockNonDcp}⌉ = {numBlocksNonDcp} 块</code>
                 </p>
