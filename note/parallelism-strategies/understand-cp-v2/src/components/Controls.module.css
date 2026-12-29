@@ -309,6 +309,42 @@
   font-size: 12px;
 }
 
+.dcpOwnerFormula {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  margin: 2px 0 0;
+  padding: 4px 7px;
+  border-radius: 5px;
+  background: #ffffff;
+  border: 1px solid #b8d3ee;
+  box-shadow: inset 3px 0 0 #1b5a96;
+  font-size: 11.5px;
+  color: #214363;
+}
+
+.dcpOwnerBadge {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 3px;
+  background: #1b5a96;
+  color: #ffffff;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.dcpOwnerFormula > code {
+  padding: 0 5px;
+  border-radius: 3px;
+  background: #eaf3fd;
+  border: 1px solid #b5d2ee;
+  color: #0e3a68;
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
 .cardFootnote {
   margin: 0;
   color: #7c6b45;

@@ -546,190 +546,47 @@
   font-weight: 600;
 }
 
-.formulaBox {
-  display: grid;
-  gap: 8px;
-  padding: 10px 12px;
-  border-radius: 7px;
-  background: #f6f9fc;
-  border: 1px solid #d5e2ee;
-}
-
-.formulaHead {
-  display: grid;
-  gap: 5px;
-}
-
-.formulaTitleRow {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px 8px;
-  font-size: 12px;
-  color: #1f3c56;
-}
-
-.formulaBadge {
-  padding: 1px 6px;
-  border-radius: 4px;
-  background: #dfecf9;
-  color: #124075;
-  font-size: 10.5px;
-  font-weight: 700;
-}
-
-.formulaRange {
-  font-size: 11.5px;
-  color: #3a556e;
-}
-
-.formulaIntro {
-  margin: 0;
-  font-size: 11.5px;
-  line-height: 1.55;
-  color: #355068;
-}
-
-.formulaIntro b {
-  color: #163754;
-}
-
-.formulaBox code {
-  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
-  font-weight: 600;
-  color: #124075;
-  background: #e7f0fb;
-  padding: 0 4px;
-  border-radius: 3px;
-  font-size: 11px;
-}
-
-.boundsRuleGrid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-}
-
-@media (max-width: 860px) {
-  .boundsRuleGrid {
-    grid-template-columns: 1fr;
-  }
-}
-
-.boundsRuleCard {
-  display: grid;
-  gap: 5px;
-  padding: 8px 10px;
-  border-radius: 6px;
-  background: #ffffff;
-  border: 1px solid #d7e3ef;
-  font-size: 11.5px;
-  line-height: 1.5;
-  color: #2c465d;
-}
-
-.boundsRuleTitle {
+.dcpSplitHint {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
-  font-weight: 700;
-  color: #153858;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 7px 10px;
+  border-radius: 6px;
+  background: #f3f7fc;
+  border: 1px dashed #b9cde2;
+  font-size: 11.5px;
+  color: #324f69;
 }
 
-.boundsRuleStep {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-}
-
-.boundsStepTag {
-  flex: none;
-  padding: 0 5px;
-  border-radius: 3px;
-  background: #eef4fa;
-  border: 1px solid #d4e1ee;
-  color: #2f5170;
-  font-size: 10px;
-  font-weight: 700;
-}
-
-.boundsBranchList {
-  margin: 0;
-  padding: 5px 0 0;
-  border-top: 1px dashed #dde7f1;
-  list-style: none;
-  display: grid;
-  gap: 4px;
-}
-
-.boundsBranchList li {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: baseline;
-  gap: 2px 6px;
-  padding: 3px 6px;
-  border-radius: 4px;
-}
-
-.boundsBranchActive {
-  background: #fff8e8;
-}
-
-.clipMiniTag {
-  display: inline-block;
-  margin-left: 5px;
+.dcpSplitHint code {
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-weight: 600;
+  color: #124075;
+  background: #e4eef9;
   padding: 0 4px;
   border-radius: 3px;
-  background: #fde8bd;
-  color: #7d4c00;
-  font-size: 10px;
-  font-weight: 700;
-}
-
-.stripeTable {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 11.5px;
-  background: #fff;
-  border: 1px solid #d8e3ee;
-  border-radius: 5px;
-  overflow: hidden;
-}
-
-.stripeTable th,
-.stripeTable td {
-  padding: 4px 8px;
-  text-align: left;
-  border-bottom: 1px solid #e7eef5;
-}
-
-.stripeTable th {
-  background: #eef4fa;
-  color: #355068;
-  font-weight: 700;
   font-size: 11px;
 }
 
-.stripeTable tr:last-child td {
-  border-bottom: 0;
-}
-
-.stripeRowClipped {
-  background: #fffaf0;
-}
-
-.yesTag {
-  display: inline-block;
-  padding: 0 5px;
-  border-radius: 3px;
-  background: #fde8bd;
-  color: #7d4c00;
+.dcpJumpBtn {
+  flex: none;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 4px;
+  border: 1px solid #8eb8e0;
+  background: #ffffff;
+  color: #124075;
+  font-size: 11px;
   font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
 }
 
-.noTag {
-  color: #74879a;
+.dcpJumpBtn:hover {
+  background: #e8f2fc;
+  border-color: #1b5a96;
 }
 
 .pullNote {

@@ -789,8 +789,8 @@ function PoolLane({
   )
 }
 
-export function Ranks(props: View & { resetNonce?: number }) {
-  const { stages, state, dispatch, resetNonce = 0 } = props
+export function Ranks(props: View & { resetNonce?: number; onJumpToDcpBounds?: () => void }) {
+  const { stages, state, dispatch, resetNonce = 0, onJumpToDcpBounds } = props
   const { tokens, model, recompute, kvPool, layerwise, hisparse, layers } = state.config
   const [choice,setChoice] = useState<TransferMode | 'off'>('push')
   const [initialUI] = useState(loadSavedRanksUI)
@@ -1090,6 +1090,7 @@ export function Ranks(props: View & { resetNonce?: number }) {
                 dispatch({ type: 'configure', changes })
                 setAnimNonce(n => n + 1)
               }}
+              onJumpToDcpBounds={onJumpToDcpBounds}
             />
           )}
         </div>

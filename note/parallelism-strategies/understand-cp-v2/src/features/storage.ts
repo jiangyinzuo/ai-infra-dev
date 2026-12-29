@@ -168,19 +168,41 @@ export function loadSavedChapters<T extends string>(valid: readonly T[]): T[] {
     const text = storage.getItem(CHAPTERS_KEY)
     if (!text) return [...valid]
     const parsed = JSON.parse(text)
-    if (!Array.isArray(parsed)) return [...valid]
     const validSet = new Set<string>(valid)
-    return parsed.filter((item): item is T => typeof item === 'string' && validSet.has(item))
+    if (Array.isArray(parsed)) {
+      const shown = new Set(parsed.filter((item): item is T => typeof item === 'string' && validSet.has(item)))
+      // Legacy array predates newly introduced chapters (e.g. dcpBounds): auto-enable new ones unless all were hidden.
+      const legacyKnown = new Set(['ranks', 'kvPool', 'studyNotes', 'embedding', 'weights', 'attention', 'notes'])
+      if (shown.size > 0) {
+        for (const key of valid) {
+          if (!legacyKnown.has(key)) shown.add(key)
+        }
+      }
+      return valid.filter(k => shown.has(k))
+    }
+    if (parsed && typeof parsed === 'object' && Array.isArray((parsed as { shown?: unknown }).shown)) {
+      const obj = parsed as { shown: unknown[]; known?: unknown[] }
+      const shown = new Set(obj.shown.filter((item): item is T => typeof item === 'string' && validSet.has(item)))
+      const known = new Set(Array.isArray(obj.known) ? obj.known.filter((k): k is string => typeof k === 'string') : [])
+      if (shown.size > 0) {
+        for (const key of valid) {
+          if (!known.has(key)) shown.add(key)
+        }
+      }
+      return valid.filter(k => shown.has(k))
+    }
+    return [...valid]
   } catch {
     return [...valid]
   }
 }
 
-export function saveChapters(chapters: readonly string[]): void {
+export function saveChapters(chapters: readonly string[], known?: readonly string[]): void {
   const storage = getStorage()
   if (!storage) return
   try {
-    storage.setItem(CHAPTERS_KEY, JSON.stringify(chapters))
+    const payload = known ? { shown: chapters, known } : chapters
+    storage.setItem(CHAPTERS_KEY, JSON.stringify(payload))
   } catch {
     // Ignore
   }

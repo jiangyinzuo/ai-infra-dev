@@ -202,6 +202,13 @@ export function Controls({ state, dispatch, error, explain, onReset, children }:
                   </>
                 )}
               </p>
+              {dcp > 1 && (
+                <p className={styles.dcpOwnerFormula}>
+                  <span className={styles.dcpOwnerBadge}>token 归属</span>
+                  <code>(pos // cp_kv_cache_interleave_size) % dcp_size</code>
+                  <span>：全局第 <code>pos</code> 个 token 的 KV Cache 存放在哪个 <code>dcp_rank</code> 上</span>
+                </p>
+              )}
             </div>
           )}
 
