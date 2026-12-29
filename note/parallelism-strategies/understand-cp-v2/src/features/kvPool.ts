@@ -1119,8 +1119,8 @@ export function buildLayerwiseLeaderMatrix(
   const limit = s.plan.prefill
   const numBlocksDcp = Math.max(1, Math.ceil(limit / effDcp))
   const numBlocksNonDcp = Math.max(1, Math.ceil(limit / bs))
-  const dcpUnitDesc = `每格 = 单卡 1 个 Physical Block（对应全局 Logical Block 的 1 个 dcp_rank shard）：effective_block_size = block_size × dcp_size = ${bs} × ${s.dcp} = ${effDcp} tok，block_size = ${bs} tok，num_blocks = ⌈${limit}/${effDcp}⌉ = ${numBlocksDcp} 块`
-  const nonDcpUnitDesc = `每格 = 单卡 1 个 Physical Block（非 DCP 组下与全局 Logical Block 1:1 整块等价）：effective_block_size = block_size = ${bs} tok，num_blocks = ⌈${limit}/${bs}⌉ = ${numBlocksNonDcp} 块`
+  const dcpUnitDesc = `每格 = 单卡 1 个 Physical Block（对应全局 Logical Block 的 1 个 dcp_rank shard）：effective_block_size = block_size × dcp_size = ${bs} × ${s.dcp} = ${effDcp} tokens，block_size = ${bs} tokens，num_blocks = ⌈${limit}/${effDcp}⌉ = ${numBlocksDcp} 块`
+  const nonDcpUnitDesc = `每格 = 单卡 1 个 Physical Block（非 DCP 组下与全局 Logical Block 1:1 整块等价）：effective_block_size = block_size = ${bs} tokens，num_blocks = ⌈${limit}/${bs}⌉ = ${numBlocksNonDcp} 块`
   const dcpBlockSizeLegend: BlockSizeLegendInfo = {
     dcpSharded: true,
     blockSize: bs,
@@ -1129,9 +1129,9 @@ export function buildLayerwiseLeaderMatrix(
     interleave: s.interleave,
     numTokens: limit,
     numBlocks: numBlocksDcp,
-    effectiveBlockFormula: `block_size × dcp_size = ${bs} × ${s.dcp} = ${effDcp} tok（= virtual_block_size）`,
+    effectiveBlockFormula: `block_size × dcp_size = ${bs} × ${s.dcp} = ${effDcp} tokens（= virtual_block_size）`,
     effectiveBlockMeaning: '池化 / Scheduler 视角：该 DCP 组 1 个逻辑块（即跨卡 1 个 Virtual Block）覆盖的全局 token 数',
-    physicalBlockFormula: `${bs} tok（cp_kv_cache_interleave_size = ${s.interleave}）`,
+    physicalBlockFormula: `${bs} tokens（cp_kv_cache_interleave_size = ${s.interleave}）`,
     physicalBlockMeaning: '单张卡 HBM 上 1 个 Physical Block（即该 Logical Block 切给本卡 dcp_rank 的 shard）实际存放与写池的 token 数',
     numBlocksFormula: `⌈num_tokens / effective_block_size⌉ = ⌈${limit} / ${effDcp}⌉ = ${numBlocksDcp} 块`,
     numBlocksMeaning: `本次 Prompt 划分出的总逻辑块数（每张卡对应分配 ${numBlocksDcp} 个物理块槽）`,
@@ -1144,9 +1144,9 @@ export function buildLayerwiseLeaderMatrix(
     interleave: s.interleave,
     numTokens: limit,
     numBlocks: numBlocksNonDcp,
-    effectiveBlockFormula: `block_size = ${bs} tok（dcp_sharded = False）`,
+    effectiveBlockFormula: `block_size = ${bs} tokens（dcp_sharded = False）`,
     effectiveBlockMeaning: '1 个全局 Logical Block 覆盖的 token 数；因未沿 DCP 切分序列，与单卡 Physical Block 整块等价',
-    physicalBlockFormula: `${bs} tok`,
+    physicalBlockFormula: `${bs} tokens`,
     physicalBlockMeaning: `单张卡 HBM 上 1 个 Physical Block 实际存放的 token 数（与 Logical Block 完全一致，含该块全部 ${bs} 个连续 token）`,
     numBlocksFormula: `⌈num_tokens / effective_block_size⌉ = ⌈${limit} / ${bs}⌉ = ${numBlocksNonDcp} 块`,
     numBlocksMeaning: `本次 Prompt 划分出的总逻辑块 / 物理块数`,

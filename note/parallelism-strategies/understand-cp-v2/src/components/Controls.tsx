@@ -352,7 +352,7 @@ export function Controls({ state, dispatch, error, explain, onReset, children }:
                     )}
                   </span>
                 </span>
-                <code className={styles.blockFormulaVal}>= {effBlockDcp} tok</code>
+                <code className={styles.blockFormulaVal}>= {effBlockDcp} tokens</code>
               </div>
               <div className={styles.blockFormulaRow}>
                 <span className={styles.cardExpr}>
@@ -366,7 +366,7 @@ export function Controls({ state, dispatch, error, explain, onReset, children }:
               </div>
               {dcp > 1 && (
                 <p className={styles.cardSub}>
-                  单卡 <b>Physical Block</b> 大小 = <code>block_size = {blockSize} tok</code>（即 1 个 Logical Block 的单个 <code>dcp_rank</code> 分片）；非 DCP 组（<code>dcp_sharded=False</code>，如 Draft / Mamba）：
+                  单卡 <b>Physical Block</b> 大小 = <code>block_size = {blockSize} tokens</code>（即 1 个 Logical Block 的单个 <code>dcp_rank</code> 分片）；非 DCP 组（<code>dcp_sharded=False</code>，如 Draft / Mamba）：
                   <code>effective_block_size = block_size = {effBlockNonDcp}</code>，
                   <code>num_blocks = ⌈{c.tokens} / {effBlockNonDcp}⌉ = {numBlocksNonDcp} 块</code>
                 </p>

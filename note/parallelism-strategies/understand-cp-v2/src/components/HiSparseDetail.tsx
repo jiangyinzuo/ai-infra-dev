@@ -364,7 +364,7 @@ export function HiSparseTransferAnalysis({
           <p className={styles.blockTierSub}>
             <code>cp_kv_cache_interleave_size</code> = {blocks.kernelBlocksPerStripe} × kernel block
             {prefillStage.dcp > 1
-              ? ` · 每 ${blocks.interleave} tok 切 dcp_rank`
+              ? ` · 每 ${blocks.interleave} tokens 切 dcp_rank`
               : ' · P DCP=1 未切分'}
           </p>
         </div>

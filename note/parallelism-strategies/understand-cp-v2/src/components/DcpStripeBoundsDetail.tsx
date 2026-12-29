@@ -229,7 +229,7 @@ export function DcpStripeBoundsDetail({
             <strong>全局序列（Virtual Block）</strong>
             <span>
               <code>virtual_block_size = block_size × dcp_size = {blockSize} × {dcpSize} = {virtualBlockSize}</code>
-              {totalVirtualBlocks > visibleBlocks ? ` · 展示前 ${visibleBlocks}/${totalVirtualBlocks} 块（${visibleTokenLimit}/${totalTokens} tok）` : ''}
+              {totalVirtualBlocks > visibleBlocks ? ` · 展示前 ${visibleBlocks}/${totalVirtualBlocks} 块（${visibleTokenLimit}/${totalTokens} tokens）` : ''}
             </span>
           </div>
           <div className={styles.globalBlocksRow}>
@@ -289,7 +289,7 @@ export function DcpStripeBoundsDetail({
                     >
                       dcp_rank = {dcpRank}
                     </span>
-                    <span className={styles.rankCount}>{totalOwned} tok</span>
+                    <span className={styles.rankCount}>{totalOwned} tokens</span>
                   </div>
                   <div className={styles.rankBlocksRow}>
                     {virtualBlocks.map(vb => {
