@@ -83,6 +83,7 @@
 }
 
 .coreFormulaLive {
+  margin-left: auto;
   display: inline-flex;
   align-items: center;
   flex-wrap: wrap;
@@ -91,6 +92,7 @@
   border-radius: 4px;
   background: #ffffff;
   border: 1px solid #c5daf0;
+  font-size: 11.5px;
   color: #264561;
 }
 
