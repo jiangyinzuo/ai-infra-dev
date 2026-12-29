@@ -22,6 +22,21 @@ function rankColor(dcpRank: number) {
   return RANK_PALETTE[dcpRank % RANK_PALETTE.length]
 }
 
+function chunkPhysicalSlots(
+  owned: number[],
+  blockSize: number,
+  interleave: number,
+  dcpSize: number,
+): (number | null)[][] {
+  const slots: (number | null)[] = sequence(blockSize, i => (i < owned.length ? owned[i] : null))
+  const chunkLen = dcpSize > 1 ? Math.max(1, Math.min(interleave, blockSize)) : blockSize
+  const chunks: (number | null)[][] = []
+  for (let i = 0; i < slots.length; i += chunkLen) {
+    chunks.push(slots.slice(i, i + chunkLen))
+  }
+  return chunks
+}
+
 interface DraftInputs {
   dcp: string
   blockSize: string
@@ -239,7 +254,7 @@ export function DcpStripeBoundsDetail({
                   <strong>Virtual Block {vb.blockIdx}</strong>
                   <span>{vb.start}–{vb.end}</span>
                 </div>
-                <div className={styles.tokenStrip}>
+                <div className={styles.virtualTokenStrip}>
                   {vb.tokens.map(pos => {
                     const { shard, stripe } = cachePosition(pos, dcpSize, interleave)
                     const col = rankColor(shard)
@@ -293,7 +308,7 @@ export function DcpStripeBoundsDetail({
                       const owned = vb.tokens.filter(
                         pos => cachePosition(pos, dcpSize, interleave).shard === dcpRank,
                       )
-                      const emptySlots = Math.max(0, blockSize - owned.length)
+                      const slotChunks = chunkPhysicalSlots(owned, blockSize, interleave, dcpSize)
                       return (
                         <div
                           key={vb.blockIdx}
@@ -304,28 +319,38 @@ export function DcpStripeBoundsDetail({
                             <span>Physical Block {vb.blockIdx}</span>
                           </div>
                           <div className={styles.tokenStrip}>
-                            {owned.map(pos => {
-                              const { local, stripe } = cachePosition(pos, dcpSize, interleave)
-                              const isFocus = pos === trackedPos
-                              const ch = pos < chars.length ? chars[pos] : ''
-                              return (
-                                <button
-                                  key={pos}
-                                  type="button"
-                                  className={`${styles.tokChip}${isFocus ? ` ${styles.tokChipFocus}` : ''}`}
-                                  style={{ background: col.bg, borderColor: col.border, color: col.text }}
-                                  title={`全局 pos=${pos}「${ch}」→ stripe=${stripe} → dcp_rank=${dcpRank}，本卡本地行号 local=${local}`}
-                                  onClick={() => dispatch({ type: 'token', value: pos })}
-                                >
-                                  <span className={styles.tokIdx}>{pos}</span>
-                                  <span className={styles.tokChar}>{ch}</span>
-                                </button>
-                              )
-                            })}
-                            {sequence(emptySlots, i => (
-                              <span key={`empty-${i}`} className={styles.tokSlotEmpty} title="未填满的物理槽空位">
-                                ·
-                              </span>
+                            {slotChunks.map((chunk, chunkIdx) => (
+                              <div key={chunkIdx} className={styles.stripeGroup}>
+                                {chunk.map((pos, slotIdx) => {
+                                  if (pos === null) {
+                                    return (
+                                      <span
+                                        key={`empty-${chunkIdx}-${slotIdx}`}
+                                        className={styles.tokSlotEmpty}
+                                        title="未填满的物理槽空位"
+                                      >
+                                        ·
+                                      </span>
+                                    )
+                                  }
+                                  const { local, stripe } = cachePosition(pos, dcpSize, interleave)
+                                  const isFocus = pos === trackedPos
+                                  const ch = pos < chars.length ? chars[pos] : ''
+                                  return (
+                                    <button
+                                      key={pos}
+                                      type="button"
+                                      className={`${styles.tokChip}${isFocus ? ` ${styles.tokChipFocus}` : ''}`}
+                                      style={{ background: col.bg, borderColor: col.border, color: col.text }}
+                                      title={`全局 pos=${pos}「${ch}」→ stripe=${stripe} → dcp_rank=${dcpRank}，本卡本地行号 local=${local}`}
+                                      onClick={() => dispatch({ type: 'token', value: pos })}
+                                    >
+                                      <span className={styles.tokIdx}>{pos}</span>
+                                      <span className={styles.tokChar}>{ch}</span>
+                                    </button>
+                                  )
+                                })}
+                              </div>
                             ))}
                           </div>
                         </div>

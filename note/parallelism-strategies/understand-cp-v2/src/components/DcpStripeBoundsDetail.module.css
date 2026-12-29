@@ -251,20 +251,41 @@
   color: #153858;
 }
 
+.virtualTokenStrip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0;
+}
+
+.virtualTokenStrip > * + * {
+  margin-left: -1px;
+}
+
 .tokenStrip {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: 5px 8px;
+}
+
+.stripeGroup {
+  display: inline-flex;
+  align-items: stretch;
+  gap: 0;
+}
+
+.stripeGroup > * + * {
+  margin-left: -1px;
 }
 
 .tokChip {
+  position: relative;
   display: inline-flex;
   align-items: baseline;
   justify-content: center;
   min-width: 38px;
   gap: 2px;
   padding: 2px 5px;
-  border-radius: 4px;
+  border-radius: 0;
   border: 1px solid transparent;
   font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
   font-variant-numeric: tabular-nums;
@@ -275,12 +296,14 @@
 }
 
 .tokChip:hover {
+  z-index: 1;
   transform: translateY(-1px);
 }
 
 .tokChipFocus {
+  z-index: 2;
   outline: 2px solid #143654;
-  outline-offset: 1px;
+  outline-offset: -1px;
 }
 
 .tokIdx {
@@ -301,7 +324,7 @@
   justify-content: center;
   min-width: 38px;
   padding: 2px 5px;
-  border-radius: 4px;
+  border-radius: 0;
   border: 1px dashed #cdd8e4;
   color: #a3b2c1;
   font-size: 11px;
