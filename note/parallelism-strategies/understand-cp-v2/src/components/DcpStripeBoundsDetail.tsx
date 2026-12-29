@@ -283,6 +283,9 @@ export function DcpStripeBoundsDetail({
         <div className={styles.sectionBlock}>
           <div className={styles.sectionHead}>
             <strong>各 DCP Rank（Physical Block）</strong>
+            <span>
+              <code>block_size = {blockSize}</code>
+            </span>
           </div>
 
           <div className={styles.rankLanes}>
