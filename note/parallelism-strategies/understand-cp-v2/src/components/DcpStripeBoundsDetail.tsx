@@ -130,7 +130,6 @@ export function DcpStripeBoundsDetail({
   return (
     <section className="detail" id="dcp-stripe-bounds" aria-label="DCP 序列切分与 Rank 分布">
       <div className="detail-heading">
-        <span className="stage-badge DCP">DCP</span>
         <h2>DCP 序列切分与 Rank 分布</h2>
       </div>
 
