@@ -550,17 +550,103 @@ export function HiSparseTransferAnalysis({
         ))}
       </div>
 
-      {protocol === 'push' ? (
+      {protocol === 'push' ? (() => {
+        const hasRange = endToken > startToken
+        const lastTok = Math.max(startToken, endToken - 1)
+        const firstStripe = Math.floor(startToken / interleave)
+        const lastStripe = Math.floor(lastTok / interleave)
+        const firstOwner = prefillStage.dcp === 1 ? 0 : firstStripe % prefillStage.dcp
+        const lastOwner = prefillStage.dcp === 1 ? 0 : lastStripe % prefillStage.dcp
+        const ownerStartRow = hasRange ? startToken % effectiveBk : 0
+        const ownerStopRow = hasRange ? (lastTok % effectiveBk) + 1 : effectiveBk
+        return (
         <div className={styles.formulaBox}>
-          <div className={styles.formulaLine}>
-            <strong>_PushDcpStripe.page_row_bounds</strong>
-            <span>
-              <code>owns_first = (start // interleave) % dcp_size == dcp_rank</code> → <code>start % kernel_block_size : 0</code>
-            </span>
-            <span>
-              <code>owns_last = ((end - 1) // interleave) % dcp_size == dcp_rank</code> → <code>(end - 1) % kernel_block_size + 1 : kernel_block_size</code>
-            </span>
+          <div className={styles.formulaHead}>
+            <div className={styles.formulaTitleRow}>
+              <strong>_PushDcpStripe.page_row_bounds</strong>
+              <span className={styles.formulaBadge}>边界页裁剪规则</span>
+              <span className={styles.formulaRange}>
+                当前搬运全局 token 区间 <code>[{startToken}, {endToken})</code>
+                {hasRange && (
+                  <>
+                    （首 token = <code>{startToken}</code>，末 token = <code>{lastTok}</code>；
+                    <code>dcp_size={prefillStage.dcp}</code>, <code>interleave={interleave}</code>, <code>kernel_block_size={effectiveBk}</code>）
+                  </>
+                )}
+              </span>
+            </div>
+            <p className={styles.formulaIntro}>
+              <b>为什么不能对每张卡的首页/末页统一裁剪？</b>
+              开启 DCP 后，各 <code>dcp_rank</code> 交错持有不同的 <code>kernel block</code>。只有真正持有全局首 token（<code>{startToken}</code>）或末 token（<code>{lastTok}</code>）的那张 <code>dcp_rank</code> 才需要裁剪边界页；其余 <code>dcp_rank</code> 的首页/末页落在全局区间内部，必须整页 <code>[0, {effectiveBk})</code> 完整写入。
+            </p>
           </div>
+
+          {hasRange && (
+            <div className={styles.boundsRuleGrid}>
+              <div className={styles.boundsRuleCard}>
+                <div className={styles.boundsRuleTitle}>
+                  <span>① 首页起始行</span>
+                  <code>first_page_start_row</code>
+                </div>
+                <div className={styles.boundsRuleStep}>
+                  <span className={styles.boundsStepTag}>判归属</span>
+                  <span>
+                    {prefillStage.dcp === 1 ? (
+                      <><code>dcp_size = 1</code> ⇒ 唯一分片 <code>dcp_rank = 0</code> 必有 <code>owns_first = True</code></>
+                    ) : (
+                      <>
+                        首 token 所属分片 = <code>(start // interleave) % dcp_size</code> = <code>({startToken} // {interleave}) % {prefillStage.dcp}</code> = <b><code>dcp_rank {firstOwner}</code></b>
+                      </>
+                    )}
+                  </span>
+                </div>
+                <ul className={styles.boundsBranchList}>
+                  <li className={ownerStartRow > 0 ? styles.boundsBranchActive : undefined}>
+                    <span className={styles.yesTag}>owns_first = True</span>
+                    <span>（<code>dcp_rank={firstOwner}</code>）：<code>start % kernel_block_size</code> = <code>{startToken} % {effectiveBk}</code> = <b><code>{ownerStartRow}</code></b>{ownerStartRow > 0 ? `（跳过首页前 ${ownerStartRow} 行）` : '（对齐页首，无需裁剪）'}</span>
+                  </li>
+                  {prefillStage.dcp > 1 && (
+                    <li>
+                      <span className={styles.noTag}>owns_first = False</span>
+                      <span>（其余分片）：固定为 <b><code>0</code></b>（从页首第 0 行完整写入）</span>
+                    </li>
+                  )}
+                </ul>
+              </div>
+
+              <div className={styles.boundsRuleCard}>
+                <div className={styles.boundsRuleTitle}>
+                  <span>② 末页截止行（不含）</span>
+                  <code>last_page_stop_row</code>
+                </div>
+                <div className={styles.boundsRuleStep}>
+                  <span className={styles.boundsStepTag}>判归属</span>
+                  <span>
+                    {prefillStage.dcp === 1 ? (
+                      <><code>dcp_size = 1</code> ⇒ 唯一分片 <code>dcp_rank = 0</code> 必有 <code>owns_last = True</code></>
+                    ) : (
+                      <>
+                        末 token 所属分片 = <code>((end - 1) // interleave) % dcp_size</code> = <code>({lastTok} // {interleave}) % {prefillStage.dcp}</code> = <b><code>dcp_rank {lastOwner}</code></b>
+                      </>
+                    )}
+                  </span>
+                </div>
+                <ul className={styles.boundsBranchList}>
+                  <li className={ownerStopRow < effectiveBk ? styles.boundsBranchActive : undefined}>
+                    <span className={styles.yesTag}>owns_last = True</span>
+                    <span>（<code>dcp_rank={lastOwner}</code>）：<code>(end - 1) % kernel_block_size + 1</code> = <code>{lastTok} % {effectiveBk} + 1</code> = <b><code>{ownerStopRow}</code></b>{ownerStopRow < effectiveBk ? `（裁掉末页后 ${effectiveBk - ownerStopRow} 行）` : '（刚好填满整页，无需裁剪）'}</span>
+                  </li>
+                  {prefillStage.dcp > 1 && (
+                    <li>
+                      <span className={styles.noTag}>owns_last = False</span>
+                      <span>（其余分片）：固定为 <code>kernel_block_size</code> = <b><code>{effectiveBk}</code></b>（整页写满）</span>
+                    </li>
+                  )}
+                </ul>
+              </div>
+            </div>
+          )}
+
           <table className={styles.stripeTable}>
             <thead>
               <tr>
@@ -569,8 +655,8 @@ export function HiSparseTransferAnalysis({
                 <th>P physical → D Host physical</th>
                 <th>owns_first</th>
                 <th>owns_last</th>
-                <th>映射首页有效行</th>
-                <th>映射末页有效行</th>
+                <th>首页有效行 [start, stop)</th>
+                <th>末页有效行 [start, stop)</th>
               </tr>
             </thead>
             <tbody>
@@ -578,6 +664,8 @@ export function HiSparseTransferAnalysis({
                 const clipped = st.pageWrites.some(w => w.clippedFirst || w.clippedLast)
                 const firstPage = st.ownedPages[0]
                 const lastPage = st.ownedPages[st.ownedPages.length - 1]
+                const firstWrite = st.pageWrites[0]
+                const lastWrite = st.pageWrites[st.pageWrites.length - 1]
                 const rankPages = pagesByDcpRank[st.dcpRank] ?? []
                 const physSummary =
                   rankPages.length === 0
@@ -606,19 +694,25 @@ export function HiSparseTransferAnalysis({
                       {st.ownsLast ? <span className={styles.yesTag}>True</span> : <span className={styles.noTag}>False</span>}
                     </td>
                     <td>
-                      {firstPage !== undefined ? (
-                        <code>
-                          kernel block {firstPage}: [{st.firstPageStartRow}, {st.ownedPages.length === 1 ? st.lastPageStopRow : st.kernelBlockSize})
-                        </code>
+                      {firstPage !== undefined && firstWrite ? (
+                        <>
+                          <code>
+                            block {firstPage}: [{firstWrite.startRow}, {firstWrite.stopRow})
+                          </code>
+                          {firstWrite.clippedFirst && <span className={styles.clipMiniTag}>裁首</span>}
+                        </>
                       ) : (
                         '—'
                       )}
                     </td>
                     <td>
-                      {lastPage !== undefined ? (
-                        <code>
-                          kernel block {lastPage}: [{st.ownedPages.length === 1 ? st.firstPageStartRow : 0}, {st.lastPageStopRow})
-                        </code>
+                      {lastPage !== undefined && lastWrite ? (
+                        <>
+                          <code>
+                            block {lastPage}: [{lastWrite.startRow}, {lastWrite.stopRow})
+                          </code>
+                          {lastWrite.clippedLast && <span className={styles.clipMiniTag}>裁尾</span>}
+                        </>
                       ) : (
                         '—'
                       )}
@@ -629,7 +723,8 @@ export function HiSparseTransferAnalysis({
             </tbody>
           </table>
         </div>
-      ) : null}
+        )
+      })() : null}
     </div>
   )
 }
