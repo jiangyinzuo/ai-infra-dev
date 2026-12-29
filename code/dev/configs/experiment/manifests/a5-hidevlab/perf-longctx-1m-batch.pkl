@@ -22,7 +22,13 @@ env {
 prefill { ...site.prefill }
 decode { ...site.decode }
 proxy { port = site.proxyPort }
-memcache_meta_service = memcache.forPool(site.memcache_protocol, "23GB")
+memcache_meta_service = (memcache.pool) {
+  `mmc-local.conf` {
+    ...site.`mmc-local.conf`
+    ["ock.mmc.local_service.dram.size"] = "23GB"
+    ["ock.mmc.local_service.max.dram.size"] = "23GB"
+  }
+}
 
 local maxLen = 1048576
 local function profileFor(tokens: Int(this > 0)): profiles.Profile = (profiles.a5) {

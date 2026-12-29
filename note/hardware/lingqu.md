@@ -95,6 +95,22 @@ SSU -> 其实就是SSD的控制器。
         - UB并不认为自己是网络，它认为自己是个计算机，管理各种资源
             - UB FM（Fabric Manager）
 
+### UB 协议栈：往上看语义 vs 往下看承载
+
+| 语义 / 协议 | 对标传统技术 | 干什么用 | A5 / 推理环境对应场景 |
+|---|---|---|---|
+| **URMA** | IB / RoCE RDMA | 单边异步 Read/Write/Atomic、双边 Send/Recv，基于 `EID / SEG / JETTY` 解耦连接规模 | MemFabric `device_urma` / `host_urma`、PD 分离 KV 传输、HCCL 跨机集合通信 |
+| **UB-Mem（Load/Store + Cache 一致性）** | CXL.mem / CXL.cache / NVLink | CPU/NPU 经 UMMU 映射直接用 `Load/Store` 读写远端内存/HBM，无需软件拼队列描述符 | 超节点内存池化、卡间细粒度同步（机内 `ub_mem` 通道） |
+| **UB-IO** | PCIe / CXL.io | 设备发现、MMIO 寄存器访问、中断与传统外设 I/O 事务 | 替代/统一传统 PCIe 总线控制与外设挂接 |
+| **硬件 DMA（如 SDMA）** | 芯片内/卡间 DMA 引擎 | 硬件卸载的大块连续/分散内存搬运，免 CPU 介入 | 机内/超节点统一地址空间下高速拷贝（如 MemFabric `sdma` 通道） |
+| **uRPC** | gRPC / RDMA-RPC | 构建在 URMA/UB 之上的极简零拷贝远程过程调用 | 存储/元数据/分布式控制面低时延调用 |
+| **IPoUB** | IPoIB（IP over InfiniBand） | 在 UB 链路上承载标准 Linux IP / TCP / UDP 协议栈 | 兼容传统 socket 工具、管理面与控制面通信 |
+
+- **往上看（语义）**：`URMA`、`UB-Mem (Load/Store)`、`UB-IO`、`SDMA`、`uRPC`、`IPoUB`。
+- **往下看（承载）**：
+  - **原生 UB**：机内电口 / 超节点 UB 光口，靠链路层 Credit 信用流控保证零丢包（Scale-Up）；
+  - **UBoE（UB over Ethernet）**：封装进 UDP/IP 以太网帧 + PFC 无损流控，跨以太网交换机互联（Scale-Out，如 HideVLab 设 `MF_DEVICE_URMA_ENABLE_UBOE=1`）。
+
 ---
 
 超节点可靠性很重要，不能一个节点死了，整个超节点都死了。

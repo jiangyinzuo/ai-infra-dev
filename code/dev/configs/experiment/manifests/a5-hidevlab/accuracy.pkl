@@ -8,5 +8,5 @@ env { ...site.env }
 prefill { ...site.prefill }
 decode { ...site.decode }
 proxy { port = site.proxyPort }
-memcache_meta_service { `mmc-local.conf` { ["ock.mmc.local_service.protocol"] = site.memcache_protocol } }
+memcache_meta_service { `mmc-local.conf` { ...site.`mmc-local.conf` } }
 benchmark { tasks = defaultPlan.accuracyTasks }

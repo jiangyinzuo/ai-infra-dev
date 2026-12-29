@@ -18,6 +18,8 @@ ai-infra-dev 新建的 systemd 服务名统一用 `ai-infra-dev-` 前缀。使�
 
 我们假设容器可以随时删除，宿主机的$HOME目录会给容器共享，因此不用担心容器删除后产生的数据丢失，详见 `~/ai-infra-dev/ssh/container-dev/containers/commands/create.py`
 
+npu_stress是为了防止机器利用率过低被没收而开启的占位进程，你可以kill。
+
 ### 精度和性能验证
 
 本质上只是验证commit。如果发现main分支太新，当前镜像无法运行，可以视情况rebase到nightly-image。

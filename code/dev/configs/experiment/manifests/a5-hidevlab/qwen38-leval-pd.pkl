@@ -37,9 +37,7 @@ decode {
 proxy { port = site.proxyPort }
 
 memcache_meta_service = (memcache.pool) {
-  `mmc-local.conf` {
-    ["ock.mmc.local_service.protocol"] = site.memcache_protocol
-  }
+  `mmc-local.conf` { ...site.`mmc-local.conf` }
 }
 
 local function qwenBase(): Dynamic = (modelLoader.nfsModelLoader) {
@@ -64,14 +62,18 @@ local function qwenBase(): Dynamic = (modelLoader.nfsModelLoader) {
   }
 }
 
-local function qwenMooncake(tp: Int, prefillDp: Int, prefillPcp: Int, decodeDp: Int): Dynamic = connectors.mooncake(
-  site.memcache_protocol,
+local function qwenMooncake(tp: Int, prefillDp: Int, prefillPcp: Int, decodeDp: Int): Dynamic = (connectors.mooncake(
+  null,
   true,
   new Dynamic {
     prefill { tp_size = tp; dp_size = prefillDp; pcp_size = prefillPcp; pp_size = 1 }
     decode { tp_size = tp; dp_size = decodeDp; dcp_size = 1; pp_size = 1 }
   },
-)
+)) {
+  kv_connector_extra_config {
+    memfabric_transfer_protocol = "device_urma"
+  }
+}
 
 local function qwenGroup(tp: Int, prefillDp: Int, prefillPcp: Int, decodeDp: Int): Dynamic = new {
   prefill = (qwenBase()) {
