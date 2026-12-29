@@ -165,6 +165,44 @@
   font-weight: 600;
 }
 
+.glossaryGrid {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+@media (max-width: 860px) {
+  .glossaryGrid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.glossaryGrid li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: baseline;
+  gap: 4px 8px;
+  padding: 5px 8px;
+  border-radius: 5px;
+  background: #ffffff;
+  border: 1px solid #dce6f0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: #3a546c;
+}
+
+.glossaryKey {
+  white-space: nowrap;
+  font-weight: 700 !important;
+  color: #0e3a68 !important;
+  background: #e6f1fc !important;
+  border: 1px solid #bfd7ef;
+  padding: 1px 6px !important;
+}
+
 .sectionBlock {
   display: grid;
   gap: 6px;

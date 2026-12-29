@@ -206,6 +206,25 @@ export function DcpStripeBoundsDetail({
           )}
         </div>
 
+        <ul className={styles.glossaryGrid} aria-label="块概念区分">
+          <li>
+            <code className={styles.glossaryKey}>Logical Block</code>
+            <span>页表视角（开不开 DCP 都有）：请求内连续块号 <code>0,1,…</code> → 查 <code>block_table</code> 映射到显存池物理块 ID</span>
+          </li>
+          <li>
+            <code className={styles.glossaryKey}>Virtual Block / virtual_block_size</code>
+            <span>DCP 内核视角：跨 <code>dcp_size</code> 卡虚拟拼出的大块，<code>block_size × dcp_size = {virtualBlockSize}</code>（单卡不完整存在）</span>
+          </li>
+          <li>
+            <code className={styles.glossaryKey}>Physical Block / block_size</code>
+            <span>单卡 HBM 视角：每张卡实际分配的物理槽，容量 <code>block_size = {blockSize}</code>（只存本 <code>dcp_rank</code> 的 token）</span>
+          </li>
+          <li>
+            <code className={styles.glossaryKey}>effective_block_size</code>
+            <span>池化 / Scheduler 视角：每组对外生效的块跨度（<code>dcp_sharded=True</code> 时 <code>= virtual_block_size</code>，<code>False</code> 时 <code>= block_size</code>）</span>
+          </li>
+        </ul>
+
         <div className={styles.sectionBlock}>
           <div className={styles.sectionHead}>
             <strong>全局序列（Virtual Block）</strong>
