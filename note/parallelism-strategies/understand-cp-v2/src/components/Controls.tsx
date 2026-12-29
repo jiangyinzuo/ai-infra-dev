@@ -43,16 +43,25 @@ export function Controls({ state, dispatch, error, explain, onReset, children }:
   const d = dimensions(c)
   const notice = state.notice || backendNotes(c)
   const change = (changes: Partial<Config>) => dispatch({ type:'configure', changes })
-  const field = (id: NumberKey, label: string, title?: string, main = false) => {
+  const field = (id: NumberKey, label: React.ReactNode, title?: string, main = false) => {
     const key = id === 'decodeTP' ? 'tp' : id === 'decodePCP' ? 'pcp' : id === 'decodeDCP' ? 'dcp' : id
+    const isRangeBound = id === 'reqStartToken' || id === 'reqEndToken'
     const unbounded =
       key === 'interleave' ||
       key === 'decodeInterleave' ||
       key === 'blockSize' ||
       key === 'decodeBlockSize'
+    const minVal = id === 'vocabSize' ? minVocabSize : isRangeBound ? 0 : 1
+    const maxVal =
+      id === 'tokens'
+        ? corpusLength(c.corpus)
+        : isRangeBound
+          ? Math.max(0, Number.isFinite(c.tokens) ? c.tokens : 0)
+          : unbounded
+            ? undefined
+            : limits[key as keyof typeof limits]
     return <label className={main ? styles.field : undefined} title={title}>{label}
-      <input id={id} type="number" min={id === 'vocabSize' ? minVocabSize : 1}
-        max={id === 'tokens' ? corpusLength(c.corpus) : unbounded ? undefined : limits[key]}
+      <input id={id} type="number" min={minVal} max={maxVal}
         value={Number.isNaN(c[id]) ? '' : c[id]} onChange={e => change({ [id]:e.target.valueAsNumber })}/>
     </label>
   }
@@ -421,11 +430,32 @@ export function Controls({ state, dispatch, error, explain, onReset, children }:
         </div></div>
         {field('qHeads','Q heads',undefined,true)}
         {field('kvHeads','KV heads','MLA 用 1 条共享潜向量。修改头数时自动识别 GQA、MQA 或 MHA。',true)}
-        {field('tokens','Num Tokens',`取所选文本的前 N 个字或标点，共 ${corpusLength(c.corpus)} 个 token`,true)}
         {field('vocabSize','词表大小',`默认采用 DeepSeek-V3 的 ${defaultVocabSize} 行。修改后重新抽取 ID 并清除手动替换。`,true)}
         <div id="summary" className={styles.summary}>{error ? '调整参数后，分布图将自动更新。' : <>
           <b>{c.split ? `P 端 ${c.tp*c.pcp} 卡 + D 端 ${c.decodeTP*c.decodePCP} 卡` : `同一组 ${c.tp*c.pcp} 卡`}</b><br/>{summary}
         </>}</div>
+      </div>
+      <div className={styles.tokenRangeRow} role="group" aria-label="序列长度与请求区间">
+        <div className={styles.tokenInputs}>
+          {field('tokens','Num Tokens',`取所选文本的前 N 个字或标点，共 ${corpusLength(c.corpus)} 个 token`,true)}
+          {field('reqStartToken',<code>req.start_token</code>,'本次请求起始 token（含）；[0, req.start_token) 视为前置已缓存 / 前序 chunk 已就绪，跳过重算与重传',true)}
+          {field('reqEndToken',<code>req.end_token</code>,'本次请求结束 token（不含）；[req.start_token, req.end_token) 为本轮传输区间，[req.end_token, Num Tokens) 留待后续 chunk 或 D 端处理',true)}
+          {!error && (
+            <div className={styles.rangeSpan} title="半开区间 [req.start_token, req.end_token)">
+              <span>当前区间</span>
+              <code>[{c.reqStartToken}, {c.reqEndToken})</code>
+              <small>{Math.max(0, c.reqEndToken - c.reqStartToken)} tokens</small>
+            </div>
+          )}
+        </div>
+        <div className={styles.rangeHint} aria-label="影响 req.start_token 与 req.end_token 的因素">
+          <span className={styles.rangeHintTitle}>影响因素</span>
+          <ul className={styles.rangeHintList}>
+            <li>chunked prefill</li>
+            <li>prefix cache 命中</li>
+            <li>尾部截断</li>
+          </ul>
+        </div>
       </div>
       <div className={styles.settings}>{parallel(false)}{c.split && parallel(true)}</div>
       <div id="dimensions" className={styles.dimensions} role="group" aria-labelledby="dim-label">

@@ -60,7 +60,9 @@ export function DcpStripeBoundsDetail({
   const interleave = Math.max(1, stage.interleave)
   const virtualBlockSize = dcpSize > 1 ? blockSize * dcpSize : blockSize
   const maxTokens = corpusLength(c.corpus)
-  const totalTokens = Math.max(1, stage.plan.prefill)
+  const totalTokens = Math.max(1, c.tokens)
+  const reqStart = stage.plan.startToken
+  const reqEnd = stage.plan.endToken
   const totalVirtualBlocks = Math.max(1, Math.ceil(totalTokens / virtualBlockSize))
   const maxVisibleBlocks = 8
   const visibleBlocks = Math.min(totalVirtualBlocks, maxVisibleBlocks)
@@ -259,14 +261,16 @@ export function DcpStripeBoundsDetail({
                     const { shard, stripe } = cachePosition(pos, dcpSize, interleave)
                     const col = rankColor(shard)
                     const isFocus = pos === trackedPos
+                    const outsideRange = pos < reqStart || pos >= reqEnd
+                    const rangeTag = pos < reqStart ? ` · < req.start_token(${reqStart}) 已缓存` : pos >= reqEnd ? ` · >= req.end_token(${reqEnd}) 区间外` : ''
                     const ch = pos < chars.length ? chars[pos] : ''
                     return (
                       <button
                         key={pos}
                         type="button"
-                        className={`${styles.tokChip}${isFocus ? ` ${styles.tokChipFocus}` : ''}`}
+                        className={`${styles.tokChip}${isFocus ? ` ${styles.tokChipFocus}` : ''}${outsideRange ? ` ${styles.tokChipOutside}` : ''}`}
                         style={{ background: col.bg, borderColor: col.border, color: col.text }}
-                        title={`pos=${pos}「${ch}」 · stripe=${pos}//${interleave}=${stripe} · dcp_rank=${stripe}%${dcpSize}=${shard}`}
+                        title={`pos=${pos}「${ch}」 · stripe=${pos}//${interleave}=${stripe} · dcp_rank=${stripe}%${dcpSize}=${shard}${rangeTag}`}
                         onClick={() => dispatch({ type: 'token', value: pos })}
                       >
                         <span className={styles.tokIdx}>{pos}</span>
@@ -338,14 +342,16 @@ export function DcpStripeBoundsDetail({
                                   }
                                   const { local, stripe } = cachePosition(pos, dcpSize, interleave)
                                   const isFocus = pos === trackedPos
+                                  const outsideRange = pos < reqStart || pos >= reqEnd
+                                  const rangeTag = pos < reqStart ? ` · < req.start_token(${reqStart}) 已缓存` : pos >= reqEnd ? ` · >= req.end_token(${reqEnd}) 区间外` : ''
                                   const ch = pos < chars.length ? chars[pos] : ''
                                   return (
                                     <button
                                       key={pos}
                                       type="button"
-                                      className={`${styles.tokChip}${isFocus ? ` ${styles.tokChipFocus}` : ''}`}
+                                      className={`${styles.tokChip}${isFocus ? ` ${styles.tokChipFocus}` : ''}${outsideRange ? ` ${styles.tokChipOutside}` : ''}`}
                                       style={{ background: col.bg, borderColor: col.border, color: col.text }}
-                                      title={`全局 pos=${pos}「${ch}」→ stripe=${stripe} → dcp_rank=${dcpRank}，本卡本地行号 local=${local}`}
+                                      title={`全局 pos=${pos}「${ch}」→ stripe=${stripe} → dcp_rank=${dcpRank}，本卡本地行号 local=${local}${rangeTag}`}
                                       onClick={() => dispatch({ type: 'token', value: pos })}
                                     >
                                       <span className={styles.tokIdx}>{pos}</span>

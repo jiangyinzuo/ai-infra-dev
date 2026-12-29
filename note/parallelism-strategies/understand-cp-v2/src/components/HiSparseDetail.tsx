@@ -197,8 +197,8 @@ export function HiSparseTransferAnalysis({
   const [managerMult, setManagerMult] = useState<1 | 2>(1)
 
   const plan = prefillStage.plan
-  const startToken = 0
-  const endToken = protocol === 'pull' ? plan.prompt : plan.prefix
+  const startToken = plan.startToken
+  const endToken = plan.endToken
   const interleave = Math.max(1, prefillStage.interleave)
   const kernelChoices = positiveDivisors(interleave)
   const effectiveBk = resolveKernelBlockSize(interleave, kernelBlockOverride ?? interleave)
@@ -342,6 +342,9 @@ export function HiSparseTransferAnalysis({
           </div>
           <p className={styles.verdictText}>{transferPlan.mainVerdict}</p>
           <div className={styles.verdictMeta}>
+            <span>
+              区间 <code>[{startToken}, {endToken})</code>
+            </span>
             <span>
               单层 <code>{transferPlan.hostTotalOps}</code> 条 RDMA
             </span>
@@ -493,30 +496,38 @@ export function HiSparseHostLane({
           const renderCell = (i: number) => {
             const phase = resolveHostCellPhase(activeStep, plan, i, layerIdx)
             const on = isLivePhase(phase)
-            const isPushed = i < plan.prefix
-            const isReplay = i === plan.prefix && i < plan.prompt
+            const isPreCached = on && i < plan.startToken
+            const isPushed = i >= plan.startToken && i < plan.prefix
+            const isReplay = plan.reachesPromptEnd && i === plan.last && plan.prefix < plan.prompt
             const isNext = i === plan.prompt
+            const isTruncated = !isNext && !isReplay && i >= plan.prefix
             const sender = isPushed ? hisparsePushSourceAt(prefillStage, decodeStage, 0, i, 'host', protocol) : null
-            const tag = on ? (sender !== null ? `P${sender}` : 'D0') : ''
+            const tag = isPreCached ? '缓' : on ? (sender !== null ? `P${sender}` : 'D0') : ''
             const pageIdx = Math.floor(i / B)
             const pageBoundary = !isNext && (i + 1) % B === 0 && i < visible[visible.length - 1]
             const status = !on
-              ? isReplay
-                ? protocol === 'push'
-                  ? '被 _PushDcpStripe 边界页裁剪跳过，待 D 首步 Replay 镜像写入 Host Source'
-                  : '待 D 首步 Replay 镜像写入 Host Source'
-                : '尚未写入 Host Source'
-              : phase === 'receiving'
-                ? protocol === 'push'
-                  ? `正由 P${sender} 经 MemFabric Layerwise Push 写入 Host Source（kernel block ${pageIdx}）`
-                  : `正由 D0 经 MemFabric Pull (RDMA READ) 从 P${sender} 整页拉入 Host Source（kernel block ${pageIdx}）`
-                : phase === 'reading'
-                  ? `HiSparse Top-K 命中 kernel block ${pageIdx}：正从 CPU Host Source 加载至 D NPU`
-                  : phase === 'active'
-                    ? '由 D 本地 Eager Host Mirroring 写入 Host Source'
-                    : isPushed
-                      ? `已驻留 Host Source（${protocol === 'push' ? `由 P${sender} 推送` : `从 P${sender} Pull 拉取`}，kernel block ${pageIdx}）`
-                      : `已驻留 Host Source（由 D0 镜像写入，kernel block ${pageIdx}）`
+              ? isTruncated
+                ? `超出 req.end_token（${plan.endToken}），未进入本轮传输`
+                : isReplay
+                  ? protocol === 'push'
+                    ? '被 _PushDcpStripe 边界页裁剪跳过，待 D 首步 Replay 镜像写入 Host Source'
+                    : '待 D 首步 Replay 镜像写入 Host Source'
+                  : '尚未写入 Host Source'
+              : isPreCached
+                ? phase === 'reading'
+                  ? `已命中缓存（< req.start_token=${plan.startToken}）· HiSparse Top-K 正加载至 D NPU`
+                  : `已驻留 Host Source（< req.start_token=${plan.startToken}，前置缓存跳过重传，kernel block ${pageIdx}）`
+                : phase === 'receiving'
+                  ? protocol === 'push'
+                    ? `正由 P${sender} 经 MemFabric Layerwise Push 写入 Host Source（kernel block ${pageIdx}）`
+                    : `正由 D0 经 MemFabric Pull (RDMA READ) 从 P${sender} 整页拉入 Host Source（kernel block ${pageIdx}）`
+                  : phase === 'reading'
+                    ? `HiSparse Top-K 命中 kernel block ${pageIdx}：正从 CPU Host Source 加载至 D NPU`
+                    : phase === 'active'
+                      ? '由 D 本地 Eager Host Mirroring 写入 Host Source'
+                      : isPushed
+                        ? `已驻留 Host Source（${protocol === 'push' ? `由 P${sender} 推送` : `从 P${sender} Pull 拉取`}，kernel block ${pageIdx}）`
+                        : `已驻留 Host Source（由 D0 镜像写入，kernel block ${pageIdx}）`
             const title = `[L${layerIdx}] Decode Host Source · 位置 ${i}「${state.input.characters[i]}」 · kernel block ${pageIdx} · ${status}`
             const phaseCls =
               phase === 'receiving'
@@ -540,9 +551,11 @@ export function HiSparseHostLane({
                 key={i}
                 tabIndex={-1}
                 data-pos={i}
-                data-source={sender !== null ? `P${sender}` : undefined}
+                data-source={isPreCached ? undefined : sender !== null ? `P${sender}` : undefined}
+                data-precached={isPreCached || undefined}
                 data-local-replay={isReplay || undefined}
-                data-tag-slot={(!isNext && (isPushed || isReplay)) || undefined}
+                data-p-skipped={isTruncated || undefined}
+                data-tag-slot={(!isNext && (isPreCached || isPushed || isReplay)) || undefined}
                 title={title}
                 aria-label={title}
                 className={classes}

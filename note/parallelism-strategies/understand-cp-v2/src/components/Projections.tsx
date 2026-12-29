@@ -1,5 +1,5 @@
 import type { Rank, Stage, WeightName } from '../core/layout.ts'
-import { prefillPlan, prefillRanges, attentionGroups } from '../core/layout.ts'
+import { prefillPlan, prefillWindowRanges, attentionGroups } from '../core/layout.ts'
 import { tokenRows } from '../features/attention.ts'
 import { ownerText, positions, qHeadsLabel, rangeText, tokenLabel, widthOf } from '../format.ts'
 import { Activation, Op, Tensor, kvColor, qColor, xColor, yColor, sub } from './Matrix.tsx'
@@ -20,13 +20,14 @@ function CacheInput({ s,r,decode,groups }: Phase) {
   const { column } = groups
   const payload = mla ? 'KV-A 投影' : 'K、V'
   const input = mla ? 'KV-A 投影结果与 RoPE 的 cos、sin' : `KV 头 ${rangeText(r.kv)} 的 K 和 V`
-  const replicated = prefillPlan(s.tokens,s.pcp,s.dcp).kind === 'replicate'
-  const total = decode ? 1 : s.tokens * (replicated ? s.pcp : 1)
+  const activeLen = Math.max(0, s.tokens - s.plan.startToken)
+  const replicated = activeLen > 0 && prefillPlan(activeLen, s.pcp, s.dcp).kind === 'replicate'
+  const total = decode ? 1 : activeLen * (replicated ? s.pcp : 1)
   const diagram = <AllGather s={s} group={column} data={payload} axis="token 行" color={kvColor}
     dim={mla ? s.dims.kvRank+s.dims.rope : s.dims.key+s.dims.value} heads={mla ? undefined : widthOf(r.kv)}
     result={decode ? '新增 1 行' : `${total} 行`} describe={({ index }) => {
       if (decode) return { size:Number(index === 0), label:index === 0 ? `位置 ${s.tokens}` : '空' }
-      const ranges = prefillRanges(s.tokens,s.pcp,s.dcp,index)
+      const ranges = prefillWindowRanges(s.plan.startToken, s.tokens, s.pcp, s.dcp, index)
       return { size:ranges.reduce((n,range) => n+widthOf(range),0), label:tokenLabel(ranges) || '空' }
     }}/>
   return <Step title="PCP · AllGather" participants={ownerText(column,s.side)} picture={diagram}>
@@ -75,7 +76,7 @@ export function InputSteps(props: Phase) {
   return <>
     {active && s.sp && <Sequence {...props} row={groups.row}/>}
     {active && <Projection {...props}/>}
-    {s.pcp > 1 && (!decode || s.dcp === 1) && <CacheInput {...props}/>}
+    {s.pcp > 1 && (!decode ? s.tokens > s.plan.startToken : s.dcp === 1) && <CacheInput {...props}/>}
   </>
 }
 

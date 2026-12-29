@@ -9,19 +9,37 @@ import styles from './Parallelism.module.css'
 export function Parallelism({ s,state,visible,dispatch }: {
   s:Stage; state:State; visible:number[]; dispatch:Dispatch
 }) {
-  const { prefix,prompt } = s.plan
+  const { prefix, prompt, startToken, prefill, last, reachesPromptEnd } = s.plan
   const ranks = sequence(s.pcp,p => rankLayout(s,p*s.tp))
   const rows = ranks.map(rank => sequenceLayout(s,rank,false))
   const next = sequenceLayout(s,ranks[0],true)
   function pcp(i:number) {
+    if (s.side === 'D') {
+      if (i === prompt) return reachesPromptEnd ? (s.dcp > 1 ? '全' : 0) : '—'
+      if (!reachesPromptEnd || i !== last) return '—'
+      return s.dcp > 1 ? '全' : 0
+    }
+    if (i < startToken || (i < prompt && i >= prefill)) return '—'
+    if (i === prompt && !reachesPromptEnd) return '—'
     const [start,end] = projectionRows(s,i)
+    if (end <= start) return '—'
     return end-start === 1 ? start : '全'
   }
   function sp(i:number) {
+    if (s.side === 'D') {
+      if (i === prompt ? !reachesPromptEnd : (!reachesPromptEnd || i !== last)) return '—'
+      if (!s.sp) return s.tp === 1 ? 0 : '全'
+      return next.shards.findIndex(shard => shard.valid.length > 0)
+    }
+    if (i < startToken || (i < prompt && i >= prefill)) return '—'
+    if (i === prompt && !reachesPromptEnd) return '—'
     if (!s.sp) return s.tp === 1 ? 0 : '全'
     if (i >= s.tokens) return next.shards.findIndex(shard => shard.valid.length > 0)
-    const layout = rows[projectionRows(s,i)[0]]
-    return layout.shards.findIndex(shard => shard.valid.includes(i))
+    const [p0, p1] = projectionRows(s,i)
+    if (p1 <= p0) return '—'
+    const layout = rows[p0]
+    const idx = layout.shards.findIndex(shard => shard.valid.includes(i))
+    return idx >= 0 ? idx : '—'
   }
   function cell(i:number,owner:number|'全'|'—',axis:string,head=false) {
     const label = `${head ? 'Q 头' : '位置'} ${i} → ${axis} ${owner === '全' ? '全部' : owner}`
@@ -32,7 +50,7 @@ export function Parallelism({ s,state,visible,dispatch }: {
     </button>
   }
   function strip(style:string,title:string,axis:string,assign:(i:number)=>number|'全'|'—') {
-    const item = (i:number) => cell(i,s.side === 'P' && i >= s.tokens ? '—' : assign(i),axis)
+    const item = (i:number) => cell(i,style !== 'cache' && s.side === 'P' && (i < startToken || i >= prefill) ? '—' : assign(i),axis)
     const history = s.side === 'D' && style !== 'cache' ? visible.filter(i => i < prefix).length : 0
     return <div className={`data-row ${style}`}>
       <span className="row-label">{title}</span>

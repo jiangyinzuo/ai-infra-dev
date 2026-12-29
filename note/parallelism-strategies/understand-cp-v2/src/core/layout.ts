@@ -29,6 +29,8 @@ export type Config = typeof defaultDims & {
   layers: number
   recompute: 'ignore' | 'mla' | 'linear'
   tokens: number
+  reqStartToken: number
+  reqEndToken: number
   vocabSize: number
   qHeads: number
   kvHeads: number
@@ -99,16 +101,51 @@ export function spSize(enabled: boolean, tp: number) {
   return enabled && tp > 1 ? tp : 1
 }
 
+// 默认 req.end_token：不重算或混部时为全部 tokens，分离重算/截断模式为 tokens - 1。
+export function defaultReqEndToken({ split, tokens, recompute }: Pick<Config, 'split' | 'tokens' | 'recompute'>) {
+  const mode = split ? recompute : 'ignore'
+  return mode === 'ignore' ? tokens : Math.max(0, tokens - 1)
+}
+
 // vLLM 在完整命中后回退一个位置来计算采样所需的 logits。
 // Mooncake 遇到递归状态组时提前截短 P 的请求，单 token 请求除外。
-// prefix 是 D 复用的逻辑行数，不推断底层按块搬运的字节数。
-export function promptPlan({ split, tokens, recompute }: Config) {
+// [startToken, endToken) 对应本次请求活跃计算与传输的全局半开 token 区间：
+//   - [0, startToken)：前置已缓存 / 前序 chunk 已就绪（跳过重算与重传）
+//   - [startToken, endToken)：本轮活跃区间（跨节点传输 / 写池）
+//   - [endToken, prompt)：尾部截断 / 留待后续 chunk 或由 D 首步 Replay
+export function promptPlan(config: Config) {
+  const { split, tokens, recompute } = config
   const mode = split ? recompute : 'ignore'
   const last = tokens - 1
-  const truncated = mode === 'linear' && tokens > 1
-  const prefill = truncated ? last : tokens
-  const prefix = mode === 'ignore' ? tokens : last
-  return { mode, prompt:tokens, last, truncated, prefill, prefix }
+  const defaultEnd = defaultReqEndToken({ split, tokens, recompute })
+  const rawStart = config.reqStartToken ?? 0
+  const rawEnd = config.reqEndToken ?? defaultEnd
+  const startToken = Math.max(0, Math.min(tokens, Number.isFinite(rawStart) ? Math.round(rawStart) : 0))
+  const endToken = Math.max(startToken, Math.min(tokens, Number.isFinite(rawEnd) ? Math.round(rawEnd) : defaultEnd))
+  const truncated = (mode === 'linear' && tokens > 1) || (mode === 'ignore' ? endToken < tokens : endToken < last)
+  const prefill =
+    tokens === 1 && endToken === 0 && mode !== 'ignore'
+      ? 1
+      : mode === 'mla' && endToken === last && tokens > 1
+        ? tokens
+        : endToken
+  const prefix = endToken
+  const reachesPromptEnd = split ? endToken >= last : endToken === tokens
+  const hasActiveCompute = prefill > startToken
+  const hasTransfer = endToken > startToken
+  return {
+    mode,
+    prompt: tokens,
+    last,
+    truncated,
+    prefill,
+    prefix,
+    startToken,
+    endToken,
+    reachesPromptEnd,
+    hasActiveCompute,
+    hasTransfer,
+  }
 }
 
 // 1. 一套实例占用 TP × PCP 张卡。DCP 和 SP 复用现有卡。
@@ -136,13 +173,22 @@ export function stepAt(stage: Stage, position: number): Stage {
 }
 
 export function inputStage([prefill, decode]: Stage[], position: number) {
-  return decode && position >= decode.plan.prefix ? stepAt(decode,position) : prefill
+  if (!decode) return prefill
+  const { prompt, prefix, last, reachesPromptEnd } = decode.plan
+  if (position === prompt) return stepAt(decode, position)
+  if (reachesPromptEnd && prefix < prompt && position === last) return decode
+  return prefill
 }
 
 export function hasInput(stage: Stage, position: number) {
-  if (stage.side === 'P') return position < stage.plan.prefill
-  if (stage.side === 'D') return position >= stage.plan.prefix
-  return true
+  const { startToken, prefill, prefix, prompt, last, reachesPromptEnd } = stage.plan
+  if (stage.side === 'P') return position >= startToken && position < prefill
+  if (stage.side === 'D') {
+    if (position === prompt) return reachesPromptEnd
+    return reachesPromptEnd && prefix < prompt && position === last
+  }
+  if (position === prompt) return reachesPromptEnd
+  return position >= startToken && position < prefill
 }
 
 // 选 GQA 时，从 Q 头数的真因数中选一个能在两端均分或复制的 KV 头数。
@@ -215,6 +261,15 @@ export function validate(config: Config) {
       }
       return `${side}：DCP 必须在持有相同 KV 头的副本卡之间切 token。当前 KV heads=${kvHeads}，TP=${tp}，每个 KV 头在 TP 内只有 ${tpCopies} 份副本，无法跨 ${tpPerGroup} 张 TP 卡切 DCP！`
     }
+  }
+  if (!Number.isInteger(config.reqStartToken) || config.reqStartToken < 0 || config.reqStartToken > config.tokens) {
+    return `req.start_token 应为 0 到 ${config.tokens}（Num Tokens）之间的整数。`
+  }
+  if (!Number.isInteger(config.reqEndToken) || config.reqEndToken < 0 || config.reqEndToken > config.tokens) {
+    return `req.end_token 应为 0 到 ${config.tokens}（Num Tokens）之间的整数。`
+  }
+  if (config.reqStartToken > config.reqEndToken) {
+    return `req.start_token（${config.reqStartToken}）不能大于 req.end_token（${config.reqEndToken}）。`
   }
   if (config.hisparse) {
     if (!config.split) {
@@ -401,6 +456,19 @@ export function prefillOwners(n: number, pcp: number, dcp: number, token: number
   return [pcp - 1 - tailIndex, pcp - tailIndex]
 }
 
+// 区间版 PCP 切分：仅对本轮活跃计算区间 [start, end) 做首尾均衡分块（跳过 [0, start) 前置缓存）。
+export function prefillWindowRanges(start: number, end: number, pcp: number, dcp: number, p: number): Range[] {
+  const n = end - start
+  if (n <= 0) return []
+  return prefillRanges(n, pcp, dcp, p).map(([a, b]) => [a + start, b + start] as Range)
+}
+
+export function prefillWindowOwners(start: number, end: number, pcp: number, dcp: number, token: number): Range {
+  const n = end - start
+  if (n <= 0 || token < start || token >= end) return [0, 0]
+  return prefillOwners(n, pcp, dcp, token - start)
+}
+
 // 4. interleave size 以 token 为单位。local 是紧凑的本地逻辑行号，物理地址还需要块表。
 export function cachePosition(token: number, dcp: number, interleave: number) {
   const stripe = Math.floor(token / interleave)
@@ -445,11 +513,11 @@ export function projectsNext(stage: Stage, p: number) {
 }
 
 export function rankLayout(stage: Stage, id: number) {
-  const { tp, pcp, dcp, tokens, interleave, qHeads, kvHeads, side } = stage
+  const { tp, pcp, dcp, tokens, interleave, qHeads, kvHeads, side, plan } = stage
   const p = Math.floor(id / tp)
   const t = id % tp
   const { group, shard } = dcpCoordinate(stage, p, t)
-  const ranges = side === 'D' ? [] : prefillRanges(tokens, pcp, dcp, p)
+  const ranges = side === 'D' ? [] : prefillWindowRanges(plan.startToken, tokens, pcp, dcp, p)
   return {
     id, p, t, group, shard, ranges,
     q: headRange(qHeads, tp, t),
@@ -498,8 +566,12 @@ export function cacheOwners(stage: Stage, token: number, kvHead: number) {
 }
 
 // 计算某位置的 pcp_rank 区间。调用方选择当前参与计算的 P、D 或混部实例。
-export function projectionRows({ tokens, pcp, dcp }: Stage, token:number): Range {
-  return token < tokens ? prefillOwners(tokens,pcp,dcp,token) : [0,dcp > 1 ? pcp : 1]
+export function projectionRows({ tokens, pcp, dcp, plan }: Stage, token:number): Range {
+  if (token < tokens) {
+    if (token < plan.startToken) return [0, 0]
+    return prefillWindowOwners(plan.startToken, tokens, pcp, dcp, token)
+  }
+  return [0, dcp > 1 ? pcp : 1]
 }
 
 export function trace(stage: Stage, token: number, qHead: number) {

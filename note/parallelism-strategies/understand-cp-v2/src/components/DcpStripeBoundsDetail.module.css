@@ -306,6 +306,11 @@
   outline-offset: -1px;
 }
 
+.tokChipOutside {
+  opacity: 0.44;
+  border-style: dashed;
+}
+
 .tokIdx {
   font-size: 9px;
   font-weight: 700;

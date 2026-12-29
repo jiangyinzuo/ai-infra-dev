@@ -79,12 +79,24 @@ export function Follow({ stages, state, dispatch, pickRank }: View & { pickRank:
       </select></label>}
     </div>
     <div id="trail" aria-live="polite">
-      {part('查词表',from,{ count:1, at:() => owner.rank },'embed')}
-      {part(`Q 头 ${head} 投影`,from,origin.qRanks,'q')}
-      {part(c.model === 'mla' ? '压缩 KV 投影' : `KV 头 ${origin.kvHead} 投影`,from,origin.kvRanks,'kv')}
-      {tail && !from.plan.truncated && part('P 本地 KVCache',stages[0],trace(stages[0],token,head).cacheRanks,'cache')}
-      {part(tail ? 'D 本地写入 KVCache' : c.split && !next ? 'P KVCache' : 'KVCache',from,origin.cacheRanks,'cache')}
-      {c.split && !next && !tail && part('D KVCache',stages[1],trace(stages[1],token,head).cacheRanks,'cache')}
+      {!next && token < from.plan.startToken ? (
+        <>
+          <span className="path-part"><span>状态</span><b className="cache">已命中 Prefix Cache / 前序 Chunk（&lt; req.start_token={from.plan.startToken}）</b></span>
+          {part(c.split ? 'P KVCache' : 'KVCache', stages[0], trace(stages[0], token, head).cacheRanks, 'cache')}
+          {c.split && part('D KVCache', stages[1], trace(stages[1], token, head).cacheRanks, 'cache')}
+        </>
+      ) : !next && !tail && token >= from.plan.prefill ? (
+        <span className="path-part"><span>状态</span><b className="x">超出 req.end_token={from.plan.endToken}（未进入本轮计算与传输）</b></span>
+      ) : (
+        <>
+          {part('查词表',from,{ count:1, at:() => owner.rank },'embed')}
+          {origin.qRanks.count > 0 && part(`Q 头 ${head} 投影`,from,origin.qRanks,'q')}
+          {origin.kvRanks.count > 0 && part(c.model === 'mla' ? '压缩 KV 投影' : `KV 头 ${origin.kvHead} 投影`,from,origin.kvRanks,'kv')}
+          {tail && !from.plan.truncated && part('P 本地 KVCache',stages[0],trace(stages[0],token,head).cacheRanks,'cache')}
+          {part(tail ? 'D 本地写入 KVCache' : c.split && !next ? 'P KVCache' : 'KVCache',from,origin.cacheRanks,'cache')}
+          {c.split && !next && !tail && token < from.plan.prefix && part('D KVCache',stages[1],trace(stages[1],token,head).cacheRanks,'cache')}
+        </>
+      )}
     </div>
   </section>
 }
@@ -154,7 +166,7 @@ function isLivePhase(phase: CellPhase) {
 
 function Tracks({ s, r, state, dispatch, visible, source, activeStep }: StageView & { r: Rank }) {
   const { head, token } = state
-  const { prompt,prefix,truncated } = s.plan
+  const { prompt, prefix, last, truncated, startToken, endToken, prefill, reachesPromptEnd } = s.plan
   const mla = s.model === 'mla'
   const kv = kvHeadForQuery(head,s.qHeads,s.kvHeads)
   const layerRows = new Set(sequenceLayout(s,r,false).local.valid)
@@ -171,7 +183,13 @@ function Tracks({ s, r, state, dispatch, visible, source, activeStep }: StageVie
     const kvPool = state.config.kvPool
     // KVCache 由 DCP 决定落点。单 token 投影、SP 层间行和查表各自有独立的归属。
     function baseActive(i:number) {
-      if (cache) return (s.side !== 'P' || i < s.tokens) && countInRange(s,r,i,i+1,true) > 0
+      if (cache) {
+        if (i === prompt && !reachesPromptEnd) return false
+        if (s.side === 'P' && i >= prefill) return false
+        if (s.side === 'R' && i < prompt && i >= prefill) return false
+        if (s.side === 'D' && i >= prefix && i < prompt && !(reachesPromptEnd && i === last)) return false
+        return countInRange(s,r,i,i+1,true) > 0
+      }
       if (!hasInput(s,i)) return false
       if (style === 'embed') {
         const id = state.input.ids[i]
@@ -189,38 +207,50 @@ function Tracks({ s, r, state, dispatch, visible, source, activeStep }: StageVie
     function stateAt(i:number) {
       return resolveCellPhase(activeStep,s,r,state.input,style,i,baseActive(i),expandedActive(i),layerIdx)
     }
-    const empty = s.side === 'D' && !cache && !(hisparse && style === 'kv') && prefix === prompt
+    const empty = s.side === 'D' && !cache && !(hisparse && style === 'kv') && (!reachesPromptEnd || prefix === prompt)
     function cell(i:number) {
       const baseOn = baseActive(i)
       const { phase, spGathered } = stateAt(i)
       const on = isLivePhase(phase)
       const released = phase === 'released'
-      const local = on && s.side === 'D' && i === prefix && i < prompt
-      const skipped = s.side === 'P' && i >= s.tokens
-      const fromPool = cache && kvPool && !hisparse && s.side === 'D' && on && i < prefix
+      const isReplayPos = s.side === 'D' && reachesPromptEnd && prefix < prompt && i === last
+      const local = on && isReplayPos
+      const preCached = cache && on && i < startToken
+      const inTransfer = i >= startToken && i < prefix
+      const skipped =
+        (s.side === 'P' && i >= prefill) ||
+        (s.side === 'R' && i < prompt && i >= prefill) ||
+        (s.side === 'D' && i >= prefix && i < prompt && !isReplayPos)
+      const fromPool = cache && kvPool && !hisparse && s.side === 'D' && on && inTransfer
       const hisparseProtocol = state.config.layerwise ? 'push' : 'pull'
-      const hisparseSender = cache && hisparse && source && on && i < prefix
+      const hisparseSender = cache && hisparse && source && on && inTransfer
         ? hisparsePushSourceAt(source.p, s, r.id, i, 'indexer', hisparseProtocol)
         : null
-      const from = hisparseSender !== null ? `P${hisparseSender}` : !fromPool && part && on && i < prefix ? 'P'+part.sourceAt(i) : ''
-      const cellTag = fromPool ? '池' : from || (local && cache ? 'D' : '')
-      const reserveTag = cache && s.side === 'D' && baseOn && (((Boolean(part) || kvPool || hisparse) && i < prefix) || (i === prefix && i < prompt))
+      const from = hisparseSender !== null ? `P${hisparseSender}` : !fromPool && part && on && inTransfer ? 'P'+part.sourceAt(i) : ''
+      const cellTag = preCached ? '缓' : fromPool ? '池' : from || (local && cache ? 'D' : '')
+      const reserveTag = cache && baseOn && (
+        i < startToken ||
+        (s.side === 'D' && (((Boolean(part) || kvPool || hisparse) && inTransfer) || isReplayPos))
+      )
       const pageBoundary = (hisparse || hisparseP) && cache && i < prompt && (i + 1) % s.interleave === 0 && i < visible[visible.length - 1]
-      const action = skipped ? 'P 不计算，留给 D' :
-        released ? '已消费并释放' :
-        phase === 'temp-gather' ? 'DCP AllGather 临时前缀' :
-        phase === 'clearing' || phase === 'clearing-solid' ? 'ReduceScatter 移交给目标卡' :
-        !on ? (activeStep ? (hisparse && cache && i === prefix && i < prompt ? '被 P 端 _PushDcpStripe 裁剪跳过，待 D 本地写' : '尚未计算') : '无') :
-        phase === 'partial' || phase === 'receiving-partial' ? '局部和（待归约）' :
-        phase === 'reducing' ? '平移叠加求和' :
-        phase === 'in-place' ? (activeStep?.inPlaceOp ? `原地执行 ${activeStep.inPlaceOp.formula}（SP 区间）` : '原地更新') :
-        spGathered ? (style === 'kv' ? '经 PCP AllGather 从 pcp_group 其他卡收集' : '经 TP AllGather 从 tp_group 其他卡收集') :
-        hisparse && style === 'kv' && i < prompt ? 'HiSparse Top-K：从 CPU Host Source 按需加载至 NPU' :
-        fromPool ? `从池化 Store L${layerIdx} 读取` :
-        hisparseSender !== null ? (hisparseProtocol === 'push' ? `经 MemFabric Layerwise Push 从 P${hisparseSender} 写入 NPU Indexer` : `经 MemFabric Pull (RDMA READ) 从 P${hisparseSender} 整页拉入 NPU Indexer`) :
-        from ? '复用 '+from+' 的 KVCache' :
-        local ? (cache ? (hisparse ? 'D 本地写入 NPU Indexer' : 'D 本地写入 KVCache') : truncated ? 'D 首次计算' : 'D 重算') :
-        phase === 'reading' ? (hisparse && cache ? 'Indexer 稀疏打分选 Top-K 页' : '读取中') : '有'
+      const action = skipped
+        ? (s.side === 'P' && reachesPromptEnd ? 'P 不计算，留给 D' : `超出 req.end_token（${endToken}），未进入本轮区间`)
+        : preCached
+          ? (phase === 'reading' ? `已命中缓存（< req.start_token=${startToken}）· 当前注意力读取中` : `已命中 Prefix Cache / 前序 Chunk（< req.start_token=${startToken}），跳过重算与重传`)
+          : released ? '已消费并释放'
+          : phase === 'temp-gather' ? 'DCP AllGather 临时前缀'
+          : phase === 'clearing' || phase === 'clearing-solid' ? 'ReduceScatter 移交给目标卡'
+          : !on ? (i < startToken && !cache ? `< req.start_token=${startToken}（已缓存，无需重算）` : activeStep ? (hisparse && cache && isReplayPos ? '被 P 端 _PushDcpStripe 裁剪跳过，待 D 本地写' : '尚未计算') : '无')
+          : phase === 'partial' || phase === 'receiving-partial' ? '局部和（待归约）'
+          : phase === 'reducing' ? '平移叠加求和'
+          : phase === 'in-place' ? (activeStep?.inPlaceOp ? `原地执行 ${activeStep.inPlaceOp.formula}（SP 区间）` : '原地更新')
+          : spGathered ? (style === 'kv' ? '经 PCP AllGather 从 pcp_group 其他卡收集' : '经 TP AllGather 从 tp_group 其他卡收集')
+          : hisparse && style === 'kv' && i < prompt ? 'HiSparse Top-K：从 CPU Host Source 按需加载至 NPU'
+          : fromPool ? `从池化 Store L${layerIdx} 读取`
+          : hisparseSender !== null ? (hisparseProtocol === 'push' ? `经 MemFabric Layerwise Push 从 P${hisparseSender} 写入 NPU Indexer` : `经 MemFabric Pull (RDMA READ) 从 P${hisparseSender} 整页拉入 NPU Indexer`)
+          : from ? '复用 '+from+' 的 KVCache'
+          : local ? (cache ? (hisparse ? 'D 本地写入 NPU Indexer' : 'D 本地写入 KVCache') : truncated ? 'D 首次计算' : 'D 重算')
+          : phase === 'reading' ? (hisparse && cache ? 'Indexer 稀疏打分选 Top-K 页' : '读取中') : '有'
       const title = `${s.side}${r.id} · ${text} · 位置 ${i}「${state.input.characters[i]}」 · ID ${state.input.ids[i]} · ${action}`
       const phaseCls =
         phase === 'partial' ? 'partial' :
@@ -243,7 +273,9 @@ function Tracks({ s, r, state, dispatch, visible, source, activeStep }: StageVie
         pageBoundary ? 'page-edge' : '',
       ].filter(Boolean).join(' ')
       return <button key={i} tabIndex={-1} data-pos={i} title={title} aria-label={title}
-        data-source={fromPool ? 'POOL' : from || undefined} data-local-replay={local || undefined} data-p-skipped={skipped || undefined}
+        data-source={preCached ? undefined : fromPool ? 'POOL' : from || undefined}
+        data-precached={preCached || undefined}
+        data-local-replay={local || undefined} data-p-skipped={skipped || undefined}
         data-tag-slot={reserveTag || undefined}
         className={classes}
         onClick={() => dispatch({ type:'token', value:i })}>{cellTag}</button>
@@ -380,7 +412,7 @@ function RankGroup({
   onToggleKvCompare,
   onSelectCompareRef,
 }: StageView) {
-  const { prompt,prefix,truncated } = s.plan
+  const { prompt, prefix, last, truncated, startToken, endToken, prefill, reachesPromptEnd } = s.plan
   const n = s.tp*s.pcp
   const page = state.pages[s.side]
   const ids = pageRanks(s,state)
@@ -394,7 +426,7 @@ function RankGroup({
   }[s.side]
   const stageStep = activeStep?.stages[s.side]
   const activeWeights = stageStep && stageStep.activeWeights.length > 0 ? new Set(stageStep.activeWeights) : undefined
-  const pendingNext = Boolean(activeStep && !activeStep.nextTokenReady)
+  const pendingNext = Boolean((activeStep && !activeStep.nextTokenReady) || !reachesPromptEnd)
   const justGenerated = Boolean(activeStep && activeStep.justSampledNext)
   const clampedRefId = Math.min(n - 1, Math.max(0, compareRefId))
   const refRank = kvCompare ? rankLayout(s, clampedRefId) : null
@@ -404,25 +436,44 @@ function RankGroup({
   function pos(i:number) {
     const next = i === prompt
     const id = state.input.ids[i]
-    const history = s.side === 'D' && i < prefix
-    const replay = s.side === 'D' && i === prefix && !next
-    const skipped = s.side === 'P' && i >= s.tokens
-    const note = skipped ? '留给 D' : replay ? (truncated ? 'D 计算' : 'D 重算') : ''
+    const preCached = !next && i < startToken
+    const history = s.side === 'D' && !next && i >= startToken && i < prefix
+    const replay = s.side === 'D' && reachesPromptEnd && prefix < prompt && i === last
+    const skipped = !next && !replay && (
+      (s.side === 'P' && i >= prefill) ||
+      (s.side === 'R' && i >= prefill) ||
+      (s.side === 'D' && i >= prefix)
+    )
+    const note = preCached
+      ? '已缓存'
+      : skipped
+        ? (s.side === 'P' && reachesPromptEnd ? '留给 D' : '未传')
+        : replay
+          ? (truncated ? 'D 计算' : 'D 重算')
+          : ''
     const nextPrefix = next ? (pendingNext ? '待生成 ' : justGenerated ? '新生成 ' : '下一步 ') : ''
-    const title = `位置 ${i}「${state.input.characters[i]}」，Token ID ${id}${history ? '，复用前缀 KVCache' : note ? '，'+note : next && pendingNext ? '，尚未采样生成' : next && justGenerated ? '，刚刚采样生成' : ''}`
+    const title = `位置 ${i}「${state.input.characters[i]}」，Token ID ${id}${preCached ? `，< req.start_token(${startToken}) 已命中缓存` : history ? '，本轮传输复用前缀 KVCache' : note ? '，'+note : next && !reachesPromptEnd ? '，本轮未到 prompt 末尾' : next && pendingNext ? '，尚未采样生成' : next && justGenerated ? '，刚刚采样生成' : ''}`
     return <button key={i} data-pos={i} title={title} aria-label={title}
-      className={`tok-number${i === state.token ? ' focus' : ''}${skipped ? ' skipped' : ''}${replay ? ' replay' : ''}${next && pendingNext ? ' pending-next' : ''}${next && justGenerated ? ' just-generated' : ''}`}
+      className={`tok-number${i === state.token ? ' focus' : ''}${preCached ? ' precached' : ''}${skipped ? ' skipped' : ''}${replay ? ' replay' : ''}${next && pendingNext ? ' pending-next' : ''}${next && justGenerated ? ' just-generated' : ''}`}
       onClick={() => dispatch({ type:'token',value:i })}>
       <b>{state.input.characters[i]}</b><span>{nextPrefix}{i}</span><small>{id}</small>
       {note && <em className="token-note">{note}</em>}
     </button>
   }
+  const activeComputeCount = Math.max(0, prefill - startToken)
+  const activeTransferCount = Math.max(0, endToken - startToken)
   return <>
     <div className="stage-top">
       <div><span className={`stage-badge ${s.side}`}>{s.side}</span><strong>{title}</strong>
         <span>TP {s.tp} · SP = {spSize(s.sp,s.tp)} · PCP {s.pcp} · DCP {s.dcp} · interleave size {s.interleave}</span>
-        {s.side === 'P' && <strong>计算 {s.tokens} / {prompt} 个 prompt token</strong>}
-        {s.side === 'D' && prefix < prompt && <strong>首步{truncated ? '计算' : '重算'}位置 {prefix}</strong>}
+        {s.side !== 'D' && (
+          <strong>
+            计算 {activeComputeCount} / {prompt} 个 prompt token
+            {(startToken > 0 || !reachesPromptEnd) && ` · req=[${startToken}, ${endToken})`}
+          </strong>
+        )}
+        {s.side === 'D' && reachesPromptEnd && prefix < prompt && <strong>首步{truncated ? '计算' : '重算'}位置 {last}</strong>}
+        {s.side === 'D' && !reachesPromptEnd && <strong>本轮接收 [{startToken}, {endToken})（{activeTransferCount} 行）</strong>}
         {state.config.hisparse && s.side === 'D' ? (
           <span>共享 Host 存 1 份 Main KV（仅 D0 MR）· 每卡存 1 份 NPU Indexer（共 {n} 份）</span>
         ) : state.config.hisparse && s.side === 'P' ? (
@@ -722,14 +773,17 @@ function PoolLane({
                 {visible.map(i => {
                   const phase = resolvePoolCellPhase(activeStep, plan, i, layerIdx)
                   const on = isLivePhase(phase)
+                  const preCached = on && i < plan.startToken
                   const skipped = i >= plan.prefill
                   const writers = poolWritersAt(writerStage, i, layerwise)
                   const readers = poolReadersAt(readerStage, i)
-                  const tag = on ? poolWriterTag(writerStage, writers) : ''
+                  const tag = preCached ? '缓' : on ? poolWriterTag(writerStage, writers) : ''
                   const layerTitlePrefix = numLayers > 1 ? `[L${layerIdx}] ` : ''
                   const title = skipped
-                    ? `${layerTitlePrefix}KV 池化 Store · 位置 ${i}「${state.input.characters[i]}」 · 末位留给 D 本地计算，不经 P 写池`
-                    : `${layerTitlePrefix}${poolCellTooltip(writerStage, readerStage, i, state.input.characters[i], writers, readers, phase, layerwise, layerIdx)}`
+                    ? `${layerTitlePrefix}KV 池化 Store · 位置 ${i}「${state.input.characters[i]}」 · ${plan.reachesPromptEnd ? '末位留给 D 本地计算，不经 P 写池' : `超出 req.end_token（${plan.endToken}），未进入本轮写池`}`
+                    : preCached
+                      ? `${layerTitlePrefix}KV 池化 Store · 位置 ${i}「${state.input.characters[i]}」 · 已命中缓存（< req.start_token=${plan.startToken}），跳过重复写/读`
+                      : `${layerTitlePrefix}${poolCellTooltip(writerStage, readerStage, i, state.input.characters[i], writers, readers, phase, layerwise, layerIdx)}`
                   const phaseCls =
                     phase === 'receiving' ? 'receiving' :
                     phase === 'reading' ? 'step-reading' :
@@ -745,7 +799,8 @@ function PoolLane({
                       key={i}
                       tabIndex={-1}
                       data-pos={i}
-                      data-writer={tag || undefined}
+                      data-writer={preCached ? undefined : tag || undefined}
+                      data-precached={preCached || undefined}
                       data-p-skipped={skipped || undefined}
                       data-tag-slot={!skipped || undefined}
                       title={title}
@@ -839,11 +894,11 @@ export function Ranks(props: View & { resetNonce?: number }) {
     setAnimNonce(n => n + 1)
   }
   const [prefill,decode] = stages
-  const { prefix,truncated } = prefill.plan
+  const { prefix, truncated, startToken, endToken, reachesPromptEnd, last } = prefill.plan
   const limit = decode ? transferLimit(prefill,decode) : ''
   const differs = decode && !kvPool && !layerwise && !hisparse && !limit && transferSourcesDiffer(prefill,decode)
   const mode = differs ? choice : 'push'
-  const source = decode && (!kvPool || hisparse) && prefix > 0 && mode !== 'off' && !limit ? { p:prefill, mode } : undefined
+  const source = decode && (!kvPool || hisparse) && prefix > startToken && mode !== 'off' && !limit ? { p:prefill, mode } : undefined
   // 仅截取逐卡图的可见列。并行分片、通信和行数统计始终使用整个请求。
   const position = Math.min(state.token,tokens-1)
   const [start,end] = corpusVerses(state.config.corpus).find(range => within(position,range))!
@@ -851,7 +906,7 @@ export function Ranks(props: View & { resetNonce?: number }) {
   const ref = useMatrixScale('ranks')
   const flights = buildStepFlights(activeStep, stages, state.input, visible, mode === 'off' ? 'push' : mode)
   const hasAnim = Boolean(activeStep?.commOp || activeStep?.inPlaceOp)
-  const layoutKey = `${activeStep?.id ?? 'overview'}-${hisparse ? 'hs1' : 'hs0'}-${kvPool ? 'pool' : 'p2p'}-${poolDetailsOpen ? 'd1' : 'd0'}-${hisparseDetailsOpen ? 'h1' : 'h0'}-${kvCompare ? 'cmp1' : 'cmp0'}-${layerwise ? 'lw' : 'bulk'}-L${layers}-${stages.map(s => `${s.side}${s.tp}x${s.pcp}x${s.dcp}${s.sp ? 's' : ''}`).join('-')}-${state.pages.P}-${state.pages.D}-${state.pages.R}-${recompute}-${mode}-${visible[0]}-${visible.at(-1)}`
+  const layoutKey = `${activeStep?.id ?? 'overview'}-${hisparse ? 'hs1' : 'hs0'}-${kvPool ? 'pool' : 'p2p'}-${poolDetailsOpen ? 'd1' : 'd0'}-${hisparseDetailsOpen ? 'h1' : 'h0'}-${kvCompare ? 'cmp1' : 'cmp0'}-${layerwise ? 'lw' : 'bulk'}-L${layers}-r${startToken}-${endToken}-${stages.map(s => `${s.side}${s.tp}x${s.pcp}x${s.dcp}${s.sp ? 's' : ''}`).join('-')}-${state.pages.P}-${state.pages.D}-${state.pages.R}-${recompute}-${mode}-${visible[0]}-${visible.at(-1)}`
   const connectClass = activeStep
     ? activeStep.handoff === 'active'
       ? 'connect connect-active'
@@ -966,7 +1021,7 @@ export function Ranks(props: View & { resetNonce?: number }) {
         </div>
       </div>
       <Poem state={state} dispatch={dispatch} visible={visible}/>
-      {decode && truncated && <LinearHandoff plan={prefill.plan} state={state} dispatch={dispatch}/>}
+      {decode && truncated && reachesPromptEnd && <LinearHandoff plan={prefill.plan} state={state} dispatch={dispatch}/>}
       <ForwardPlayer
         steps={steps}
         stepIndex={stepIndex}
@@ -1022,9 +1077,9 @@ export function Ranks(props: View & { resetNonce?: number }) {
                 onToggleDetails={() => setPoolDetailsOpen(open => !open)}
               />
             ) : (
-              <div className={connectClass}>↓<span><b>{layerwise ? 'P → D Layerwise Push（MooncakeLayerwiseConnector 逐层推送）' : truncated ? '前缀 KVCache 与递归状态交接' : 'KVCache 交接'}</b>{limit ? <>　{limit}</> : <>
+              <div className={connectClass}>↓<span><b>{layerwise ? 'P → D Layerwise Push（MooncakeLayerwiseConnector 逐层推送）' : truncated && reachesPromptEnd ? '前缀 KVCache 与递归状态交接' : 'KVCache 交接'}</b>{(startToken > 0 || !reachesPromptEnd) && <>　区间 [{startToken}, {endToken})</>}{limit ? <>　{limit}</> : <>
                 {source && <>　绿格 P 卡号为复用来源{layerwise ? '（逐层 Push）' : differs ? (mode === 'push' ? '（Push 按接收卡选择）' : '（Pull 按请求轮换）') : ''}</>}
-                {prefix < tokens && <> · 位置 {prefix} 由 D 本地写入</>}
+                {reachesPromptEnd && prefix < tokens && <> · 位置 {last} 由 D 本地写入</>}
               </>}</span></div>
             )
           )}

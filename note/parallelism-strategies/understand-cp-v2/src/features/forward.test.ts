@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { stages as buildStages } from '../core/layout.ts'
+import { stages as buildStages, validate } from '../core/layout.ts'
 import { examples, preset, update } from '../state.ts'
 import { indices } from '../format.ts'
 import {
@@ -10,8 +10,10 @@ import {
   isPoolTrack,
   layerIndexOfTrack,
   resolveCellPhase,
+  resolveHostCellPhase,
   resolvePoolCellPhase,
 } from './forward.ts'
+import { buildHiSparseTransferPlan } from './hisparse.ts'
 import { rankLayout } from '../core/layout.ts'
 import { poolKeyHeadGroups, poolReadersAt, poolWriterCounts, poolWritersAt } from './kvPool.ts'
 
@@ -125,7 +127,7 @@ describe('forward step machine & KV Pooling invariants across all presets', () =
   it('KV Pool Store lifecycle handles recompute=ignore, mla, and linear accurately', () => {
     for (const recompute of ['ignore', 'mla', 'linear'] as const) {
       const base = preset('full')
-      const config = { ...base.config, kvPool: true, recompute }
+      const { config } = update(base, { type: 'configure', changes: { kvPool: true, recompute } })
       const stages = buildStages(config)
       const plan = stages[0].plan
       const steps = buildForwardSteps(stages, base.input, true)
@@ -332,5 +334,99 @@ describe('forward step machine & KV Pooling invariants across all presets', () =
     assert.equal(dExitFlights[0].fromRank, 0)
     assert.equal(dExitFlights[0].toRank, 1)
     assert.equal(dExitFlights[0].toTrack, 'y')
+  })
+
+  it('req.start_token & req.end_token drive pre-cached prefix, active flights, chunk completion, and HiSparse clipping', () => {
+    // 1. Prefix cache hit [0, 4) with active transfer [4, 15) on full MLA preset
+    const base = preset('full')
+    const stHit = update(base, { type: 'configure', changes: { reqStartToken: 4, reqEndToken: 15, kvPool: true } })
+    assert.equal(validate(stHit.config), '')
+    const hitStages = buildStages(stHit.config)
+    const [pStage, dStage] = hitStages
+    const hitSteps = buildForwardSteps(hitStages, stHit.input, true, false, false)
+    const visible = indices([0, 16])
+
+    const initStep = hitSteps[0]
+    const pKvCacheStep = hitSteps.find(s => s.id === 'p-kv-cache')!
+    const pDcpGatherStep = hitSteps.find(s => s.id === 'p-dcp-gather')!
+    const poolPutStep = hitSteps.find(s => s.id === 'p-pool-put')!
+    const poolLoadStep = hitSteps.find(s => s.id === 'd-pool-load')!
+
+    // At init: [0, 4) is already resident on P/D/Pool, while pos 4 is empty
+    const p0 = rankLayout(pStage, 0)
+    const d0 = rankLayout(dStage, 0)
+    assert.equal(resolveCellPhase(initStep, pStage, p0, stHit.input, 'cache', 0, true, true).phase, 'resident')
+    assert.equal(resolveCellPhase(initStep, dStage, d0, stHit.input, 'cache', 0, true, true).phase, 'resident')
+    assert.equal(resolveCellPhase(initStep, dStage, d0, stHit.input, 'cache', 4, true, true).phase, 'empty')
+    assert.equal(resolvePoolCellPhase(initStep, pStage.plan, 0), 'resident')
+    assert.equal(resolvePoolCellPhase(initStep, pStage.plan, 4), 'empty')
+
+    // During p-kv-cache: pre-cached pos 0 stays resident (not re-written); pos 8 (owned by P0) is active
+    assert.equal(resolveCellPhase(pKvCacheStep, pStage, p0, stHit.input, 'cache', 0, true, true).phase, 'resident')
+    assert.equal(resolveCellPhase(pKvCacheStep, pStage, p0, stHit.input, 'cache', 8, true, true).phase, 'active')
+
+    // DCP AllGather still gathers full [0, 16) history including pre-cached [0, 4)
+    const dcpFlights = buildStepFlights(pDcpGatherStep, hitStages, stHit.input, visible, 'push')
+    assert.equal(new Set(dcpFlights.map(f => f.pos)).size, 16)
+
+    // Pool Put only transfers [4, 16); Pool Load only transfers [4, 15) (zero flights on [0, 4))
+    const putPositions = [...new Set(buildStepFlights(poolPutStep, hitStages, stHit.input, visible, 'push').map(f => f.pos))].sort((a, b) => a - b)
+    const loadPositions = [...new Set(buildStepFlights(poolLoadStep, hitStages, stHit.input, visible, 'push').map(f => f.pos))].sort((a, b) => a - b)
+    assert.deepEqual(putPositions, [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15])
+    assert.deepEqual(loadPositions, [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14])
+    assert.equal(resolveCellPhase(poolLoadStep, dStage, d0, stHit.input, 'cache', 0, true, true).phase, 'resident')
+    assert.equal(resolveCellPhase(poolLoadStep, dStage, d0, stHit.input, 'cache', 4, true, true).phase, 'receiving')
+
+    // 2. Chunked prefill / tail truncation [4, 12) out of 16 tokens: stops cleanly at chunk-done
+    const stChunk = update(base, { type: 'configure', changes: { reqStartToken: 4, reqEndToken: 12 } })
+    assert.equal(validate(stChunk.config), '')
+    const chunkStages = buildStages(stChunk.config)
+    const chunkSteps = buildForwardSteps(chunkStages, stChunk.input, false, false, false)
+    assert.equal(chunkSteps.at(-1)!.id, 'chunk-done')
+    assert.equal(chunkSteps.some(s => s.phase === 'replay' || s.phase === 'decode'), false)
+    const handoffStep = chunkSteps.find(s => s.id === 'pd-handoff')!
+    const handoffPositions = [...new Set(buildStepFlights(handoffStep, chunkStages, stChunk.input, visible, 'push').map(f => f.pos))].sort((a, b) => a - b)
+    assert.deepEqual(handoffPositions, [4, 5, 6, 7, 8, 9, 10, 11])
+    // Tail positions 12..15 and next pos 16 remain empty on D in both playback and overview mode
+    const chunkD0 = rankLayout(chunkStages[1], 0)
+    assert.equal(resolveCellPhase(chunkSteps.at(-1), chunkStages[1], chunkD0, stChunk.input, 'cache', 12, true, true).phase, 'empty')
+    assert.equal(resolveCellPhase(undefined, chunkStages[1], chunkD0, stChunk.input, 'cache', 12, true, true).phase, 'empty')
+    assert.equal(resolveCellPhase(undefined, chunkStages[1], chunkD0, stChunk.input, 'cache', 16, true, true).phase, 'empty')
+
+    // 3. HiSparse with [2, 14) on interleave=4 triggers BOTH head clip [2,4) AND tail clip [0,2) + Host pre-cached [0, 2)
+    const hsState = update(preset('hisparse'), { type: 'configure', changes: { reqStartToken: 2, reqEndToken: 14 } })
+    const hsStages = buildStages(hsState.config)
+    const hsSteps = buildForwardSteps(hsStages, hsState.input, true, true, true)
+    assert.equal(resolveHostCellPhase(hsSteps[0], hsStages[0].plan, 0, 0), 'resident')
+    assert.equal(resolveHostCellPhase(hsSteps[0], hsStages[0].plan, 2, 0), 'empty')
+    assert.equal(resolveHostCellPhase(hsSteps.at(-1), hsStages[0].plan, 14, 0), 'empty')
+    const hsPlan = buildHiSparseTransferPlan(hsStages[0], hsStages[1], {
+      protocol: 'push',
+      mainLayout: 'token-fused',
+      indexerLayout: 'packed-key-scale',
+      startToken: hsStages[0].plan.startToken,
+      endToken: hsStages[0].plan.endToken,
+    })
+    assert.equal(hsPlan.hostPages[0].clippedFirst, true)
+    assert.equal(hsPlan.hostPages[0].startRow, 2)
+    assert.equal(hsPlan.hostPages.at(-1)!.clippedLast, true)
+    assert.equal(hsPlan.hostPages.at(-1)!.stopRow, 2)
+
+    // 4. Full prefix cache hit (start === end === prefill under linear mode): skips Prefill cleanly
+    const fullHit = update(base, {
+      type: 'configure',
+      changes: { recompute: 'linear', reqStartToken: 15, reqEndToken: 15 },
+    })
+    assert.equal(validate(fullHit.config), '')
+    const fullHitStages = buildStages(fullHit.config)
+    const fullHitSteps = buildForwardSteps(fullHitStages, fullHit.input, false, false, false)
+    assert.equal(fullHitSteps.some(s => s.phase === 'prefill'), false)
+    assert.equal(fullHitSteps.some(s => s.phase === 'replay'), true)
+    assert.equal(fullHitSteps.at(-1)!.id, 'd-sample')
+
+    // 5. Validation rejects inverted or out-of-range reqStartToken / reqEndToken
+    assert.notEqual(validate({ ...base.config, reqStartToken: 10, reqEndToken: 6 }), '')
+    assert.notEqual(validate({ ...base.config, reqStartToken: -1, reqEndToken: 10 }), '')
+    assert.notEqual(validate({ ...base.config, reqStartToken: 0, reqEndToken: 17 }), '')
   })
 })

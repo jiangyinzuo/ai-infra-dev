@@ -1,4 +1,4 @@
-import { rankId, projectionRows, prefillRanges, rankSeries, projectsNext, type Stage } from '../core/layout.ts'
+import { rankId, projectionRows, prefillRanges, prefillWindowRanges, rankSeries, projectsNext, type Stage } from '../core/layout.ts'
 
 // AscendVocabParallelEmbedding 的 STANDARD / PCP_X_TP。
 // 默认词表先按 tp_rank 切，再按 pcp_rank 切。vocab shard index 与物理 rank 编号一般不同。
@@ -39,15 +39,21 @@ export function embeddingGroups(s: Stage, p: number, owner: ReturnType<typeof em
 export function embeddingPath(s: Stage, position: number, ids: number[], preferredPCP?: number) {
   const id = ids[position]
   const owner = embeddingOwner(s,id)
-  const [lo,hi] = projectionRows(s,position)
+  const [rawLo, rawHi] = projectionRows(s, position)
+  const hasOwners = rawHi > rawLo
+  const lo = hasOwners ? rawLo : 0
+  const hi = hasOwners ? rawHi : 1
   const p = preferredPCP !== undefined && lo <= preferredPCP && preferredPCP < hi ? preferredPCP : lo
+  const useWindow = s.plan.startToken < s.tokens && position >= s.plan.startToken && position < s.tokens
   const positions = Array.from({ length:s.pcp }, (_,i) => {
-    if (position === s.tokens) return projectsNext(s,i) ? [position] : []
-    return prefillRanges(s.tokens,s.pcp,s.dcp,i).flatMap(([a,b]) =>
-      Array.from({ length:b-a }, (_,j) => a+j))
+    if (position >= s.tokens) return projectsNext(s,i) ? [position] : []
+    const ranges = useWindow
+      ? prefillWindowRanges(s.plan.startToken, s.tokens, s.pcp, s.dcp, i)
+      : prefillRanges(Math.max(1, s.tokens), s.pcp, s.dcp, i)
+    return ranges.flatMap(([a,b]) => Array.from({ length:b-a }, (_,j) => a+j))
   })
   // 单请求只补到各 PCP 行中的最大长度。null 表示填充，区别于有效的 ID 0。
-  const width = Math.max(...positions.map(xs => xs.length))
+  const width = Math.max(1, ...positions.map(xs => xs.length))
   const chunks = positions.map(xs => Array.from({ length:width }, (_,j) => {
     const pos = xs[j]
     if (pos === undefined) return null
@@ -56,6 +62,6 @@ export function embeddingPath(s: Stage, position: number, ids: number[], preferr
   }))
   const gathered = chunks.flat()
   const local = chunks[p]
-  return { id,owner,p,...embeddingGroups(s,p,owner),copies:hi-lo,
+  return { id,owner,p,...embeddingGroups(s,p,owner),copies:Math.max(1, hi-lo),
     chunks,gathered,local,positions:positions[p],width }
 }

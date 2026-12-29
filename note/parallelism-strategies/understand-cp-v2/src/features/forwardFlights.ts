@@ -2,7 +2,7 @@ import {
   cachePosition,
   countInRange,
   dcpMembers,
-  prefillOwners,
+  prefillWindowOwners,
   rankId,
   rankLayout,
   stepAt,
@@ -47,7 +47,7 @@ export function buildStepFlights(
   const [prefillStage, decodeStage] = stages
   const s = stages.find(item => item.side === op.side)
   if (!s) return []
-  const { prompt, prefix } = s.plan
+  const { prompt, prefix, startToken, prefill, last } = s.plan
 
   const targetPositions =
     op.kind === 'hisparse-host-fetch'
@@ -58,16 +58,18 @@ export function buildStepFlights(
           op.kind === 'hisparse-push-indexer' ||
           op.kind === 'hisparse-pull-host' ||
           op.kind === 'hisparse-pull-indexer'
-        ? visible.filter(i => i < prefix)
+        ? visible.filter(i => i >= startToken && i < prefix)
         : op.domain === 'decode'
           ? [prompt]
           : op.domain === 'replay'
-            ? (visible.includes(prefix) ? [prefix] : [])
-            : visible.filter(i => {
-                if (op.kind === 'pd-kv-transfer') return i < prefix
-                if (op.kind === 'pool-load') return i < (decodeStage ? prefix : s.plan.prefill)
-                return i < s.plan.prefill
-              })
+            ? (visible.includes(last) ? [last] : [])
+            : op.kind === 'dcp-allgather-prefix'
+              ? visible.filter(i => i < prefill)
+              : visible.filter(i => {
+                  if (op.kind === 'pd-kv-transfer') return i >= startToken && i < prefix
+                  if (op.kind === 'pool-load') return i >= startToken && i < (decodeStage ? prefix : prefill)
+                  return i >= startToken && i < prefill
+                })
 
   if (!targetPositions.length) return []
 
@@ -80,7 +82,7 @@ export function buildStepFlights(
       for (const pos of targetPositions) {
         const owner = embeddingOwner(s, input.ids[pos])
         const [pLo, pHi] = op.domain === 'prefill'
-          ? prefillOwners(s.tokens, s.pcp, s.dcp, pos)
+          ? prefillWindowOwners(startToken, s.tokens, s.pcp, s.dcp, pos)
           : [0, s.dcp > 1 ? s.pcp : 1]
         for (let p = pLo; p < pHi; p++) {
           const dstRank = rankId(p, owner.t, s.tp)
@@ -112,7 +114,7 @@ export function buildStepFlights(
       for (const pos of targetPositions) {
         const owner = embeddingOwner(s, input.ids[pos])
         const [pLo, pHi] = op.domain === 'prefill'
-          ? prefillOwners(s.tokens, s.pcp, s.dcp, pos)
+          ? prefillWindowOwners(startToken, s.tokens, s.pcp, s.dcp, pos)
           : [0, s.dcp > 1 ? s.pcp : 1]
         for (let p = pLo; p < pHi; p++) {
           const srcRank = rankId(p, owner.t, s.tp)
@@ -177,7 +179,7 @@ export function buildStepFlights(
     case 'pcp-allgather-kv': {
       const isDecode = op.domain !== 'prefill'
       for (const pos of targetPositions) {
-        const pSpan: [number, number] = isDecode ? [0, 1] : prefillOwners(s.tokens, s.pcp, s.dcp, pos)
+        const pSpan: [number, number] = isDecode ? [0, 1] : prefillWindowOwners(startToken, s.tokens, s.pcp, s.dcp, pos)
         for (const dst of ranks) {
           if (within(dst.p, pSpan)) continue
           const srcRank = rankId(pSpan[0], dst.t, s.tp)
@@ -230,7 +232,7 @@ export function buildStepFlights(
     case 'tp-allreduce-y': {
       const isDecode = op.domain !== 'prefill'
       for (const pos of targetPositions) {
-        const [pLo, pHi] = isDecode ? [0, s.dcp > 1 ? s.pcp : 1] : prefillOwners(s.tokens, s.pcp, s.dcp, pos)
+        const [pLo, pHi] = isDecode ? [0, s.dcp > 1 ? s.pcp : 1] : prefillWindowOwners(startToken, s.tokens, s.pcp, s.dcp, pos)
         for (let p = pLo; p < pHi; p++) {
           for (let t = 0; t < s.tp; t++) {
             const srcRank = rankId(p, t, s.tp)

@@ -2,9 +2,106 @@
 
 .main {
   display: grid;
-  grid-template-columns: 152px 272px repeat(2, minmax(68px, 1fr)) minmax(82px, 1.2fr) minmax(106px, 1.4fr) minmax(232px, 3fr);
+  grid-template-columns: 152px 272px repeat(2, minmax(68px, 1fr)) minmax(106px, 1.3fr) minmax(240px, 3fr);
   align-items: end;
   gap: 11px;
+}
+
+.tokenRangeRow {
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--line);
+}
+
+.tokenInputs {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 11px;
+}
+
+.tokenInputs .field {
+  width: 118px;
+}
+
+.tokenInputs .field code {
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 12.5px;
+  color: var(--ink);
+}
+
+.rangeSpan {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 10px;
+  border-radius: 6px;
+  background: #f4f7fb;
+  border: 1px solid #dde6f0;
+  color: var(--muted);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+
+.rangeSpan code {
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 13px;
+  font-weight: 700;
+  color: #16447a;
+}
+
+.rangeSpan small {
+  font-size: 12px;
+  color: #5b7186;
+}
+
+.rangeHint {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  min-height: 36px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  background: #f8fafc;
+  border: 1px solid #e4ebf2;
+  font-size: 12.5px;
+  color: #495d70;
+}
+
+.rangeHintTitle {
+  font-weight: 700;
+  color: #2f4961;
+  white-space: nowrap;
+}
+
+.rangeHintList {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.rangeHintList li {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.rangeHintList li::before {
+  content: "•";
+  color: #7a92a8;
+  font-weight: 700;
 }
 
 .field {

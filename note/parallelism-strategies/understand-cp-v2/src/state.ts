@@ -1,9 +1,9 @@
-import { defaultDims, gqaHeads, inputStage, stages, trace, validate, type Config, type Side } from './core/layout.ts'
+import { defaultDims, defaultReqEndToken, gqaHeads, inputStage, stages, trace, validate, type Config, type Side } from './core/layout.ts'
 import { bound, pageSize } from './format.ts'
 import { corpusLength, defaultVocabSize, poemLength, sampleTokens, type TokenInput } from './core/tokens.ts'
 
 const initial: Config = {
-  ...defaultDims, model:'mla', corpus:'jiu', qHeads:8, kvHeads:1, tokens:16, vocabSize:defaultVocabSize, split:true,
+  ...defaultDims, model:'mla', corpus:'jiu', qHeads:8, kvHeads:1, tokens:16, reqStartToken:0, reqEndToken:15, vocabSize:defaultVocabSize, split:true,
   kvPool:false, layerwise:false, hisparse:false, layers:1, recompute:'mla', tp:2, pcp:2, dcp:4, sp:false, blockSize:2, interleave:2,
   decodeTP:2, decodePCP:1, decodeDCP:1, decodeSP:false, decodeBlockSize:2, decodeInterleave:2,
 }
@@ -53,6 +53,12 @@ export function preset(name: string): State {
   if (config.decodeInterleave !== undefined && config.decodeBlockSize === undefined) {
     values.decodeBlockSize = config.decodeInterleave
   }
+  if (config.reqStartToken === undefined) {
+    values.reqStartToken = 0
+  }
+  if (config.reqEndToken === undefined) {
+    values.reqEndToken = defaultReqEndToken(values)
+  }
   return { config:values, example:name, notice:'', token, input:sampleTokens(values.vocabSize,values.corpus), head, pages:{ P:0,D:0,R:0 },
     focus:{ side:values.split ? 'P' : 'R', id:0 } }
 }
@@ -73,7 +79,8 @@ function selectPosition(state: State, token: number): State {
   if (!state.config.split) return next
   const stage = inputStage(stages(state.config),token)
   if (stage.side === state.focus.side) return next
-  const id = trace(stage,token,state.head).qRanks.at(0)
+  const qRanks = trace(stage,token,state.head).qRanks
+  const id = qRanks.count > 0 ? qRanks.at(0) : 0
   return update(next,{ type:'select',side:stage.side,id })
 }
 
@@ -176,6 +183,16 @@ export function update(state: State, action: Action): State {
   }
   if ('layers' in changes && Number.isFinite(c.layers)) {
     c.layers = bound(Math.round(c.layers), 1, 3)
+  }
+  if (!('reqEndToken' in changes) && Number.isInteger(c.tokens) && c.tokens >= 1) {
+    const prevDefaultEnd = defaultReqEndToken(state.config)
+    const nextDefaultEnd = defaultReqEndToken(c)
+    if (c.reqEndToken === prevDefaultEnd || c.reqEndToken > c.tokens || !Number.isInteger(c.reqEndToken)) {
+      c.reqEndToken = nextDefaultEnd
+    }
+  }
+  if (!('reqStartToken' in changes) && Number.isInteger(c.reqEndToken) && c.reqStartToken > c.reqEndToken) {
+    c.reqStartToken = Math.max(0, c.reqEndToken)
   }
   const next = { ...state, config:c, notice, example:'' }
   if (validate(c)) return next

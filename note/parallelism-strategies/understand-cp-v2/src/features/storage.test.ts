@@ -8,7 +8,7 @@ describe('localStorage config persistence helpers', () => {
     let state = preset(defaultExample)
     state = update(state, {
       type: 'configure',
-      changes: { kvPool: true, layerwise: true, layers: 3, tp: 4, pcp: 1, dcp: 2, sp: true },
+      changes: { kvPool: true, layerwise: true, layers: 3, tp: 4, pcp: 1, dcp: 2, sp: true, reqStartToken: 3, reqEndToken: 13 },
     })
     state = update(state, { type: 'token', value: 6 })
     state = update(state, { type: 'head', value: 3 })
@@ -25,6 +25,8 @@ describe('localStorage config persistence helpers', () => {
     assert.equal(restored.config.pcp, 1)
     assert.equal(restored.config.dcp, 2)
     assert.equal(restored.config.sp, true)
+    assert.equal(restored.config.reqStartToken, 3)
+    assert.equal(restored.config.reqEndToken, 13)
     assert.equal(restored.token, 6)
     assert.equal(restored.head, 3)
     assert.deepEqual(restored.focus, { side: 'P', id: 2 })
@@ -64,6 +66,8 @@ describe('localStorage config persistence helpers', () => {
 
     assert.equal(restored.config.kvPool, true)
     assert.equal(restored.config.layers, 3)
+    assert.equal(restored.config.reqStartToken, 0)
+    assert.equal(restored.config.reqEndToken, 15)
     assert.equal(restored.token, base.config.tokens)
     assert.equal(restored.head, base.config.qHeads - 1)
     assert.equal(restored.focus.side, 'P')
