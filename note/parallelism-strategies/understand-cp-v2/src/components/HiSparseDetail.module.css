@@ -546,49 +546,6 @@
   font-weight: 600;
 }
 
-.dcpSplitHint {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px 12px;
-  padding: 7px 10px;
-  border-radius: 6px;
-  background: #f3f7fc;
-  border: 1px dashed #b9cde2;
-  font-size: 11.5px;
-  color: #324f69;
-}
-
-.dcpSplitHint code {
-  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
-  font-weight: 600;
-  color: #124075;
-  background: #e4eef9;
-  padding: 0 4px;
-  border-radius: 3px;
-  font-size: 11px;
-}
-
-.dcpJumpBtn {
-  flex: none;
-  height: 24px;
-  padding: 0 9px;
-  border-radius: 4px;
-  border: 1px solid #8eb8e0;
-  background: #ffffff;
-  color: #124075;
-  font-size: 11px;
-  font-weight: 700;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.dcpJumpBtn:hover {
-  background: #e8f2fc;
-  border-color: #1b5a96;
-}
-
 .pullNote {
   margin: 0;
   padding: 7px 10px;

@@ -1,5 +1,5 @@
 import { useState, type CSSProperties } from 'react'
-import type { Config, Stage } from '../core/layout.ts'
+import type { Stage } from '../core/layout.ts'
 import {
   buildHiSparseTransferPlan,
   hisparsePushSourceAt,
@@ -178,63 +178,27 @@ function PageSlotCard({
   )
 }
 
-function validDcpChoices(p: Stage): Array<{ value: number; label: string }> {
-  if (p.pcp > 1) {
-    if (p.tp === 1) {
-      return [
-        { value: 1, label: '1（关 DCP）' },
-        { value: p.pcp, label: `${p.pcp}（PCP）` },
-      ]
-    }
-    return [
-      { value: 1, label: '1（关 DCP）' },
-      { value: p.pcp, label: `${p.pcp}（PCP）` },
-      { value: p.pcp * p.tp, label: `${p.pcp * p.tp}（PCP×TP）` },
-    ]
-  }
-  const choices: Array<{ value: number; label: string }> = []
-  for (let d = 1; d <= p.tp; d++) {
-    if (p.tp % d === 0) {
-      choices.push({ value: d, label: d === 1 ? '1（关 DCP）' : String(d) })
-    }
-  }
-  return choices
-}
-
-function interleaveChoices(current: number, promptTokens: number): number[] {
-  const base = [1, 2, 4, 8]
-  if (promptTokens >= 16) base.push(16)
-  if (!base.includes(current)) base.push(current)
-  return base.sort((a, b) => a - b)
-}
-
 export function HiSparseTransferAnalysis({
   prefillStage,
   decodeStage,
   protocol,
   kvPool,
   onChangeProtocol,
-  onConfigure,
-  onJumpToDcpBounds,
 }: {
   prefillStage: Stage
   decodeStage: Stage
   protocol: HiSparseTransferProtocol
   kvPool: boolean
   onChangeProtocol: (next: HiSparseTransferProtocol) => void
-  onConfigure: (changes: Partial<Config>) => void
-  onJumpToDcpBounds?: () => void
 }) {
   const [mainLayout, setMainLayout] = useState<MainKvLayout>('token-fused')
   const [indexerLayout, setIndexerLayout] = useState<IndexerLayout>('packed-key-scale')
-  const [nonZeroStart, setNonZeroStart] = useState(false)
   const [kernelBlockOverride, setKernelBlockOverride] = useState<number | null>(null)
   const [managerMult, setManagerMult] = useState<1 | 2>(1)
 
   const plan = prefillStage.plan
+  const startToken = 0
   const endToken = protocol === 'pull' ? plan.prompt : plan.prefix
-  const canDemoHeadClip = protocol === 'push' && endToken >= 2
-  const startToken = canDemoHeadClip && nonZeroStart ? 1 : 0
   const interleave = Math.max(1, prefillStage.interleave)
   const kernelChoices = positiveDivisors(interleave)
   const effectiveBk = resolveKernelBlockSize(interleave, kernelBlockOverride ?? interleave)
@@ -251,8 +215,6 @@ export function HiSparseTransferAnalysis({
   })
   const blocks = transferPlan.blocks
   const summary = hisparseSummary(prefillStage, decodeStage, protocol)
-  const dcpChoices = validDcpChoices(prefillStage)
-  const blockChoices = interleaveChoices(prefillStage.interleave, plan.prompt)
 
   const mainBadgeCls =
     transferPlan.mainGranularityTag === 'token'
@@ -279,181 +241,54 @@ export function HiSparseTransferAnalysis({
 
   return (
     <div className={styles.panel} id="hisparse-analysis">
-      <div className={styles.globalBar} role="group" aria-label="联动全局拓扑快捷切换">
-        <span className={styles.globalTag}>联动全局</span>
-
-        <div className={styles.switchGroup} role="group" aria-label="快捷切换 Prefill DCP">
-          <span className={styles.switchTitle}>P DCP</span>
-          {dcpChoices.map(opt => (
-            <button
-              key={opt.value}
-              type="button"
-              className={`${styles.segBtn}${prefillStage.dcp === opt.value ? ` ${styles.segBtnGlobalOn}` : ''}`}
-              onClick={() => onConfigure({ dcp: opt.value })}
-            >
-              {opt.label}
-            </button>
-          ))}
-        </div>
-
-        <div className={styles.switchGroup} role="group" aria-label="快捷切换 DCP interleave size">
-          <span className={styles.switchTitle}>interleave</span>
-          {blockChoices.map(b => (
-            <button
-              key={b}
-              type="button"
-              className={`${styles.segBtn}${prefillStage.interleave === b ? ` ${styles.segBtnGlobalOn}` : ''}`}
-              onClick={() => onConfigure({ interleave: b, decodeInterleave: b })}
-            >
-              {b}
-            </button>
-          ))}
-        </div>
-
-        <div className={styles.switchGroup} role="group" aria-label="快捷切换 Prefill KV 池化">
-          <span className={styles.switchTitle}>KV 池化</span>
-          {([false, true] as const).map(on => (
-            <button
-              key={String(on)}
-              type="button"
-              className={`${styles.segBtn}${kvPool === on ? ` ${styles.segBtnGlobalOn}` : ''}`}
-              onClick={() => onConfigure({ kvPool: on })}
-            >
-              {on ? '开启' : '关闭'}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      <div className={styles.blockStrip} role="region" aria-label="KV Cache 四层块粒度区分">
-        <div className={styles.blockTier}>
-          <div className={styles.blockTierHead}>
-            <span className={styles.blockTierName}>kernel block</span>
-            <code className={styles.blockSym}>size = {blocks.kernelBlockSize}</code>
-            {kernelChoices.length > 1 && (
-              <div className={styles.miniBtns} role="group" aria-label="选择 kernel_block_size">
-                {kernelChoices.map(k => (
-                  <button
-                    key={k}
-                    type="button"
-                    className={`${styles.miniBtn}${effectiveBk === k ? ` ${styles.miniBtnOn}` : ''}`}
-                    onClick={() => setKernelBlockOverride(k === interleave ? null : k)}
-                    title={`kernel_block_size = ${k}（整除 interleave = ${interleave}）`}
-                  >
-                    {k}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-          <p className={styles.blockTierSub}>
-            算子内核块 &amp; RDMA 传输页（P/D 必等）· 共 <b>{blocks.totalGlobalKernelBlocks}</b> 个
-            {blocks.totalGlobalKernelBlocks === 1
-              ? '（kernel block 0）'
-              : blocks.totalGlobalKernelBlocks > 1
-                ? `（kernel block 0..${blocks.totalGlobalKernelBlocks - 1}）`
-                : ''}
-          </p>
-        </div>
-
-        <div className={styles.blockTier}>
-          <div className={styles.blockTierHead}>
-            <span className={styles.blockTierName}>DCP stripe</span>
-            <code className={styles.blockSym}>interleave = {blocks.interleave}</code>
-          </div>
-          <p className={styles.blockTierSub}>
-            <code>cp_kv_cache_interleave_size</code> = {blocks.kernelBlocksPerStripe} × kernel block
-            {prefillStage.dcp > 1
-              ? ` · 每 ${blocks.interleave} tokens 切 dcp_rank`
-              : ' · P DCP=1 未切分'}
-          </p>
-        </div>
-
-        <div className={styles.blockTier}>
-          <div className={styles.blockTierHead}>
-            <span className={styles.blockTierName}>physical block</span>
-            <code className={styles.blockSym}>size = {blocks.managerBlockSize}</code>
-            <div className={styles.miniBtns} role="group" aria-label="切换 P 端 physical block 倍率">
-              {([1, 2] as const).map(mult => (
-                <button
-                  key={mult}
-                  type="button"
-                  className={`${styles.miniBtn}${managerMult === mult ? ` ${styles.miniBtnOn}` : ''}`}
-                  onClick={() => setManagerMult(mult)}
-                  title={`P 端 Manager physical block size = ${mult} × interleave = ${mult * interleave}（block_size_scale = ${(mult * interleave) / effectiveBk}）`}
-                >
-                  {mult}×interleave
-                </button>
-              ))}
-            </div>
-          </div>
-          <p className={styles.blockTierSub}>
-            单卡 BlockPool 物理块（<code>block_size_scale={blocks.blockSizeScale}</code>）· P 单卡占 <b>{blocks.prefillNumVirtualBlocks}</b> 块
-            <code>[{blocks.prefillMgrPhysBlocks.slice(0, 4).map(id => `#${id}`).join(',')}{blocks.prefillNumVirtualBlocks > 4 ? ',…' : ''}]</code>，D Host 占 <b>{blocks.totalGlobalKernelBlocks}</b> 块
-          </p>
-        </div>
-
-        <div className={`${styles.blockTier} ${styles.blockTierVirtual}`}>
-          <div className={styles.blockTierHead}>
-            <span className={styles.blockTierName}>virtual block</span>
-            <code className={styles.blockSym}>size = {blocks.prefillVirtualBlockSize}</code>
-          </div>
-          <p className={styles.blockTierSub}>
-            P 端 <code>DCP({prefillStage.dcp}) × physical block</code> → <b>{blocks.prefillNumVirtualBlocks}</b> 个
-            {blocks.prefillNumVirtualBlocks === 1
-              ? '（virtual block 0）'
-              : blocks.prefillNumVirtualBlocks > 1
-                ? `（virtual block 0..${blocks.prefillNumVirtualBlocks - 1}）`
-                : ''}
-            ；D 端 <code>DCP=1</code> 退化为 <code>virtual block = kernel block = {blocks.decodeVirtualBlockSize}</code>
-          </p>
-        </div>
-      </div>
-
       <div className={styles.toolbar}>
         <div className={styles.switchGroup} role="group" aria-label="传输模式">
           <span className={styles.switchTitle}>传输模式</span>
           <button
             type="button"
             className={`${styles.segBtn}${protocol === 'push' ? ` ${styles.segBtnOn}` : ''}`}
+            title="Prefill 逐层主动 RDMA WRITE"
             onClick={() => onChangeProtocol('push')}
           >
-            Layerwise Push（P 主动 WRITE）
+            Layerwise Push
           </button>
           <button
             type="button"
             className={`${styles.segBtn}${protocol === 'pull' ? ` ${styles.segBtnOn}` : ''}`}
+            title="Decode 主动 RDMA READ"
             onClick={() => onChangeProtocol('pull')}
           >
-            MemFabric Pull（D 主动 READ）
+            MemFabric Pull
           </button>
         </div>
 
         <div className={styles.switchGroup} role="group" aria-label="Prefill Main KV 排布">
-          <span className={styles.switchTitle}>P Main KV 排布</span>
+          <span className={styles.switchTitle}>Main KV</span>
           <button
             type="button"
             className={`${styles.segBtn}${mainLayout === 'token-fused' ? ` ${styles.segBtnOn}` : ''}`}
+            title="Token-Fused 单基址"
             onClick={() => setMainLayout('token-fused')}
           >
-            Token-Fused（单基址）
+            Token-Fused
           </button>
           <button
             type="button"
             className={`${styles.segBtn}${mainLayout === 'component-major' ? ` ${styles.segBtnOn}` : ''}`}
+            title="Component-Major（NoPE / RoPE 分离）"
             onClick={() => setMainLayout('component-major')}
           >
-            Component-Major（NoPE / RoPE 分离）
+            Component-Major
           </button>
         </div>
 
         <div className={styles.switchGroup} role="group" aria-label="Indexer 排布">
-          <span className={styles.switchTitle}>Indexer 排布</span>
+          <span className={styles.switchTitle}>Indexer</span>
           {(
             [
               ['key-only', 'Key-Only'],
-              ['packed-key-scale', 'Packed Key-Scale'],
-              ['split-key-scale', 'Split Key-Scale'],
+              ['packed-key-scale', 'Packed'],
+              ['split-key-scale', 'Split'],
             ] as const
           ).map(([val, label]) => (
             <button
@@ -467,25 +302,36 @@ export function HiSparseTransferAnalysis({
           ))}
         </div>
 
-        {canDemoHeadClip && (
-          <div className={styles.switchGroup} role="group" aria-label="边界演示区间">
-            <span className={styles.switchTitle}>裁剪区间</span>
-            <button
-              type="button"
-              className={`${styles.segBtn}${!nonZeroStart ? ` ${styles.segBtnOn}` : ''}`}
-              onClick={() => setNonZeroStart(false)}
-            >
-              主图 [0, {endToken})
-            </button>
-            <button
-              type="button"
-              className={`${styles.segBtn}${nonZeroStart ? ` ${styles.segBtnOn}` : ''}`}
-              onClick={() => setNonZeroStart(true)}
-            >
-              首尾双裁 [1, {endToken})
-            </button>
+        {kernelChoices.length > 1 && (
+          <div className={styles.switchGroup} role="group" aria-label="kernel_block_size">
+            <span className={styles.switchTitle}>kernel_block</span>
+            {kernelChoices.map(k => (
+              <button
+                key={k}
+                type="button"
+                className={`${styles.segBtn}${effectiveBk === k ? ` ${styles.segBtnOn}` : ''}`}
+                onClick={() => setKernelBlockOverride(k === interleave ? null : k)}
+              >
+                {k}
+              </button>
+            ))}
           </div>
         )}
+
+        <div className={styles.switchGroup} role="group" aria-label="block_size_scale">
+          <span className={styles.switchTitle}>physical</span>
+          {([1, 2] as const).map(mult => (
+            <button
+              key={mult}
+              type="button"
+              className={`${styles.segBtn}${managerMult === mult ? ` ${styles.segBtnOn}` : ''}`}
+              title={`P 端 Manager physical block = ${mult} × interleave = ${mult * interleave}（block_size_scale = ${(mult * interleave) / effectiveBk}）`}
+              onClick={() => setManagerMult(mult)}
+            >
+              {mult}×interleave
+            </button>
+          ))}
+        </div>
       </div>
 
       <div className={styles.verdictGrid}>
@@ -546,19 +392,6 @@ export function HiSparseTransferAnalysis({
           />
         ))}
       </div>
-
-      {protocol === 'push' ? (
-        <div className={styles.dcpSplitHint}>
-          <span>
-            边界页裁剪本质是把通用 DCP 归属公式 <code>(pos // cp_kv_cache_interleave_size) % dcp_size</code> 分别代入首末 token（<code>req.start_token</code> / <code>req.end_token - 1</code>），与 HiSparse 算法本身无关。
-          </span>
-          {onJumpToDcpBounds && (
-            <button type="button" className={styles.dcpJumpBtn} onClick={onJumpToDcpBounds}>
-              查看 DCP 序列切分与分布 ↗
-            </button>
-          )}
-        </div>
-      ) : null}
     </div>
   )
 }

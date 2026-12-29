@@ -23,14 +23,6 @@ function App() {
   const [resetNonce, setResetNonce] = useState(0)
   useEffect(() => { saveState(state) }, [state])
   useEffect(() => { saveChapters(shown, allChapters) }, [shown])
-  const jumpToDcpBounds = () => {
-    if (!shown.includes('dcpBounds')) {
-      setShown(prev => allChapters.filter(c => prev.includes(c) || c === 'dcpBounds'))
-    }
-    requestAnimationFrame(() =>
-      document.getElementById('dcp-stripe-bounds')?.scrollIntoView({ behavior: 'smooth', block: 'start' }),
-    )
-  }
   const { config,focus,token } = state
   const error = validate(config)
   const controls = <Controls state={state} dispatch={dispatch} error={error} explain={() => setProof(true)}
@@ -48,7 +40,7 @@ function App() {
     <MatrixViewer>
       <div id="visual">
         <Follow {...props} pickRank={!shown.includes('ranks') && (shown.includes('weights') || shown.includes('attention'))}/>
-        {shown.includes('ranks') && <Ranks {...props} resetNonce={resetNonce} onJumpToDcpBounds={jumpToDcpBounds}/>}
+        {shown.includes('ranks') && <Ranks {...props} resetNonce={resetNonce}/>}
         {shown.includes('dcpBounds') && <DcpStripeBoundsDetail stages={sides} state={state} dispatch={dispatch}/>}
         {shown.includes('kvPool') && (!config.kvPool || !shown.includes('ranks')) && <KvPoolDetail stages={sides} state={state} dispatch={dispatch}/>}
         {shown.includes('studyNotes') && <MarkdownNotes/>}

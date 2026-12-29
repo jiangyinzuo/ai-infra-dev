@@ -789,8 +789,8 @@ function PoolLane({
   )
 }
 
-export function Ranks(props: View & { resetNonce?: number; onJumpToDcpBounds?: () => void }) {
-  const { stages, state, dispatch, resetNonce = 0, onJumpToDcpBounds } = props
+export function Ranks(props: View & { resetNonce?: number }) {
+  const { stages, state, dispatch, resetNonce = 0 } = props
   const { tokens, model, recompute, kvPool, layerwise, hisparse, layers } = state.config
   const [choice,setChoice] = useState<TransferMode | 'off'>('push')
   const [initialUI] = useState(loadSavedRanksUI)
@@ -1065,8 +1065,7 @@ export function Ranks(props: View & { resetNonce?: number; onJumpToDcpBounds?: (
       {hisparse && decode && (
         <div className="hisparse-analysis-wrap" id="hisparse-analysis-section">
           <div className="hisparse-analysis-bar">
-            <span className="stage-badge HOST">HOST</span>
-            <strong>跨节点 KV 传输分析</strong>
+            <strong>HiSparse 跨节点 KV 传输分析</strong>
             <button
               type="button"
               className={`host-jump${hisparseDetailsOpen ? ' host-jump-on' : ''}`}
@@ -1086,11 +1085,6 @@ export function Ranks(props: View & { resetNonce?: number; onJumpToDcpBounds?: (
                 dispatch({ type: 'configure', changes: { layerwise: next === 'push' } })
                 setAnimNonce(n => n + 1)
               }}
-              onConfigure={changes => {
-                dispatch({ type: 'configure', changes })
-                setAnimNonce(n => n + 1)
-              }}
-              onJumpToDcpBounds={onJumpToDcpBounds}
             />
           )}
         </div>
