@@ -1,6 +1,6 @@
 .panel {
   display: grid;
-  gap: 10px;
+  gap: 12px;
   padding: 12px 14px;
   border-radius: 8px;
   background: #f6f9fc;
@@ -47,14 +47,14 @@
   letter-spacing: 0.2px;
 }
 
-.coreFormulaExpr code {
-  padding: 3px 9px;
-  border-radius: 5px;
-  background: #ffffff;
+.coreFormulaExpr {
+  padding: 3px 9px !important;
+  border-radius: 5px !important;
+  background: #ffffff !important;
   border: 1.5px solid #6ea1d6;
-  color: #0d3a68;
-  font-size: 13px;
-  font-weight: 700;
+  color: #0d3a68 !important;
+  font-size: 13px !important;
+  font-weight: 700 !important;
 }
 
 .coreFormulaMeaning {
@@ -86,7 +86,7 @@
   display: inline-flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 3px;
+  gap: 4px;
   padding: 2px 8px;
   border-radius: 4px;
   background: #ffffff;
@@ -95,347 +95,255 @@
 }
 
 .coreFormulaResult {
-  padding: 0 5px;
+  padding: 0 6px;
   border-radius: 3px;
-  background: #fde8bd;
-  color: #7d4c00;
   font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 11px;
   font-weight: 700;
-}
-
-.scopeNote {
-  margin: 0;
-  font-size: 12px;
-  line-height: 1.55;
-  color: #2f4b64;
-}
-
-.scopeNote strong {
-  color: #143654;
 }
 
 .toolbar {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px 12px;
+  gap: 8px 14px;
   padding: 7px 10px;
   border-radius: 6px;
   background: #ffffff;
   border: 1px solid #d7e3ef;
 }
 
-.switchGroup {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-
-.switchTitle {
-  font-size: 11px;
+.globalTag {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #e6f1fc;
+  color: #124075;
+  font-size: 10.5px;
   font-weight: 700;
-  color: #4b657d;
-  margin-right: 2px;
   white-space: nowrap;
 }
 
-.segBtn {
-  height: 24px;
-  padding: 0 8px;
-  border-radius: 4px;
-  border: 1px solid #cddbe8;
-  background: #f8fbfe;
-  color: #2d4c68;
-  font-size: 11px;
-  font-weight: 600;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.segBtn:hover {
-  border-color: #6b9bc7;
-  background: #edf5fd;
-}
-
-.segBtnOn {
-  border-color: #1b5a96;
-  background: #1b5a96;
-  color: #ffffff;
-}
-
-.segBtnOn:hover {
-  border-color: #144a7d;
-  background: #144a7d;
-}
-
-.rangeInputs {
+.numField {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-}
-
-.rangeInputs label {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 11px;
-  font-weight: 600;
-  color: #355068;
-  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
-}
-
-.rangeInputs input {
-  width: 54px;
-  height: 24px;
-  padding: 0 5px;
-  border-radius: 4px;
-  border: 1px solid #c5d6e6;
-  background: #fff;
-  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
-  font-size: 11.5px;
-  font-weight: 700;
-  color: #123c63;
-}
-
-.boundsRuleGrid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-}
-
-@media (max-width: 860px) {
-  .boundsRuleGrid {
-    grid-template-columns: 1fr;
-  }
-}
-
-.boundsRuleCard {
-  display: grid;
   gap: 5px;
-  padding: 8px 10px;
-  border-radius: 6px;
-  background: #ffffff;
-  border: 1px solid #d7e3ef;
-  font-size: 11.5px;
-  line-height: 1.5;
-  color: #2c465d;
-}
-
-.boundsRuleTitle {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 11px;
   font-weight: 700;
-  color: #153858;
+  color: #3d5870;
+  white-space: nowrap;
 }
 
-.boundsRuleStep {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-}
-
-.boundsStepTag {
-  flex: none;
-  padding: 0 5px;
-  border-radius: 3px;
-  background: #eef4fa;
-  border: 1px solid #d4e1ee;
-  color: #2f5170;
-  font-size: 10px;
-  font-weight: 700;
-}
-
-.boundsBranchList {
-  margin: 0;
-  padding: 5px 0 0;
-  border-top: 1px dashed #dde7f1;
-  list-style: none;
-  display: grid;
-  gap: 4px;
-}
-
-.boundsBranchList li {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: baseline;
-  gap: 2px 6px;
-  padding: 3px 6px;
+.numField input {
+  width: 58px;
+  height: 26px;
+  padding: 0 6px;
   border-radius: 4px;
+  border: 1px solid #c3d4e5;
+  background: #f9fcff;
+  color: #123c63;
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 12px;
+  font-weight: 700;
 }
 
-.boundsBranchActive {
-  background: #fff8e8;
+.numField input:focus {
+  outline: 2px solid #1b5a96;
+  outline-offset: -1px;
+  background: #ffffff;
 }
 
-.pageStripWrap {
+.inputHint {
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: #fff3db;
+  border: 1px solid #e2bc6b;
+  color: #7d4c00;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.sectionBlock {
   display: grid;
   gap: 6px;
 }
 
-.pageStripHead {
+.sectionHead {
   display: flex;
   align-items: baseline;
   flex-wrap: wrap;
-  gap: 6px 10px;
+  gap: 4px 10px;
   font-size: 11.5px;
   color: #3d5870;
 }
 
-.pageStripHead strong {
-  color: #163754;
+.sectionHead strong {
+  font-size: 12px;
+  color: #153858;
 }
 
-.pageGrid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  gap: 7px;
+.globalBlocksRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
-.pageCard {
+.logicalBlockBox {
   display: grid;
   gap: 5px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: #ffffff;
+  border: 1px dashed #b9cde0;
+}
+
+.logicalBlockHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 10.5px;
+  color: #47627a;
+}
+
+.logicalBlockHead strong {
+  color: #153858;
+}
+
+.tokenStrip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.tokChip {
+  display: inline-flex;
+  align-items: baseline;
+  justify-content: center;
+  min-width: 38px;
+  gap: 2px;
+  padding: 2px 5px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 10.5px;
+  line-height: 1.25;
+  cursor: pointer;
+  transition: transform 90ms ease;
+}
+
+.tokChip:hover {
+  transform: translateY(-1px);
+}
+
+.tokChipFocus {
+  outline: 2px solid #143654;
+  outline-offset: 1px;
+}
+
+.tokIdx {
+  font-size: 9px;
+  font-weight: 700;
+  opacity: 0.72;
+}
+
+.tokChar {
+  font-family: system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.tokSlotEmpty {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 38px;
+  padding: 2px 5px;
+  border-radius: 4px;
+  border: 1px dashed #cdd8e4;
+  color: #a3b2c1;
+  font-size: 11px;
+  line-height: 1.25;
+}
+
+.rankLanes {
+  display: grid;
+  gap: 6px;
+}
+
+.rankLane {
+  display: grid;
+  grid-template-columns: 118px minmax(0, 1fr);
+  align-items: start;
+  gap: 8px;
   padding: 7px 9px;
   border-radius: 6px;
   background: #ffffff;
   border: 1px solid #d7e3ef;
 }
 
-.pageCardClipped {
-  border-color: #d9aa4e;
-  background: #fffdf6;
+@media (max-width: 720px) {
+  .rankLane {
+    grid-template-columns: 1fr;
+  }
 }
 
-.pageCardTop {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px 6px;
-  font-size: 11px;
-  color: #183a59;
+.rankLaneLabel {
+  display: grid;
+  gap: 3px;
+  padding-top: 2px;
 }
 
-.rankChip {
-  font-size: 10.5px;
-}
-
-.rowSpan {
-  margin-left: auto;
-  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
-  font-size: 10.5px;
-  font-weight: 700;
-  color: #38546d;
-}
-
-.tokenRows {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-
-.tokenCell {
+.rankBadge {
   display: inline-flex;
-  align-items: baseline;
-  gap: 2px;
-  padding: 2px 5px;
+  align-items: center;
+  justify-content: center;
+  width: fit-content;
+  padding: 2px 7px;
   border-radius: 4px;
   font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.rankCount {
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
   font-size: 10.5px;
-  line-height: 1.2;
-  cursor: pointer;
+  color: #5b7288;
+  padding-left: 2px;
 }
 
-.tokenCellValid {
-  background: #e6f1fc;
-  border: 1px solid #8eb8e0;
-  color: #123c63;
+.rankBlocksRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
 }
 
-.pageCardClipped .tokenCellValid {
-  background: #fbeec8;
-  border-color: #d4a644;
-  color: #5f3d00;
-}
-
-.tokenCellClipped {
-  background: transparent;
-  border: 1px dashed #cbd6e2;
-  color: #9aa9b8;
-  text-decoration: line-through;
-}
-
-.tokenCellFocus {
-  outline: 2px solid #1b5a96;
-  outline-offset: 1px;
-}
-
-.tokenIdx {
-  font-size: 9px;
-  font-weight: 600;
-  opacity: 0.72;
-}
-
-.tokenChar {
-  font-family: system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
-  font-size: 11px;
-  font-weight: 700;
-}
-
-.stripeTable {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 11.5px;
-  background: #fff;
-  border: 1px solid #d8e3ee;
-  border-radius: 5px;
-  overflow: hidden;
-}
-
-.stripeTable th,
-.stripeTable td {
+.physBlockBox {
+  display: grid;
+  gap: 5px;
   padding: 5px 8px;
-  text-align: left;
-  border-bottom: 1px solid #e7eef5;
+  border-radius: 5px;
+  background: #fbfdff;
+  border: 1px solid #cddbe8;
 }
 
-.stripeTable th {
-  background: #eef4fa;
-  color: #355068;
-  font-weight: 700;
-  font-size: 11px;
-}
-
-.stripeTable tr:last-child td {
-  border-bottom: 0;
-}
-
-.stripeRowClipped {
-  background: #fffaf0;
-}
-
-.yesTag {
-  display: inline-block;
-  padding: 0 5px;
-  border-radius: 3px;
-  background: #fde8bd;
-  color: #7d4c00;
-  font-weight: 700;
-}
-
-.noTag {
-  color: #74879a;
-}
-
-.clipMiniTag {
-  display: inline-block;
-  font-style: normal;
-  margin-left: 5px;
-  padding: 0 4px;
-  border-radius: 3px;
-  background: #fde8bd;
-  color: #7d4c00;
+.physBlockHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
   font-size: 10px;
   font-weight: 700;
+  color: #294661;
+}
+
+.physBlockHead small {
+  font-size: 9.5px;
+  font-weight: 600;
+  color: #6a8096;
 }

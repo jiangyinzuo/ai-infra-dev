@@ -550,11 +550,11 @@ export function HiSparseTransferAnalysis({
       {protocol === 'push' ? (
         <div className={styles.dcpSplitHint}>
           <span>
-            边界页裁剪公式（<code>_PushDcpStripe.page_row_bounds</code>）属于通用 DCP 条带边界规则，与 HiSparse 稀疏注意力算法无关，已独立拆分至「<strong>DCP 条带与边界页裁剪</strong>」章节。
+            边界页裁剪本质是把通用 DCP 归属公式 <code>(pos // cp_kv_cache_interleave_size) % dcp_size</code> 分别代入首末 token（<code>req.start_token</code> / <code>req.end_token - 1</code>），与 HiSparse 算法本身无关。
           </span>
           {onJumpToDcpBounds && (
             <button type="button" className={styles.dcpJumpBtn} onClick={onJumpToDcpBounds}>
-              查看 DCP 边界页裁剪 ↗
+              查看 DCP 序列切分与分布 ↗
             </button>
           )}
         </div>

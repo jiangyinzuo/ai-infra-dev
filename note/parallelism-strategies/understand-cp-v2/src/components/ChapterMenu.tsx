@@ -1,6 +1,6 @@
 export const chapters = {
   ranks: '逐卡分布',
-  dcpBounds: 'DCP 条带与边界页裁剪',
+  dcpBounds: 'DCP 序列切分与分布',
   kvPool: 'KV 池化 Store',
   studyNotes: '其他手写笔记',
   embedding: 'Embedding 与首层输入',

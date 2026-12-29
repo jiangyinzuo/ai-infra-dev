@@ -1,16 +1,33 @@
-import { useState } from 'react'
-import type { Stage } from '../core/layout.ts'
-import {
-  allDcpStripeBounds,
-  positiveDivisors,
-  resolveKernelBlockSize,
-  type HiSparsePageWrite,
-} from '../features/hisparse.ts'
+import { useEffect, useState } from 'react'
+import type { Config, Stage } from '../core/layout.ts'
+import { cachePosition, limits, validate } from '../core/layout.ts'
+import { corpusLength } from '../core/tokens.ts'
+import { stageBlockSize } from '../features/kvPool.ts'
 import { bound, sequence } from '../format.ts'
 import type { Dispatch, State } from '../state.ts'
 import styles from './DcpStripeBoundsDetail.module.css'
 
-type RangePreset = 'prefix' | 'both' | 'full' | 'custom'
+const RANK_PALETTE = [
+  { bg: '#e6f1fc', border: '#6ea1d6', text: '#123c63', badgeBg: '#1b5a96', badgeText: '#ffffff' },
+  { bg: '#e3f5ef', border: '#57b093', text: '#0a5340', badgeBg: '#0b7a5e', badgeText: '#ffffff' },
+  { bg: '#fbeec8', border: '#d4a644', text: '#5f3d00', badgeBg: '#a36c00', badgeText: '#ffffff' },
+  { bg: '#efe8fb', border: '#9c7cd9', text: '#4a2687', badgeBg: '#6c42b8', badgeText: '#ffffff' },
+  { bg: '#fce8e4', border: '#d98473', text: '#7d2817', badgeBg: '#b8422b', badgeText: '#ffffff' },
+  { bg: '#e5f4f8', border: '#5ba8be', text: '#114d5e', badgeBg: '#18758f', badgeText: '#ffffff' },
+  { bg: '#f5ecd9', border: '#c49b56', text: '#5c4110', badgeBg: '#8f6722', badgeText: '#ffffff' },
+  { bg: '#fae8f1', border: '#d17ba6', text: '#751e49', badgeBg: '#ad3872', badgeText: '#ffffff' },
+]
+
+function rankColor(dcpRank: number) {
+  return RANK_PALETTE[dcpRank % RANK_PALETTE.length]
+}
+
+interface DraftInputs {
+  dcp: string
+  blockSize: string
+  interleave: string
+  tokens: string
+}
 
 export function DcpStripeBoundsDetail({
   stages,
@@ -21,77 +38,102 @@ export function DcpStripeBoundsDetail({
   state: State
   dispatch: Dispatch
 }) {
-  const [sideChoice, setSideChoice] = useState<'P' | 'D'>('P')
-  const [rangeMode, setRangeMode] = useState<RangePreset>('prefix')
-  const [customStart, setCustomStart] = useState(0)
-  const [customEnd, setCustomEnd] = useState(1)
-  const [kernelBlockChoice, setKernelBlockChoice] = useState<number | undefined>(undefined)
-
-  const hasDecode = stages.length > 1
-  const stage = hasDecode && sideChoice === 'D' ? stages[1] : stages[0]
+  const stage = stages[0]
+  const c = state.config
+  const dcpSize = stage.dcp
+  const blockSize = stageBlockSize(stage)
   const interleave = Math.max(1, stage.interleave)
-  const effectiveBk = resolveKernelBlockSize(interleave, kernelBlockChoice)
-  const bkChoices = positiveDivisors(interleave)
+  const effectiveBlockSize = dcpSize > 1 ? blockSize * dcpSize : blockSize
+  const maxTokens = corpusLength(c.corpus)
+  const totalTokens = Math.max(1, stage.plan.prefill)
+  const totalLogicalBlocks = Math.max(1, Math.ceil(totalTokens / effectiveBlockSize))
+  const maxVisibleBlocks = 8
+  const visibleBlocks = Math.min(totalLogicalBlocks, maxVisibleBlocks)
+  const visibleTokenLimit = Math.min(totalTokens, visibleBlocks * effectiveBlockSize)
 
-  const promptLen = Math.max(1, stage.plan.prompt)
-  const defaultEnd = stage.plan.prefix > 0 ? stage.plan.prefix : promptLen
-  const canBothClip = defaultEnd >= 2
+  const [draft, setDraft] = useState<DraftInputs>({
+    dcp: String(dcpSize),
+    blockSize: String(blockSize),
+    interleave: String(interleave),
+    tokens: String(c.tokens),
+  })
+  const [inputHint, setInputHint] = useState('')
 
-  let startToken: number
-  let endToken: number
-  if (rangeMode === 'prefix') {
-    startToken = 0
-    endToken = defaultEnd
-  } else if (rangeMode === 'both') {
-    startToken = canBothClip ? 1 : 0
-    endToken = defaultEnd
-  } else if (rangeMode === 'full') {
-    startToken = 0
-    endToken = promptLen
-  } else {
-    endToken = bound(customEnd, 1, promptLen)
-    startToken = bound(customStart, 0, Math.max(0, endToken - 1))
-  }
+  useEffect(() => {
+    setDraft({
+      dcp: String(dcpSize),
+      blockSize: String(blockSize),
+      interleave: String(interleave),
+      tokens: String(c.tokens),
+    })
+    setInputHint('')
+  }, [dcpSize, blockSize, interleave, c.tokens])
 
-  const hasRange = endToken > startToken
-  const lastTok = Math.max(startToken, endToken - 1)
-  const firstStripe = Math.floor(startToken / interleave)
-  const lastStripe = Math.floor(lastTok / interleave)
-  const firstOwner = stage.dcp === 1 ? 0 : firstStripe % stage.dcp
-  const lastOwner = stage.dcp === 1 ? 0 : lastStripe % stage.dcp
-  const ownerStartRow = hasRange ? startToken % effectiveBk : 0
-  const ownerStopRow = hasRange ? (lastTok % effectiveBk) + 1 : effectiveBk
+  const onFieldChange = (field: keyof DraftInputs, raw: string) => {
+    const nextDraft = { ...draft, [field]: raw }
+    setDraft(nextDraft)
 
-  const stripes = allDcpStripeBounds(stage, startToken, endToken, effectiveBk)
-  const pages: { dcpRank: number; write: HiSparsePageWrite }[] = []
-  for (const st of stripes) {
-    for (const w of st.pageWrites) {
-      pages.push({ dcpRank: st.dcpRank, write: w })
+    const parsedDcp = Number(nextDraft.dcp)
+    const parsedBs = Number(nextDraft.blockSize)
+    const parsedIv = Number(nextDraft.interleave)
+    const parsedTok = Number(nextDraft.tokens)
+    if (
+      nextDraft.dcp.trim() === '' ||
+      nextDraft.blockSize.trim() === '' ||
+      nextDraft.interleave.trim() === '' ||
+      nextDraft.tokens.trim() === '' ||
+      !Number.isInteger(parsedDcp) ||
+      !Number.isInteger(parsedBs) ||
+      !Number.isInteger(parsedIv) ||
+      !Number.isInteger(parsedTok)
+    ) {
+      setInputHint('请输入正整数')
+      return
+    }
+
+    const changes: Partial<Config> = {}
+    if (parsedDcp !== c.dcp) changes.dcp = parsedDcp
+    if (parsedBs !== c.blockSize) changes.blockSize = parsedBs
+    if (parsedIv !== c.interleave) {
+      changes.interleave = parsedIv
+      if (c.hisparse) changes.decodeInterleave = parsedIv
+    }
+    if (parsedTok !== c.tokens) changes.tokens = parsedTok
+
+    const candidate: Config = { ...c, ...changes }
+    const err = validate(candidate)
+    if (err) {
+      setInputHint(err)
+      return
+    }
+
+    setInputHint('')
+    if (Object.keys(changes).length > 0) {
+      dispatch({ type: 'configure', changes })
     }
   }
-  pages.sort((a, b) => a.write.page - b.write.page)
 
-  const maxVisualPages = 16
-  const shownPages = pages.slice(0, maxVisualPages)
   const chars = state.input.characters
-  const trackedPos = bound(state.token, 0, Math.max(0, promptLen - 1))
+  const trackedPos = bound(state.token, 0, totalTokens - 1)
   const trackedChar = trackedPos < chars.length ? chars[trackedPos] : ''
   const trackedStripe = Math.floor(trackedPos / interleave)
-  const trackedOwner = stage.dcp === 1 ? 0 : trackedStripe % stage.dcp
+  const trackedOwner = dcpSize === 1 ? 0 : trackedStripe % dcpSize
+  const trackedColor = rankColor(trackedOwner)
 
-  const switchToCustom = (nextStart: number, nextEnd: number) => {
-    setRangeMode('custom')
-    setCustomStart(nextStart)
-    setCustomEnd(nextEnd)
-  }
+  const logicalBlocks = sequence(visibleBlocks, b => {
+    const start = b * effectiveBlockSize
+    const end = Math.min((b + 1) * effectiveBlockSize, totalTokens) - 1
+    const tokens = start <= end ? sequence(end - start + 1, i => start + i) : []
+    return { blockIdx: b, start, end, tokens }
+  })
 
   return (
-    <section className="detail" id="dcp-stripe-bounds" aria-label="DCP 条带与边界页裁剪">
+    <section className="detail" id="dcp-stripe-bounds" aria-label="DCP 序列切分与 Rank 分布">
       <div className="detail-heading">
         <span className="stage-badge DCP">DCP</span>
-        <h2>DCP 条带与边界页裁剪（_PushDcpStripe.page_row_bounds）</h2>
+        <h2>DCP 序列切分与 Rank 分布</h2>
         <span id="coordinate">
-          {stage.side} 端 · dcp_size={stage.dcp} · cp_kv_cache_interleave_size={interleave} · kernel_block_size={effectiveBk} · 搬运区间 [{startToken}, {endToken})
+          dcp_size={dcpSize} · block_size={blockSize} · cp_kv_cache_interleave_size={interleave} · effective_block_size={effectiveBlockSize} · 共 {totalLogicalBlocks} 个 Logical Block
         </span>
       </div>
 
@@ -99,330 +141,203 @@ export function DcpStripeBoundsDetail({
         <div className={styles.coreFormulaBanner} role="region" aria-label="DCP 核心归属公式">
           <div className={styles.coreFormulaTop}>
             <span className={styles.coreFormulaBadge}>DCP 核心公式</span>
-            <span className={styles.coreFormulaExpr}>
-              <code>(pos // cp_kv_cache_interleave_size) % dcp_size</code>
-            </span>
+            <code className={styles.coreFormulaExpr}>
+              (pos // cp_kv_cache_interleave_size) % dcp_size
+            </code>
             <span className={styles.coreFormulaMeaning}>
               代表：<strong>全局第 <code>pos</code> 个 token 归属哪一个 DCP rank</strong>（即该 token 的 KV Cache 存放在哪个 <code>dcp_rank</code> 上）
             </span>
           </div>
           <div className={styles.coreFormulaBottom}>
             <span className={styles.coreFormulaSteps}>
-              ① <code>pos // cp_kv_cache_interleave_size</code> = 第几条连续条带（stripe）
+              ① <code>pos // cp_kv_cache_interleave_size</code> = 第几条连续条带
               {' · '}
-              ② <code>% dcp_size</code> = 条带轮转落到哪个 <code>dcp_rank</code>
+              ② <code>% dcp_size</code> = 轮转落到哪个 <code>dcp_rank</code>
+              {' · '}
+              ③ <code>effective_block_size = block_size × dcp_size = {blockSize} × {dcpSize} = {effectiveBlockSize}</code>
             </span>
             <span className={styles.coreFormulaLive}>
               当前追踪 <code>pos = {trackedPos}</code>{trackedChar ? `「${trackedChar}」` : ''} ⇒{' '}
-              <code>({trackedPos} // {interleave}) % {stage.dcp}</code> ={' '}
-              <code>{trackedStripe} % {stage.dcp}</code> ={' '}
-              <strong className={styles.coreFormulaResult}>dcp_rank {trackedOwner}</strong>
+              <code>({trackedPos} // {interleave}) % {dcpSize}</code> ={' '}
+              <strong
+                className={styles.coreFormulaResult}
+                style={{ background: trackedColor.badgeBg, color: trackedColor.badgeText }}
+              >
+                dcp_rank {trackedOwner}
+              </strong>
             </span>
           </div>
         </div>
 
-        <p className={styles.scopeNote}>
-          <strong>边界页裁剪只是上述公式的特例（与 HiSparse 稀疏算法无关）：</strong>
-          只要 <code>dcp_size &gt; 1</code> 且各 <code>dcp_rank</code> 按 <code>kernel_block_size</code> 独立推送非对齐区间 <code>[req.start_token, req.end_token)</code>（如留尾给 Decode replay 或跳过前缀缓存命中段），就分别把 <code>pos = req.start_token</code> 与 <code>pos = req.end_token - 1</code> 代入上面的 DCP 归属公式：<strong>只裁剪持有全局首/末 token 的那张分片，其余分片的首页/末页都在区间内部，整页 <code>[0, {effectiveBk})</code> 完整写入</strong>。
-        </p>
+        <div className={styles.toolbar} role="group" aria-label="联动全局 DCP 参数">
+          <span className={styles.globalTag}>联动全局</span>
 
-        <div className={styles.toolbar}>
-          {hasDecode && (
-            <div className={styles.switchGroup} role="group" aria-label="查看端">
-              <span className={styles.switchTitle}>查看端</span>
-              <button
-                type="button"
-                className={`${styles.segBtn}${sideChoice === 'P' ? ` ${styles.segBtnOn}` : ''}`}
-                onClick={() => setSideChoice('P')}
-              >
-                Prefill (DCP={stages[0].dcp})
-              </button>
-              <button
-                type="button"
-                className={`${styles.segBtn}${sideChoice === 'D' ? ` ${styles.segBtnOn}` : ''}`}
-                onClick={() => setSideChoice('D')}
-              >
-                Decode (DCP={stages[1].dcp})
-              </button>
-            </div>
+          <label className={styles.numField} title={`当前 TP=${stage.tp}, PCP=${stage.pcp} 下的 DCP 并行度`}>
+            <span>dcp_size</span>
+            <input
+              type="number"
+              min={1}
+              max={limits.dcp}
+              value={draft.dcp}
+              onChange={e => onFieldChange('dcp', e.target.value)}
+            />
+          </label>
+
+          <label className={styles.numField} title="单张卡 HBM 上 1 个 Physical Block 容纳的 token 数；DCP > 1 时须 ≥ cp_kv_cache_interleave_size 且整除">
+            <span>block_size</span>
+            <input
+              type="number"
+              min={1}
+              value={draft.blockSize}
+              onChange={e => onFieldChange('blockSize', e.target.value)}
+            />
+          </label>
+
+          <label className={styles.numField} title="连续分给同一 dcp_rank 的 token 条带长度（=1 为 token 级轮询，=block_size 为块级对齐）">
+            <span>cp_kv_cache_interleave_size</span>
+            <input
+              type="number"
+              min={1}
+              value={draft.interleave}
+              onChange={e => onFieldChange('interleave', e.target.value)}
+            />
+          </label>
+
+          <label className={styles.numField} title={`全局序列长度（1..${maxTokens}）`}>
+            <span>Num Tokens</span>
+            <input
+              type="number"
+              min={1}
+              max={maxTokens}
+              value={draft.tokens}
+              onChange={e => onFieldChange('tokens', e.target.value)}
+            />
+          </label>
+
+          {inputHint && (
+            <span className={styles.inputHint} role="status">
+              {inputHint}
+            </span>
           )}
+        </div>
 
-          <div className={styles.switchGroup} role="group" aria-label="搬运区间预设">
-            <span className={styles.switchTitle}>搬运区间</span>
-            <button
-              type="button"
-              className={`${styles.segBtn}${rangeMode === 'prefix' ? ` ${styles.segBtnOn}` : ''}`}
-              onClick={() => setRangeMode('prefix')}
-            >
-              仅裁尾 [0, {defaultEnd})
-            </button>
-            {canBothClip && (
-              <button
-                type="button"
-                className={`${styles.segBtn}${rangeMode === 'both' ? ` ${styles.segBtnOn}` : ''}`}
-                onClick={() => setRangeMode('both')}
-              >
-                首尾双裁 [1, {defaultEnd})
-              </button>
-            )}
-            <button
-              type="button"
-              className={`${styles.segBtn}${rangeMode === 'full' ? ` ${styles.segBtnOn}` : ''}`}
-              onClick={() => setRangeMode('full')}
-            >
-              整段 [0, {promptLen})
-            </button>
+        <div className={styles.sectionBlock}>
+          <div className={styles.sectionHead}>
+            <strong>全局 Token 序列（按 Logical Block 分组）</strong>
+            <span>
+              每个 Logical Block 覆盖 <code>effective_block_size = {effectiveBlockSize}</code> 个全局 token，按颜色归属不同 <code>dcp_rank</code>
+              {totalLogicalBlocks > visibleBlocks ? `（展示前 ${visibleBlocks} / ${totalLogicalBlocks} 块，共 ${visibleTokenLimit} / ${totalTokens} tokens）` : ''}
+            </span>
           </div>
-
-          <div className={styles.rangeInputs}>
-            <label>
-              <span>req.start_token</span>
-              <input
-                type="number"
-                min={0}
-                max={Math.max(0, endToken - 1)}
-                value={startToken}
-                onChange={e => {
-                  const v = e.target.valueAsNumber
-                  if (!Number.isNaN(v)) switchToCustom(bound(Math.round(v), 0, Math.max(0, endToken - 1)), endToken)
-                }}
-              />
-            </label>
-            <label>
-              <span>req.end_token</span>
-              <input
-                type="number"
-                min={startToken + 1}
-                max={promptLen}
-                value={endToken}
-                onChange={e => {
-                  const v = e.target.valueAsNumber
-                  if (!Number.isNaN(v)) switchToCustom(startToken, bound(Math.round(v), startToken + 1, promptLen))
-                }}
-              />
-            </label>
-          </div>
-
-          <div className={styles.switchGroup} role="group" aria-label="kernel_block_size 选择">
-            <span className={styles.switchTitle}>kernel_block_size</span>
-            {bkChoices.map(bk => (
-              <button
-                key={bk}
-                type="button"
-                className={`${styles.segBtn}${effectiveBk === bk ? ` ${styles.segBtnOn}` : ''}`}
-                onClick={() => setKernelBlockChoice(bk)}
-                title={`kernel_block_size = ${bk}（每条 interleave 条带含 ${interleave / bk} 个 kernel block）`}
-              >
-                {bk}
-              </button>
+          <div className={styles.globalBlocksRow}>
+            {logicalBlocks.map(lb => (
+              <div key={lb.blockIdx} className={styles.logicalBlockBox}>
+                <div className={styles.logicalBlockHead}>
+                  <strong>Logical Block {lb.blockIdx}</strong>
+                  <span>{lb.start}–{lb.end}</span>
+                </div>
+                <div className={styles.tokenStrip}>
+                  {lb.tokens.map(pos => {
+                    const { shard, stripe } = cachePosition(pos, dcpSize, interleave)
+                    const col = rankColor(shard)
+                    const isFocus = pos === trackedPos
+                    const ch = pos < chars.length ? chars[pos] : ''
+                    return (
+                      <button
+                        key={pos}
+                        type="button"
+                        className={`${styles.tokChip}${isFocus ? ` ${styles.tokChipFocus}` : ''}`}
+                        style={{ background: col.bg, borderColor: col.border, color: col.text }}
+                        title={`pos=${pos}「${ch}」 · stripe=${pos}//${interleave}=${stripe} · dcp_rank=${stripe}%${dcpSize}=${shard}`}
+                        onClick={() => dispatch({ type: 'token', value: pos })}
+                      >
+                        <span className={styles.tokIdx}>{pos}</span>
+                        <span className={styles.tokChar}>{ch}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
             ))}
           </div>
         </div>
 
-        {hasRange && (
-          <div className={styles.boundsRuleGrid}>
-            <div className={styles.boundsRuleCard}>
-              <div className={styles.boundsRuleTitle}>
-                <span>① 首页起始行</span>
-                <code>first_page_start_row</code>
-              </div>
-              <div className={styles.boundsRuleStep}>
-                <span className={styles.boundsStepTag}>判归属</span>
-                <span>
-                  {stage.dcp === 1 ? (
-                    <><code>dcp_size = 1</code> ⇒ 唯一分片 <code>dcp_rank = 0</code> 恒有 <code>owns_first = True</code></>
-                  ) : (
-                    <>
-                      <code>(req.start_token // cp_kv_cache_interleave_size) % dcp_size</code> = <code>({startToken} // {interleave}) % {stage.dcp}</code> = <b><code>dcp_rank {firstOwner}</code></b>
-                    </>
-                  )}
-                </span>
-              </div>
-              <ul className={styles.boundsBranchList}>
-                <li className={ownerStartRow > 0 ? styles.boundsBranchActive : undefined}>
-                  <span className={styles.yesTag}>owns_first = True</span>
-                  <span>
-                    （<code>dcp_rank={firstOwner}</code>）：<code>req.start_token % kernel_block_size</code> = <code>{startToken} % {effectiveBk}</code> = <b><code>{ownerStartRow}</code></b>
-                    {ownerStartRow > 0 ? `（跳过首页前 ${ownerStartRow} 行）` : '（对齐页首，无需裁剪）'}
-                  </span>
-                </li>
-                {stage.dcp > 1 && (
-                  <li>
-                    <span className={styles.noTag}>owns_first = False</span>
-                    <span>（其余分片）：固定为 <b><code>0</code></b>（从页首第 0 行完整写入）</span>
-                  </li>
-                )}
-              </ul>
-            </div>
-
-            <div className={styles.boundsRuleCard}>
-              <div className={styles.boundsRuleTitle}>
-                <span>② 末页截止行（不含）</span>
-                <code>last_page_stop_row</code>
-              </div>
-              <div className={styles.boundsRuleStep}>
-                <span className={styles.boundsStepTag}>判归属</span>
-                <span>
-                  {stage.dcp === 1 ? (
-                    <><code>dcp_size = 1</code> ⇒ 唯一分片 <code>dcp_rank = 0</code> 恒有 <code>owns_last = True</code></>
-                  ) : (
-                    <>
-                      <code>((req.end_token - 1) // cp_kv_cache_interleave_size) % dcp_size</code> = <code>({lastTok} // {interleave}) % {stage.dcp}</code> = <b><code>dcp_rank {lastOwner}</code></b>
-                    </>
-                  )}
-                </span>
-              </div>
-              <ul className={styles.boundsBranchList}>
-                <li className={ownerStopRow < effectiveBk ? styles.boundsBranchActive : undefined}>
-                  <span className={styles.yesTag}>owns_last = True</span>
-                  <span>
-                    （<code>dcp_rank={lastOwner}</code>）：<code>(req.end_token - 1) % kernel_block_size + 1</code> = <code>{lastTok} % {effectiveBk} + 1</code> = <b><code>{ownerStopRow}</code></b>
-                    {ownerStopRow < effectiveBk ? `（裁掉末页后 ${effectiveBk - ownerStopRow} 行）` : '（刚好填满整页，无需裁剪）'}
-                  </span>
-                </li>
-                {stage.dcp > 1 && (
-                  <li>
-                    <span className={styles.noTag}>owns_last = False</span>
-                    <span>（其余分片）：固定为 <code>kernel_block_size</code> = <b><code>{effectiveBk}</code></b>（整页写满）</span>
-                  </li>
-                )}
-              </ul>
-            </div>
+        <div className={styles.sectionBlock}>
+          <div className={styles.sectionHead}>
+            <strong>各 DCP Rank 本地物理块分布（Physical Block，每块容量 = block_size = {blockSize}）</strong>
+            <span>
+              同一列对应同一个全局 Logical Block；每张 <code>dcp_rank</code> 只存放公式命中的那 <code>block_size = {blockSize}</code> 个 token
+            </span>
           </div>
-        )}
 
-        {shownPages.length > 0 && (
-          <div className={styles.pageStripWrap}>
-            <div className={styles.pageStripHead}>
-              <strong>按 kernel block 查看行裁剪结果</strong>
-              <span>
-                共 {pages.length} 个 kernel block{pages.length > maxVisualPages ? `（当前展示前 ${maxVisualPages} 个）` : ''} · 实心格 = 本页写入行，虚线格 = 裁剪跳过行
-              </span>
-            </div>
-            <div className={styles.pageGrid}>
-              {shownPages.map(({ dcpRank, write }) => {
-                const clipped = write.clippedFirst || write.clippedLast
-                const baseTok = write.page * effectiveBk
-                return (
-                  <div
-                    key={write.page}
-                    className={`${styles.pageCard}${clipped ? ` ${styles.pageCardClipped}` : ''}`}
-                  >
-                    <div className={styles.pageCardTop}>
-                      <strong>kernel block {write.page}</strong>
-                      <code className={styles.rankChip}>dcp_rank={dcpRank}</code>
-                      <span className={styles.rowSpan}>
-                        [{write.startRow}, {write.stopRow})
-                        {write.clippedFirst && <em className={styles.clipMiniTag}>裁首</em>}
-                        {write.clippedLast && <em className={styles.clipMiniTag}>裁尾</em>}
-                      </span>
-                    </div>
-                    <div className={styles.tokenRows}>
-                      {sequence(effectiveBk, row => {
-                        const tok = baseTok + row
-                        const valid = row >= write.startRow && row < write.stopRow
-                        const isFocus = tok === state.token
-                        const ch = tok < chars.length ? chars[tok] : ''
-                        const reason = valid
-                          ? `写入行：token ${tok}「${ch}」（kernel block ${write.page} 行 ${row}，dcp_rank=${dcpRank}）`
-                          : row < write.startRow
-                            ? `裁首跳过：token ${tok} < req.start_token(${startToken})`
-                            : `裁尾跳过：token ${tok} ≥ req.end_token(${endToken})`
-                        return (
-                          <button
-                            key={row}
-                            type="button"
-                            className={[
-                              styles.tokenCell,
-                              valid ? styles.tokenCellValid : styles.tokenCellClipped,
-                              isFocus ? styles.tokenCellFocus : '',
-                            ]
-                              .filter(Boolean)
-                              .join(' ')}
-                            title={reason}
-                            onClick={() => tok < promptLen && dispatch({ type: 'token', value: tok })}
-                          >
-                            <span className={styles.tokenIdx}>{tok}</span>
-                            <span className={styles.tokenChar}>{ch || '·'}</span>
-                          </button>
-                        )
-                      })}
-                    </div>
-                  </div>
-                )
-              })}
-            </div>
-          </div>
-        )}
-
-        <table className={styles.stripeTable}>
-          <thead>
-            <tr>
-              <th>dcp_rank</th>
-              <th>持有 kernel block</th>
-              <th>owns_first</th>
-              <th>owns_last</th>
-              <th>首页有效行 [start, stop)</th>
-              <th>末页有效行 [start, stop)</th>
-              <th>本分片实际写入 token 区间</th>
-            </tr>
-          </thead>
-          <tbody>
-            {stripes.map(st => {
-              const clipped = st.pageWrites.some(w => w.clippedFirst || w.clippedLast)
-              const firstPage = st.ownedPages[0]
-              const lastPage = st.ownedPages[st.ownedPages.length - 1]
-              const firstWrite = st.pageWrites[0]
-              const lastWrite = st.pageWrites[st.pageWrites.length - 1]
-              const writtenSpans = st.pageWrites.map(w => `[${w.tokenStart}, ${w.tokenEnd})`).join('、')
+          <div className={styles.rankLanes}>
+            {sequence(dcpSize, dcpRank => {
+              const col = rankColor(dcpRank)
+              let totalOwned = 0
+              for (let pos = 0; pos < totalTokens; pos++) {
+                if (cachePosition(pos, dcpSize, interleave).shard === dcpRank) totalOwned++
+              }
               return (
-                <tr key={st.dcpRank} className={clipped ? styles.stripeRowClipped : undefined}>
-                  <td>
-                    <code>{st.dcpRank}</code>
-                  </td>
-                  <td>
-                    {st.ownedPages.length
-                      ? `kernel block ${st.ownedPages.join('、')}`
-                      : '空 stripe（无本区间页）'}
-                  </td>
-                  <td>
-                    {st.ownsFirst ? <span className={styles.yesTag}>True</span> : <span className={styles.noTag}>False</span>}
-                  </td>
-                  <td>
-                    {st.ownsLast ? <span className={styles.yesTag}>True</span> : <span className={styles.noTag}>False</span>}
-                  </td>
-                  <td>
-                    {firstPage !== undefined && firstWrite ? (
-                      <>
-                        <code>
-                          block {firstPage}: [{firstWrite.startRow}, {firstWrite.stopRow})
-                        </code>
-                        {firstWrite.clippedFirst && <span className={styles.clipMiniTag}>裁首</span>}
-                      </>
-                    ) : (
-                      '—'
-                    )}
-                  </td>
-                  <td>
-                    {lastPage !== undefined && lastWrite ? (
-                      <>
-                        <code>
-                          block {lastPage}: [{lastWrite.startRow}, {lastWrite.stopRow})
-                        </code>
-                        {lastWrite.clippedLast && <span className={styles.clipMiniTag}>裁尾</span>}
-                      </>
-                    ) : (
-                      '—'
-                    )}
-                  </td>
-                  <td>
-                    <code>{writtenSpans || '—'}</code>
-                  </td>
-                </tr>
+                <div key={dcpRank} className={styles.rankLane}>
+                  <div className={styles.rankLaneLabel}>
+                    <span
+                      className={styles.rankBadge}
+                      style={{ background: col.badgeBg, color: col.badgeText }}
+                    >
+                      dcp_rank = {dcpRank}
+                    </span>
+                    <span className={styles.rankCount}>{totalOwned} tok</span>
+                  </div>
+                  <div className={styles.rankBlocksRow}>
+                    {logicalBlocks.map(lb => {
+                      const owned = lb.tokens.filter(
+                        pos => cachePosition(pos, dcpSize, interleave).shard === dcpRank,
+                      )
+                      const emptySlots = Math.max(0, blockSize - owned.length)
+                      return (
+                        <div
+                          key={lb.blockIdx}
+                          className={styles.physBlockBox}
+                          style={{ borderColor: owned.length ? col.border : '#d7e1eb' }}
+                        >
+                          <div className={styles.physBlockHead}>
+                            <span>Physical Block {lb.blockIdx}</span>
+                            <small>Logical {lb.blockIdx}</small>
+                          </div>
+                          <div className={styles.tokenStrip}>
+                            {owned.map(pos => {
+                              const { local, stripe } = cachePosition(pos, dcpSize, interleave)
+                              const isFocus = pos === trackedPos
+                              const ch = pos < chars.length ? chars[pos] : ''
+                              return (
+                                <button
+                                  key={pos}
+                                  type="button"
+                                  className={`${styles.tokChip}${isFocus ? ` ${styles.tokChipFocus}` : ''}`}
+                                  style={{ background: col.bg, borderColor: col.border, color: col.text }}
+                                  title={`全局 pos=${pos}「${ch}」→ stripe=${stripe} → dcp_rank=${dcpRank}，本卡本地行号 local=${local}`}
+                                  onClick={() => dispatch({ type: 'token', value: pos })}
+                                >
+                                  <span className={styles.tokIdx}>{pos}</span>
+                                  <span className={styles.tokChar}>{ch}</span>
+                                </button>
+                              )
+                            })}
+                            {sequence(emptySlots, i => (
+                              <span key={`empty-${i}`} className={styles.tokSlotEmpty} title="未填满的物理槽空位">
+                                ·
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      )
+                    })}
+                  </div>
+                </div>
               )
             })}
-          </tbody>
-        </table>
+          </div>
+        </div>
       </div>
     </section>
   )
