@@ -29,6 +29,11 @@ NOTE: 现有的vllm-ascend仓充满了AI slop。你不要被它们带坏了。
 
 但如果是跨函数被多次引用、甚至跨文件多次引用的，我认为最好用具名类型。
 
+### 坚持强类型，避免弱类型和防御性编程
+
+历史上，有agent为了单元测试方便，在测试代码中滥用`SimpleNamespace`，为了绕过mypy，又把主函数的参数类型从实际类型改名为`Any`，
+最后不得不在Python函数内部加上大量的getattr / hasattr / isinstance防御性校验。对于这种代码糟粕，我们需要专门清理、简化代码。
+
 ## HiSparse PD分离特性开发编码规范
 
 1. 尽量修改下游HiSparse文件，不要动上游通用PD分离接口（PD分离CODEOWNER的偏好）
