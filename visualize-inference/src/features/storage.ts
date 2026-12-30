@@ -3,9 +3,15 @@ import { corpusLength, sampleTokens } from '../core/tokens.ts'
 import { bound, pageSize } from '../format.ts'
 import { defaultExample, examples, preset, type State } from '../state.ts'
 
-const STATE_KEY = 'understand-cp-v2:state:v1'
-const CHAPTERS_KEY = 'understand-cp-v2:chapters:v1'
-const RANKS_UI_KEY = 'understand-cp-v2:ranks-ui:v1'
+const STATE_KEY = 'visualize-inference:state:v1'
+const LEGACY_STATE_KEY = 'understand-cp-v2:state:v1'
+const CHAPTERS_KEY = 'visualize-inference:chapters:v1'
+const LEGACY_CHAPTERS_KEY = 'understand-cp-v2:chapters:v1'
+const RANKS_UI_KEY = 'visualize-inference:ranks-ui:v1'
+const LEGACY_RANKS_UI_KEY = 'understand-cp-v2:ranks-ui:v1'
+const PAGE_KEY = 'visualize-inference:page:v1'
+
+export type AppPage = 'parallelism' | 'hisparse'
 
 export interface SavedStatePayload {
   v: 1
@@ -143,7 +149,7 @@ export function loadInitialState(): State {
   const storage = getStorage()
   if (!storage) return preset(defaultExample)
   try {
-    const text = storage.getItem(STATE_KEY)
+    const text = storage.getItem(STATE_KEY) ?? storage.getItem(LEGACY_STATE_KEY)
     if (!text) return preset(defaultExample)
     return deserializeState(JSON.parse(text))
   } catch {
@@ -167,7 +173,7 @@ export function loadSavedChapters<T extends string>(valid: readonly T[]): T[] {
   const storage = getStorage()
   if (!storage) return [...valid]
   try {
-    const text = storage.getItem(CHAPTERS_KEY)
+    const text = storage.getItem(CHAPTERS_KEY) ?? storage.getItem(LEGACY_CHAPTERS_KEY)
     if (!text) return [...valid]
     const parsed = JSON.parse(text)
     const validSet = new Set<string>(valid)
@@ -246,7 +252,7 @@ export function loadSavedRanksUI(): SavedRanksUI {
   const storage = getStorage()
   if (!storage) return { ...defaultRanksUI, compareRefs: { ...defaultRanksUI.compareRefs } }
   try {
-    const text = storage.getItem(RANKS_UI_KEY)
+    const text = storage.getItem(RANKS_UI_KEY) ?? storage.getItem(LEGACY_RANKS_UI_KEY)
     if (!text) return { ...defaultRanksUI, compareRefs: { ...defaultRanksUI.compareRefs } }
     return deserializeRanksUI(JSON.parse(text))
   } catch {
@@ -264,13 +270,60 @@ export function saveRanksUI(ui: SavedRanksUI): void {
   }
 }
 
+export function parsePageHash(hash: string): AppPage | null {
+  const clean = hash.replace(/^#\/?/, '').split('?')[0].toLowerCase()
+  if (clean === 'hisparse') return 'hisparse'
+  if (clean === 'parallelism' || clean === 'cp') return 'parallelism'
+  return null
+}
+
+export function loadInitialPage(): AppPage {
+  if (typeof window !== 'undefined') {
+    const fromHash = parsePageHash(window.location.hash)
+    if (fromHash) return fromHash
+  }
+  const storage = getStorage()
+  if (!storage) return 'parallelism'
+  try {
+    const saved = storage.getItem(PAGE_KEY)
+    if (saved === 'hisparse' || saved === 'parallelism') return saved
+  } catch {
+    // Ignore
+  }
+  return 'parallelism'
+}
+
+export function saveActivePage(page: AppPage): void {
+  const storage = getStorage()
+  if (storage) {
+    try {
+      storage.setItem(PAGE_KEY, page)
+    } catch {
+      // Ignore
+    }
+  }
+  if (typeof window !== 'undefined') {
+    const targetHash = `#/${page}`
+    if (window.location.hash !== targetHash) {
+      try {
+        window.history.replaceState(null, '', targetHash)
+      } catch {
+        // Ignore restricted history API in sandboxed/file origins
+      }
+    }
+  }
+}
+
 export function clearSavedSession(): void {
   const storage = getStorage()
   if (!storage) return
   try {
     storage.removeItem(STATE_KEY)
+    storage.removeItem(LEGACY_STATE_KEY)
     storage.removeItem(CHAPTERS_KEY)
+    storage.removeItem(LEGACY_CHAPTERS_KEY)
     storage.removeItem(RANKS_UI_KEY)
+    storage.removeItem(LEGACY_RANKS_UI_KEY)
   } catch {
     // Ignore
   }

@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { defaultExample, preset, update } from '../state.ts'
-import { deserializeRanksUI, deserializeState, serializeState } from './storage.ts'
+import { deserializeRanksUI, deserializeState, parsePageHash, serializeState } from './storage.ts'
 
 describe('localStorage config persistence helpers', () => {
   it('round-trips customized config, kvPool, layerwise, layers, focus, and edited token IDs', () => {
@@ -92,5 +92,14 @@ describe('localStorage config persistence helpers', () => {
     })
     assert.equal(legacy.kvCompare, false)
     assert.deepEqual(legacy.compareRefs, { P: 0, D: 0, R: 0 })
+  })
+
+  it('parses URL hash routes for top-level pages cleanly', () => {
+    assert.equal(parsePageHash('#/hisparse'), 'hisparse')
+    assert.equal(parsePageHash('#hisparse'), 'hisparse')
+    assert.equal(parsePageHash('#/parallelism'), 'parallelism')
+    assert.equal(parsePageHash('#/cp'), 'parallelism')
+    assert.equal(parsePageHash('#/unknown'), null)
+    assert.equal(parsePageHash(''), null)
   })
 })

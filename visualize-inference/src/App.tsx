@@ -2,7 +2,18 @@ import { useEffect, useReducer, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { inputStage, rankLayout, stages, stepAt, validate } from './core/layout.ts'
 import { update } from './state.ts'
-import { loadInitialState, loadSavedChapters, saveChapters, saveState } from './features/storage.ts'
+import {
+  loadInitialPage,
+  loadInitialState,
+  loadSavedChapters,
+  parsePageHash,
+  saveActivePage,
+  saveChapters,
+  saveState,
+  type AppPage,
+} from './features/storage.ts'
+import { SiteNav } from './components/SiteNav.tsx'
+import { HiSparsePage } from './components/HiSparsePage.tsx'
 import { Controls } from './components/Controls.tsx'
 import { allChapters, ChapterMenu } from './components/ChapterMenu.tsx'
 import { Follow, Ranks } from './components/Ranks.tsx'
@@ -16,14 +27,14 @@ import { KvPoolDetail } from './components/KvPoolDetail.tsx'
 import { DcpStripeBoundsDetail } from './components/DcpStripeBoundsDetail.tsx'
 import './style.css'
 
-function App() {
+function ParallelismPage() {
   const [state, dispatch] = useReducer(update, undefined, loadInitialState)
   const [showProof, setProof] = useState(false)
   const [shown, setShown] = useState(() => loadSavedChapters(allChapters))
   const [resetNonce, setResetNonce] = useState(0)
   useEffect(() => { saveState(state) }, [state])
   useEffect(() => { saveChapters(shown, allChapters) }, [shown])
-  const { config,focus,token } = state
+  const { config, focus, token } = state
   const error = validate(config)
   const controls = <Controls state={state} dispatch={dispatch} error={error} explain={() => setProof(true)}
     onReset={() => { setShown(allChapters); setResetNonce(n => n + 1) }}>
@@ -32,9 +43,9 @@ function App() {
   if (error) return <>{controls}</>
 
   const sides = stages(config)
-  const stage = stepAt(sides.find(s => s.side === focus.side)!,token)
-  const rank = rankLayout(stage,focus.id)
-  const props = { stages:sides, stage, rank, state, dispatch }
+  const stage = stepAt(sides.find(s => s.side === focus.side)!, token)
+  const rank = rankLayout(stage, focus.id)
+  const props = { stages: sides, stage, rank, state, dispatch }
   return <>
     {controls}
     <MatrixViewer>
@@ -44,7 +55,7 @@ function App() {
         {shown.includes('dcpBounds') && <DcpStripeBoundsDetail stages={sides} state={state} dispatch={dispatch}/>}
         {shown.includes('kvPool') && (!config.kvPool || !shown.includes('ranks')) && <KvPoolDetail stages={sides} state={state} dispatch={dispatch}/>}
         {shown.includes('studyNotes') && <MarkdownNotes/>}
-        {shown.includes('embedding') && <TokenEmbedding s={inputStage(sides,token)} state={state} dispatch={dispatch}/>}
+        {shown.includes('embedding') && <TokenEmbedding s={inputStage(sides, token)} state={state} dispatch={dispatch}/>}
         {shown.includes('weights') && <Weights stage={stage} rank={rank}/>}
         {shown.includes('attention') && <Attention {...props}/>}
         {shown.includes('notes') && <Notes stages={sides}/>}
@@ -52,6 +63,28 @@ function App() {
       </div>
     </MatrixViewer>
     {showProof && <Proof {...props} close={() => setProof(false)}/>}
+  </>
+}
+
+function App() {
+  const [page, setPage] = useState<AppPage>(loadInitialPage)
+
+  useEffect(() => {
+    saveActivePage(page)
+  }, [page])
+
+  useEffect(() => {
+    const onHashChange = () => {
+      const parsed = parsePageHash(window.location.hash)
+      if (parsed) setPage(parsed)
+    }
+    window.addEventListener('hashchange', onHashChange)
+    return () => window.removeEventListener('hashchange', onHashChange)
+  }, [])
+
+  return <>
+    <SiteNav page={page} onChange={setPage}/>
+    {page === 'hisparse' ? <HiSparsePage/> : <ParallelismPage/>}
   </>
 }
 
