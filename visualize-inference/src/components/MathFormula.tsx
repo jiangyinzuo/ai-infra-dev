@@ -1,4 +1,4 @@
-import { memo } from 'react'
+import { Fragment, memo } from 'react'
 import { renderToString } from 'katex'
 
 export const tex = String.raw
@@ -9,4 +9,27 @@ export const MathFormula = memo(function MathFormula({ expression }: { expressio
   const html = renderToString(expression, { output:'mathml', displayMode:true })
     .replace(/<mi>([XY])<\/mi>/g, (_, symbol: string) => `<mi class="${symbol.toLowerCase()}">${symbol}</mi>`)
   return <span dangerouslySetInnerHTML={{ __html:html }}/>
+})
+
+/** Inline KaTeX MathML renderer inheriting surrounding text size and color. */
+export const InlineMath = memo(function InlineMath({ expression }: { expression: string }) {
+  const html = renderToString(expression, { output:'mathml', displayMode:false })
+  return <span className="inline-math" dangerouslySetInnerHTML={{ __html:html }}/>
+})
+
+/** Render prose containing inline `$...$` LaTeX fragments through KaTeX MathML. */
+export const MathText = memo(function MathText({ text }: { text: string }) {
+  if (!text.includes('$')) return <span className="math-text">{text}</span>
+  const parts = text.split(/(\$[^$]+\$)/g)
+  return (
+    <span className="math-text">
+      {parts.map((part, i) =>
+        part.startsWith('$') && part.endsWith('$') && part.length > 2 ? (
+          <InlineMath key={i} expression={part.slice(1, -1)} />
+        ) : (
+          <Fragment key={i}>{part}</Fragment>
+        ),
+      )}
+    </span>
+  )
 })

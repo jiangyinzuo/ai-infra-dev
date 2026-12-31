@@ -27,12 +27,18 @@ def targets(tmp_path, monkeypatch):
         (directory / "id_ed25519").write_text(f"private fixture for {host}")
         (directory / "id_ed25519.pub").write_text(f"ssh-ed25519 AAAA {host}")
     monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setattr(ssh_hosts, "windows_paths", lambda: {
-        "WINDOWS_SSH_HOME": str(windows),
-        "WINDOWS_SSH_CONFIG": str(windows / "config"),
-        "WINDOWS_SSH_CONFIG_NATIVE": r"C:\Users\Windows profile\.ssh\config",
-    })
-    resolved = cli.load_targets(SimpleNamespace(group=["suzhou", "hidevlab"], host_glob=None))
+    monkeypatch.setattr(
+        ssh_hosts,
+        "windows_paths",
+        lambda: {
+            "WINDOWS_SSH_HOME": str(windows),
+            "WINDOWS_SSH_CONFIG": str(windows / "config"),
+            "WINDOWS_SSH_CONFIG_NATIVE": r"C:\Users\Windows profile\.ssh\config",
+        },
+    )
+    resolved = cli.load_targets(
+        SimpleNamespace(group=["suzhou", "hidevlab"], host_glob=None)
+    )
     return {target["group"]: target for target in resolved}
 
 
@@ -48,14 +54,22 @@ def test_plan_displays_selected_key_sources(targets, monkeypatch, capsys, groups
     assert cli.main() == 0
     output = json.loads(capsys.readouterr().out)
     assert output["hosts"] == [
-        {"host": targets[group]["host"], "group": group, "github_proxy": group == "suzhou"}
+        {
+            "host": targets[group]["host"],
+            "group": group,
+            "github_proxy": group == "suzhou",
+        }
         for group in groups
     ]
     assert len(output["users"]) == len(groups)
     for group, user in zip(groups, output["users"]):
         public_key = targets[group]["public_key"]
         assert user["ssh_key_files"] == [
-            {"src": str(Path(public_key).with_suffix("")), "name": "id_ed25519", "mode": "0600"},
+            {
+                "src": str(Path(public_key).with_suffix("")),
+                "name": "id_ed25519",
+                "mode": "0600",
+            },
             {"src": public_key, "name": "id_ed25519.pub", "mode": "0644"},
         ]
         assert "authorized_keys" not in user
@@ -101,17 +115,23 @@ def test_apply_uses_downloaded_socat_for_proxy_hosts(
     )
 
     if uses_proxy:
-        monkeypatch.setattr(cli.subprocess, "check_output", lambda *args, **kwargs: r"C:\Users\Windows profile\.ssh\id_ed25519")
+        monkeypatch.setattr(
+            cli.subprocess,
+            "check_output",
+            lambda *args, **kwargs: r"C:\Users\Windows profile\.ssh\id_ed25519",
+        )
 
     def ansible(command, *, check):
         inventory = Path(command[command.index("-i") + 1])
         inventory_data = json.loads(inventory.read_text())["all"]
         variables = inventory_data.get("vars", {})
         host = inventory_data["children"]["target_0"]["hosts"][target["host"]]
+        assert host["ansible_python_interpreter"] == "/usr/bin/python3"
         [user] = host["managed_users"]
         assert user["authorized_keys"] == public_key.read_text()
         assert [file["src"] for file in user["ssh_key_files"]] == [
-            str(public_key.with_suffix("")), str(public_key),
+            str(public_key.with_suffix("")),
+            str(public_key),
         ]
         if uses_proxy:
             assert Path(variables["github_proxy_socat_src"]) == source

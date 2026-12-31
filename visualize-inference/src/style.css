@@ -580,6 +580,8 @@ dialog::backdrop {background:rgba(26,46,66,.36)}
 #proof summary {color:var(--q);padding:3px 0;cursor:pointer}
 .formula {background:#f1f5f9;color:#436079;font-size:14px}
 math {font-family:"TeX Gyre Termes Math","Cambria Math",math;font-size:21px;color:#153956;margin:4px auto;width:max-content}
+.math-text,.inline-math,.inline-math .katex {display:inline}
+.inline-math math {display:inline;display:inline math;font-size:1.04em;line-height:1;color:inherit;margin:0 2px;width:auto;vertical-align:baseline}
 #proof pre {background:#142e44;color:#f5fbff;line-height:1.65}
 a {color:#2157b1}
 .head-gather,.score-flow,.sp-flow,.embedding-flow {display:grid;justify-items:center;gap:4px}

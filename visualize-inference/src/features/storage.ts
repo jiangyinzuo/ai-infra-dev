@@ -11,7 +11,7 @@ const RANKS_UI_KEY = 'visualize-inference:ranks-ui:v1'
 const LEGACY_RANKS_UI_KEY = 'understand-cp-v2:ranks-ui:v1'
 const PAGE_KEY = 'visualize-inference:page:v1'
 
-export type AppPage = 'parallelism' | 'hisparse'
+export type AppPage = 'parallelism' | 'hisparse' | 'architecture' | 'kvcache-manager'
 
 export interface SavedStatePayload {
   v: 1
@@ -87,7 +87,7 @@ export function deserializeState(raw: unknown): State {
 
   const config = merged as unknown as Config
   if (!['mla', 'mha', 'gqa', 'mqa'].includes(config.model)) return fallback
-  if (!['jiu', 'du'].includes(config.corpus)) return fallback
+  if (!['jiu', 'tao'].includes(config.corpus)) return fallback
   if (!['ignore', 'mla', 'linear'].includes(config.recompute)) return fallback
   config.layers = bound(Math.round(config.layers), 1, 3)
   config.hisparseLayers = bound(Math.round(config.hisparseLayers ?? 8), 1, 30)
@@ -99,6 +99,19 @@ export function deserializeState(raw: unknown): State {
     config.hisparseTopK,
     bound(Math.round(config.hisparseHotCapacity ?? 6), 2, 12),
   )
+  config.csaCompressRatio = bound(Math.round(config.csaCompressRatio ?? 2), 2, 4)
+  config.csaTopK = bound(Math.round(config.csaTopK ?? 4), 1, 32)
+  config.gqaKvHeads = bound(Math.round(config.gqaKvHeads ?? 2), 1, Math.max(1, config.qHeads))
+  config.realContextLen = bound(Math.round(config.realContextLen ?? 32768), 64, 2097152)
+  config.realBlockSize = bound(Math.round(config.realBlockSize ?? 128), 16, 65536)
+  config.realQHeads = bound(Math.round(config.realQHeads ?? 64), 2, 256)
+  config.realGqaKvHeads = bound(Math.round(config.realGqaKvHeads ?? 8), 1, config.realQHeads)
+  config.realHeadDim = bound(Math.round(config.realHeadDim ?? 128), 32, 256)
+  config.realTpSize = bound(Math.round(config.realTpSize ?? 8), 1, 32)
+  config.realAttnLayers = bound(Math.round(config.realAttnLayers ?? 78), 1, 128)
+  config.realIndexerLayers = bound(Math.round(config.realIndexerLayers ?? 21), 0, 128)
+  config.realKdaLayers = bound(Math.round(config.realKdaLayers ?? 34), 0, 128)
+  if (config.realKvDtype !== 'bf16' && config.realKvDtype !== 'fp8') config.realKvDtype = 'bf16'
   config.tokens = bound(Math.round(config.tokens), 1, corpusLength(config.corpus))
   if (config.tp === 1) config.sp = false
   if (config.decodeTP === 1) config.decodeSP = false
@@ -282,6 +295,10 @@ export function saveRanksUI(ui: SavedRanksUI): void {
 export function parsePageHash(hash: string): AppPage | null {
   const clean = hash.replace(/^#\/?/, '').split('?')[0].toLowerCase()
   if (clean === 'hisparse') return 'hisparse'
+  if (clean === 'architecture' || clean === 'model') return 'architecture'
+  if (clean === 'kvcache-manager' || clean === 'kvmanager' || clean === 'kv-manager' || clean === 'kv') {
+    return 'kvcache-manager'
+  }
   if (clean === 'parallelism' || clean === 'cp') return 'parallelism'
   return null
 }
@@ -295,7 +312,10 @@ export function loadInitialPage(): AppPage {
   if (!storage) return 'parallelism'
   try {
     const saved = storage.getItem(PAGE_KEY)
-    if (saved === 'hisparse' || saved === 'parallelism') return saved
+    if (saved === 'kvmanager') return 'kvcache-manager'
+    if (saved === 'hisparse' || saved === 'parallelism' || saved === 'architecture' || saved === 'kvcache-manager') {
+      return saved
+    }
   } catch {
     // Ignore
   }

@@ -26,6 +26,24 @@ export function SiteNav({ page, onChange }: { page: AppPage; onChange: (next: Ap
         >
           HiSparse
         </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={page === 'architecture'}
+          className={`${styles.tab}${page === 'architecture' ? ` ${styles.tabActive}` : ''}`}
+          onClick={() => onChange('architecture')}
+        >
+          模型结构
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={page === 'kvcache-manager'}
+          className={`${styles.tab}${page === 'kvcache-manager' ? ` ${styles.tabActive}` : ''}`}
+          onClick={() => onChange('kvcache-manager')}
+        >
+          KV Cache 管理
+        </button>
       </div>
     </nav>
   )

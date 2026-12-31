@@ -122,7 +122,7 @@ def load_targets(args):
                     "host": host,
                     "ssh": str(Path(__file__).resolve().parent / "ssh2"),
                     "ssh_config": expand(source.ssh_config),
-                    "python": "python3",
+                    "python": "/usr/bin/python3",
                     "public_key": expand(source.public_key),
                     "config": str(config),
                     "password_method": source.password_method,

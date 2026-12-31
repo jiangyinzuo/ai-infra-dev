@@ -97,9 +97,49 @@ describe('localStorage config persistence helpers', () => {
   it('parses URL hash routes for top-level pages cleanly', () => {
     assert.equal(parsePageHash('#/hisparse'), 'hisparse')
     assert.equal(parsePageHash('#hisparse'), 'hisparse')
+    assert.equal(parsePageHash('#/architecture'), 'architecture')
+    assert.equal(parsePageHash('#model'), 'architecture')
+    assert.equal(parsePageHash('#/kvcache-manager'), 'kvcache-manager')
+    assert.equal(parsePageHash('#/kvmanager'), 'kvcache-manager')
+    assert.equal(parsePageHash('#/kv-manager'), 'kvcache-manager')
     assert.equal(parsePageHash('#/parallelism'), 'parallelism')
     assert.equal(parsePageHash('#/cp'), 'parallelism')
     assert.equal(parsePageHash('#/unknown'), null)
     assert.equal(parsePageHash(''), null)
+  })
+
+  it('round-trips global architecture head/CSA and real-scale KV fields cleanly', () => {
+    let state = preset(defaultExample)
+    state = update(state, {
+      type: 'configure',
+      changes: {
+        qHeads: 12,
+        gqaKvHeads: 4,
+        csaCompressRatio: 3,
+        csaTopK: 6,
+        realContextLen: 1048576,
+        realBlockSize: 11776,
+        realQHeads: 64,
+        realGqaKvHeads: 8,
+        realHeadDim: 128,
+        realTpSize: 16,
+        realAttnLayers: 78,
+        realIndexerLayers: 21,
+        realKdaLayers: 34,
+        realKvDtype: 'fp8',
+      },
+    })
+    const restored = deserializeState(JSON.parse(JSON.stringify(serializeState(state))))
+    assert.equal(restored.config.qHeads, 12)
+    assert.equal(restored.config.gqaKvHeads, 4)
+    assert.equal(restored.config.csaCompressRatio, 3)
+    assert.equal(restored.config.csaTopK, 6)
+    assert.equal(restored.config.realContextLen, 1048576)
+    assert.equal(restored.config.realBlockSize, 11776)
+    assert.equal(restored.config.realTpSize, 16)
+    assert.equal(restored.config.realAttnLayers, 78)
+    assert.equal(restored.config.realIndexerLayers, 21)
+    assert.equal(restored.config.realKdaLayers, 34)
+    assert.equal(restored.config.realKvDtype, 'fp8')
   })
 })

@@ -14,6 +14,8 @@ import {
 } from './features/storage.ts'
 import { SiteNav } from './components/SiteNav.tsx'
 import { HiSparsePage } from './components/HiSparsePage.tsx'
+import { ModelArchitecturePage } from './components/ModelArchitecturePage.tsx'
+import { KvManagerPage } from './components/KvManagerPage.tsx'
 import { Controls } from './components/Controls.tsx'
 import { allChapters, ChapterMenu } from './components/ChapterMenu.tsx'
 import { Follow, Ranks } from './components/Ranks.tsx'
@@ -84,7 +86,11 @@ function App() {
     <SiteNav page={page} onChange={setPage}/>
     {page === 'hisparse'
       ? <HiSparsePage state={state} dispatch={dispatch}/>
-      : <ParallelismPage state={state} dispatch={dispatch}/>}
+      : page === 'architecture'
+        ? <ModelArchitecturePage state={state} dispatch={dispatch}/>
+        : page === 'kvcache-manager'
+          ? <KvManagerPage state={state} dispatch={dispatch}/>
+          : <ParallelismPage state={state} dispatch={dispatch}/>}
   </>
 }
 

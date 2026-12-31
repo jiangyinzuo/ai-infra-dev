@@ -3,7 +3,10 @@ import { bound, pageSize } from './format.ts'
 import { corpusLength, defaultVocabSize, poemLength, sampleTokens, type TokenInput } from './core/tokens.ts'
 
 const initial: Config = {
-  ...defaultDims, model:'mla', corpus:'jiu', qHeads:8, kvHeads:1, tokens:16, reqStartToken:0, reqEndToken:15, vocabSize:defaultVocabSize, split:true,
+  ...defaultDims, model:'mla', corpus:'jiu', qHeads:8, kvHeads:1, gqaKvHeads:2, csaCompressRatio:2, csaTopK:4,
+  realContextLen:32768, realBlockSize:128, realQHeads:64, realGqaKvHeads:8, realHeadDim:128, realTpSize:8,
+  realAttnLayers:78, realIndexerLayers:21, realKdaLayers:34, realKvDtype:'bf16',
+  tokens:16, reqStartToken:0, reqEndToken:15, vocabSize:defaultVocabSize, split:true,
   kvPool:false, layerwise:false, hisparse:false, hisparseSharedHost:false, hisparseLayers:8, hisparseIndexGroupSize:4,
   hisparseGpuSpareBlocks:1, hisparseHostPrefixBlocks:0, hisparseTopK:3, hisparseHotCapacity:6,
   layers:1, recompute:'mla', dp:2, tp:2, pcp:2, dcp:4, sp:false, blockSize:2, interleave:2,
@@ -119,6 +122,27 @@ export function update(state: State, action: Action): State {
     c.kvHeads = c.qHeads
   } else if ('kvHeads' in changes && c.kvHeads >= 1) {
     c.model = c.kvHeads === c.qHeads ? 'mha' : c.kvHeads > 1 ? 'gqa' : 'mqa'
+  }
+  // Keep global gqaKvHeads synchronized with GQA kvHeads across pages.
+  if ('kvHeads' in changes && c.kvHeads > 1 && c.kvHeads < c.qHeads && c.qHeads % c.kvHeads === 0) {
+    c.gqaKvHeads = c.kvHeads
+  } else if ('gqaKvHeads' in changes && c.model === 'gqa' && c.gqaKvHeads > 1 && c.gqaKvHeads < c.qHeads && c.qHeads % c.gqaKvHeads === 0) {
+    c.kvHeads = c.gqaKvHeads
+  }
+  if (Number.isInteger(c.qHeads) && c.qHeads >= 2) {
+    const validDivs: number[] = []
+    for (let h = 2; h < c.qHeads; h++) {
+      if (c.qHeads % h === 0) validDivs.push(h)
+    }
+    if (validDivs.length > 0 && !validDivs.includes(c.gqaKvHeads)) {
+      let best = validDivs[0]
+      for (const d of validDivs) {
+        if (Math.abs(d - c.gqaKvHeads) < Math.abs(best - c.gqaKvHeads)) best = d
+      }
+      c.gqaKvHeads = best
+    } else if (validDivs.length === 0) {
+      c.gqaKvHeads = 1
+    }
   }
   if (c.tp === 1) c.sp = false
   if (c.decodeTP === 1) c.decodeSP = false

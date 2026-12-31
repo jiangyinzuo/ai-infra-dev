@@ -1,6 +1,6 @@
 # AI Infra Dev
 
-vLLM-Ascend, vLLM等大模型推理引擎的个人开发环境。
+vLLM-Ascend, vLLM等大模型推理引擎的个人开发环境。每个子文件夹都有自己的AGENTS.md。
 
 两个重要脚本：
 ```bash

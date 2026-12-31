@@ -37,6 +37,23 @@ export type Config = typeof defaultDims & {
   hisparseTopK: number
   /** Internal HiSparse input: per-request Hot cache slot capacity C (`device_buffer_size`, must satisfy C >= K) */
   hisparseHotCapacity: number
+  /** Global shared GQA KV head count (preserved even when `model` is MLA/MQA/MHA on other tabs) */
+  gqaKvHeads: number
+  /** Global shared CSA token-dimension compression ratio r (r tokens -> 1 compressed KV slot) */
+  csaCompressRatio: number
+  /** Global shared CSA Decode sparse Top-K compressed slots attended per query */
+  csaTopK: number
+  /** Global shared real-scale KV parameters (shared by Model Architecture & KV Cache Manager) */
+  realContextLen: number
+  realBlockSize: number
+  realQHeads: number
+  realGqaKvHeads: number
+  realHeadDim: number
+  realTpSize: number
+  realAttnLayers: number
+  realIndexerLayers: number
+  realKdaLayers: number
+  realKvDtype: 'bf16' | 'fp8'
   layers: number
   recompute: 'ignore' | 'mla' | 'linear'
   tokens: number
@@ -85,7 +102,10 @@ const maxInput = 2147483647
 // 教学用小矩阵。上限只约束页面显示，和模型、硬件能支持的维度无关。
 export const defaultDims = { hidden: 8, qRank: 4, kvRank: 4, nope: 2, rope: 2, valueDim: 2, headDim: 4 }
 export const limits = { hidden:32, qRank:16, kvRank:16, nope:8, rope:8, valueDim:8, headDim:8,
-  tokens:poemLength, vocabSize:maxInput, qHeads:16, kvHeads:16, dp:8, tp:16, pcp:8, dcp:16,
+  tokens:poemLength, vocabSize:maxInput, qHeads:16, kvHeads:16, gqaKvHeads:16, csaCompressRatio:4, csaTopK:32,
+  realContextLen:2097152, realBlockSize:65536, realQHeads:256, realGqaKvHeads:64, realHeadDim:256, realTpSize:32,
+  realAttnLayers:128, realIndexerLayers:128, realKdaLayers:128,
+  dp:8, tp:16, pcp:8, dcp:16,
   hisparseLayers:30, hisparseGpuSpareBlocks:32, hisparseHostPrefixBlocks:32, hisparseTopK:8, hisparseHotCapacity:12 }
 
 export function dimensions(config: Config) {
@@ -271,6 +291,18 @@ export function validate(config: Config) {
     config.hisparseHotCapacity < config.hisparseTopK
   ) {
     return `HiSparse 要求 Hot 容量 C（${config.hisparseHotCapacity}）≥ 稀疏 Top-K（${config.hisparseTopK}）（vLLM runtime.py: device_buffer_size >= max_decode_query_len * index_topk，默认 (max_query_len+1)*K）。`
+  }
+  if (
+    config.csaCompressRatio !== undefined &&
+    (!Number.isInteger(config.csaCompressRatio) || config.csaCompressRatio < 2 || config.csaCompressRatio > limits.csaCompressRatio)
+  ) {
+    return `CSA 压缩比 r 应为 2 到 ${limits.csaCompressRatio} 之间的整数。`
+  }
+  if (
+    config.csaTopK !== undefined &&
+    (!Number.isInteger(config.csaTopK) || config.csaTopK < 1 || config.csaTopK > limits.csaTopK)
+  ) {
+    return `CSA 稀疏 Top-K 应为 1 到 ${limits.csaTopK} 之间的整数。`
   }
   for (const stage of stages(config)) {
     const { tp, pcp, dcp, qHeads, kvHeads, model } = stage

@@ -1,0 +1,53 @@
+.anchor {
+  display: inline;
+  cursor: help;
+  text-decoration-line: underline;
+  text-decoration-style: dotted;
+  text-decoration-color: rgba(100, 116, 139, 0.6);
+  text-underline-offset: 3px;
+}
+
+.anchor:hover,
+.anchor:focus-visible {
+  text-decoration-color: #1d4ed8;
+  outline: none;
+}
+
+.anchorBlock {
+  display: grid;
+  width: 100%;
+  cursor: help;
+  border-radius: 4px;
+}
+
+.anchorBlock:hover,
+.anchorBlock:focus-visible {
+  background: rgba(29, 78, 216, 0.06);
+  outline: none;
+}
+
+.popover {
+  position: fixed;
+  z-index: 9999;
+  max-width: min(460px, calc(100vw - 24px));
+  padding: 7px 10px;
+  border-radius: 7px;
+  background: #0f172a;
+  color: #f8fafc;
+  border: 1px solid #334155;
+  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.28);
+  font-family: ui-monospace, Consolas, 'Liberation Mono', monospace;
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: pre-line;
+  pointer-events: none;
+  text-align: left;
+}
+
+.above {
+  transform: translate(-50%, -100%);
+}
+
+.below {
+  transform: translate(-50%, 0);
+}
