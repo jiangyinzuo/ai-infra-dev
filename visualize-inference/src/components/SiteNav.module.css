@@ -41,7 +41,7 @@
 
 .tab {
   display: inline-flex;
-  align-items: baseline;
+  align-items: center;
   gap: 7px;
   height: 36px;
   padding: 0 14px;

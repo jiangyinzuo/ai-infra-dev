@@ -5,7 +5,7 @@ import { clearSavedSession } from '../features/storage.ts'
 import { MarkdownNotes } from './MarkdownNotes.tsx'
 import styles from './Controls.module.css'
 
-type NumberKey = Exclude<keyof Config,'model'|'corpus'|'split'|'kvPool'|'layerwise'|'hisparse'|'layers'|'sp'|'decodeSP'|'recompute'>
+type NumberKey = Exclude<keyof Config,'model'|'corpus'|'split'|'kvPool'|'layerwise'|'hisparse'|'hisparseSharedHost'|'layers'|'sp'|'decodeSP'|'recompute'>
 const models: Model[] = ['mla','gqa','mqa','mha']
 
 function Frac({

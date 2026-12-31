@@ -4,8 +4,10 @@ import { corpusLength, defaultVocabSize, poemLength, sampleTokens, type TokenInp
 
 const initial: Config = {
   ...defaultDims, model:'mla', corpus:'jiu', qHeads:8, kvHeads:1, tokens:16, reqStartToken:0, reqEndToken:15, vocabSize:defaultVocabSize, split:true,
-  kvPool:false, layerwise:false, hisparse:false, layers:1, recompute:'mla', tp:2, pcp:2, dcp:4, sp:false, blockSize:2, interleave:2,
-  decodeTP:2, decodePCP:1, decodeDCP:1, decodeSP:false, decodeBlockSize:2, decodeInterleave:2,
+  kvPool:false, layerwise:false, hisparse:false, hisparseSharedHost:false, hisparseLayers:8, hisparseIndexGroupSize:4,
+  hisparseGpuSpareBlocks:1, hisparseHostPrefixBlocks:0, hisparseTopK:3, hisparseHotCapacity:6,
+  layers:1, recompute:'mla', dp:2, tp:2, pcp:2, dcp:4, sp:false, blockSize:2, interleave:2,
+  decodeDP:2, decodeTP:2, decodePCP:1, decodeDCP:1, decodeSP:false, decodeBlockSize:2, decodeInterleave:2,
 }
 
 type Example = { title: string; config: Partial<Config>; token?: number; head?: number }

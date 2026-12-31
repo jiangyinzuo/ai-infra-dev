@@ -1,7 +1,7 @@
 import { useEffect, useReducer, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { inputStage, rankLayout, stages, stepAt, validate } from './core/layout.ts'
-import { update } from './state.ts'
+import { update, type Dispatch, type State } from './state.ts'
 import {
   loadInitialPage,
   loadInitialState,
@@ -27,12 +27,10 @@ import { KvPoolDetail } from './components/KvPoolDetail.tsx'
 import { DcpStripeBoundsDetail } from './components/DcpStripeBoundsDetail.tsx'
 import './style.css'
 
-function ParallelismPage() {
-  const [state, dispatch] = useReducer(update, undefined, loadInitialState)
+function ParallelismPage({ state, dispatch }: { state: State; dispatch: Dispatch }) {
   const [showProof, setProof] = useState(false)
   const [shown, setShown] = useState(() => loadSavedChapters(allChapters))
   const [resetNonce, setResetNonce] = useState(0)
-  useEffect(() => { saveState(state) }, [state])
   useEffect(() => { saveChapters(shown, allChapters) }, [shown])
   const { config, focus, token } = state
   const error = validate(config)
@@ -67,11 +65,11 @@ function ParallelismPage() {
 }
 
 function App() {
+  const [state, dispatch] = useReducer(update, undefined, loadInitialState)
   const [page, setPage] = useState<AppPage>(loadInitialPage)
 
-  useEffect(() => {
-    saveActivePage(page)
-  }, [page])
+  useEffect(() => { saveState(state) }, [state])
+  useEffect(() => { saveActivePage(page) }, [page])
 
   useEffect(() => {
     const onHashChange = () => {
@@ -84,7 +82,9 @@ function App() {
 
   return <>
     <SiteNav page={page} onChange={setPage}/>
-    {page === 'hisparse' ? <HiSparsePage/> : <ParallelismPage/>}
+    {page === 'hisparse'
+      ? <HiSparsePage state={state} dispatch={dispatch}/>
+      : <ParallelismPage state={state} dispatch={dispatch}/>}
   </>
 }
 

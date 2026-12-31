@@ -90,6 +90,15 @@ export function deserializeState(raw: unknown): State {
   if (!['jiu', 'du'].includes(config.corpus)) return fallback
   if (!['ignore', 'mla', 'linear'].includes(config.recompute)) return fallback
   config.layers = bound(Math.round(config.layers), 1, 3)
+  config.hisparseLayers = bound(Math.round(config.hisparseLayers ?? 8), 1, 30)
+  config.hisparseIndexGroupSize = config.hisparseIndexGroupSize === 1 ? 1 : 4
+  config.hisparseGpuSpareBlocks = bound(Math.round(config.hisparseGpuSpareBlocks ?? 1), 0, 32)
+  config.hisparseHostPrefixBlocks = bound(Math.round(config.hisparseHostPrefixBlocks ?? 0), 0, 32)
+  config.hisparseTopK = bound(Math.round(config.hisparseTopK ?? 3), 1, 8)
+  config.hisparseHotCapacity = Math.max(
+    config.hisparseTopK,
+    bound(Math.round(config.hisparseHotCapacity ?? 6), 2, 12),
+  )
   config.tokens = bound(Math.round(config.tokens), 1, corpusLength(config.corpus))
   if (config.tp === 1) config.sp = false
   if (config.decodeTP === 1) config.decodeSP = false

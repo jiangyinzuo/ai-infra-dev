@@ -26,6 +26,17 @@ export type Config = typeof defaultDims & {
   kvPool: boolean
   layerwise: boolean
   hisparse: boolean
+  hisparseSharedHost: boolean
+  hisparseLayers: number
+  hisparseIndexGroupSize: number
+  /** Internal HiSparse input: non-tail blocks surviving in GPU BlockPool (unpin tail-first / _promote_imported_pages) */
+  hisparseGpuSpareBlocks: number
+  /** Internal HiSparse input: local Host prefix cache hit blocks (record_host_prefix_hit / _revive_gpu_copies) */
+  hisparseHostPrefixBlocks: number
+  /** Internal HiSparse input: sparse attention top-k per query (`index_topk`, width of `global_indices[R, K]`) */
+  hisparseTopK: number
+  /** Internal HiSparse input: per-request Hot cache slot capacity C (`device_buffer_size`, must satisfy C >= K) */
+  hisparseHotCapacity: number
   layers: number
   recompute: 'ignore' | 'mla' | 'linear'
   tokens: number
@@ -34,12 +45,14 @@ export type Config = typeof defaultDims & {
   vocabSize: number
   qHeads: number
   kvHeads: number
+  dp: number
   tp: number
   pcp: number
   dcp: number
   blockSize: number
   interleave: number
   sp: boolean
+  decodeDP: number
   decodeTP: number
   decodePCP: number
   decodeDCP: number
@@ -72,7 +85,8 @@ const maxInput = 2147483647
 // 教学用小矩阵。上限只约束页面显示，和模型、硬件能支持的维度无关。
 export const defaultDims = { hidden: 8, qRank: 4, kvRank: 4, nope: 2, rope: 2, valueDim: 2, headDim: 4 }
 export const limits = { hidden:32, qRank:16, kvRank:16, nope:8, rope:8, valueDim:8, headDim:8,
-  tokens:poemLength, vocabSize:maxInput, qHeads:16, kvHeads:16, tp:16, pcp:8, dcp:16 }
+  tokens:poemLength, vocabSize:maxInput, qHeads:16, kvHeads:16, dp:8, tp:16, pcp:8, dcp:16,
+  hisparseLayers:30, hisparseGpuSpareBlocks:32, hisparseHostPrefixBlocks:32, hisparseTopK:8, hisparseHotCapacity:12 }
 
 export function dimensions(config: Config) {
   const { hidden, qRank, kvRank, nope, rope, valueDim, headDim } = config
@@ -221,6 +235,43 @@ export function validate(config: Config) {
       return labels[key] + ' 应为 1 到 ' + limits[key] + ' 之间的整数。'
     }
   }
+  if (
+    config.hisparseLayers !== undefined &&
+    (!Number.isInteger(config.hisparseLayers) || config.hisparseLayers < 1 || config.hisparseLayers > limits.hisparseLayers)
+  ) {
+    return `HiSparse Layers 应为 1 到 ${limits.hisparseLayers} 之间的整数。`
+  }
+  if (
+    config.hisparseGpuSpareBlocks !== undefined &&
+    (!Number.isInteger(config.hisparseGpuSpareBlocks) || config.hisparseGpuSpareBlocks < 0 || config.hisparseGpuSpareBlocks > limits.hisparseGpuSpareBlocks)
+  ) {
+    return `BlockPool 留存/晋升非尾页数应为 0 到 ${limits.hisparseGpuSpareBlocks} 之间的整数。`
+  }
+  if (
+    config.hisparseHostPrefixBlocks !== undefined &&
+    (!Number.isInteger(config.hisparseHostPrefixBlocks) || config.hisparseHostPrefixBlocks < 0 || config.hisparseHostPrefixBlocks > limits.hisparseHostPrefixBlocks)
+  ) {
+    return `Host 前缀命中块数应为 0 到 ${limits.hisparseHostPrefixBlocks} 之间的整数。`
+  }
+  if (
+    config.hisparseTopK !== undefined &&
+    (!Number.isInteger(config.hisparseTopK) || config.hisparseTopK < 1 || config.hisparseTopK > limits.hisparseTopK)
+  ) {
+    return `稀疏 Top-K (index_topk) 应为 1 到 ${limits.hisparseTopK} 之间的整数。`
+  }
+  if (
+    config.hisparseHotCapacity !== undefined &&
+    (!Number.isInteger(config.hisparseHotCapacity) || config.hisparseHotCapacity < 2 || config.hisparseHotCapacity > limits.hisparseHotCapacity)
+  ) {
+    return `Hot 槽位容量 C 应为 2 到 ${limits.hisparseHotCapacity} 之间的整数。`
+  }
+  if (
+    config.hisparseTopK !== undefined &&
+    config.hisparseHotCapacity !== undefined &&
+    config.hisparseHotCapacity < config.hisparseTopK
+  ) {
+    return `HiSparse 要求 Hot 容量 C（${config.hisparseHotCapacity}）≥ 稀疏 Top-K（${config.hisparseTopK}）（vLLM runtime.py: device_buffer_size >= max_decode_query_len * index_topk，默认 (max_query_len+1)*K）。`
+  }
   for (const stage of stages(config)) {
     const { tp, pcp, dcp, qHeads, kvHeads, model } = stage
     const side = { P: 'Prefill 端', D: 'Decode 端', R: '混部实例' }[stage.side]
@@ -261,6 +312,12 @@ export function validate(config: Config) {
       }
       return `${side}：DCP 必须在持有相同 KV 头的副本卡之间切 token。当前 KV heads=${kvHeads}，TP=${tp}，每个 KV 头在 TP 内只有 ${tpCopies} 份副本，无法跨 ${tpPerGroup} 张 TP 卡切 DCP！`
     }
+  }
+  if (!Number.isInteger(config.dp) || config.dp < 1 || config.dp > limits.dp) {
+    return `${config.split ? 'Prefill 端' : '混部实例'}的 DP 应为 1 到 ${limits.dp} 之间的整数。`
+  }
+  if (config.split && (!Number.isInteger(config.decodeDP) || config.decodeDP < 1 || config.decodeDP > limits.dp)) {
+    return `Decode 端的 DP 应为 1 到 ${limits.dp} 之间的整数。`
   }
   if (!Number.isInteger(config.reqStartToken) || config.reqStartToken < 0 || config.reqStartToken > config.tokens) {
     return `req.start_token 应为 0 到 ${config.tokens}（Num Tokens）之间的整数。`

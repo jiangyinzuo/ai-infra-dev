@@ -5,7 +5,6 @@ export function SiteNav({ page, onChange }: { page: AppPage; onChange: (next: Ap
   return (
     <nav className={styles.nav} aria-label="页面导航">
       <div className={styles.brand}>
-        <span className={styles.badge}>VISUALIZE</span>
         <strong>推理引擎可视化</strong>
       </div>
       <div className={styles.tabs} role="tablist" aria-label="功能页面">
@@ -16,8 +15,7 @@ export function SiteNav({ page, onChange }: { page: AppPage; onChange: (next: Ap
           className={`${styles.tab}${page === 'parallelism' ? ` ${styles.tabActive}` : ''}`}
           onClick={() => onChange('parallelism')}
         >
-          <span>并行与 KV 分布</span>
-          <small>TP / SP / PCP / DCP</small>
+          并行与 KV 分布
         </button>
         <button
           type="button"
@@ -26,8 +24,7 @@ export function SiteNav({ page, onChange }: { page: AppPage; onChange: (next: Ap
           className={`${styles.tab}${page === 'hisparse' ? ` ${styles.tabActive}` : ''}`}
           onClick={() => onChange('hisparse')}
         >
-          <span>HiSparse 入门图解</span>
-          <small>结构 · 流程 · 算子</small>
+          HiSparse
         </button>
       </div>
     </nav>

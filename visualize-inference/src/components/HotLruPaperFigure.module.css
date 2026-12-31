@@ -1,0 +1,589 @@
+/* Strict monochrome systems-paper figure + 2 subtle semantic accents (blue = hit, amber = miss/refill) */
+.paperFig {
+  margin: 0;
+  padding: 14px 16px 12px;
+  border-radius: 6px;
+  background: #ffffff;
+  border: 1px solid #94a3b8;
+  color: #1e293b;
+  display: grid;
+  gap: 10px;
+}
+
+.figCap {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-bottom: 8px;
+  border-bottom: 1.5px solid #334155;
+}
+
+.capLeft {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.figNum {
+  font-family: Georgia, "Times New Roman", serif;
+  font-style: italic;
+  font-weight: 700;
+  font-size: 13.5px;
+  color: #0f172a;
+}
+
+.capLeft strong {
+  font-size: 14px;
+  color: #0f172a;
+}
+
+.capScope {
+  font-size: 12px;
+  color: #475569;
+}
+
+.capKernel {
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 11.5px;
+  color: #334155;
+  background: #f1f5f9;
+  padding: 1px 6px;
+  border: 1px solid #cbd5e1;
+  border-radius: 3px;
+}
+
+/* Explicit Memory-Domain Frames: Host DRAM vs NPU HBM vs On-Chip UB */
+.domainDram {
+  padding: 10px 12px;
+  border: 1.5px dashed #475569;
+  border-radius: 4px;
+  background: #f8fafc;
+  display: grid;
+  gap: 8px;
+}
+
+.domainHbm {
+  padding: 10px 12px;
+  border: 1.5px solid #1e293b;
+  border-radius: 4px;
+  background: #ffffff;
+  display: grid;
+  gap: 10px;
+}
+
+.domainUb {
+  padding: 7px 9px;
+  border: 1.5px dotted #334155;
+  border-radius: 3px;
+  background: #f8fafc;
+  display: grid;
+  gap: 5px;
+}
+
+.domainHeader,
+.domainUbHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.domainTagDram,
+.domainTagHbm,
+.domainTagUb {
+  display: inline-block;
+  padding: 1px 7px;
+  border-radius: 3px;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.domainTagDram {
+  background: #e2e8f0;
+  color: #1e293b;
+  border: 1px solid #94a3b8;
+}
+
+.domainTagHbm {
+  background: #1e293b;
+  color: #ffffff;
+}
+
+.domainTagUb {
+  background: #f1f5f9;
+  color: #0f172a;
+  border: 1px solid #64748b;
+  font-size: 11px;
+}
+
+.domainSub,
+.domainUbHead span:last-child {
+  font-size: 11px;
+  color: #475569;
+}
+
+.dramGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+/* Cross-Tier Bus Strip */
+.busRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 4px 10px;
+  border-top: 1px dashed #cbd5e1;
+  border-bottom: 1px dashed #cbd5e1;
+  background: #ffffff;
+  font-size: 11px;
+  color: #475569;
+}
+
+.busItem code,
+.busItemActive code,
+.busItemMuted code {
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 10.5px;
+  color: #0f172a;
+}
+
+.busItemActive {
+  color: #92400e;
+  font-weight: 700;
+}
+
+.busItemMuted {
+  color: #94a3b8;
+}
+
+/* 3-column academic pipeline inside NPU HBM */
+.hbmGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 48px minmax(0, 1.18fr) 48px minmax(0, 1fr);
+  gap: 6px;
+  align-items: stretch;
+}
+
+.col {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.colHead {
+  font-size: 12px;
+  font-weight: 700;
+  color: #0f172a;
+  padding-bottom: 4px;
+  border-bottom: 1px solid #cbd5e1;
+}
+
+.colArrow {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  text-align: center;
+  color: #475569;
+}
+
+.colArrow span {
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 10px;
+  line-height: 1.2;
+}
+
+.colArrow b {
+  font-size: 18px;
+  line-height: 1;
+  color: #334155;
+}
+
+.downArrow {
+  text-align: center;
+  font-size: 11px;
+  color: #475569;
+  line-height: 1.2;
+}
+
+.box {
+  padding: 7px 9px;
+  background: #ffffff;
+  border: 1px solid #64748b;
+  border-radius: 3px;
+  display: grid;
+  gap: 5px;
+}
+
+.boxTitle {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.boxTitle code {
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.boxTitle span {
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 10px;
+  color: #64748b;
+}
+
+.boxLine,
+.boxNote {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: #334155;
+}
+
+.boxLine code,
+.boxNote code,
+.figFoot code {
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 10.5px;
+  color: #0f172a;
+  background: #f1f5f9;
+  padding: 0 3px;
+  border-radius: 2px;
+}
+
+.badgeMissInline {
+  background: #fef3c7 !important;
+  color: #92400e !important;
+  border: 1px solid #d97706;
+  font-weight: 700;
+}
+
+.badgeIdleInline {
+  background: #f1f5f9 !important;
+  color: #64748b !important;
+}
+
+.formula {
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 9.8px;
+  color: #0f172a;
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  padding: 3px 5px;
+  border-radius: 2px;
+  white-space: nowrap;
+  overflow-x: auto;
+}
+
+/* Live global_indices token strip — same 3-tone system (ink / blue / amber) */
+.tokenLiveRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.tokRes,
+.tokHit,
+.tokMiss,
+.tokOver {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 2px;
+  border: 1px solid;
+}
+
+.tokRes { background: #1e293b; border-color: #0f172a; color: #ffffff; }
+.tokHit { background: #eff6ff; border-color: #1d4ed8; color: #1e40af; }
+.tokMiss { background: #fef3c7; border-color: #b45309; color: #92400e; }
+.tokOver { background: #ffffff; border: 1.5px dashed #991b1b; color: #991b1b; }
+
+/* Live UB Open-Addressing Linear-Probing Hash Table */
+.ubHashScroll {
+  overflow-x: auto;
+}
+
+.ubHashTbl {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 10px;
+  text-align: center;
+  background: #ffffff;
+}
+
+.ubHashTbl th,
+.ubHashTbl td {
+  border: 1px solid #94a3b8;
+  padding: 2px 3px;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+.ubHashTbl thead th {
+  background: #f1f5f9;
+  color: #334155;
+  font-weight: 700;
+}
+
+.ubHashTbl th:first-child {
+  background: #f8fafc;
+  color: #475569;
+  font-weight: 600;
+  text-align: left;
+  width: 56px;
+}
+
+.ubProbeHead {
+  background: #e2e8f0 !important;
+  color: #0f172a !important;
+}
+
+.probeNote {
+  display: block;
+  font-size: 8.5px;
+  font-weight: 600;
+  color: #475569;
+  line-height: 1.1;
+}
+
+.ubOverCell {
+  background: #ffffff;
+  color: #991b1b;
+  font-weight: 700;
+  border: 1.5px dashed #991b1b !important;
+}
+
+/* Crisp textbook data-structure tables */
+.tbl {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 11px;
+  text-align: center;
+}
+
+.tbl th,
+.tbl td {
+  border: 1px solid #94a3b8;
+  padding: 2px 4px;
+  line-height: 1.35;
+}
+
+.tbl thead th {
+  background: #f1f5f9;
+  color: #334155;
+  font-weight: 600;
+}
+
+.tbl tbody th {
+  background: #f8fafc;
+  color: #475569;
+  font-weight: 600;
+  text-align: left;
+  width: 62px;
+}
+
+.cellNull {
+  color: #94a3b8;
+  background: #fafafa;
+}
+
+.cellBefore {
+  color: #64748b;
+  background: #f8fafc;
+}
+
+.cellRes {
+  background: #f8fafc;
+  color: #334155;
+}
+
+.cellResActive {
+  background: #e2e8f0;
+  color: #0f172a;
+  font-weight: 700;
+}
+
+.cellColdHit {
+  background: #f1f5f9;
+  color: #0f172a;
+  font-weight: 700;
+}
+
+.cellTag {
+  background: #eff6ff;
+  color: #1e40af;
+  font-weight: 700;
+}
+
+.cellRefill {
+  background: #fef3c7;
+  color: #92400e;
+  font-weight: 700;
+}
+
+.evictNote {
+  display: block;
+  font-size: 9px;
+  font-weight: 600;
+  color: #92400e;
+  line-height: 1.1;
+}
+
+.cellLru {
+  background: #f1f5f9;
+  color: #0f172a;
+  font-weight: 700;
+  text-decoration: underline;
+}
+
+.cellMru {
+  background: #eff6ff;
+  color: #1e40af;
+  font-weight: 700;
+}
+
+.cellPage {
+  background: #f8fafc;
+  color: #0f172a;
+  font-weight: 700;
+}
+
+.muted {
+  color: #94a3b8;
+}
+
+/* LRU axis & 3-segment partition invariant */
+.lruAxis {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 10px;
+  font-weight: 600;
+  color: #475569;
+}
+
+.lruPartition {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  border: 1px solid #94a3b8;
+  font-size: 10px;
+  text-align: center;
+}
+
+.lruPartition span {
+  padding: 2px 3px;
+  border-right: 1px solid #cbd5e1;
+  color: #334155;
+  background: #f8fafc;
+}
+
+.lruPartition span:last-child {
+  border-right: none;
+}
+
+.partMiss {
+  background: #fef3c7 !important;
+  color: #92400e !important;
+  font-weight: 600;
+}
+
+.partHit {
+  background: #eff6ff !important;
+  color: #1e40af !important;
+  font-weight: 600;
+}
+
+.overflowWarn {
+  color: #991b1b;
+  font-weight: 700;
+}
+
+/* HMA Physical Backing Pages */
+.hmaGrid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.hmaPage {
+  flex: 1 1 100px;
+  border: 1px solid #94a3b8;
+  border-radius: 2px;
+  background: #ffffff;
+}
+
+.hmaPageHead {
+  padding: 2px 5px;
+  background: #f1f5f9;
+  border-bottom: 1px solid #cbd5e1;
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 10px;
+  font-weight: 700;
+  color: #334155;
+}
+
+.hmaRows {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  padding: 4px 5px;
+}
+
+.hmaRow {
+  padding: 1px 4px;
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 10px;
+  color: #0f172a;
+}
+
+.hmaRowHit {
+  background: #eff6ff;
+  border-color: #93c5fd;
+  color: #1e40af;
+  font-weight: 700;
+}
+
+.hmaRowMiss {
+  background: #fef3c7;
+  border-color: #d97706;
+  color: #92400e;
+  font-weight: 700;
+}
+
+.hmaRowPad {
+  background: #ffffff;
+  border-style: dashed;
+  border-color: #cbd5e1;
+  color: #94a3b8;
+}
+
+.figFoot {
+  padding-top: 7px;
+  border-top: 1px solid #cbd5e1;
+  font-size: 11.5px;
+  color: #475569;
+  line-height: 1.45;
+}
