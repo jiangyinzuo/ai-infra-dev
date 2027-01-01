@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """通过 ssh2 执行远程仓库代码；普通操作要求两端 HEAD 一致。"""
 
 import argparse

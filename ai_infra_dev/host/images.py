@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """下载、列出 NPU 容器镜像，从 WSL 上传归档并导入 Docker。"""
 
 from pathlib import Path

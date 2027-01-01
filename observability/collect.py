@@ -39,7 +39,7 @@ from ai_infra_dev.experiment.orchestration.run_registry import (
 from ai_infra_dev.experiment.orchestration.run_source import accuracy_input, gpqa_result
 from ai_infra_dev.experiment.records import launch_services, read_object
 from ai_infra_dev.experiment.remote_process import on_host
-from ai_infra_dev.experiment.yaml_compat import YAMLError
+from ai_infra_dev.common.yaml_compat import YAMLError
 
 
 def _read(*command: str, timeout: int = 5) -> bytes:

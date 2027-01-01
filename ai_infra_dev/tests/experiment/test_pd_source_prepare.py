@@ -174,7 +174,8 @@ def test_prepare_stages_selected_commits_without_copying_weights(tmp_path, monke
     # Execute the printed command through the real parser and the same mock SSH/Docker transport.
     _, entry, *args = shlex.split(error.splitlines()[-1])
     assert Path(entry) == local
-    from ai_infra_dev import cli as root_cli, repo as repo_mod
+    from ai_infra_dev import cli as root_cli
+    from ai_infra_dev.repo import cli as repo_mod
 
     monkeypatch.setattr(repo_mod, "REPO_ROOT", local)
 

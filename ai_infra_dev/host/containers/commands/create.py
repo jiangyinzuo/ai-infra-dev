@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Rootful Docker with optional bindfs ownership mapping (Python 3.9+)."""
 
 import argparse

@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Container command registration for the devtools CLI."""
 
 from ai_infra_dev.common.config import REMOTE_USER

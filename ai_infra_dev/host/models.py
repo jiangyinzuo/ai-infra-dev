@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """发现本地或远端 Hugging Face 模型候选目录（Python 3.9+）。"""
 
 import argparse
