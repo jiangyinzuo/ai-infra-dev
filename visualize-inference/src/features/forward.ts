@@ -33,7 +33,7 @@ import type {
   StepPhase,
 } from './forwardTypes.ts'
 
-export { buildStepFlights, isDcpTempPrefixPos }
+export { buildStepFlights }
 export {
   cacheTrackName,
   hostTrackName,
@@ -46,23 +46,10 @@ export {
 export type {
   BlockFlight,
   CellPhase,
-  CommOpKind,
-  DomainTracks,
-  EmbedLayoutMode,
-  FlightSide,
   ForwardStep,
-  HostStepState,
   InPlaceOpAnnotation,
-  LayerCacheTrack,
-  LayerHostTrack,
-  LayerPoolTrack,
-  PoolStepState,
-  ProducedToken,
   RankTrackKind,
-  StageStepState,
-  StepCommOp,
   StepPhase,
-  TrackKind,
 } from './forwardTypes.ts'
 
 const emptyDomain: DomainTracks = {

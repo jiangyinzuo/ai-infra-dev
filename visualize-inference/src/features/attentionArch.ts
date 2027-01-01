@@ -22,7 +22,7 @@ export interface AttentionArchParams {
   dtype: KvDtype
 }
 
-export interface AttentionPreset {
+interface AttentionPreset {
   id: string
   label: string
   hint: string
@@ -79,12 +79,7 @@ export interface AttentionArchMetrics {
   decodeReadReductionVsMha: number
 }
 
-export interface HeadGroupVisual {
-  kvIndex: number
-  qIndices: number[]
-}
-
-export interface CsaCompressedSlot {
+interface CsaCompressedSlot {
   slotIndex: number
   tokenIndices: number[]
   tokenChars: string[]
@@ -92,13 +87,13 @@ export interface CsaCompressedSlot {
   shortLabel: string
 }
 
-export interface CsaTailSlot {
+interface CsaTailSlot {
   tokenIndex: number
   tokenChar: string
   label: string
 }
 
-export interface HeadMappingTrace {
+interface HeadMappingTrace {
   arch: AttentionArchId
   activeQHead: number
   kvHeadCount: number
@@ -177,7 +172,7 @@ export interface TeachingGridBundle {
 
 export const ARCH_ORDER: readonly AttentionArchId[] = ['mha', 'gqa', 'mqa', 'mla', 'csa', 'csa2', 'kda']
 
-export const ATTENTION_PRESETS: readonly AttentionPreset[] = [
+const ATTENTION_PRESETS: readonly AttentionPreset[] = [
   {
     id: 'standard-64h',
     label: '主流大模型（64 头，32K，BF16）',
@@ -411,7 +406,7 @@ export const ATTENTION_ARCH_META: Record<AttentionArchId, AttentionArchMeta> = {
   },
 }
 
-export function bytesPerElement(dtype: KvDtype): number {
+function bytesPerElement(dtype: KvDtype): number {
   return dtype === 'fp8' ? 1 : 2
 }
 

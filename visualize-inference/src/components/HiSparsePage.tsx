@@ -67,6 +67,16 @@ export function HiSparsePage({ state, dispatch }: { state: State; dispatch: Disp
   const [customTopK, setCustomTopK] = useState<number[] | null>(null)
 
   useEffect(() => {
+    void [
+      c.tokens,
+      c.blockSize,
+      c.split,
+      c.hisparseIndexGroupSize,
+      c.hisparseGpuSpareBlocks,
+      c.hisparseHostPrefixBlocks,
+      c.hisparseTopK,
+      c.hisparseHotCapacity,
+    ]
     setCustomGroupSteps({})
     setStepCount(5)
     setActiveStepIdx(0)
@@ -153,15 +163,19 @@ export function HiSparsePage({ state, dispatch }: { state: State; dispatch: Disp
   const isCustomSequence = Object.keys(customGroupSteps).length > 0 || stepCount !== 5
 
   useEffect(() => {
-    if (!topo.split && (selectedNodeId === 'prefill_kv' || selectedNodeId === 'memfabric_link')) {
-      setSelectedNodeId('host_source')
-    }
-    if (!topo.hasExternalStore && selectedNodeId === 'ascend_store') {
-      setSelectedNodeId('host_source')
-    }
+    setSelectedNodeId(prev => {
+      if (!topo.split && (prev === 'prefill_kv' || prev === 'memfabric_link')) {
+        return 'host_source'
+      }
+      if (!topo.hasExternalStore && prev === 'ascend_store') {
+        return 'host_source'
+      }
+      return prev
+    })
   }, [topo.split, topo.hasExternalStore])
 
   useEffect(() => {
+    void [topo.split, topo.pdTransport, activeFlowId]
     setStepIdx(0)
   }, [topo.split, topo.pdTransport, activeFlowId])
 

@@ -89,6 +89,7 @@ export function ModelArchitecturePage({ state, dispatch }: { state: State; dispa
 
   // Reset custom sparse selection when sequence length, compress ratio, or Top-K changes
   useEffect(() => {
+    void [bundle.displayedTokens, bundle.csaCompressRatio, bundle.csaTopK]
     setCustomCsaSelected(null)
   }, [bundle.displayedTokens, bundle.csaCompressRatio, bundle.csaTopK])
 

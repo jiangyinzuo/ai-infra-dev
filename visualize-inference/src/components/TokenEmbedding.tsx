@@ -15,7 +15,7 @@ const zeroColor = '#edf1f5'
 function tokenRows(items:Rows, selected:number, character:(id:number) => string) {
   const offset = .55 + .45 * Math.max(...items.map(item => item ? String(item.id).length : 1))
   const labels = items.map(item => item ?
-    <tspan className={item.pos === selected ? 'selected-token' : undefined}>
+    <tspan key={item.pos} className={item.pos === selected ? 'selected-token' : undefined}>
       <tspan x={-offset-.85}>{item.pos}</tspan>
       <tspan x={-offset} textAnchor="middle" fill={embedColor}>{character(item.id)}</tspan>
       <tspan x={-.25}>{item.id}</tspan>

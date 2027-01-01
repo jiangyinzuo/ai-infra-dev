@@ -33,42 +33,29 @@ export function SparseArchSchematic({ archId }: { archId: SparseArchId }) {
   )
 }
 
+const MARKER_SPECS = [
+  { prefix: 'arrow', fill: '#475569' },
+  { prefix: 'arrow-teal', fill: '#0f5c57' },
+  { prefix: 'arrow-main', fill: '#9a3412' },
+] as const
+
 function Defs({ id }: { id: string }) {
   return (
     <defs>
-      <marker
-        id={`arrow-${id}`}
-        viewBox="0 0 8 8"
-        refX="7"
-        refY="4"
-        markerWidth="5.2"
-        markerHeight="5.2"
-        orient="auto-start-reverse"
-      >
-        <path d="M 0 1 L 7 4 L 0 7 z" fill="#475569" />
-      </marker>
-      <marker
-        id={`arrow-teal-${id}`}
-        viewBox="0 0 8 8"
-        refX="7"
-        refY="4"
-        markerWidth="5.2"
-        markerHeight="5.2"
-        orient="auto-start-reverse"
-      >
-        <path d="M 0 1 L 7 4 L 0 7 z" fill="#0f5c57" />
-      </marker>
-      <marker
-        id={`arrow-main-${id}`}
-        viewBox="0 0 8 8"
-        refX="7"
-        refY="4"
-        markerWidth="5.2"
-        markerHeight="5.2"
-        orient="auto-start-reverse"
-      >
-        <path d="M 0 1 L 7 4 L 0 7 z" fill="#9a3412" />
-      </marker>
+      {MARKER_SPECS.map(({ prefix, fill }) => (
+        <marker
+          key={prefix}
+          id={`${prefix}-${id}`}
+          viewBox="0 0 8 8"
+          refX="7"
+          refY="4"
+          markerWidth="5.2"
+          markerHeight="5.2"
+          orient="auto-start-reverse"
+        >
+          <path d="M 0 1 L 7 4 L 0 7 z" fill={fill} />
+        </marker>
+      ))}
     </defs>
   )
 }
@@ -97,29 +84,54 @@ function MathLabel({
   )
 }
 
-/** Indexer learnable weight box (deep-navy left stripe). */
-function WeightBox({
-  x,
-  y,
-  w,
-  h,
-  title,
-  sub,
-}: {
-  x: number
-  y: number
-  w: number
-  h: number
-  title: string
-  sub?: string
-}) {
+type BoxProps = { x: number; y: number; w: number; h: number; title: string; sub?: string }
+type BoxVariant = 'weight' | 'mainWeight' | 'cache'
+
+const BOX_THEME: Record<
+  BoxVariant,
+  { fill: string; stroke: string; strokeWidth: number; stripeFill?: string; titleClass: string }
+> = {
+  weight: {
+    fill: '#ffffff',
+    stroke: '#334155',
+    strokeWidth: 1.1,
+    stripeFill: '#1e3a5f',
+    titleClass: styles.boxWeightTitle,
+  },
+  mainWeight: {
+    fill: '#fffaf5',
+    stroke: '#9a3412',
+    strokeWidth: 1.1,
+    stripeFill: '#9a3412',
+    titleClass: styles.boxMainWeightTitle,
+  },
+  cache: {
+    fill: '#f2f7f7',
+    stroke: '#0f5c57',
+    strokeWidth: 1.15,
+    titleClass: styles.boxCacheTitle,
+  },
+}
+
+function SchematicBox({ variant, x, y, w, h, title, sub }: BoxProps & { variant: BoxVariant }) {
+  const theme = BOX_THEME[variant]
+  const isCache = variant === 'cache'
   return (
     <g>
-      <rect x={x} y={y} width={w} height={h} rx={2.5} fill="#ffffff" stroke="#334155" strokeWidth={1.1} />
-      <rect x={x} y={y} width={3} height={h} rx={1} fill="#1e3a5f" />
-      <foreignObject x={x + 4} y={y + 1} width={w - 5} height={h - 2}>
+      <rect x={x} y={y} width={w} height={h} rx={2.5} fill={theme.fill} stroke={theme.stroke} strokeWidth={theme.strokeWidth} />
+      {theme.stripeFill ? (
+        <rect x={x} y={y} width={3} height={h} rx={1} fill={theme.stripeFill} />
+      ) : (
+        <line x1={x} y1={y + 4} x2={x + w} y2={y + 4} stroke={theme.stroke} strokeWidth={0.75} opacity={0.55} />
+      )}
+      <foreignObject
+        x={x + (isCache ? 2 : 4)}
+        y={y + (isCache ? 4 : 1)}
+        width={w - (isCache ? 4 : 5)}
+        height={h - (isCache ? 5 : 2)}
+      >
         <div className={styles.boxInner}>
-          <span className={styles.boxWeightTitle}>
+          <span className={theme.titleClass}>
             <MathText text={title} />
           </span>
           {sub && (
@@ -131,75 +143,89 @@ function WeightBox({
       </foreignObject>
     </g>
   )
+}
+
+/** Indexer learnable weight box (deep-navy left stripe). */
+function WeightBox(props: BoxProps) {
+  return <SchematicBox variant="weight" {...props} />
 }
 
 /** Main Attention / Main KV learnable weight box (distinct rust-amber left stripe & warm tint). */
-function MainWeightBox({
-  x,
-  y,
-  w,
-  h,
-  title,
-  sub,
-}: {
-  x: number
-  y: number
-  w: number
-  h: number
-  title: string
-  sub?: string
-}) {
-  return (
-    <g>
-      <rect x={x} y={y} width={w} height={h} rx={2.5} fill="#fffaf5" stroke="#9a3412" strokeWidth={1.1} />
-      <rect x={x} y={y} width={3} height={h} rx={1} fill="#9a3412" />
-      <foreignObject x={x + 4} y={y + 1} width={w - 5} height={h - 2}>
-        <div className={styles.boxInner}>
-          <span className={styles.boxMainWeightTitle}>
-            <MathText text={title} />
-          </span>
-          {sub && (
-            <span className={styles.boxSub}>
-              <MathText text={sub} />
-            </span>
-          )}
-        </div>
-      </foreignObject>
-    </g>
-  )
+function MainWeightBox(props: BoxProps) {
+  return <SchematicBox variant="mainWeight" {...props} />
 }
 
-function CacheBox({
-  x,
-  y,
-  w,
-  h,
-  title,
-  sub,
+function CacheBox(props: BoxProps) {
+  return <SchematicBox variant="cache" {...props} />
+}
+
+/**
+ * Shared top input header: h (hidden_states) -> W^{DQ} -> RMSNorm -> c^Q rail + right h rail.
+ * Parameterizes exact per-architecture rail coordinates with zero pixel drift.
+ */
+function TopInputHeader({
+  mm,
+  cqX,
+  dqW,
+  cqSplitY,
+  cqTopLabelY,
+  cqRailBottomY,
+  cqEndY,
+  cqRailLabelY,
+  cqRailLabelW = 15,
+  hRightRailPath,
+  hRailLabelY,
+  hBranches,
+  cqBranches,
 }: {
-  x: number
-  y: number
-  w: number
-  h: number
-  title: string
-  sub?: string
+  mm: string
+  cqX: number
+  dqW: number
+  cqSplitY: number
+  cqTopLabelY: number
+  cqRailBottomY: number
+  cqEndY: number
+  cqRailLabelY: number
+  cqRailLabelW?: number
+  hRightRailPath: string
+  hRailLabelY: number
+  hBranches: { d: string; stroke: string; strokeWidth: number; dash?: string; markerEnd: string }[]
+  cqBranches: { d: string; strokeWidth: number; markerEnd: string }[]
 }) {
   return (
     <g>
-      <rect x={x} y={y} width={w} height={h} rx={2.5} fill="#f2f7f7" stroke="#0f5c57" strokeWidth={1.15} />
-      <line x1={x} y1={y + 4} x2={x + w} y2={y + 4} stroke="#0f5c57" strokeWidth={0.75} opacity={0.55} />
-      <foreignObject x={x + 2} y={y + 4} width={w - 4} height={h - 5}>
-        <div className={styles.boxInner}>
-          <span className={styles.boxCacheTitle}>
-            <MathText text={title} />
-          </span>
-          {sub && (
-            <span className={styles.boxSub}>
-              <MathText text={sub} />
-            </span>
-          )}
-        </div>
-      </foreignObject>
+      {/* Single Top Input: h (hidden_states) */}
+      <ActPill x={126} y={4} w={152} h={19} title="$h$（hidden_states）" />
+      <path d={`M 202 23 L 202 29 L ${cqX} 29 L ${cqX} 35`} fill="none" stroke="#9a3412" strokeWidth={1.1} markerEnd={mm} />
+      {hBranches.map((b, i) => (
+        <path
+          key={i}
+          d={b.d}
+          fill="none"
+          stroke={b.stroke}
+          strokeWidth={b.strokeWidth}
+          strokeDasharray={b.dash}
+          markerEnd={b.markerEnd}
+        />
+      ))}
+      <path d={hRightRailPath} fill="none" stroke="#9a3412" strokeWidth={1.05} strokeDasharray="3 2" markerEnd={mm} />
+      <MathLabel x={392} y={hRailLabelY} w={12} h={14} text="$h$" className={styles.wireLabelMain} />
+
+      {/* Explicit c^Q Origin (Main Weight W^{DQ} -> RMSNorm -> c^Q) */}
+      <MainWeightBox x={10} y={37} w={dqW} h={28} title="$W^{DQ} \to \text{RMSNorm}$" sub="q_a_proj → 产出 $c^Q$" />
+      <line x1={cqX} y1={65} x2={cqX} y2={cqSplitY} stroke="#9a3412" strokeWidth={1.1} />
+      <MathLabel x={cqX + 4} y={cqTopLabelY} w={26} h={12} text="$c^Q$" className={styles.wireLabelMain} />
+      <path
+        d={`M ${cqX} ${cqSplitY} L 12 ${cqSplitY} L 12 ${cqRailBottomY} L 47 ${cqRailBottomY} L 47 ${cqEndY}`}
+        fill="none"
+        stroke="#9a3412"
+        strokeWidth={1.1}
+        markerEnd={mm}
+      />
+      <MathLabel x={14} y={cqRailLabelY} w={cqRailLabelW} h={14} text="$c^Q$" className={styles.wireLabelMain} />
+      {cqBranches.map((b, i) => (
+        <path key={i} d={b.d} fill="none" stroke="#475569" strokeWidth={b.strokeWidth} markerEnd={b.markerEnd} />
+      ))}
     </g>
   )
 }
@@ -360,23 +386,23 @@ function DsaSfaSvg() {
       {/* Background dashed frame rendered FIRST so incoming wires are never occluded */}
       <rect x={30} y={78} width={352} height={244} rx={4} fill="#fafbfc" stroke="#64748b" strokeWidth={0.95} strokeDasharray="3.5 2.5" />
 
-      {/* Single Top Input: h (hidden_states) */}
-      <ActPill x={126} y={4} w={152} h={19} title="$h$（hidden_states）" />
-      <path d="M 202 23 L 202 29 L 68 29 L 68 35" fill="none" stroke="#9a3412" strokeWidth={1.1} markerEnd={mm} />
-      <path d="M 202 29 L 202 93" fill="none" stroke="#475569" strokeWidth={1.1} markerEnd={m} />
-      <path d="M 202 29 L 328 29 L 328 93" fill="none" stroke="#475569" strokeWidth={1.1} markerEnd={m} />
-      {/* Right h rail -> Main KV weight W^{DKV} */}
-      <path d="M 328 29 L 390 29 L 390 344 L 341 344 L 341 356" fill="none" stroke="#9a3412" strokeWidth={1.05} strokeDasharray="3 2" markerEnd={mm} />
-      <MathLabel x={392} y={190} w={12} h={14} text="$h$" className={styles.wireLabelMain} />
-
-      {/* Explicit c^Q Origin (Main Weight W^{DQ} -> RMSNorm -> c^Q) */}
-      <MainWeightBox x={10} y={37} w={116} h={28} title="$W^{DQ} \to \text{RMSNorm}$" sub="q_a_proj → 产出 $c^Q$" />
-      <line x1={68} y1={65} x2={68} y2={71} stroke="#9a3412" strokeWidth={1.1} />
-      <MathLabel x={72} y={63} w={26} h={12} text="$c^Q$" className={styles.wireLabelMain} />
-      {/* c^Q splits cleanly OUTSIDE leader frame: left rail -> Main W^{UQ}, right -> Indexer W_Q^idx */}
-      <path d="M 68 71 L 12 71 L 12 346 L 47 346 L 47 356" fill="none" stroke="#9a3412" strokeWidth={1.1} markerEnd={mm} />
-      <MathLabel x={14} y={200} w={15} h={14} text="$c^Q$" className={styles.wireLabelMain} />
-      <path d="M 68 71 L 78 71 L 78 93" fill="none" stroke="#475569" strokeWidth={1.1} markerEnd={m} />
+      <TopInputHeader
+        mm={mm}
+        cqX={68}
+        dqW={116}
+        cqSplitY={71}
+        cqTopLabelY={63}
+        cqRailBottomY={346}
+        cqEndY={356}
+        cqRailLabelY={200}
+        hRightRailPath="M 328 29 L 390 29 L 390 344 L 341 344 L 341 356"
+        hRailLabelY={190}
+        hBranches={[
+          { d: 'M 202 29 L 202 93', stroke: '#475569', strokeWidth: 1.1, markerEnd: m },
+          { d: 'M 202 29 L 328 29 L 328 93', stroke: '#475569', strokeWidth: 1.1, markerEnd: m },
+        ]}
+        cqBranches={[{ d: 'M 68 71 L 78 71 L 78 93', strokeWidth: 1.1, markerEnd: m }]}
+      />
 
       {/* Frame caption placed cleanly at bottom-left, zero wire crossings */}
       <MathLabel x={36} y={306} w={300} h={13} text="领队层持有（GLM-5.3 跟随层无权重与 KVCache，复用 topk）" className={styles.frameTitle} />
@@ -449,23 +475,24 @@ function KPoolSvg() {
       {/* Background dashed pooling frame rendered FIRST so wires always stay on top */}
       <rect x={108} y={208} width={182} height={82} rx={4} fill="#fafbfc" stroke="#64748b" strokeWidth={0.9} strokeDasharray="3 2" />
 
-      {/* Single Top Input: h (hidden_states) */}
-      <ActPill x={126} y={4} w={152} h={19} title="$h$（hidden_states）" />
-      <path d="M 202 23 L 202 29 L 66 29 L 66 35" fill="none" stroke="#9a3412" strokeWidth={1.1} markerEnd={mm} />
-      <path d="M 202 29 L 154 29 L 154 83" fill="none" stroke="#475569" strokeWidth={1.1} markerEnd={m} />
-      <path d="M 202 29 L 242 29 L 242 83" fill="none" stroke="#475569" strokeWidth={1.1} markerEnd={m} />
-      <path d="M 202 29 L 338 29 L 338 83" fill="none" stroke="#475569" strokeWidth={1.1} markerEnd={m} />
-      {/* Right h rail -> Main KV weight W^{DKV} (NoPE) */}
-      <path d="M 338 29 L 390 29 L 390 412 L 341 412 L 341 424" fill="none" stroke="#9a3412" strokeWidth={1.05} strokeDasharray="3 2" markerEnd={mm} />
-      <MathLabel x={392} y={220} w={12} h={14} text="$h$" className={styles.wireLabelMain} />
-
-      {/* Explicit c^Q Origin */}
-      <MainWeightBox x={10} y={37} w={112} h={28} title="$W^{DQ} \to \text{RMSNorm}$" sub="q_a_proj → 产出 $c^Q$" />
-      <line x1={66} y1={65} x2={66} y2={74} stroke="#9a3412" strokeWidth={1.1} />
-      <MathLabel x={70} y={64} w={26} h={12} text="$c^Q$" className={styles.wireLabelMain} />
-      <path d="M 66 74 L 12 74 L 12 414 L 47 414 L 47 424" fill="none" stroke="#9a3412" strokeWidth={1.1} markerEnd={mm} />
-      <MathLabel x={14} y={230} w={15} h={14} text="$c^Q$" className={styles.wireLabelMain} />
-      <path d="M 66 74 L 70 74 L 70 83" fill="none" stroke="#475569" strokeWidth={1.1} markerEnd={m} />
+      <TopInputHeader
+        mm={mm}
+        cqX={66}
+        dqW={112}
+        cqSplitY={74}
+        cqTopLabelY={64}
+        cqRailBottomY={414}
+        cqEndY={424}
+        cqRailLabelY={230}
+        hRightRailPath="M 338 29 L 390 29 L 390 412 L 341 412 L 341 424"
+        hRailLabelY={220}
+        hBranches={[
+          { d: 'M 202 29 L 154 29 L 154 83', stroke: '#475569', strokeWidth: 1.1, markerEnd: m },
+          { d: 'M 202 29 L 242 29 L 242 83', stroke: '#475569', strokeWidth: 1.1, markerEnd: m },
+          { d: 'M 202 29 L 338 29 L 338 83', stroke: '#475569', strokeWidth: 1.1, markerEnd: m },
+        ]}
+        cqBranches={[{ d: 'M 66 74 L 70 74 L 70 83', strokeWidth: 1.1, markerEnd: m }]}
+      />
 
       {/* 4 Indexer Weight Columns */}
       <WeightBox x={32} y={85} w={76} h={34} title="$W_Q^{\text{idx}}$" sub="NoPE 无 RoPE" />
@@ -549,24 +576,24 @@ function CsaQliSvg() {
       {/* Background dashed compressor frame rendered FIRST so all incoming wires render cleanly on top */}
       <rect x={110} y={76} width={182} height={198} rx={4} fill="#fafbfc" stroke="#64748b" strokeWidth={0.95} strokeDasharray="3.5 2.5" />
 
-      {/* Single Top Input: h (hidden_states) */}
-      <ActPill x={126} y={4} w={152} h={19} title="$h$（hidden_states）" />
-      <path d="M 202 23 L 202 29 L 66 29 L 66 35" fill="none" stroke="#9a3412" strokeWidth={1.1} markerEnd={mm} />
-      {/* Direct vertical stems from h into W_{KV}^{idx}, W_g^{idx}, and W_w */}
-      <path d="M 202 29 L 154 29 L 154 83" fill="none" stroke="#475569" strokeWidth={1.1} markerEnd={m} />
-      <path d="M 202 29 L 244 29 L 244 83" fill="none" stroke="#475569" strokeWidth={1.1} markerEnd={m} />
-      <path d="M 202 29 L 338 29 L 338 83" fill="none" stroke="#475569" strokeWidth={1.1} markerEnd={m} />
-      {/* Right h rail -> Main Compressor (distinct superscript: W_{KV}^{main}, W_g^{main}) */}
-      <path d="M 338 29 L 390 29 L 390 420 L 341 420 L 341 432" fill="none" stroke="#9a3412" strokeWidth={1.05} strokeDasharray="3 2" markerEnd={mm} />
-      <MathLabel x={392} y={220} w={12} h={14} text="$h$" className={styles.wireLabelMain} />
-
-      {/* Explicit c^Q Origin */}
-      <MainWeightBox x={10} y={37} w={112} h={28} title="$W^{DQ} \to \text{RMSNorm}$" sub="q_a_proj → 产出 $c^Q$" />
-      <line x1={66} y1={65} x2={66} y2={74} stroke="#9a3412" strokeWidth={1.1} />
-      <MathLabel x={70} y={64} w={26} h={12} text="$c^Q$" className={styles.wireLabelMain} />
-      <path d="M 66 74 L 12 74 L 12 422 L 47 422 L 47 432" fill="none" stroke="#9a3412" strokeWidth={1.1} markerEnd={mm} />
-      <MathLabel x={14} y={240} w={15} h={14} text="$c^Q$" className={styles.wireLabelMain} />
-      <path d="M 66 74 L 69 74 L 69 83" fill="none" stroke="#475569" strokeWidth={1.1} markerEnd={m} />
+      <TopInputHeader
+        mm={mm}
+        cqX={66}
+        dqW={112}
+        cqSplitY={74}
+        cqTopLabelY={64}
+        cqRailBottomY={422}
+        cqEndY={432}
+        cqRailLabelY={240}
+        hRightRailPath="M 338 29 L 390 29 L 390 420 L 341 420 L 341 432"
+        hRailLabelY={220}
+        hBranches={[
+          { d: 'M 202 29 L 154 29 L 154 83', stroke: '#475569', strokeWidth: 1.1, markerEnd: m },
+          { d: 'M 202 29 L 244 29 L 244 83', stroke: '#475569', strokeWidth: 1.1, markerEnd: m },
+          { d: 'M 202 29 L 338 29 L 338 83', stroke: '#475569', strokeWidth: 1.1, markerEnd: m },
+        ]}
+        cqBranches={[{ d: 'M 66 74 L 69 74 L 69 83', strokeWidth: 1.1, markerEnd: m }]}
+      />
 
       {/* Left Indexer Q Branch */}
       <WeightBox x={32} y={85} w={74} h={34} title="$W_Q^{\text{idx}}$" sub="wq_b" />
@@ -653,26 +680,28 @@ function Csa2QsliSvg() {
       <rect x={26} y={79} width={356} height={238} rx={4} fill="#fafbfc" stroke="#475569" strokeWidth={1} strokeDasharray="3.5 2.5" />
       <rect x={26} y={352} width={356} height={116} rx={4} fill="#fafbfc" stroke="#475569" strokeWidth={1} strokeDasharray="3.5 2.5" />
 
-      {/* Single Top Input: h (hidden_states) */}
-      <ActPill x={126} y={4} w={152} h={19} title="$h$（hidden_states）" />
-      <path d="M 202 23 L 202 29 L 68 29 L 68 35" fill="none" stroke="#9a3412" strokeWidth={1.1} markerEnd={mm} />
-      {/* h -> shared Long-KV Compressor (passes cleanly right of W^{DQ} at x=134 and left of Frame 1 title at x=142) */}
-      <path d="M 202 29 L 134 29 L 134 95 L 95 95 L 95 100" fill="none" stroke="#9a3412" strokeWidth={1.05} markerEnd={mm} />
-      {/* Right h rail -> taps Frame 1 W_w, Frame 2 W_w, and bottom Local SWA W_{KV}^{swa} */}
-      <path d="M 202 29 L 390 29 L 390 506 L 382 506" fill="none" stroke="#9a3412" strokeWidth={1.05} strokeDasharray="3 2" markerEnd={mm} />
-      <path d="M 390 245 L 286 245" fill="none" stroke="#475569" strokeWidth={1} strokeDasharray="2.5 2" markerEnd={m} />
-      <path d="M 390 336 L 165 336 L 165 362" fill="none" stroke="#475569" strokeWidth={1} strokeDasharray="2.5 2" markerEnd={m} />
-      <MathLabel x={392} y={190} w={12} h={14} text="$h$" className={styles.wireLabelMain} />
-
-      {/* Explicit c^Q Origin */}
-      <MainWeightBox x={10} y={37} w={116} h={28} title="$W^{DQ} \to \text{RMSNorm}$" sub="q_a_proj → 产出 $c^Q$" />
-      <line x1={68} y1={65} x2={68} y2={72} stroke="#9a3412" strokeWidth={1.1} />
-      <MathLabel x={72} y={63} w={26} h={12} text="$c^Q$" className={styles.wireLabelMain} />
-      {/* Far-left c^Q rail -> taps Frame 1 W_Q^idx, Frame 2 W_Q^idx, and bottom Main W^{UQ} */}
-      <path d="M 68 72 L 12 72 L 12 536 L 47 536 L 47 546" fill="none" stroke="#9a3412" strokeWidth={1.1} markerEnd={mm} />
-      <MathLabel x={14} y={296} w={14} h={14} text="$c^Q$" className={styles.wireLabelMain} />
-      <path d="M 12 245 L 34 245" fill="none" stroke="#475569" strokeWidth={1} markerEnd={m} />
-      <path d="M 12 380 L 34 380" fill="none" stroke="#475569" strokeWidth={1} markerEnd={m} />
+      <TopInputHeader
+        mm={mm}
+        cqX={68}
+        dqW={116}
+        cqSplitY={72}
+        cqTopLabelY={63}
+        cqRailBottomY={536}
+        cqEndY={546}
+        cqRailLabelY={296}
+        cqRailLabelW={14}
+        hRightRailPath="M 202 29 L 390 29 L 390 506 L 382 506"
+        hRailLabelY={190}
+        hBranches={[
+          { d: 'M 202 29 L 134 29 L 134 95 L 95 95 L 95 100', stroke: '#9a3412', strokeWidth: 1.05, markerEnd: mm },
+          { d: 'M 390 245 L 286 245', stroke: '#475569', strokeWidth: 1, dash: '2.5 2', markerEnd: m },
+          { d: 'M 390 336 L 165 336 L 165 362', stroke: '#475569', strokeWidth: 1, dash: '2.5 2', markerEnd: m },
+        ]}
+        cqBranches={[
+          { d: 'M 12 245 L 34 245', strokeWidth: 1, markerEnd: m },
+          { d: 'M 12 380 L 34 380', strokeWidth: 1, markerEnd: m },
+        ]}
+      />
 
       {/* Frame 1 caption: kv_source / candidate_source (owns_k = True) */}
       <MathLabel x={142} y={81} w={236} h={13} text="kv_source / 粗筛源层（owns_k=True）" className={styles.frameTitle} />

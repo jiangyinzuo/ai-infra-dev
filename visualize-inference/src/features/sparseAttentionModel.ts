@@ -1,125 +1,50 @@
 import { limits, type Config } from '../core/layout.ts'
+import {
+  CSA2_MXFP4_IDX_ROW_BYTES,
+  DEEPSEEK_V32_LAYERS,
+  DEEPSEEK_V41_FLASH_TOTAL_LAYERS,
+  DEEPSEEK_V4_FLASH_TOTAL_LAYERS,
+  DEEPSEEK_V4_SLIDING_WINDOW,
+  DSV41_FLASH_PURE_SWA_LAYERS,
+  DSV41_FLASH_QLI_GROUP_STRIDE,
+  DSV41_FLASH_QSLI_GROUP_STRIDE,
+  GLM53_FLASH_TOTAL_LAYERS,
+  GLM53_LAYERS,
+  GLM_INDEX_SKIP_TOPK_OFFSET,
+  GLM_INDEX_TOPK_FREQ,
+  INDEXER_BF16_ROW_BYTES,
+  INDEXER_FP8_ROW_BYTES,
+  INDEX_HEAD_DIM,
+  deepseekV41FlashTopology,
+  deepseekV4FlashTopology,
+  glm53FlashKPoolLayerIds,
+  glmIndexLeaderLayerIds,
+  glmShouldReuseTopK,
+} from '../core/modelCatalog.ts'
 import { formatBytes } from './attentionArch.ts'
+
+export {
+  DEEPSEEK_V32_LAYERS,
+  DEEPSEEK_V41_FLASH_TOTAL_LAYERS,
+  DEEPSEEK_V4_FLASH_TOTAL_LAYERS,
+  DSV41_FLASH_PURE_SWA_LAYERS,
+  DSV41_FLASH_QLI_GROUP_STRIDE,
+  DSV41_FLASH_QSLI_GROUP_STRIDE,
+  GLM53_FLASH_TOTAL_LAYERS,
+  GLM53_LAYERS,
+  GLM_INDEX_SKIP_TOPK_OFFSET,
+  GLM_INDEX_TOPK_FREQ,
+  deepseekV41FlashTopology,
+  deepseekV4FlashTopology,
+  glm53FlashKPoolLayerIds,
+  glmIndexLeaderLayerIds,
+  glmShouldReuseTopK,
+}
 
 export type SparseArchId = 'dsa_sfa' | 'kpool' | 'csa_qli' | 'csa2_qsli'
 export type DsaRepresentativeModel = 'glm53' | 'deepseek_v32'
 
 export const SPARSE_ARCH_ORDER: readonly SparseArchId[] = ['dsa_sfa', 'kpool', 'csa_qli', 'csa2_qsli']
-
-const INDEX_HEAD_DIM = 128
-const INDEXER_FP8_ROW_BYTES = 132 // index_head_dim × 1 B (FP8 Key) + 4 B (FP32 scale)
-const INDEXER_BF16_ROW_BYTES = 256 // index_head_dim × 2 B (BF16 Key, scale_dim = 0)
-const CSA2_MXFP4_IDX_ROW_BYTES = 68 // index_head_dim / 2 B (MXFP4 Key) + (index_head_dim / 32) × 1 B (UE8M0 scale)
-
-/** Ground-truth production model layer counts verified from vLLM / vLLM-Ascend configs & tests. */
-export const DEEPSEEK_V32_LAYERS = 61
-export const GLM53_LAYERS = 78
-export const GLM53_FLASH_TOTAL_LAYERS = 45 // 3:1 hybrid: 11 Sparse MLA + KPool (layer % 4 === 3) + 34 KDA linear
-export const DEEPSEEK_V4_FLASH_TOTAL_LAYERS = 40 // [0, 1] pure SWA + 19 C4 (QLI) + 19 C128
-export const DEEPSEEK_V41_FLASH_TOTAL_LAYERS = 40 // [0, 1] pure SWA + [2,8,14,20] kv_source + [24,28,32,36] QSLI
-
-/** Real GLM-5.2 / GLM-5.3 IndexShare schedule (vllm_ascend/utils.py:should_reuse_topk). */
-export const GLM_INDEX_TOPK_FREQ = 4
-export const GLM_INDEX_SKIP_TOPK_OFFSET = 2
-
-export function glmShouldReuseTopK(
-  layerId: number,
-  freq = GLM_INDEX_TOPK_FREQ,
-  offset = GLM_INDEX_SKIP_TOPK_OFFSET,
-): boolean {
-  return Math.max(layerId - offset + 1, 0) % freq !== 0
-}
-
-export function glmIndexLeaderLayerIds(
-  totalLayers: number,
-  freq = GLM_INDEX_TOPK_FREQ,
-  offset = GLM_INDEX_SKIP_TOPK_OFFSET,
-): number[] {
-  const n = Math.max(1, totalLayers)
-  const ids: number[] = []
-  for (let layerId = 0; layerId < n; layerId++) {
-    if (!glmShouldReuseTopK(layerId, freq, offset)) ids.push(layerId)
-  }
-  return ids
-}
-
-/** Real GLM-5.3-Flash 3:1 hybrid topology (vllm-ascend/tests/e2e/.../glm53flash_assets/config.json: layer % 4 === 3). */
-export function glm53FlashKPoolLayerIds(totalLayers = GLM53_FLASH_TOTAL_LAYERS): number[] {
-  const ids: number[] = []
-  for (let i = 0; i < totalLayers; i++) {
-    if (i % 4 === 3) ids.push(i)
-  }
-  return ids
-}
-
-/** Real DeepSeek-V4-Flash 40-layer topology ([0, 1] pure SWA + alternating C4 QLI & C128). */
-export interface DeepseekV4FlashTopology {
-  pureSwaLayerIds: number[]
-  c4QliLayerIds: number[]
-  c128LayerIds: number[]
-}
-
-export function deepseekV4FlashTopology(totalLayers = DEEPSEEK_V4_FLASH_TOTAL_LAYERS): DeepseekV4FlashTopology {
-  const pureSwaLayerIds: number[] = []
-  const c4QliLayerIds: number[] = []
-  const c128LayerIds: number[] = []
-  for (let i = 0; i < totalLayers; i++) {
-    if (i < 2) pureSwaLayerIds.push(i)
-    else if (i % 2 === 0) c4QliLayerIds.push(i)
-    else c128LayerIds.push(i)
-  }
-  return { pureSwaLayerIds, c4QliLayerIds, c128LayerIds }
-}
-
-/** Real DeepSeek-V4.1-Flash topology rule (vllm/tests/models/test_deepseek_v41_pipeline.py:flash_sharing_config). */
-export const DSV41_FLASH_PURE_SWA_LAYERS = 2
-export const DSV41_FLASH_QLI_GROUP_STRIDE = 6
-export const DSV41_FLASH_QSLI_GROUP_STRIDE = 4
-
-export interface DeepseekV41FlashTopology {
-  pureSwaLayerIds: number[]
-  kvSourceLayerIds: number[]
-  qsliLayerIds: number[]
-  indexSourceLayerIds: number[]
-  candidateSourceLayer: number | null
-}
-
-export function deepseekV41FlashTopology(totalLayers = DEEPSEEK_V41_FLASH_TOTAL_LAYERS): DeepseekV41FlashTopology {
-  const n = Math.max(1, Math.round(totalLayers))
-  if (n <= DSV41_FLASH_PURE_SWA_LAYERS) {
-    return {
-      pureSwaLayerIds: Array.from({ length: n }, (_, i) => i),
-      kvSourceLayerIds: [],
-      qsliLayerIds: [],
-      indexSourceLayerIds: [],
-      candidateSourceLayer: null,
-    }
-  }
-  const pureSwaLayerIds = Array.from({ length: DSV41_FLASH_PURE_SWA_LAYERS }, (_, i) => i)
-  const start = DSV41_FLASH_PURE_SWA_LAYERS
-  const halfLong = Math.floor((n - start) / 2)
-  const numPreGroups = Math.floor(halfLong / DSV41_FLASH_QLI_GROUP_STRIDE)
-
-  const kvSourceLayerIds: number[] = []
-  for (let g = 0; g <= numPreGroups; g++) {
-    const id = start + g * DSV41_FLASH_QLI_GROUP_STRIDE
-    if (id < n) kvSourceLayerIds.push(id)
-  }
-
-  const lastKvSource = kvSourceLayerIds[kvSourceLayerIds.length - 1]
-  const qsliLayerIds: number[] = []
-  for (let id = lastKvSource + DSV41_FLASH_QSLI_GROUP_STRIDE; id < n; id += DSV41_FLASH_QSLI_GROUP_STRIDE) {
-    qsliLayerIds.push(id)
-  }
-
-  return {
-    pureSwaLayerIds,
-    kvSourceLayerIds,
-    qsliLayerIds,
-    indexSourceLayerIds: [...kvSourceLayerIds, ...qsliLayerIds],
-    candidateSourceLayer: qsliLayerIds.length > 0 ? lastKvSource : null,
-  }
-}
 
 export interface SparseArchMeta {
   id: SparseArchId
@@ -164,7 +89,7 @@ export const SPARSE_ARCH_META: Record<SparseArchId, SparseArchMeta> = {
     accentColor: '#c97a00',
     mainKvSummary: 'C4 层同步压缩 1/r，C128 层 128× 压缩，1:1 读取',
     indexerSummary: '仅 19 层 C4 持 QLI（重叠 coff=2 + 后置 RMSNorm/RoPE/H）',
-    tailOrWindow: 'Main Tail 必读 + 每层 SWA（真实 128）',
+    tailOrWindow: `Main Tail 必读 + 每层 SWA（真实 ${DEEPSEEK_V4_SLIDING_WINDOW}）`,
     crossLayerSharing: '19 层 C4 独立单级全扫，2 层纯 SWA，19 层 C128 无 Indexer',
   },
   csa2_qsli: {
@@ -175,12 +100,12 @@ export const SPARSE_ARCH_META: Record<SparseArchId, SparseArchMeta> = {
     accentColor: '#7c3aed',
     mainKvSummary: '3 层 C2 压缩源（层 2,8,14）+ 1 层 C1 源（层 20）共享 Long KV + 全 40 层 FP8 SWA',
     indexerSummary: '层 20 QLI 全扫按 Block 粗筛，层 24,28,32,36 QSLI 跳读精排',
-    tailOrWindow: '每层独立 FP8 SWA 窗口（真实 128，必读）',
+    tailOrWindow: `每层独立 FP8 SWA 窗口（真实 ${DEEPSEEK_V4_SLIDING_WINDOW}，必读）`,
     crossLayerSharing: '2 纯 SWA + 3 C2 源（2,8,14）+ 1 C1 粗筛源（20）+ 4 QSLI（24,28,32,36）+ 30 跟随',
   },
 }
 
-export type SparseLayerRole =
+type SparseLayerRole =
   | 'leader'
   | 'follower'
   | 'independent'
@@ -191,47 +116,7 @@ export type SparseLayerRole =
   | 'candidate_source'
   | 'qsli_refine'
 
-export type SparseMatrixCellState =
-  | 'selected'
-  | 'reused'
-  | 'candidate'
-  | 'pruned'
-  | 'skipped'
-  | 'none'
-  | 'tail'
-  | 'tail_empty'
-  | 'swa'
-
-export interface SparseLayerColumn {
-  index: number
-  label: string
-  subLabel: string
-  span: number
-  kind: 'token' | 'slot' | 'tail' | 'tail_empty' | 'swa'
-  poolIndex?: number
-  poolEnd?: boolean
-  blockIndex?: number
-  blockSelected?: boolean
-  tokenIndices: number[]
-}
-
-export interface SparseSlotHeaderCell {
-  index: number
-  label: string
-  span: number
-  kind: 'slot' | 'tail' | 'tail_empty' | 'swa'
-  pruned?: boolean
-}
-
-export interface SparseTokenHeaderCell {
-  index: number
-  label: string
-  subLabel: string
-  kind: 'token' | 'tail' | 'tail_empty' | 'swa'
-  pruned?: boolean
-}
-
-export interface SparseCoarseBlockHeader {
+interface SparseCoarseBlockHeader {
   blockIndex: number
   spanUnits: number
   selected: boolean
@@ -249,8 +134,6 @@ export interface SparseLayerRowData {
   kvSourceLayer: number | null
   indexSourceLayer: number | null
   ownsK: boolean
-  isNewGroupStart: boolean
-  cells: SparseMatrixCellState[]
   selectedIndices: number[]
   summaryLine: string
 }
@@ -261,20 +144,13 @@ export interface SparseAllLayersMatrix {
   totalLayers: number
   activeIndexerLayers: number
   defaultLayerIndex: number
-  totalGridUnits: number
-  tokenHeaders: SparseTokenHeaderCell[]
-  slotHeaders?: SparseSlotHeaderCell[]
-  slotHeaderCornerLabel?: string
-  columns: SparseLayerColumn[]
   coarseBlocks?: SparseCoarseBlockHeader[]
-  tailUnitSpan?: number
   selectedBlockIds?: number[]
   totalCandidateBlocks?: number
   candidateSourceLayer: number | null
   kvSourceLayerIds: number[]
   indexSourceLayerIds: number[]
   rows: SparseLayerRowData[]
-  shapeSummary: string
 }
 
 export interface SparseAllLayersBundle {
@@ -300,7 +176,7 @@ export interface SparseAllLayersBundle {
   matrices: Record<SparseArchId, SparseAllLayersMatrix>
 }
 
-export interface SparseRealScaleParams {
+interface SparseRealScaleParams {
   dsaModel: DsaRepresentativeModel
   contextLen: number
   dsaTotalLayers: number
@@ -324,14 +200,14 @@ export interface SparseRealScaleParams {
   dtype: 'bf16' | 'fp8'
 }
 
-export interface SparseLayerShareSlot {
+interface SparseLayerShareSlot {
   layerIndex: number
   role: 'leader' | 'follower' | 'qli_source' | 'coarse' | 'refine' | 'independent' | 'swa_only'
   label: string
   detail: string
 }
 
-export interface SparseRealScaleChartItem {
+interface SparseRealScaleChartItem {
   key: 'deepseek_v32' | 'glm53' | 'kpool' | 'csa_qli' | 'csa2_qsli'
   archId: SparseArchId
   accentColor: string
@@ -346,7 +222,7 @@ export interface SparseRealScaleChartItem {
   scanTooltip: string
 }
 
-export interface SparseRealScaleItem {
+interface SparseRealScaleItem {
   id: SparseArchId
   modelLabel: string
   totalIndexerBytes: number
@@ -472,21 +348,6 @@ export function buildSparseAllLayersBundle(
   const dsaLeaderSet = new Set(dsaLeaderIds)
   const dsaAllIndependent = dsaIndexerLayers === dsaTotalLayers
 
-  const dsaCols: SparseLayerColumn[] = tokenChars.map((ch, idx) => ({
-    index: idx,
-    label: `${idx}`,
-    subLabel: ch,
-    span: 1,
-    kind: 'token',
-    tokenIndices: [idx],
-  }))
-  const dsaTokenHeaders: SparseTokenHeaderCell[] = tokenChars.map((ch, idx) => ({
-    index: idx,
-    label: `${idx}`,
-    subLabel: ch,
-    kind: 'token',
-  }))
-
   const dsaLeaderSelections = new Map<number, Set<number>>()
   for (const leader of dsaLeaderIds) {
     dsaLeaderSelections.set(leader, pickScatteredIndices(tokens, topK, 101 + leader * 37))
@@ -499,9 +360,6 @@ export function buildSparseAllLayersBundle(
     const selectedIndices = Array.from(sel).sort((a, b) => a - b)
     const role: SparseLayerRole = dsaAllIndependent ? 'independent' : isLeader ? 'leader' : 'follower'
     const roleBadge = dsaAllIndependent ? '独立 Indexer' : isLeader ? '领队' : `复用层 ${src}`
-    const cells: SparseMatrixCellState[] = dsaCols.map(col =>
-      sel.has(col.index) ? (role === 'follower' ? 'reused' : 'selected') : 'skipped',
-    )
     const summaryLine =
       role === 'follower'
         ? `${dsaModelName} 层 ${layerIdx}（跟随）：无 Indexer，直接复用领队层 ${src} 的 Top-${selectedIndices.length}（0 扫描）`
@@ -513,8 +371,6 @@ export function buildSparseAllLayersBundle(
       kvSourceLayer: layerIdx,
       indexSourceLayer: src,
       ownsK: isLeader,
-      isNewGroupStart: isLeader && layerIdx > 0 && !dsaAllIndependent,
-      cells,
       selectedIndices,
       summaryLine,
     }
@@ -527,66 +383,6 @@ export function buildSparseAllLayersBundle(
   const kpoolLayerIds = glm53FlashKPoolLayerIds(kpoolTotalLayers)
   const kpoolLayerSet = new Set(kpoolLayerIds)
 
-  const kpoolSlotHeaders: SparseSlotHeaderCell[] = [
-    ...Array.from({ length: compressedCount }, (_, slot) => ({
-      index: slot,
-      label: `Pool ${slot}`,
-      span: r,
-      kind: 'slot' as const,
-    })),
-    ...Array.from({ length: r }, (_, k) => ({
-      index: compressedCount + k,
-      label: `Ring ${k}`,
-      span: 1,
-      kind: k < tailCount ? ('tail' as const) : ('tail_empty' as const),
-    })),
-  ]
-  const kpoolCols: SparseLayerColumn[] = [
-    ...Array.from({ length: compressedCount * r }, (_, tokIdx) => {
-      const poolIndex = Math.floor(tokIdx / r)
-      return {
-        index: tokIdx,
-        label: `Main KV ${tokIdx}`,
-        subLabel: `${tokenChars[tokIdx]}，Pool ${poolIndex}`,
-        span: 1,
-        kind: 'token' as const,
-        poolIndex,
-        poolEnd: (tokIdx + 1) % r === 0,
-        tokenIndices: [tokIdx],
-      }
-    }),
-    ...Array.from({ length: r }, (_, k) => {
-      const filled = k < tailCount
-      const tokIdx = compressedCount * r + k
-      return {
-        index: compressedCount * r + k,
-        label: `Ring ${k}`,
-        subLabel: filled ? `${tokIdx}${tokenChars[tokIdx]}` : '空',
-        span: 1,
-        kind: filled ? ('tail' as const) : ('tail_empty' as const),
-        tokenIndices: filled ? [tokIdx] : [],
-      }
-    }),
-  ]
-  const kpoolTokenHeaders: SparseTokenHeaderCell[] = [
-    ...Array.from({ length: compressedCount * r }, (_, idx) => ({
-      index: idx,
-      label: `${idx}`,
-      subLabel: tokenChars[idx],
-      kind: 'token' as const,
-    })),
-    ...Array.from({ length: r }, (_, k) => {
-      const filled = k < tailCount
-      const tokIdx = compressedCount * r + k
-      return {
-        index: compressedCount * r + k,
-        label: filled ? `${tokIdx}` : '空',
-        subLabel: filled ? tokenChars[tokIdx] : 'Ring',
-        kind: filled ? ('tail' as const) : ('tail_empty' as const),
-      }
-    }),
-  ]
-
   const kpoolRows: SparseLayerRowData[] = Array.from({ length: kpoolTotalLayers }, (_, layerIdx) => {
     if (!kpoolLayerSet.has(layerIdx)) {
       return {
@@ -596,19 +392,12 @@ export function buildSparseAllLayersBundle(
         kvSourceLayer: null,
         indexSourceLayer: null,
         ownsK: false,
-        isNewGroupStart: false,
-        cells: kpoolCols.map(() => 'none'),
         selectedIndices: [],
         summaryLine: `GLM-5.3-Flash 层 ${layerIdx}（KDA 线性注意力，3:1 混合）：无 Indexer 与逐 Token Main KV，维护固定大小递归态 + 卷积态`,
       }
     }
     const selPools = pickScatteredIndices(compressedCount, Math.min(Math.max(1, compressedCount), topK), 211 + layerIdx * 43)
     const selectedIndices = Array.from(selPools).sort((a, b) => a - b)
-    const cells: SparseMatrixCellState[] = kpoolCols.map(col => {
-      if (col.kind === 'tail') return 'tail'
-      if (col.kind === 'tail_empty') return 'tail_empty'
-      return col.poolIndex !== undefined && selPools.has(col.poolIndex) ? 'selected' : 'skipped'
-    })
     return {
       layerIndex: layerIdx,
       role: 'independent',
@@ -616,8 +405,6 @@ export function buildSparseAllLayersBundle(
       kvSourceLayer: layerIdx,
       indexSourceLayer: layerIdx,
       ownsK: true,
-      isNewGroupStart: true,
-      cells,
       selectedIndices,
       summaryLine: `GLM-5.3-Flash 层 ${layerIdx}（Sparse MLA + KPool）：Indexer 扫 ${compressedCount} Pool 选 ${selectedIndices.length} 个 → 展开读 ${selectedIndices.length}×${r}=${selectedIndices.length * r} 行未压缩 Main KV${tailCount > 0 ? ` + ${tailCount} 行 Tail 必读` : ''}`,
     }
@@ -630,72 +417,6 @@ export function buildSparseAllLayersBundle(
   const v4Topo = deepseekV4FlashTopology(csaTotalLayers)
   const v4SwaSet = new Set(v4Topo.pureSwaLayerIds)
   const v4C4Set = new Set(v4Topo.c4QliLayerIds)
-
-  const csaTailCols: SparseLayerColumn[] =
-    tailCount > 0
-      ? Array.from({ length: tailCount }, (_, k) => {
-          const tokIdx = compressedCount * r + k
-          return {
-            index: compressedCount + k,
-            label: `Tail ${k}`,
-            subLabel: `${tokIdx}${tokenChars[tokIdx]}`,
-            span: 1,
-            kind: 'tail' as const,
-            tokenIndices: [tokIdx],
-          }
-        })
-      : [
-          {
-            index: compressedCount,
-            label: 'Tail',
-            subLabel: '空',
-            span: 1,
-            kind: 'tail_empty' as const,
-            tokenIndices: [],
-          },
-        ]
-
-  const csaCols: SparseLayerColumn[] = [
-    ...Array.from({ length: compressedCount }, (_, slot) => {
-      const start = slot * r
-      const end = start + r - 1
-      return {
-        index: slot,
-        label: `State ${slot}`,
-        subLabel: `${start}–${end}`,
-        span: r,
-        kind: 'slot' as const,
-        tokenIndices: Array.from({ length: r }, (_, k) => start + k),
-      }
-    }),
-    ...csaTailCols,
-  ]
-  const csaTokenHeaders: SparseTokenHeaderCell[] = [
-    ...Array.from({ length: compressedCount * r }, (_, idx) => ({
-      index: idx,
-      label: `${idx}`,
-      subLabel: tokenChars[idx],
-      kind: 'token' as const,
-    })),
-    ...(tailCount > 0
-      ? Array.from({ length: tailCount }, (_, k) => {
-          const tokIdx = compressedCount * r + k
-          return {
-            index: tokIdx,
-            label: `${tokIdx}`,
-            subLabel: tokenChars[tokIdx],
-            kind: 'tail' as const,
-          }
-        })
-      : [
-          {
-            index: compressedCount * r,
-            label: '空',
-            subLabel: 'Tail',
-            kind: 'tail_empty' as const,
-          },
-        ]),
-  ]
 
   const csaSwaCount = Math.min(tokens, slidingWindow)
   const c128States = Math.floor(tokens / 128)
@@ -711,8 +432,6 @@ export function buildSparseAllLayersBundle(
         kvSourceLayer: null,
         indexSourceLayer: null,
         ownsK: false,
-        isNewGroupStart: false,
-        cells: csaCols.map(() => 'none'),
         selectedIndices: [],
         summaryLine: `DeepSeek-V4-Flash 层 ${layerIdx}（纯 SWA，compress_ratio=0）：无 QLI Indexer 与压缩 Main KV，仅读本层 ${csaSwaCount} 行 Local SWA`,
       }
@@ -727,8 +446,6 @@ export function buildSparseAllLayersBundle(
         kvSourceLayer: layerIdx,
         indexSourceLayer: null,
         ownsK: false,
-        isNewGroupStart: false,
-        cells: csaCols.map(() => 'none'),
         selectedIndices: c128Selected,
         summaryLine:
           c128States > 0
@@ -738,11 +455,6 @@ export function buildSparseAllLayersBundle(
     }
     const sel = pickScatteredIndices(compressedCount, Math.min(Math.max(1, compressedCount), topK), 307 + layerIdx * 53)
     const selectedIndices = Array.from(sel).sort((a, b) => a - b)
-    const cells: SparseMatrixCellState[] = csaCols.map(col => {
-      if (col.kind === 'tail') return 'tail'
-      if (col.kind === 'tail_empty') return 'tail_empty'
-      return sel.has(col.index) ? 'selected' : 'skipped'
-    })
     return {
       layerIndex: layerIdx,
       role: 'independent',
@@ -751,8 +463,6 @@ export function buildSparseAllLayersBundle(
       kvSourceLayer: layerIdx,
       indexSourceLayer: layerIdx,
       ownsK: true,
-      isNewGroupStart: false,
-      cells,
       selectedIndices,
       summaryLine: `DeepSeek-V4-Flash 层 ${layerIdx}（C4 独立 QLI）：全扫 ${compressedCount} 行 k_cache → 1:1 选 Top-${selectedIndices.length} 压缩 Main KV${tailCount > 0 ? ` + ${tailCount} 行 Main Tail` : ''}${csaSwaCount > 0 ? ` + ${csaSwaCount} 行 Local SWA` : ''}`,
     }
@@ -798,7 +508,6 @@ export function buildSparseAllLayersBundle(
       candidateSlotIndices.push(slot)
     }
   }
-  const candidateSlotSet = new Set(candidateSlotIndices)
 
   const coarseBlocks: SparseCoarseBlockHeader[] = Array.from({ length: numCandidateBlocks }, (_, blockIndex) => {
     const start = blockIndex * candidateBlockSize
@@ -813,53 +522,6 @@ export function buildSparseAllLayersBundle(
   })
 
   const swaCount = Math.min(tokens, slidingWindow)
-  const csa2Cols: SparseLayerColumn[] = [
-    ...Array.from({ length: csa2C1Count }, (_, idx) => {
-      const blockIndex = Math.floor(idx / candidateBlockSize)
-      return {
-        index: idx,
-        label: `Key ${idx}`,
-        subLabel: tokenChars[idx],
-        span: 1,
-        kind: 'slot' as const,
-        blockIndex,
-        blockSelected: selectedBlockSet.has(blockIndex),
-        tokenIndices: [idx],
-      }
-    }),
-    ...Array.from({ length: swaCount }, (_, k) => {
-      const tokIdx = tokens - swaCount + k
-      return {
-        index: csa2C1Count + k,
-        label: 'SWA',
-        subLabel: `${tokIdx}${tokenChars[tokIdx]}`,
-        span: 1,
-        kind: 'swa' as const,
-        tokenIndices: [tokIdx],
-      }
-    }),
-  ]
-  const csa2TokenHeaders: SparseTokenHeaderCell[] = [
-    ...Array.from({ length: csa2C1Count }, (_, idx) => {
-      const blockIndex = Math.floor(idx / candidateBlockSize)
-      return {
-        index: idx,
-        label: `${idx}`,
-        subLabel: tokenChars[idx],
-        kind: 'token' as const,
-        pruned: hasQsliStage && !selectedBlockSet.has(blockIndex),
-      }
-    }),
-    ...Array.from({ length: swaCount }, (_, k) => {
-      const tokIdx = tokens - swaCount + k
-      return {
-        index: tokens + k,
-        label: `${tokIdx}`,
-        subLabel: tokenChars[tokIdx],
-        kind: 'swa' as const,
-      }
-    }),
-  ]
 
   const csa2SourceSelections = new Map<number, Set<number>>()
   let prevQsliSelection = new Set<number>()
@@ -894,7 +556,6 @@ export function buildSparseAllLayersBundle(
 
   const csa2Rows: SparseLayerRowData[] = Array.from({ length: csa2TotalLayers }, (_, layerIdx) => {
     if (csa2PureSwaSet.has(layerIdx)) {
-      const cells: SparseMatrixCellState[] = csa2Cols.map(col => (col.kind === 'swa' ? 'swa' : 'none'))
       return {
         layerIndex: layerIdx,
         role: 'swa_only',
@@ -904,8 +565,6 @@ export function buildSparseAllLayersBundle(
         kvSourceLayer: null,
         indexSourceLayer: null,
         ownsK: false,
-        isNewGroupStart: false,
-        cells,
         selectedIndices: [],
         summaryLine: `DeepSeek-V4.1-Flash 层 ${layerIdx}（纯 SWA，compress_ratio=0）：无 Long KV 与 Indexer，仅读本层 ${swaCount} 行 FP8 SWA`,
       }
@@ -942,22 +601,6 @@ export function buildSparseAllLayersBundle(
             ? `QSLI 精排（复用层 ${candidateSourceLayer} 候选）`
             : `复用层 ${idxSrc} Top-K (r=${layerRatio})`
 
-    const cells: SparseMatrixCellState[] = csa2Cols.map(col => {
-      if (col.kind === 'swa') return 'swa'
-      if (usesCandidateFilter) {
-        if (!candidateSlotSet.has(col.index)) return 'pruned'
-        if (sel.has(col.index)) return role === 'follower' ? 'reused' : 'selected'
-        return 'candidate'
-      }
-      if (layerRatio === 2) {
-        const c2Idx = Math.floor(col.index / 2)
-        if (c2Idx >= csa2C2Count) return 'tail'
-        return sel.has(c2Idx) ? (role === 'follower' ? 'reused' : 'selected') : 'skipped'
-      }
-      if (sel.has(col.index)) return role === 'follower' ? 'reused' : 'selected'
-      return 'skipped'
-    })
-
     const prunedKeys = csa2C1Count - candidateSlotIndices.length
     const summaryLine =
       role === 'candidate_source'
@@ -977,8 +620,6 @@ export function buildSparseAllLayersBundle(
       kvSourceLayer: kvSrc,
       indexSourceLayer: idxSrc,
       ownsK: isKvSrc,
-      isNewGroupStart: isKvSrc || isQsli,
-      cells,
       selectedIndices,
       summaryLine,
     }
@@ -1011,17 +652,10 @@ export function buildSparseAllLayersBundle(
         totalLayers: dsaTotalLayers,
         activeIndexerLayers: dsaIndexerLayers,
         defaultLayerIndex: 0,
-        totalGridUnits: tokens,
-        tokenHeaders: dsaTokenHeaders,
-        columns: dsaCols,
         candidateSourceLayer: null,
         kvSourceLayerIds: dsaLeaderIds,
         indexSourceLayerIds: dsaLeaderIds,
         rows: dsaRows,
-        shapeSummary:
-          dsaModel === 'glm53'
-            ? `GLM-5.3（78 层）：固定 1:3 IndexShare，${dsaIndexerLayers} 领队 + ${dsaTotalLayers - dsaIndexerLayers} 跟随`
-            : `DeepSeek-V3.2（61 层）：无 IndexShare，全部 61 层独立算 Top-K`,
       },
       kpool: {
         id: 'kpool',
@@ -1029,16 +663,10 @@ export function buildSparseAllLayersBundle(
         totalLayers: kpoolTotalLayers,
         activeIndexerLayers: kpoolLayerIds.length,
         defaultLayerIndex: kpoolLayerIds[0] ?? 0,
-        totalGridUnits: compressedCount * r + r,
-        tokenHeaders: kpoolTokenHeaders,
-        slotHeaders: kpoolSlotHeaders,
-        slotHeaderCornerLabel: 'KPool Key',
-        columns: kpoolCols,
         candidateSourceLayer: null,
         kvSourceLayerIds: kpoolLayerIds,
         indexSourceLayerIds: kpoolLayerIds,
         rows: kpoolRows,
-        shapeSummary: `GLM-5.3-Flash（45 层 = ${kpoolLayerIds.length} Sparse MLA + ${kpoolTotalLayers - kpoolLayerIds.length} KDA）：Indexer 压为 ${compressedCount} Pool，Main KV 不压缩`,
       },
       csa_qli: {
         id: 'csa_qli',
@@ -1046,21 +674,10 @@ export function buildSparseAllLayersBundle(
         totalLayers: csaTotalLayers,
         activeIndexerLayers: v4Topo.c4QliLayerIds.length,
         defaultLayerIndex: v4Topo.c4QliLayerIds[0] ?? 0,
-        totalGridUnits: compressedCount * r + (tailCount > 0 ? tailCount : 1),
-        tokenHeaders: csaTokenHeaders,
-        slotHeaders: csaCols.map(c => ({
-          index: c.index,
-          label: c.label,
-          span: c.span,
-          kind: c.kind as 'slot' | 'tail' | 'tail_empty',
-        })),
-        slotHeaderCornerLabel: 'State (Main KV + Index)',
-        columns: csaCols,
         candidateSourceLayer: null,
         kvSourceLayerIds: v4Topo.c4QliLayerIds,
         indexSourceLayerIds: v4Topo.c4QliLayerIds,
         rows: csaRows,
-        shapeSummary: `DeepSeek-V4-Flash（40 层 = 2 纯 SWA + ${v4Topo.c4QliLayerIds.length} C4 QLI + ${v4Topo.c128LayerIds.length} C128）：C4 层同步压为 ${compressedCount} 行（1/${r}）`,
       },
       csa2_qsli: {
         id: 'csa2_qsli',
@@ -1068,26 +685,13 @@ export function buildSparseAllLayersBundle(
         totalLayers: csa2TotalLayers,
         activeIndexerLayers: csa2IndexSourceIds.length,
         defaultLayerIndex: csa2QsliIds[0] ?? candidateSourceLayer ?? 2,
-        totalGridUnits: csa2C1Count + swaCount,
-        tokenHeaders: csa2TokenHeaders,
-        slotHeaders: csa2Cols.map(c => ({
-          index: c.index,
-          label: c.label,
-          span: c.span,
-          kind: c.kind as 'slot' | 'tail' | 'swa',
-          pruned: c.kind === 'slot' && hasQsliStage && !c.blockSelected,
-        })),
-        slotHeaderCornerLabel: 'Long KV + Index',
-        columns: csa2Cols,
         coarseBlocks,
-        tailUnitSpan: 0,
         selectedBlockIds,
         totalCandidateBlocks: numCandidateBlocks,
         candidateSourceLayer,
         kvSourceLayerIds: csa2KvSourceIds,
         indexSourceLayerIds: csa2IndexSourceIds,
         rows: csa2Rows,
-        shapeSummary: `DeepSeek-V4.1-Flash（40 层）：2 纯 SWA + 3 C2 源 + 1 C1 粗筛源（层 20 保留 ${selectedBlockIds.length}/${numCandidateBlocks} Block）+ 4 QSLI + 30 跟随`,
       },
     },
   }

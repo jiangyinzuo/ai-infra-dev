@@ -549,6 +549,7 @@ export function HiSparseHostLane({
             return (
               <button
                 key={i}
+                type="button"
                 tabIndex={-1}
                 data-pos={i}
                 data-source={isPreCached ? undefined : sender !== null ? `P${sender}` : undefined}

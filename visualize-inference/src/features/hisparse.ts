@@ -4,12 +4,12 @@
  * and `push_worker.py` (`_compute_transfer_partition`, `map_push_blocks`).
  * Zero DOM dependencies so it can be unit-tested directly in Node.
  */
-import { cacheOwners, cachePosition, rankId, rankLayout, type Stage } from '../core/layout.ts'
+import { cacheOwners, rankId, rankLayout, type Stage } from '../core/layout.ts'
 import { sequence } from '../format.ts'
 
 export type HiSparseTarget = 'host' | 'indexer'
 
-export interface HiSparsePageWrite {
+interface HiSparsePageWrite {
   /** Global kernel page index (`floor(token / B)`). */
   page: number
   /** Local inclusive start row inside this page `[0, B)`. */
@@ -172,7 +172,7 @@ export function resolveKernelBlockSize(interleave: number, requested?: number): 
 }
 
 /** Resolve a valid Prefill Manager physical block size `B_m` that is a positive multiple of `interleave` (`I`). */
-export function resolveManagerBlockSize(interleave: number, requested?: number): number {
+function resolveManagerBlockSize(interleave: number, requested?: number): number {
   const safeI = Math.max(1, Math.floor(interleave))
   if (requested === undefined || !Number.isInteger(requested) || requested < safeI) return safeI
   return Math.max(1, Math.floor(requested / safeI)) * safeI
@@ -182,7 +182,7 @@ export function resolveManagerBlockSize(interleave: number, requested?: number):
  * Deterministic non-sequential physical block IDs (1-based; block 0 is vLLM's reserved null block).
  * Prefix matches `test_hisparse_pd.py` (`p_blocks = (3, 1, 2)`, `host_blocks = (5, 2, 1, 6, 3, 4)`).
  */
-export function syntheticPhysicalBlocks(count: number, kind: 'prefill' | 'decode-host'): number[] {
+function syntheticPhysicalBlocks(count: number, kind: 'prefill' | 'decode-host'): number[] {
   const seed = kind === 'prefill' ? [3, 1, 2, 6, 4, 5, 9, 7, 8, 12, 10, 11] : [5, 2, 1, 6, 3, 4, 9, 7, 10, 8, 12, 11]
   const out: number[] = []
   for (let i = 0; i < count; i++) {
@@ -201,7 +201,7 @@ export function syntheticPhysicalBlocks(count: number, kind: 'prefill' | 'decode
  * Explicit 4-tier KV cache block hierarchy under vLLM + vLLM-Ascend DCP:
  *   `B_k (kernel_block_size) | I (cp_kv_cache_interleave_size) | B_m (manager_block_size) | B_v (virtual_block_size = dcp * B_m)`
  */
-export interface BlockHierarchy {
+interface BlockHierarchy {
   /** Attention kernel & Mooncake RDMA transfer page unit (`layer_block_size // block_size_scale`). */
   kernelBlockSize: number
   /** DCP interleave stripe width (`cp_kv_cache_interleave_size`). */
@@ -228,7 +228,7 @@ export interface BlockHierarchy {
   decodeHostPhysBlocks: number[]
 }
 
-export function buildBlockHierarchy(
+function buildBlockHierarchy(
   p: Stage,
   endToken: number,
   opts?: { kernelBlockSize?: number; managerBlockSize?: number },
@@ -285,7 +285,7 @@ export function hisparsePushSourceAt(
 }
 
 /** Return all Prefill rank IDs belonging to DCP replica group `ownerGroup`. */
-export function prefillRanksInReplicaGroup(p: Stage, ownerGroup: number): number[] {
+function prefillRanksInReplicaGroup(p: Stage, ownerGroup: number): number[] {
   const n = p.tp * p.pcp
   const result: number[] = []
   for (let id = 0; id < n; id++) {
@@ -385,17 +385,11 @@ export function formatSelectedPages(sel: HiSparseTopKSelection): string {
     .join('、')
 }
 
-/** Check whether a Prefill rank owns `pos` in its DCP shard. */
-export function prefillRankOwnsPos(p: Stage, rankIdVal: number, pos: number): boolean {
-  const r = rankLayout(p, rankIdVal)
-  return cachePosition(pos, p.dcp, p.interleave).shard === r.shard
-}
-
 export type MainKvLayout = 'token-fused' | 'component-major'
 export type IndexerLayout = 'key-only' | 'packed-key-scale' | 'split-key-scale'
 export type HiSparseTransferProtocol = 'push' | 'pull'
 
-export type TransferGranularity =
+type TransferGranularity =
   | 'whole-page'
   | 'page-row-slice'
   | 'per-token-row'

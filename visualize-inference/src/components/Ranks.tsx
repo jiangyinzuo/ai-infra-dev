@@ -53,7 +53,7 @@ export function Follow({ stages, state, dispatch, pickRank }: View & { pickRank:
   const id = state.input.ids[token]
   const owner = embeddingOwner(from,id)
   function part(label: string, s: Stage, group: Group, style: string) {
-    const link = (id:number) => <button key={id} data-focus={`${s.side}-${id}`}
+    const link = (id:number) => <button key={id} type="button" data-focus={`${s.side}-${id}`}
       title={`查看 ${s.side}${id} 的权重和分工`} onClick={() => {
         dispatch({ type:'select', side:s.side, id })
         requestAnimationFrame(() => document.getElementById(`rank-${s.side}-${id}`)?.scrollIntoView({ block:'nearest' }))
@@ -114,8 +114,8 @@ function Poem({ state, dispatch, visible }: { state: State; dispatch: Dispatch; 
         <option value="tao">陶渊明《桃花源记》</option>
       </select></label>
       {lines.length > 1 && <span>显示 {rangeText([visible[0],visible.at(-1)!+1])} / {tokens}</span>}
-      {tokens < corpusLength(corpus) && <button onClick={() => dispatch({ type:'configure', changes:{ tokens:corpusLength(corpus) } })}>使用全文（{corpusLength(corpus)}）</button>}
-      {input.edited && <button onClick={() => dispatch({ type:'restore-ids' })}>恢复原文</button>}
+      {tokens < corpusLength(corpus) && <button type="button" onClick={() => dispatch({ type:'configure', changes:{ tokens:corpusLength(corpus) } })}>使用全文（{corpusLength(corpus)}）</button>}
+      {input.edited && <button type="button" onClick={() => dispatch({ type:'restore-ids' })}>恢复原文</button>}
     </div>
     <div className={styles.verses} style={{ gridTemplateRows:`repeat(${Math.ceil(lines.length/3)}, auto)` }}>
       {lines.map(([start,end]) => <div key={start} className={start === visible[0] ? styles.currentVerse : styles.verse}>
@@ -123,7 +123,7 @@ function Poem({ state, dispatch, visible }: { state: State; dispatch: Dispatch; 
         {indices([start,Math.min(tokens,end)]).map(i => {
           const id = input.ids[i]
           const title = `位置 ${i}「${input.characters[i]}」 · Token ID ${id}`
-          return <button key={i} data-pos={i} aria-pressed={i === token} title={title} aria-label={title}
+          return <button key={i} type="button" data-pos={i} aria-pressed={i === token} title={title} aria-label={title}
             className={id === selectedID ? styles.sameId : ''} onClick={() => dispatch({ type:'token', value:i })}>
               {input.characters[i]}
             </button>
@@ -272,7 +272,7 @@ function Tracks({ s, r, state, dispatch, visible, source, activeStep }: StageVie
         on && match && token === i ? 'focus' : '',
         pageBoundary ? 'page-edge' : '',
       ].filter(Boolean).join(' ')
-      return <button key={i} tabIndex={-1} data-pos={i} title={title} aria-label={title}
+      return <button key={i} type="button" tabIndex={-1} data-pos={i} title={title} aria-label={title}
         data-source={preCached ? undefined : fromPool ? 'POOL' : from || undefined}
         data-precached={preCached || undefined}
         data-local-replay={local || undefined} data-p-skipped={skipped || undefined}
@@ -453,7 +453,7 @@ function RankGroup({
           : ''
     const nextPrefix = next ? (pendingNext ? '待生成 ' : justGenerated ? '新生成 ' : '下一步 ') : ''
     const title = `位置 ${i}「${state.input.characters[i]}」，Token ID ${id}${preCached ? `，< req.start_token(${startToken}) 已命中缓存` : history ? '，本轮传输复用前缀 KVCache' : note ? '，'+note : next && !reachesPromptEnd ? '，本轮未到 prompt 末尾' : next && pendingNext ? '，尚未采样生成' : next && justGenerated ? '，刚刚采样生成' : ''}`
-    return <button key={i} data-pos={i} title={title} aria-label={title}
+    return <button key={i} type="button" data-pos={i} title={title} aria-label={title}
       className={`tok-number${i === state.token ? ' focus' : ''}${preCached ? ' precached' : ''}${skipped ? ' skipped' : ''}${replay ? ' replay' : ''}${next && pendingNext ? ' pending-next' : ''}${next && justGenerated ? ' just-generated' : ''}`}
       onClick={() => dispatch({ type:'token',value:i })}>
       <b>{state.input.characters[i]}</b><span>{nextPrefix}{i}</span><small>{id}</small>
@@ -483,9 +483,9 @@ function RankGroup({
         )}
       </div>
       {n > pageSize && <div className="pagebar">{ids[0]}–{ids.at(-1)} / {n} 卡
-        <button aria-label="上一页 rank" disabled={!page} onClick={() => setPage(page)}>‹</button>
-        <label>页 <NumberBox n={page+1} min={1} max={Math.ceil(n/pageSize)} label={s.side+' 页码'} defer set={setPage}/></label>
-        <button aria-label="下一页 rank" disabled={(page+1)*pageSize >= n} onClick={() => setPage(page+2)}>›</button>
+        <button type="button" aria-label="上一页 rank" disabled={!page} onClick={() => setPage(page)}>‹</button>
+        <label htmlFor={`${s.side}-rank-page`}>页 <NumberBox id={`${s.side}-rank-page`} n={page+1} min={1} max={Math.ceil(n/pageSize)} label={s.side+' 页码'} defer set={setPage}/></label>
+        <button type="button" aria-label="下一页 rank" disabled={(page+1)*pageSize >= n} onClick={() => setPage(page+2)}>›</button>
       </div>}
     </div>
     <Parallelism s={s} state={state} visible={visible} dispatch={dispatch}/>
@@ -575,7 +575,7 @@ function RankGroup({
       ].filter(Boolean).join(' ')
       const combinedTitle = [cmp?.reason, leader?.tooltip].filter(Boolean).join('\n') || undefined
       return <div className={workerClass} key={id} id={'rank-'+key}>
-        <div><button className="rank-button" data-inspect={key} aria-pressed={cmp ? cmp.kind === 'ref' : selected} onClick={onRankClick}
+        <div><button type="button" className="rank-button" data-inspect={key} aria-pressed={cmp ? cmp.kind === 'ref' : selected} onClick={onRankClick}
           title={combinedTitle}
           aria-label={combinedTitle ?? `查看 ${s.side}${id} 的权重和分工`}>
           <span className="rank-title-row">
@@ -647,7 +647,7 @@ function RankGroup({
 function LinearHandoff({ plan,state,dispatch }: { plan:Stage['plan']; state:State; dispatch:Dispatch }) {
   const { prompt,last,prefill,prefix } = plan
   const { input,config } = state
-  const tail = <button className={styles.tail} aria-pressed={state.token === last}
+  const tail = <button type="button" className={styles.tail} aria-pressed={state.token === last}
     title={`追踪最后一个 prompt token，Token ID ${input.ids[last]}`}
     onClick={() => dispatch({ type:'token',value:last })}>位置 {last}「{input.characters[last]}」</button>
   return <div className={styles.replay} aria-label="混合模型 P/D 交接">
@@ -797,6 +797,7 @@ function PoolLane({
                   return (
                     <button
                       key={i}
+                      type="button"
                       tabIndex={-1}
                       data-pos={i}
                       data-writer={preCached ? undefined : tag || undefined}
@@ -816,6 +817,7 @@ function PoolLane({
               <span className={`count${activeStep && liveCount === 0 ? ' count-zero' : ''}`}>{liveCount}</span>
               <span className="next-cell">
                 <button
+                  type="button"
                   tabIndex={-1}
                   data-pos={plan.prompt}
                   title={nextTitle}

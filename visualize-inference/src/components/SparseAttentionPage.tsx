@@ -32,6 +32,7 @@ export function SparseAttentionPage({ state, dispatch }: { state: State; dispatc
   )
 
   useEffect(() => {
+    void [bundle.tokens, bundle.compressRatio, bundle.candidateTopKBlocks, bundle.candidateBlockSize, bundle.qsliLayers]
     setCustomCsa2Blocks(undefined)
   }, [bundle.tokens, bundle.compressRatio, bundle.candidateTopKBlocks, bundle.candidateBlockSize, bundle.qsliLayers])
 

@@ -1,3 +1,4 @@
+import * as v from 'valibot'
 import { defaultReqEndToken, limits, stages, validate, type Config, type Side } from '../core/layout.ts'
 import { corpusLength, sampleTokens } from '../core/tokens.ts'
 import { bound, pageSize } from '../format.ts'
@@ -36,6 +37,92 @@ export interface SavedRanksUI {
   compareRefs: Record<Side, number>
 }
 
+// Reusable valibot helpers: finite clamped integers & booleans with graceful defaults
+const finiteNum = () => v.pipe(v.number(), v.finite())
+const clampedInt = (min: number, max: number, fallback: number) =>
+  v.fallback(
+    v.pipe(finiteNum(), v.transform(n => bound(Math.round(n), min, max))),
+    fallback,
+  )
+const nonNegInt = (fallback = 0) =>
+  v.fallback(
+    v.pipe(finiteNum(), v.transform(n => Math.max(0, Math.round(n)))),
+    fallback,
+  )
+const safeBool = (fallback: boolean) => v.fallback(v.boolean(), fallback)
+
+const SavedRanksUISchema = v.object({
+  playback: v.fallback(
+    v.object({
+      index: nonNegInt(0),
+      id: v.string(),
+      overview: v.boolean(),
+    }),
+    { index: 0, id: 'init', overview: false },
+  ),
+  poolDetailsOpen: safeBool(true),
+  hisparseDetailsOpen: safeBool(true),
+  kvCompare: safeBool(false),
+  compareRefs: v.fallback(
+    v.object({
+      P: nonNegInt(0),
+      D: nonNegInt(0),
+      R: nonNegInt(0),
+    }),
+    { P: 0, D: 0, R: 0 },
+  ),
+})
+
+const RawPayloadSchema = v.object({
+  example: v.optional(v.unknown()),
+  config: v.record(v.string(), v.unknown()),
+  token: v.optional(v.unknown()),
+  head: v.optional(v.unknown()),
+  focus: v.optional(v.unknown()),
+  editedIds: v.optional(v.unknown()),
+})
+
+const ModelSchema = v.picklist(['mla', 'mha', 'gqa', 'mqa'])
+const CorpusSchema = v.pipe(
+  v.string(),
+  v.transform(s => (s === 'jiu' ? 'yue' : s)),
+  v.picklist(['yue', 'tao']),
+)
+const RecomputeSchema = v.picklist(['ignore', 'mla', 'linear'])
+const KvDtypeSchema = v.fallback(v.picklist(['bf16', 'fp8']), 'bf16')
+const IndexGroupSizeSchema = v.fallback(
+  v.pipe(finiteNum(), v.transform(n => (n === 1 ? 1 : 4))),
+  4,
+)
+
+function buildConfigClamps(base: Config) {
+  return v.object({
+    layers: clampedInt(1, 3, base.layers),
+    hisparseLayers: clampedInt(1, limits.hisparseLayers, base.hisparseLayers),
+    hisparseIndexGroupSize: IndexGroupSizeSchema,
+    hisparseGpuSpareBlocks: clampedInt(0, limits.hisparseGpuSpareBlocks, base.hisparseGpuSpareBlocks),
+    hisparseHostPrefixBlocks: clampedInt(0, limits.hisparseHostPrefixBlocks, base.hisparseHostPrefixBlocks),
+    hisparseTopK: clampedInt(1, limits.hisparseTopK, base.hisparseTopK),
+    hisparseHotCapacity: clampedInt(2, limits.hisparseHotCapacity, base.hisparseHotCapacity),
+    csaCompressRatio: clampedInt(2, limits.csaCompressRatio, base.csaCompressRatio),
+    csaTopK: clampedInt(1, limits.csaTopK, base.csaTopK),
+    csaCandidateTopKBlocks: clampedInt(1, limits.csaCandidateTopKBlocks, base.csaCandidateTopKBlocks),
+    csaCandidateBlockSize: clampedInt(1, limits.csaCandidateBlockSize, base.csaCandidateBlockSize),
+    csaSlidingWindow: clampedInt(0, limits.csaSlidingWindow, base.csaSlidingWindow),
+    realContextLen: clampedInt(64, limits.realContextLen, base.realContextLen),
+    realBlockSize: clampedInt(16, limits.realBlockSize, base.realBlockSize),
+    realQHeads: clampedInt(2, limits.realQHeads, base.realQHeads),
+    realHeadDim: clampedInt(32, limits.realHeadDim, base.realHeadDim),
+    realTpSize: clampedInt(1, limits.realTpSize, base.realTpSize),
+    realAttnLayers: clampedInt(1, limits.realAttnLayers, base.realAttnLayers),
+    realIndexerLayers: clampedInt(0, limits.realIndexerLayers, base.realIndexerLayers),
+    realCandidateTopKBlocks: clampedInt(1, limits.realCandidateTopKBlocks, base.realCandidateTopKBlocks),
+    realCandidateBlockSize: clampedInt(1, limits.realCandidateBlockSize, base.realCandidateBlockSize),
+    realKdaLayers: clampedInt(0, limits.realKdaLayers, base.realKdaLayers),
+    realKvDtype: KvDtypeSchema,
+  })
+}
+
 function getStorage(): Storage | null {
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
@@ -69,60 +156,42 @@ export function serializeState(state: State): SavedStatePayload {
  */
 export function deserializeState(raw: unknown): State {
   const fallback = preset(defaultExample)
-  if (!raw || typeof raw !== 'object') return fallback
-  const data = raw as Partial<SavedStatePayload>
-  if (!data.config || typeof data.config !== 'object') return fallback
+  const payloadRes = v.safeParse(RawPayloadSchema, raw)
+  if (!payloadRes.success) return fallback
+  const data = payloadRes.output
 
   const baseConfig = fallback.config
   const merged = { ...baseConfig } as Record<string, unknown>
-  const src = data.config as Record<string, unknown>
+  const src = data.config
 
   for (const key of Object.keys(baseConfig)) {
     if (!(key in src)) continue
     const expected = typeof (baseConfig as Record<string, unknown>)[key]
     const val = src[key]
-    if (expected === 'number') {
-      if (typeof val === 'number' && Number.isFinite(val)) merged[key] = val
-    } else if (expected === 'boolean') {
-      if (typeof val === 'boolean') merged[key] = val
-    } else if (expected === 'string') {
-      if (typeof val === 'string') merged[key] = val
-    }
+    if (expected === 'number' && typeof val === 'number' && Number.isFinite(val)) merged[key] = val
+    else if (expected === 'boolean' && typeof val === 'boolean') merged[key] = val
+    else if (expected === 'string' && typeof val === 'string') merged[key] = val
   }
 
-  const config = merged as unknown as Config
-  if (!['mla', 'mha', 'gqa', 'mqa'].includes(config.model)) return fallback
-  if ((config.corpus as string) === 'jiu') config.corpus = 'yue'
-  if (!['yue', 'tao'].includes(config.corpus)) return fallback
-  if (!['ignore', 'mla', 'linear'].includes(config.recompute)) return fallback
-  config.layers = bound(Math.round(config.layers), 1, 3)
-  config.hisparseLayers = bound(Math.round(config.hisparseLayers ?? 8), 1, 30)
-  config.hisparseIndexGroupSize = config.hisparseIndexGroupSize === 1 ? 1 : 4
-  config.hisparseGpuSpareBlocks = bound(Math.round(config.hisparseGpuSpareBlocks ?? 1), 0, 32)
-  config.hisparseHostPrefixBlocks = bound(Math.round(config.hisparseHostPrefixBlocks ?? 0), 0, 32)
-  config.hisparseTopK = bound(Math.round(config.hisparseTopK ?? 3), 1, 8)
-  config.hisparseHotCapacity = Math.max(
-    config.hisparseTopK,
-    bound(Math.round(config.hisparseHotCapacity ?? 6), 2, 12),
-  )
-  config.csaCompressRatio = bound(Math.round(config.csaCompressRatio ?? 2), 2, limits.csaCompressRatio)
-  config.csaTopK = bound(Math.round(config.csaTopK ?? 4), 1, limits.csaTopK)
-  config.csaCandidateTopKBlocks = bound(Math.round(config.csaCandidateTopKBlocks ?? 3), 1, limits.csaCandidateTopKBlocks)
-  config.csaCandidateBlockSize = bound(Math.round(config.csaCandidateBlockSize ?? 2), 1, limits.csaCandidateBlockSize)
-  config.csaSlidingWindow = bound(Math.round(config.csaSlidingWindow ?? 4), 0, limits.csaSlidingWindow)
+  // Strict enum checks + automatic legacy corpus migration (`jiu` -> `yue`)
+  const modelRes = v.safeParse(ModelSchema, merged.model)
+  const corpusRes = v.safeParse(CorpusSchema, merged.corpus)
+  const recomputeRes = v.safeParse(RecomputeSchema, merged.recompute)
+  if (!modelRes.success || !corpusRes.success || !recomputeRes.success) return fallback
+
+  const clamped = v.parse(buildConfigClamps(baseConfig), merged)
+  const config: Config = {
+    ...(merged as unknown as Config),
+    ...clamped,
+    model: modelRes.output,
+    corpus: corpusRes.output,
+    recompute: recomputeRes.output,
+  }
+
+  // Cross-field invariants
+  config.hisparseHotCapacity = Math.max(config.hisparseTopK, config.hisparseHotCapacity)
   config.gqaKvHeads = bound(Math.round(config.gqaKvHeads ?? 2), 1, Math.max(1, config.qHeads))
-  config.realContextLen = bound(Math.round(config.realContextLen ?? 32768), 64, 2097152)
-  config.realBlockSize = bound(Math.round(config.realBlockSize ?? 128), 16, 65536)
-  config.realQHeads = bound(Math.round(config.realQHeads ?? 64), 2, 256)
   config.realGqaKvHeads = bound(Math.round(config.realGqaKvHeads ?? 8), 1, config.realQHeads)
-  config.realHeadDim = bound(Math.round(config.realHeadDim ?? 128), 32, 256)
-  config.realTpSize = bound(Math.round(config.realTpSize ?? 8), 1, 32)
-  config.realAttnLayers = bound(Math.round(config.realAttnLayers ?? 78), 1, 128)
-  config.realIndexerLayers = bound(Math.round(config.realIndexerLayers ?? 21), 0, 128)
-  config.realCandidateTopKBlocks = bound(Math.round(config.realCandidateTopKBlocks ?? 2048), 1, 65536)
-  config.realCandidateBlockSize = bound(Math.round(config.realCandidateBlockSize ?? 8), 1, 64)
-  config.realKdaLayers = bound(Math.round(config.realKdaLayers ?? 34), 0, 128)
-  if (config.realKvDtype !== 'bf16' && config.realKvDtype !== 'fp8') config.realKvDtype = 'bf16'
   config.tokens = bound(Math.round(config.tokens), 1, corpusLength(config.corpus))
   if (config.tp === 1) config.sp = false
   if (config.decodeTP === 1) config.decodeSP = false
@@ -136,46 +205,29 @@ export function deserializeState(raw: unknown): State {
 
   const sides = stages(config)
   const input = sampleTokens(config.vocabSize, config.corpus)
-  if (Array.isArray(data.editedIds) && data.editedIds.length === input.ids.length) {
-    const validIds = data.editedIds.every(n => typeof n === 'number' && Number.isInteger(n) && n >= 0 && n < config.vocabSize)
-    if (validIds) {
-      input.ids = data.editedIds.slice()
-      input.edited = true
-    }
+  const editedIdsSchema = v.array(v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(config.vocabSize - 1)))
+  const editedRes = v.safeParse(editedIdsSchema, data.editedIds)
+  if (editedRes.success && editedRes.output.length === input.ids.length) {
+    input.ids = editedRes.output.slice()
+    input.edited = true
   }
 
-  const token = typeof data.token === 'number' && Number.isFinite(data.token)
-    ? bound(Math.round(data.token), 0, config.tokens)
-    : Math.min(fallback.token, config.tokens)
-  const head = typeof data.head === 'number' && Number.isFinite(data.head)
-    ? bound(Math.round(data.head), 0, config.qHeads - 1)
-    : Math.min(fallback.head, config.qHeads - 1)
+  const token = v.parse(clampedInt(0, config.tokens, Math.min(fallback.token, config.tokens)), data.token)
+  const head = v.parse(clampedInt(0, config.qHeads - 1, Math.min(fallback.head, config.qHeads - 1)), data.head)
 
-  const requestedSide = data.focus?.side
-  const matchedStage = sides.find(s => s.side === requestedSide)
+  const focusRes = v.safeParse(v.object({ side: v.picklist(['P', 'D', 'R']), id: finiteNum() }), data.focus)
+  const matchedStage = focusRes.success ? sides.find(s => s.side === focusRes.output.side) : undefined
   const focusStage = matchedStage ?? sides[0]
   const maxRankId = focusStage.tp * focusStage.pcp - 1
-  const focusId = matchedStage && typeof data.focus?.id === 'number' && Number.isFinite(data.focus.id)
-    ? bound(Math.round(data.focus.id), 0, maxRankId)
-    : 0
+  const focusId = matchedStage && focusRes.success ? bound(Math.round(focusRes.output.id), 0, maxRankId) : 0
   const focus = { side: focusStage.side, id: focusId }
   const pages: Record<Side, number> = { P: 0, D: 0, R: 0 }
   pages[focus.side] = Math.floor(focus.id / pageSize)
 
-  const example = typeof data.example === 'string' && (data.example === '' || data.example in examples)
-    ? data.example
-    : ''
+  const example =
+    typeof data.example === 'string' && (data.example === '' || data.example in examples) ? data.example : ''
 
-  return {
-    config,
-    example,
-    notice: '',
-    token,
-    input,
-    head,
-    focus,
-    pages,
-  }
+  return { config, example, notice: '', token, input, head, focus, pages }
 }
 
 export function loadInitialState(): State {
@@ -191,7 +243,6 @@ export function loadInitialState(): State {
 }
 
 export function saveState(state: State): void {
-  // Never overwrite a valid cached config with a half-typed invalid config.
   if (validate(state.config)) return
   const storage = getStorage()
   if (!storage) return
@@ -212,7 +263,6 @@ export function loadSavedChapters<T extends string>(valid: readonly T[]): T[] {
     const validSet = new Set<string>(valid)
     if (Array.isArray(parsed)) {
       const shown = new Set(parsed.filter((item): item is T => typeof item === 'string' && validSet.has(item)))
-      // Legacy array predates newly introduced chapters (e.g. dcpBounds): auto-enable new ones unless all were hidden.
       const legacyKnown = new Set(['ranks', 'kvPool', 'studyNotes', 'embedding', 'weights', 'attention', 'notes'])
       if (shown.size > 0) {
         for (const key of valid) {
@@ -221,10 +271,15 @@ export function loadSavedChapters<T extends string>(valid: readonly T[]): T[] {
       }
       return valid.filter(k => shown.has(k))
     }
-    if (parsed && typeof parsed === 'object' && Array.isArray((parsed as { shown?: unknown }).shown)) {
-      const obj = parsed as { shown: unknown[]; known?: unknown[] }
-      const shown = new Set(obj.shown.filter((item): item is T => typeof item === 'string' && validSet.has(item)))
-      const known = new Set(Array.isArray(obj.known) ? obj.known.filter((k): k is string => typeof k === 'string') : [])
+    const objRes = v.safeParse(
+      v.object({ shown: v.array(v.unknown()), known: v.optional(v.array(v.unknown())) }),
+      parsed,
+    )
+    if (objRes.success) {
+      const shown = new Set(objRes.output.shown.filter((item): item is T => typeof item === 'string' && validSet.has(item)))
+      const known = new Set(
+        (objRes.output.known ?? []).filter((k): k is string => typeof k === 'string'),
+      )
       if (shown.size > 0) {
         for (const key of valid) {
           if (!known.has(key)) shown.add(key)
@@ -258,27 +313,11 @@ const defaultRanksUI: SavedRanksUI = {
 }
 
 export function deserializeRanksUI(raw: unknown): SavedRanksUI {
-  if (!raw || typeof raw !== 'object') {
+  const res = v.safeParse(SavedRanksUISchema, raw)
+  if (!res.success) {
     return { ...defaultRanksUI, compareRefs: { ...defaultRanksUI.compareRefs } }
   }
-  const parsed = raw as Partial<SavedRanksUI>
-  const pb = parsed.playback
-  const playback =
-    pb && typeof pb.index === 'number' && Number.isFinite(pb.index) && typeof pb.id === 'string' && typeof pb.overview === 'boolean'
-      ? { index: Math.max(0, Math.round(pb.index)), id: pb.id, overview: pb.overview }
-      : defaultRanksUI.playback
-  const poolDetailsOpen = typeof parsed.poolDetailsOpen === 'boolean' ? parsed.poolDetailsOpen : true
-  const hisparseDetailsOpen = typeof parsed.hisparseDetailsOpen === 'boolean' ? parsed.hisparseDetailsOpen : true
-  const kvCompare = typeof parsed.kvCompare === 'boolean' ? parsed.kvCompare : false
-  const refsRaw = parsed.compareRefs as Partial<Record<Side, unknown>> | undefined
-  const sanitizeRef = (v: unknown) =>
-    typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.round(v)) : 0
-  const compareRefs: Record<Side, number> = {
-    P: sanitizeRef(refsRaw?.P),
-    D: sanitizeRef(refsRaw?.D),
-    R: sanitizeRef(refsRaw?.R),
-  }
-  return { playback, poolDetailsOpen, hisparseDetailsOpen, kvCompare, compareRefs }
+  return res.output
 }
 
 export function loadSavedRanksUI(): SavedRanksUI {
@@ -303,7 +342,7 @@ export function saveRanksUI(ui: SavedRanksUI): void {
   }
 }
 
-export function pageToHash(page: AppPage): string {
+function pageToHash(page: AppPage): string {
   if (page === 'architecture-main') return '#/architecture/main-kv'
   if (page === 'architecture-sparse') return '#/architecture/sparse'
   return `#/${page}`
@@ -346,15 +385,11 @@ export function loadInitialPage(): AppPage {
     const saved = storage.getItem(PAGE_KEY)
     if (saved === 'kvmanager') return 'kvcache-manager'
     if (saved === 'architecture') return 'architecture-main'
-    if (
-      saved === 'hisparse' ||
-      saved === 'parallelism' ||
-      saved === 'architecture-main' ||
-      saved === 'architecture-sparse' ||
-      saved === 'kvcache-manager'
-    ) {
-      return saved
-    }
+    const pageRes = v.safeParse(
+      v.picklist(['hisparse', 'parallelism', 'architecture-main', 'architecture-sparse', 'kvcache-manager']),
+      saved,
+    )
+    if (pageRes.success) return pageRes.output
   } catch {
     // Ignore
   }

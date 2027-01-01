@@ -43,7 +43,7 @@ export function Parallelism({ s,state,visible,dispatch }: {
   }
   function cell(i:number,owner:number|'全'|'—',axis:string,head=false) {
     const label = `${head ? 'Q 头' : '位置'} ${i} → ${axis} ${owner === '全' ? '全部' : owner}`
-    return <button key={i} aria-pressed={i === (head ? state.head : state.token)}
+    return <button key={i} type="button" aria-pressed={i === (head ? state.head : state.token)}
       title={label} aria-label={label} data-owner={owner} className={typeof owner === 'number' && owner%2 ? `${styles.cell} ${styles.odd}` : styles.cell}
       onClick={() => dispatch({ type:head ? 'head' : 'token', value:i })}>
       {head && <span>{i}</span>}<b>{owner}</b>

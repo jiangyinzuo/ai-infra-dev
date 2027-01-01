@@ -785,16 +785,86 @@ export function ArchDeepDiveFlow({
     )
   }
 
-  const buildOOutMatrix = (dimPerHead: number, titleText: string) => {
-    const oColGroups: MatrixColGroup[] = Array.from({ length: spec.qHeads }, (_, h) => ({
-      label: `O${h}`,
-      cols: dimPerHead,
-      color: '#2d62c6',
-      headIndex: h,
-      highlighted: h === bundle.activeHead,
-      dimmed: h !== bundle.activeHead,
-      onClick: () => onSelectHead(h),
+  const makeHeadColGroups = (
+    count: number,
+    prefix: string,
+    cols: number,
+    color: string,
+    activeIndex: number,
+    opts?: {
+      onClick?: (idx: number) => void
+      title?: (idx: number) => string
+      includeHeadIndex?: boolean
+    },
+  ): MatrixColGroup[] =>
+    Array.from({ length: count }, (_, idx) => ({
+      label: `${prefix}${idx}`,
+      cols,
+      color,
+      ...(opts?.includeHeadIndex ? { headIndex: idx } : {}),
+      highlighted: idx === activeIndex,
+      dimmed: idx !== activeIndex,
+      ...(opts?.title ? { title: opts.title(idx) } : {}),
+      ...(opts?.onClick ? { onClick: () => opts.onClick!(idx) } : {}),
     }))
+
+  const buildInputXMatrix = () => (
+    <ArchCellMatrix
+      title="输入 $X$"
+      shapeText={`${xRowItems.length}×${bundle.hidden}`}
+      cellPx={cellPx}
+      rowLabelWidth={46}
+      colGroups={xColGroups}
+      rowItems={xRowItems}
+    />
+  )
+
+  const buildOutputYMatrix = (subtitle?: string, shapeOverride?: string) => (
+    <ArchCellMatrix
+      title="输出 $Y$"
+      shapeText={shapeOverride ?? `${outRowItems.length}×${bundle.hidden}`}
+      subtitle={subtitle}
+      cellPx={cellPx}
+      rowLabelWidth={46}
+      colGroups={outColGroups}
+      rowItems={outRowItems}
+    />
+  )
+
+  const buildQMatrix = (title: string, shapeOverride?: string, onZoomClick?: () => void) => (
+    <ArchCellMatrix
+      title={title}
+      shapeText={shapeOverride ?? `${xRowItems.length}×(${spec.qHeads}×${spec.qHeadDim})`}
+      cellPx={cellPx}
+      rowLabelWidth={46}
+      colGroups={qColGroups}
+      rowItems={xRowItems}
+      onZoom={onZoomClick}
+    />
+  )
+
+  const buildWqMatrix = (
+    colGroups: MatrixColGroup[],
+    opts?: { subtitle?: string; onZoom?: () => void },
+  ) => (
+    <ArchCellMatrix
+      title="$W_Q$"
+      shapeText={`${bundle.hidden}×(${spec.qHeads}×${spec.qHeadDim})`}
+      subtitle={opts?.subtitle}
+      cellPx={cellPx}
+      rowLabelWidth={32}
+      colGroups={colGroups}
+      rowItems={hiddenWeightRows}
+      isWeight
+      onZoom={opts?.onZoom}
+    />
+  )
+
+  const buildOOutMatrix = (dimPerHead: number, titleText: string) => {
+    const oColGroups = makeHeadColGroups(spec.qHeads, 'O', dimPerHead, '#2d62c6', bundle.activeHead, {
+      includeHeadIndex: true,
+      onClick: onSelectHead,
+    })
     return (
       <ArchCellMatrix
         title={titleText}
@@ -807,46 +877,73 @@ export function ArchDeepDiveFlow({
     )
   }
 
+  const buildCsaCompressorWeightRows = (titleFn: (tokOffset: number) => string): MatrixRowItem[] =>
+    Array.from({ length: bundle.csaCompressRatio * bundle.hidden }, (_, r) => {
+      const tokOffset = Math.floor(r / bundle.hidden)
+      return {
+        label: r % bundle.hidden === 0 ? `词+${tokOffset}` : '',
+        title: titleFn(tokOffset),
+      }
+    })
+
+  const buildCsaSlotRowItems = (titleFn: (label: string) => string): MatrixRowItem[] =>
+    spec.csaSlots.map(slot => {
+      const isSel = csaSelectedSet.has(slot.slotIndex)
+      return {
+        label: slot.label,
+        highlighted: bundle.activeCsaSlot === slot.slotIndex,
+        sparseSkipped: isDecode && !isSel,
+        sparseSelected: isDecode && isSel,
+        title: titleFn(slot.label),
+        onClick: () => (isDecode ? onToggleCsaSlot(slot.slotIndex) : onSelectToken(slot.tokenIndices[0])),
+      }
+    })
+
+  const buildCsaGroupedOutputStage = (stageTag: string, wOaSubtitle?: string, outputSubtitle?: string) => {
+    const wOaRows: MatrixRowItem[] = Array.from({ length: bundle.csaPrimaryCols }, (_, r) => ({ label: `c${r}` }))
+    const wOaCols = makeHeadColGroups(spec.qHeads, 'H', bundle.valueDim, '#be185d', bundle.activeHead, {
+      onClick: onSelectHead,
+    })
+    return (
+      <div className={styles.flowStage}>
+        <span className={styles.flowStageTag}>
+          <MathText text={stageTag} />
+        </span>
+        <div className={styles.flowChain}>
+          {buildOOutMatrix(bundle.csaPrimaryCols, '宽头输出 $O$')}
+          <span className={styles.flowOp}>×</span>
+          <ArchCellMatrix
+            title="分组降维权重 $W_{O,a}$"
+            shapeText={`${bundle.csaPrimaryCols}×(${spec.qHeads}×${bundle.valueDim})`}
+            subtitle={wOaSubtitle}
+            cellPx={cellPx}
+            rowLabelWidth={30}
+            colGroups={wOaCols}
+            rowItems={wOaRows}
+            isWeight
+          />
+          <span className={styles.flowOp}>×</span>
+          {buildWoMatrix('$W_{O,b}$', '映射回隐藏维 $H$')}
+          <span className={styles.flowOp}>=</span>
+          {buildOutputYMatrix(outputSubtitle)}
+        </div>
+      </div>
+    )
+  }
+
   if (arch === 'mha' || arch === 'gqa' || arch === 'mqa') {
-    const wqColGroups: MatrixColGroup[] = Array.from({ length: spec.qHeads }, (_, h) => ({
-      label: `Q${h}`,
-      cols: spec.qHeadDim,
-      color: '#3b5ba5',
-      highlighted: h === bundle.activeHead,
-      dimmed: h !== bundle.activeHead,
-      title: `W_Q 第 ${h} 个 Q 头权重列（点击切换追踪头）`,
-      onClick: () => onSelectHead(h),
-    }))
-    const wkColGroups: MatrixColGroup[] = Array.from({ length: spec.kvHeads }, (_, k) => ({
-      label: `K${k}`,
-      cols: spec.kHeadDim,
-      color: '#0f766e',
-      highlighted: k === spec.trace.targetKvHead,
-      dimmed: k !== spec.trace.targetKvHead,
-      title: `W_K 第 ${k} 个 KV 头权重列`,
-    }))
-    const wvColGroups: MatrixColGroup[] = Array.from({ length: spec.kvHeads }, (_, k) => ({
-      label: `V${k}`,
-      cols: spec.vHeadDim,
-      color: '#155e75',
-      highlighted: k === spec.trace.targetKvHead,
-      dimmed: k !== spec.trace.targetKvHead,
-      title: `W_V 第 ${k} 个 KV 头权重列`,
-    }))
-    const kColGroups: MatrixColGroup[] = Array.from({ length: spec.kvHeads }, (_, k) => ({
-      label: `K${k}`,
-      cols: spec.kHeadDim,
-      color: '#008368',
-      highlighted: k === spec.trace.targetKvHead,
-      dimmed: k !== spec.trace.targetKvHead,
-    }))
-    const vColGroups: MatrixColGroup[] = Array.from({ length: spec.kvHeads }, (_, k) => ({
-      label: `V${k}`,
-      cols: spec.vHeadDim,
-      color: '#0e7490',
-      highlighted: k === spec.trace.targetKvHead,
-      dimmed: k !== spec.trace.targetKvHead,
-    }))
+    const wqColGroups = makeHeadColGroups(spec.qHeads, 'Q', spec.qHeadDim, '#3b5ba5', bundle.activeHead, {
+      title: h => `W_Q 第 ${h} 个 Q 头权重列（点击切换追踪头）`,
+      onClick: onSelectHead,
+    })
+    const wkColGroups = makeHeadColGroups(spec.kvHeads, 'K', spec.kHeadDim, '#0f766e', spec.trace.targetKvHead, {
+      title: k => `W_K 第 ${k} 个 KV 头权重列`,
+    })
+    const wvColGroups = makeHeadColGroups(spec.kvHeads, 'V', spec.vHeadDim, '#155e75', spec.trace.targetKvHead, {
+      title: k => `W_V 第 ${k} 个 KV 头权重列`,
+    })
+    const kColGroups = makeHeadColGroups(spec.kvHeads, 'K', spec.kHeadDim, '#008368', spec.trace.targetKvHead)
+    const vColGroups = makeHeadColGroups(spec.kvHeads, 'V', spec.vHeadDim, '#0e7490', spec.trace.targetKvHead)
     const scoreCols: MatrixColGroup[] = [
       { label: `T=${bundle.displayedTokens}`, cols: bundle.displayedTokens, color: '#62778a' },
     ]
@@ -858,61 +955,31 @@ export function ArchDeepDiveFlow({
           </span>
           <div className={styles.projectionRows}>
             <div className={styles.flowChain}>
-              <ArchCellMatrix
-                title="输入 $X$"
-                shapeText={`${xRowItems.length}×${bundle.hidden}`}
-                cellPx={cellPx}
-                rowLabelWidth={46}
-                colGroups={xColGroups}
-                rowItems={xRowItems}
-              />
+              {buildInputXMatrix()}
               <span className={styles.flowOp}>×</span>
-              <ArchCellMatrix
-                title="$W_Q$"
-                shapeText={`${bundle.hidden}×(${spec.qHeads}×${spec.qHeadDim})`}
-                cellPx={cellPx}
-                rowLabelWidth={32}
-                colGroups={wqColGroups}
-                rowItems={hiddenWeightRows}
-                isWeight
-                onZoom={() =>
+              {buildWqMatrix(wqColGroups, {
+                onZoom: () =>
                   onZoom({
                     title: `${arch.toUpperCase()}：权重 $W_Q$`,
                     shapeText: `${bundle.hidden} × (${spec.qHeads} × ${spec.qHeadDim})`,
                     colGroups: wqColGroups,
                     rowItems: hiddenWeightRows,
                     isWeight: true,
-                  })
-                }
-              />
+                  }),
+              })}
               <span className={styles.flowOp}>=</span>
-              <ArchCellMatrix
-                title="$Q$（按头排布）"
-                shapeText={`${xRowItems.length}×(${spec.qHeads}×${spec.qHeadDim})`}
-                cellPx={cellPx}
-                rowLabelWidth={46}
-                colGroups={qColGroups}
-                rowItems={xRowItems}
-                onZoom={() =>
-                  onZoom({
-                    title: `${arch.toUpperCase()}：$Q$ 矩阵`,
-                    shapeText: `${xRowItems.length} × (${spec.qHeads} × ${spec.qHeadDim})`,
-                    colGroups: qColGroups,
-                    rowItems: xRowItems,
-                  })
-                }
-              />
+              {buildQMatrix('$Q$（按头排布）', undefined, () =>
+                onZoom({
+                  title: `${arch.toUpperCase()}：$Q$ 矩阵`,
+                  shapeText: `${xRowItems.length} × (${spec.qHeads} × ${spec.qHeadDim})`,
+                  colGroups: qColGroups,
+                  rowItems: xRowItems,
+                }),
+              )}
             </div>
 
             <div className={styles.flowChain}>
-              <ArchCellMatrix
-                title="输入 $X$"
-                shapeText={`${xRowItems.length}×${bundle.hidden}`}
-                cellPx={cellPx}
-                rowLabelWidth={46}
-                colGroups={xColGroups}
-                rowItems={xRowItems}
-              />
+              {buildInputXMatrix()}
               <span className={styles.flowOp}>×</span>
               <ArchCellMatrix
                 title="$W_K$"
@@ -983,14 +1050,7 @@ export function ArchDeepDiveFlow({
             <span className={styles.flowOp}>×</span>
             {buildWoMatrix('$W_O$', '标准 Dense 输出权重')}
             <span className={styles.flowOp}>=</span>
-            <ArchCellMatrix
-              title="输出 $Y$"
-              shapeText={`${outRowItems.length}×${bundle.hidden}`}
-              cellPx={cellPx}
-              rowLabelWidth={46}
-              colGroups={outColGroups}
-              rowItems={outRowItems}
-            />
+            {buildOutputYMatrix()}
           </div>
         </div>
       </div>
@@ -1005,14 +1065,9 @@ export function ArchDeepDiveFlow({
     const wDqCols: MatrixColGroup[] = [
       { label: 'd_q', cols: bundle.qRank, color: '#3b5ba5', highlighted: true },
     ]
-    const wUqCols: MatrixColGroup[] = Array.from({ length: spec.qHeads }, (_, h) => ({
-      label: `Q${h}`,
-      cols: bundle.nope + bundle.rope,
-      color: '#3b5ba5',
-      highlighted: h === bundle.activeHead,
-      dimmed: h !== bundle.activeHead,
-      onClick: () => onSelectHead(h),
-    }))
+    const wUqCols = makeHeadColGroups(spec.qHeads, 'Q', bundle.nope + bundle.rope, '#3b5ba5', bundle.activeHead, {
+      onClick: onSelectHead,
+    })
     const wDkvCols: MatrixColGroup[] = [
       { label: 'C^KV', cols: bundle.kvRank, color: '#0f766e', highlighted: true },
       { label: 'k^R', cols: bundle.rope, color: '#6d28d9', highlighted: true },
@@ -1021,52 +1076,20 @@ export function ArchDeepDiveFlow({
       { label: 'C^KV', cols: bundle.kvRank, color: '#008368', highlighted: true },
       { label: 'k^R', cols: bundle.rope, color: '#8353bb', highlighted: true },
     ]
-    const wUkCols: MatrixColGroup[] = Array.from({ length: spec.qHeads }, (_, h) => ({
-      label: `K${h}`,
-      cols: bundle.nope,
-      color: '#7c3aed',
-      highlighted: h === bundle.activeHead,
-      dimmed: h !== bundle.activeHead,
-      onClick: () => onSelectHead(h),
-    }))
-    const wUvCols: MatrixColGroup[] = Array.from({ length: spec.qHeads }, (_, h) => ({
-      label: `V${h}`,
-      cols: bundle.valueDim,
-      color: '#0e7490',
-      highlighted: h === bundle.activeHead,
-      dimmed: h !== bundle.activeHead,
-      onClick: () => onSelectHead(h),
-    }))
-    const wUkTCols: MatrixColGroup[] = Array.from({ length: spec.qHeads }, (_, h) => ({
-      label: `H${h}`,
-      cols: bundle.kvRank,
-      color: '#7c3aed',
-      highlighted: h === bundle.activeHead,
-      dimmed: h !== bundle.activeHead,
-      onClick: () => onSelectHead(h),
-    }))
-    const expandedKCols: MatrixColGroup[] = Array.from({ length: spec.qHeads }, (_, h) => ({
-      label: `K${h}`,
-      cols: bundle.nope + bundle.rope,
-      color: '#8353bb',
-      highlighted: h === bundle.activeHead,
-      dimmed: h !== bundle.activeHead,
-    }))
-    const expandedVCols: MatrixColGroup[] = Array.from({ length: spec.qHeads }, (_, h) => ({
-      label: `V${h}`,
-      cols: bundle.valueDim,
-      color: '#0e7490',
-      highlighted: h === bundle.activeHead,
-      dimmed: h !== bundle.activeHead,
-    }))
-    const absorbedQCols: MatrixColGroup[] = Array.from({ length: spec.qHeads }, (_, h) => ({
-      label: `Q̃${h}`,
-      cols: bundle.kvRank,
-      color: '#2d62c6',
-      highlighted: h === bundle.activeHead,
-      dimmed: h !== bundle.activeHead,
-      onClick: () => onSelectHead(h),
-    }))
+    const wUkCols = makeHeadColGroups(spec.qHeads, 'K', bundle.nope, '#7c3aed', bundle.activeHead, {
+      onClick: onSelectHead,
+    })
+    const wUvCols = makeHeadColGroups(spec.qHeads, 'V', bundle.valueDim, '#0e7490', bundle.activeHead, {
+      onClick: onSelectHead,
+    })
+    const wUkTCols = makeHeadColGroups(spec.qHeads, 'H', bundle.kvRank, '#7c3aed', bundle.activeHead, {
+      onClick: onSelectHead,
+    })
+    const expandedKCols = makeHeadColGroups(spec.qHeads, 'K', bundle.nope + bundle.rope, '#8353bb', bundle.activeHead)
+    const expandedVCols = makeHeadColGroups(spec.qHeads, 'V', bundle.valueDim, '#0e7490', bundle.activeHead)
+    const absorbedQCols = makeHeadColGroups(spec.qHeads, 'Q̃', bundle.kvRank, '#2d62c6', bundle.activeHead, {
+      onClick: onSelectHead,
+    })
     return (
       <div className={styles.flowWrap}>
         <div className={styles.flowStage}>
@@ -1075,14 +1098,7 @@ export function ArchDeepDiveFlow({
           </span>
           <div className={styles.projectionRows}>
             <div className={styles.flowChain}>
-              <ArchCellMatrix
-                title="输入 $X$"
-                shapeText={`${xRowItems.length}×${bundle.hidden}`}
-                cellPx={cellPx}
-                rowLabelWidth={46}
-                colGroups={xColGroups}
-                rowItems={xRowItems}
-              />
+              {buildInputXMatrix()}
               <span className={styles.flowOp}>×</span>
               <ArchCellMatrix
                 title="$W^{DQ}$"
@@ -1107,25 +1123,11 @@ export function ArchDeepDiveFlow({
                 isWeight
               />
               <span className={styles.flowOp}>=</span>
-              <ArchCellMatrix
-                title="$Q = [Q_N \mid Q_R]$"
-                shapeText={`${xRowItems.length}×(${spec.qHeads}×${bundle.nope + bundle.rope})`}
-                cellPx={cellPx}
-                rowLabelWidth={46}
-                colGroups={qColGroups}
-                rowItems={xRowItems}
-              />
+              {buildQMatrix('$Q = [Q_N \\mid Q_R]$', `${xRowItems.length}×(${spec.qHeads}×${bundle.nope + bundle.rope})`)}
             </div>
 
             <div className={styles.flowChain}>
-              <ArchCellMatrix
-                title="输入 $X$"
-                shapeText={`${xRowItems.length}×${bundle.hidden}`}
-                cellPx={cellPx}
-                rowLabelWidth={46}
-                colGroups={xColGroups}
-                rowItems={xRowItems}
-              />
+              {buildInputXMatrix()}
               <span className={styles.flowOp}>×</span>
               <ArchCellMatrix
                 title="$W^{DKV}$"
@@ -1218,14 +1220,7 @@ export function ArchDeepDiveFlow({
                   <span className={styles.flowOp}>×</span>
                   {buildWoMatrix('$W_O$', '输出投影权重')}
                   <span className={styles.flowOp}>=</span>
-                  <ArchCellMatrix
-                    title="输出 $Y$"
-                    shapeText={`1×${bundle.hidden}`}
-                    cellPx={cellPx}
-                    rowLabelWidth={46}
-                    colGroups={outColGroups}
-                    rowItems={outRowItems}
-                  />
+                  {buildOutputYMatrix(undefined, `1×${bundle.hidden}`)}
                 </div>
               </>
             ) : (
@@ -1278,14 +1273,7 @@ export function ArchDeepDiveFlow({
                   <span className={styles.flowOp}>×</span>
                   {buildWoMatrix('$W_O$', '输出投影权重')}
                   <span className={styles.flowOp}>=</span>
-                  <ArchCellMatrix
-                    title="输出 $Y$"
-                    shapeText={`${outRowItems.length}×${bundle.hidden}`}
-                    cellPx={cellPx}
-                    rowLabelWidth={46}
-                    colGroups={outColGroups}
-                    rowItems={outRowItems}
-                  />
+                  {buildOutputYMatrix()}
                 </div>
               </>
             )}
@@ -1296,21 +1284,10 @@ export function ArchDeepDiveFlow({
   }
 
   if (arch === 'kda') {
-    const wqColGroups: MatrixColGroup[] = Array.from({ length: spec.qHeads }, (_, h) => ({
-      label: `Q${h}`,
-      cols: spec.qHeadDim,
-      color: '#3b5ba5',
-      highlighted: h === bundle.activeHead,
-      dimmed: h !== bundle.activeHead,
-      onClick: () => onSelectHead(h),
-    }))
-    const wkColGroups: MatrixColGroup[] = Array.from({ length: spec.qHeads }, (_, h) => ({
-      label: `K${h}`,
-      cols: spec.kHeadDim,
-      color: '#0f766e',
-      highlighted: h === bundle.activeHead,
-      dimmed: h !== bundle.activeHead,
-    }))
+    const wqColGroups = makeHeadColGroups(spec.qHeads, 'Q', spec.qHeadDim, '#3b5ba5', bundle.activeHead, {
+      onClick: onSelectHead,
+    })
+    const wkColGroups = makeHeadColGroups(spec.qHeads, 'K', spec.kHeadDim, '#0f766e', bundle.activeHead)
     const wGateCols: MatrixColGroup[] = [
       { label: 'α', cols: spec.kHeadDim, color: '#b45309', highlighted: true },
       { label: 'β', cols: 1, color: '#9a3412', highlighted: true },
@@ -1321,16 +1298,11 @@ export function ArchDeepDiveFlow({
     const convKernelCols: MatrixColGroup[] = [
       { label: 'd_k', cols: spec.kHeadDim, color: '#b45309', highlighted: true },
     ]
-    const stateColGroups: MatrixColGroup[] = Array.from({ length: spec.qHeads }, (_, h) => ({
-      label: `S${h}`,
-      cols: spec.vHeadDim,
-      color: '#b26219',
-      headIndex: h,
-      highlighted: h === bundle.activeHead,
-      dimmed: h !== bundle.activeHead,
-      title: `头 ${h} 的固定二维递推状态矩阵 S_${h}（${spec.kHeadDim}×${spec.vHeadDim}，不随 T 增长）`,
-      onClick: () => onSelectHead(h),
-    }))
+    const stateColGroups = makeHeadColGroups(spec.qHeads, 'S', spec.vHeadDim, '#b26219', bundle.activeHead, {
+      includeHeadIndex: true,
+      title: h => `头 ${h} 的固定二维递推状态矩阵 S_${h}（${spec.kHeadDim}×${spec.vHeadDim}，不随 T 增长）`,
+      onClick: onSelectHead,
+    })
     const stateRowItems: MatrixRowItem[] = Array.from({ length: spec.kHeadDim }, (_, r) => ({
       label: `k${r}`,
       title: `状态键维第 ${r} 行（属于特征维 d_k，并非 Token 行！）`,
@@ -1358,24 +1330,9 @@ export function ArchDeepDiveFlow({
           </span>
           <div className={styles.projectionRows}>
             <div className={styles.flowChain}>
-              <ArchCellMatrix
-                title="输入 $X$"
-                shapeText={`${xRowItems.length}×${bundle.hidden}`}
-                cellPx={cellPx}
-                rowLabelWidth={46}
-                colGroups={xColGroups}
-                rowItems={xRowItems}
-              />
+              {buildInputXMatrix()}
               <span className={styles.flowOp}>×</span>
-              <ArchCellMatrix
-                title="$W_Q$"
-                shapeText={`${bundle.hidden}×(${spec.qHeads}×${spec.qHeadDim})`}
-                cellPx={cellPx}
-                rowLabelWidth={32}
-                colGroups={wqColGroups}
-                rowItems={hiddenWeightRows}
-                isWeight
-              />
+              {buildWqMatrix(wqColGroups)}
               <ArchCellMatrix
                 title="$W_K$"
                 shapeText={`${bundle.hidden}×(${spec.qHeads}×${spec.kHeadDim})`}
@@ -1423,14 +1380,7 @@ export function ArchDeepDiveFlow({
                 dashedOutline
               />
               <span className={styles.flowOp}>⟶</span>
-              <ArchCellMatrix
-                title={`$Q$（$${spec.qHeads}$ 头）`}
-                shapeText={`${xRowItems.length}×(${spec.qHeads}×${spec.qHeadDim})`}
-                cellPx={cellPx}
-                rowLabelWidth={46}
-                colGroups={qColGroups}
-                rowItems={xRowItems}
-              />
+              {buildQMatrix(`$Q$（$${spec.qHeads}$ 头）`)}
             </div>
           </div>
         </div>
@@ -1466,15 +1416,7 @@ export function ArchDeepDiveFlow({
             <span className={styles.flowOp}>×</span>
             {buildWoMatrix('$W_O$', '门控后线性输出权重')}
             <span className={styles.flowOp}>=</span>
-            <ArchCellMatrix
-              title="输出 $Y$"
-              shapeText={`${outRowItems.length}×${bundle.hidden}`}
-              subtitle="与上下文长度 $T$ 完全解耦"
-              cellPx={cellPx}
-              rowLabelWidth={46}
-              colGroups={outColGroups}
-              rowItems={outRowItems}
-            />
+            {buildOutputYMatrix('与上下文长度 $T$ 完全解耦')}
           </div>
         </div>
       </div>
@@ -1483,23 +1425,12 @@ export function ArchDeepDiveFlow({
 
   if (arch === 'csa2') {
     const csaRowLabelW = bundle.csaCompressRatio <= 2 ? 96 : 112
-    const csa2WqCols: MatrixColGroup[] = Array.from({ length: spec.qHeads }, (_, h) => ({
-      label: `Q${h}`,
-      cols: spec.qHeadDim,
-      color: '#3b5ba5',
-      highlighted: h === bundle.activeHead,
-      dimmed: h !== bundle.activeHead,
-      onClick: () => onSelectHead(h),
-    }))
-    const compInputRows = bundle.csaCompressRatio * bundle.hidden
-    const compWeightRows: MatrixRowItem[] = Array.from({ length: compInputRows }, (_, r) => {
-      const tokOffset = Math.floor(r / bundle.hidden)
-      const isStart = r % bundle.hidden === 0
-      return {
-        label: isStart ? `词+${tokOffset}` : '',
-        title: `源层单通道 Compressor 输入第 ${tokOffset} 个相邻 Token 的隐藏维`,
-      }
+    const csa2WqCols = makeHeadColGroups(spec.qHeads, 'Q', spec.qHeadDim, '#3b5ba5', bundle.activeHead, {
+      onClick: onSelectHead,
     })
+    const compWeightRows = buildCsaCompressorWeightRows(
+      tokOffset => `源层单通道 Compressor 输入第 ${tokOffset} 个相邻 Token 的隐藏维`,
+    )
     const compWeightCols: MatrixColGroup[] = [
       { label: 'W_kv', cols: spec.kHeadDim, color: '#be185d', highlighted: true },
       { label: 'W_idx', cols: spec.vHeadDim, color: '#6d28d9', highlighted: true },
@@ -1508,17 +1439,7 @@ export function ArchDeepDiveFlow({
       { label: 'FP4', cols: spec.kHeadDim, color: '#bf4b6a', highlighted: true },
       { label: 'idx', cols: spec.vHeadDim, color: '#6d3fb3', highlighted: true, alwaysScanned: true },
     ]
-    const farRows: MatrixRowItem[] = spec.csaSlots.map(slot => {
-      const isSel = csaSelectedSet.has(slot.slotIndex)
-      return {
-        label: slot.label,
-        highlighted: bundle.activeCsaSlot === slot.slotIndex,
-        sparseSkipped: isDecode && !isSel,
-        sparseSelected: isDecode && isSel,
-        title: `${slot.label}（源层 FP4 长程主 KV + MXFP4 索引，跨层共享）`,
-        onClick: () => (isDecode ? onToggleCsaSlot(slot.slotIndex) : onSelectToken(slot.tokenIndices[0])),
-      }
-    })
+    const farRows = buildCsaSlotRowItems(label => `${label}（源层 FP4 长程主 KV + MXFP4 索引，跨层共享）`)
     const swaCols: MatrixColGroup[] = [
       { label: 'FP8', cols: spec.kHeadDim, color: '#0e7490', highlighted: true },
     ]
@@ -1534,15 +1455,6 @@ export function ArchDeepDiveFlow({
         onClick: () => onSelectToken(tokIdx),
       }
     })
-    const wOaRows: MatrixRowItem[] = Array.from({ length: bundle.csaPrimaryCols }, (_, r) => ({ label: `c${r}` }))
-    const wOaCols: MatrixColGroup[] = Array.from({ length: spec.qHeads }, (_, h) => ({
-      label: `H${h}`,
-      cols: bundle.valueDim,
-      color: '#be185d',
-      highlighted: h === bundle.activeHead,
-      dimmed: h !== bundle.activeHead,
-      onClick: () => onSelectHead(h),
-    }))
 
     return (
       <div className={styles.flowWrap}>
@@ -1552,34 +1464,11 @@ export function ArchDeepDiveFlow({
           </span>
           <div className={styles.projectionRows}>
             <div className={styles.flowChain}>
-              <ArchCellMatrix
-                title="输入 $X$"
-                shapeText={`${xRowItems.length}×${bundle.hidden}`}
-                cellPx={cellPx}
-                rowLabelWidth={46}
-                colGroups={xColGroups}
-                rowItems={xRowItems}
-              />
+              {buildInputXMatrix()}
               <span className={styles.flowOp}>×</span>
-              <ArchCellMatrix
-                title="$W_Q$"
-                shapeText={`${bundle.hidden}×(${spec.qHeads}×${spec.qHeadDim})`}
-                subtitle="无 $W^{UK}/W^{UV}$，直接免吸收查询"
-                cellPx={cellPx}
-                rowLabelWidth={32}
-                colGroups={csa2WqCols}
-                rowItems={hiddenWeightRows}
-                isWeight
-              />
+              {buildWqMatrix(csa2WqCols, { subtitle: '无 $W^{UK}/W^{UV}$，直接免吸收查询' })}
               <span className={styles.flowOp}>=</span>
-              <ArchCellMatrix
-                title="$Q$（跨层复用共享 KV）"
-                shapeText={`${xRowItems.length}×(${spec.qHeads}×${spec.qHeadDim})`}
-                cellPx={cellPx}
-                rowLabelWidth={46}
-                colGroups={qColGroups}
-                rowItems={xRowItems}
-              />
+              {buildQMatrix('$Q$（跨层复用共享 KV）')}
             </div>
 
             <div className={styles.flowChain}>
@@ -1631,58 +1520,21 @@ export function ArchDeepDiveFlow({
           </div>
         </div>
 
-        <div className={styles.flowStage}>
-          <span className={styles.flowStageTag}>
-            <MathText text="2. 两级漏斗稀疏 MQA（QLI $\to$ QSLI + 远端 FP4 + 近端 FP8 SWA）与分组低秩输出权重（$W_{O,a} \to W_{O,b}$）" />
-          </span>
-          <div className={styles.flowChain}>
-            {buildOOutMatrix(bundle.csaPrimaryCols, '宽头输出 $O$')}
-            <span className={styles.flowOp}>×</span>
-            <ArchCellMatrix
-              title="分组降维权重 $W_{O,a}$"
-              shapeText={`${bundle.csaPrimaryCols}×(${spec.qHeads}×${bundle.valueDim})`}
-              cellPx={cellPx}
-              rowLabelWidth={30}
-              colGroups={wOaCols}
-              rowItems={wOaRows}
-              isWeight
-            />
-            <span className={styles.flowOp}>×</span>
-            {buildWoMatrix('$W_{O,b}$', '映射回隐藏维 $H$')}
-            <span className={styles.flowOp}>=</span>
-            <ArchCellMatrix
-              title="输出 $Y$"
-              shapeText={`${outRowItems.length}×${bundle.hidden}`}
-              cellPx={cellPx}
-              rowLabelWidth={46}
-              colGroups={outColGroups}
-              rowItems={outRowItems}
-            />
-          </div>
-        </div>
+        {buildCsaGroupedOutputStage(
+          '2. 两级漏斗稀疏 MQA（QLI $\\to$ QSLI + 远端 FP4 + 近端 FP8 SWA）与分组低秩输出权重（$W_{O,a} \\to W_{O,b}$）',
+        )}
       </div>
     )
   }
 
   // CSA deep-dive flow with explicit weights: W_Q, Compressor [W_kv, W_gate | W_idx], and Grouped Low-Rank W_{O,a} -> W_{O,b}
   const csaRowLabelW = bundle.csaCompressRatio <= 2 ? 96 : 112
-  const csaWqCols: MatrixColGroup[] = Array.from({ length: spec.qHeads }, (_, h) => ({
-    label: `Q${h}`,
-    cols: spec.qHeadDim,
-    color: '#3b5ba5',
-    highlighted: h === bundle.activeHead,
-    dimmed: h !== bundle.activeHead,
-    onClick: () => onSelectHead(h),
-  }))
-  const compInputRows = bundle.csaCompressRatio * bundle.hidden
-  const compWeightRows: MatrixRowItem[] = Array.from({ length: compInputRows }, (_, r) => {
-    const tokOffset = Math.floor(r / bundle.hidden)
-    const isStart = r % bundle.hidden === 0
-    return {
-      label: isStart ? `词+${tokOffset}` : '',
-      title: `Compressor 输入第 ${tokOffset} 个相邻 Token 的隐藏维切片`,
-    }
+  const csaWqCols = makeHeadColGroups(spec.qHeads, 'Q', spec.qHeadDim, '#3b5ba5', bundle.activeHead, {
+    onClick: onSelectHead,
   })
+  const compWeightRows = buildCsaCompressorWeightRows(
+    tokOffset => `Compressor 输入第 ${tokOffset} 个相邻 Token 的隐藏维切片`,
+  )
   const compWeightCols: MatrixColGroup[] = [
     { label: 'W_kv', cols: bundle.csaPrimaryCols, color: '#0f766e', highlighted: true },
     { label: 'W_idx', cols: bundle.csaAuxCols, color: '#6d28d9', highlighted: true },
@@ -1697,17 +1549,10 @@ export function ArchDeepDiveFlow({
       alwaysScanned: true,
     },
   ]
-  const csaRowItems: MatrixRowItem[] = spec.csaSlots.map(slot => {
-    const isSel = csaSelectedSet.has(slot.slotIndex)
-    return {
-      label: slot.label,
-      highlighted: bundle.activeCsaSlot === slot.slotIndex,
-      sparseSkipped: isDecode && !isSel,
-      sparseSelected: isDecode && isSel,
-      title: `${slot.label}（由 ${bundle.csaCompressRatio} 个 Token 门控压缩而成；${isDecode ? '点击切换 QLI Top-K 选中状态' : '点击追踪首 Token'}）`,
-      onClick: () => (isDecode ? onToggleCsaSlot(slot.slotIndex) : onSelectToken(slot.tokenIndices[0])),
-    }
-  })
+  const csaRowItems = buildCsaSlotRowItems(
+    label =>
+      `${label}（由 ${bundle.csaCompressRatio} 个 Token 门控压缩而成；${isDecode ? '点击切换 QLI Top-K 选中状态' : '点击追踪首 Token'}）`,
+  )
   const tailCols: MatrixColGroup[] = [
     { label: 'Tail', cols: bundle.csaPrimaryCols, color: '#d97706', highlighted: true },
   ]
@@ -1717,15 +1562,6 @@ export function ArchDeepDiveFlow({
     isTail: true,
     title: `未凑满 ${bundle.csaCompressRatio} 个的尾部原始 Token，暂存 Tail 缓存`,
     onClick: () => onSelectToken(t.tokenIndex),
-  }))
-  const wOaRows: MatrixRowItem[] = Array.from({ length: bundle.csaPrimaryCols }, (_, r) => ({ label: `c${r}` }))
-  const wOaCols: MatrixColGroup[] = Array.from({ length: spec.qHeads }, (_, h) => ({
-    label: `H${h}`,
-    cols: bundle.valueDim,
-    color: '#be185d',
-    highlighted: h === bundle.activeHead,
-    dimmed: h !== bundle.activeHead,
-    onClick: () => onSelectHead(h),
   }))
 
   return (
@@ -1740,34 +1576,11 @@ export function ArchDeepDiveFlow({
         </span>
         <div className={styles.projectionRows}>
           <div className={styles.flowChain}>
-            <ArchCellMatrix
-              title="输入 $X$"
-              shapeText={`${xRowItems.length}×${bundle.hidden}`}
-              cellPx={cellPx}
-              rowLabelWidth={46}
-              colGroups={xColGroups}
-              rowItems={xRowItems}
-            />
+            {buildInputXMatrix()}
             <span className={styles.flowOp}>×</span>
-            <ArchCellMatrix
-              title="$W_Q$"
-              shapeText={`${bundle.hidden}×(${spec.qHeads}×${spec.qHeadDim})`}
-              subtitle="直接投出宽头 $Q$（无 $W^{UK}/W^{UV}$）"
-              cellPx={cellPx}
-              rowLabelWidth={32}
-              colGroups={csaWqCols}
-              rowItems={hiddenWeightRows}
-              isWeight
-            />
+            {buildWqMatrix(csaWqCols, { subtitle: '直接投出宽头 $Q$（无 $W^{UK}/W^{UV}$）' })}
             <span className={styles.flowOp}>=</span>
-            <ArchCellMatrix
-              title="$Q$（免吸收直连）"
-              shapeText={`${xRowItems.length}×(${spec.qHeads}×${spec.qHeadDim})`}
-              cellPx={cellPx}
-              rowLabelWidth={46}
-              colGroups={qColGroups}
-              rowItems={xRowItems}
-            />
+            {buildQMatrix('$Q$（免吸收直连）')}
           </div>
 
           <div className={styles.flowChain}>
@@ -1847,37 +1660,11 @@ export function ArchDeepDiveFlow({
         </div>
       </div>
 
-      <div className={styles.flowStage}>
-        <span className={styles.flowStageTag}>
-          <MathText text="2. 免吸收原生单头 MQA（QLI Top-$K$ + Tail + $\text{attn\_sink}$）与分组低秩输出权重（$W_{O,a} \to W_{O,b}$）" />
-        </span>
-        <div className={styles.flowChain}>
-          {buildOOutMatrix(bundle.csaPrimaryCols, '宽头输出 $O$')}
-          <span className={styles.flowOp}>×</span>
-          <ArchCellMatrix
-            title="分组降维权重 $W_{O,a}$"
-            shapeText={`${bundle.csaPrimaryCols}×(${spec.qHeads}×${bundle.valueDim})`}
-            subtitle="按组压窄宽头输出维"
-            cellPx={cellPx}
-            rowLabelWidth={30}
-            colGroups={wOaCols}
-            rowItems={wOaRows}
-            isWeight
-          />
-          <span className={styles.flowOp}>×</span>
-          {buildWoMatrix('$W_{O,b}$', '映射回隐藏维 $H$')}
-          <span className={styles.flowOp}>=</span>
-          <ArchCellMatrix
-            title="输出 $Y$"
-            shapeText={`${outRowItems.length}×${bundle.hidden}`}
-            subtitle="分组低秩输出控参"
-            cellPx={cellPx}
-            rowLabelWidth={46}
-            colGroups={outColGroups}
-            rowItems={outRowItems}
-          />
-        </div>
-      </div>
+      {buildCsaGroupedOutputStage(
+        '2. 免吸收原生单头 MQA（QLI Top-$K$ + Tail + $\\text{attn\\_sink}$）与分组低秩输出权重（$W_{O,a} \\to W_{O,b}$）',
+        '按组压窄宽头输出维',
+        '分组低秩输出控参',
+      )}
     </div>
   )
 }

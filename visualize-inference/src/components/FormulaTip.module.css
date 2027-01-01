@@ -43,11 +43,3 @@
   pointer-events: none;
   text-align: left;
 }
-
-.above {
-  transform: translate(-50%, -100%);
-}
-
-.below {
-  transform: translate(-50%, 0);
-}

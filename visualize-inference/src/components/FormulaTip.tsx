@@ -1,12 +1,7 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
+import { autoUpdate, computePosition, flip, offset, shift } from '@floating-ui/dom'
 import styles from './FormulaTip.module.css'
-
-interface TipPos {
-  left: number
-  top: number
-  placeBelow: boolean
-}
 
 export function FormulaTip({
   tip,
@@ -20,31 +15,42 @@ export function FormulaTip({
   block?: boolean
 }) {
   const anchorRef = useRef<HTMLSpanElement | null>(null)
-  const [pos, setPos] = useState<TipPos | null>(null)
+  const popRef = useRef<HTMLSpanElement | null>(null)
+  const [openState, setOpenState] = useState(false)
+  const [coords, setCoords] = useState<{ x: number; y: number; ready: boolean }>({ x: 0, y: 0, ready: false })
 
   const open = useCallback(() => {
-    const el = anchorRef.current
-    if (!el || !tip) return
-    const rect = el.getBoundingClientRect()
-    const center = rect.left + rect.width / 2
-    const vw = typeof window !== 'undefined' ? window.innerWidth : 1200
-    const left = Math.max(190, Math.min(vw - 190, center))
-    const placeBelow = rect.top < 120
-    setPos({
-      left,
-      top: placeBelow ? rect.bottom + 8 : rect.top - 8,
-      placeBelow,
-    })
+    if (!tip) return
+    setOpenState(true)
   }, [tip])
 
-  const close = useCallback(() => setPos(null), [])
+  const close = useCallback(() => {
+    setOpenState(false)
+    setCoords(prev => (prev.ready ? { ...prev, ready: false } : prev))
+  }, [])
+
+  useLayoutEffect(() => {
+    if (!openState || !anchorRef.current || !popRef.current) return
+    const anchor = anchorRef.current
+    const floating = popRef.current
+    const update = () => {
+      void computePosition(anchor, floating, {
+        strategy: 'fixed',
+        placement: 'top',
+        middleware: [offset(8), flip({ padding: 12 }), shift({ padding: 12 })],
+      }).then(({ x, y }) => {
+        setCoords({ x: Math.round(x), y: Math.round(y), ready: true })
+      })
+    }
+    return autoUpdate(anchor, floating, update)
+  }, [openState])
 
   useEffect(() => {
-    if (!pos) return
-    const onScroll = () => setPos(null)
+    if (!openState) return
+    const onScroll = () => close()
     window.addEventListener('scroll', onScroll, true)
     return () => window.removeEventListener('scroll', onScroll, true)
-  }, [pos])
+  }, [openState, close])
 
   if (!tip) {
     return className ? <span className={className}>{children}</span> : <>{children}</>
@@ -63,13 +69,18 @@ export function FormulaTip({
       >
         {children}
       </span>
-      {pos &&
+      {openState &&
         typeof document !== 'undefined' &&
         createPortal(
           <span
+            ref={popRef}
             role="tooltip"
-            className={`${styles.popover}${pos.placeBelow ? ` ${styles.below}` : ` ${styles.above}`}`}
-            style={{ left: `${pos.left}px`, top: `${pos.top}px` }}
+            className={styles.popover}
+            style={{
+              left: `${coords.x}px`,
+              top: `${coords.y}px`,
+              visibility: coords.ready ? 'visible' : 'hidden',
+            }}
           >
             {tip}
           </span>,

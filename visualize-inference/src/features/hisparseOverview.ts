@@ -11,12 +11,12 @@ export type DiagramNodeId =
   | 'host_source'
   | 'ascend_store'
 
-export type TokenSparseStatus = 'resident_hit' | 'hot_hit' | 'host_miss' | 'overflow' | 'unselected'
+type TokenSparseStatus = 'resident_hit' | 'hot_hit' | 'host_miss' | 'overflow' | 'unselected'
 
-export type ResidentBlockState = 'pinned' | 'gpu_copy' | 'released'
-export type LayerRole = 'leader' | 'follower'
+type ResidentBlockState = 'pinned' | 'gpu_copy' | 'released'
+type LayerRole = 'leader' | 'follower'
 
-export interface BlockSlot {
+interface BlockSlot {
   /** Global token ID, or null for an unused slot in a partial tail block. */
   token: number | null
   inHot?: boolean
@@ -49,13 +49,13 @@ export interface HotTokenSlot {
   status: 'hit' | 'refilled' | 'untouched' | 'empty'
 }
 
-export interface UbHashEntry {
+interface UbHashEntry {
   hostRow: number
   kind: 'hit' | 'miss' | 'overflow'
   slot: number | null
 }
 
-export interface UbHashBucket {
+interface UbHashBucket {
   bucket: number
   /** Cached host_row key stored in UB `keys[bucket]`, or null (`-1`) if empty */
   key: number | null
@@ -67,7 +67,7 @@ export interface UbHashBucket {
   slot: number | null
 }
 
-export interface HotSwapEntry {
+interface HotSwapEntry {
   hostRow: number
   slot: number
   evictedRow: number | null
@@ -119,7 +119,7 @@ export interface HotStepSimulation {
   tokenStatusMap: Record<number, TokenSparseStatus>
 }
 
-export interface LayerRowTrajectory {
+interface LayerRowTrajectory {
   layerIndex: number
   groupId: number
   leaderLayerIndex: number
@@ -127,7 +127,7 @@ export interface LayerRowTrajectory {
   stepResults: HotStepSimulation[]
 }
 
-export interface SparseTrajectoryView {
+interface SparseTrajectoryView {
   numLayers: number
   groupSize: number
   numGroups: number
@@ -225,7 +225,7 @@ export interface DiagramNodeInfo {
   sourceFiles: string[]
 }
 
-export interface CoreFlowStep {
+interface CoreFlowStep {
   id: string
   index: number
   title: string
@@ -269,7 +269,7 @@ export interface ResidencySimInput {
   queryTopK: number[][]
 }
 
-export interface TokenResolution {
+interface TokenResolution {
   token: number
   status: 'resident_hit' | 'hot_hit' | 'host_miss'
   locationLabel: string

@@ -16,7 +16,7 @@ export function Sequence({ s,r,row,decode,output = false }: {
   const parts = shards.map(({ id,rows,valid },i) => {
     const pad = width-valid.length
     const title = <>{s.side}{id}　{output ? <>Y<sup>({i})</sup></> : sub('X',i)}</>
-    return <Tensor name={title} rows={width} cols={cols} color={color}
+    return <Tensor key={id} name={title} rows={width} cols={cols} color={color}
       caption={valid.length ? '位置 '+rowLabel(valid) : '仅填充'}
       rowIds={width <= 10 ? rows.map(x => x ?? '–') : undefined}
       bands={[{ size:valid.length,color },{ size:pad,color:padColor }]}/>
@@ -37,7 +37,7 @@ export function Sequence({ s,r,row,decode,output = false }: {
     </Step>
   }
 
-  const terms = shards.map(({id},t) => <Tensor name={<>{s.side}{id}　{sub('Y', t)}</>}
+  const terms = shards.map(({id},t) => <Tensor key={id} name={<>{s.side}{id}　{sub('Y', t)}</>}
     rows={n+padding} cols={cols} color={yColor} caption="局部贡献"
     bands={[{ size:n,color:yColor },{ size:padding,color:padColor }]}/>)
   return <Step title="TP · ReduceScatter（仅开启 SP 执行，SP 复用 tp_group）" participants={group}

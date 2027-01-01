@@ -75,6 +75,10 @@ function renderInlines(nodes: InlineNode[], keyPrefix: string): ReactNode {
         return <img key={key} src={node.src} alt={node.alt} loading="lazy" />
       case 'break':
         return <br key={key} />
+      default: {
+        const exhaustive: never = node
+        return exhaustive
+      }
     }
   })
 }
@@ -169,6 +173,10 @@ function renderBlocks(blocks: BlockNode[], keyPrefix: string): ReactNode {
             </table>
           </div>
         )
+      default: {
+        const exhaustive: never = block
+        return exhaustive
+      }
     }
   })
 }
@@ -177,7 +185,7 @@ const MarkdownBody = memo(function MarkdownBody({ blocks }: { blocks: BlockNode[
   return <div className={styles.body}>{renderBlocks(blocks, 'md')}</div>
 })
 
-export function MarkdownNoteCard({
+function MarkdownNoteCard({
   content,
   title,
   summary,

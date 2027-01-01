@@ -51,12 +51,12 @@ export function MatrixViewer({ children }: { children: ReactNode }) {
     }} onClose={() => setSelected(undefined)}
       onClick={e => { if (e.target === e.currentTarget) e.currentTarget.close() }}>
       <div className="dialog-top"><h2 id="matrix-title"><span style={{ color:selected.color }}>{selected.name}</span>　{selected.label}</h2>
-        <button id="matrix-close" onClick={() => dialog.current?.close()}>关闭</button></div>
+        <button type="button" id="matrix-close" onClick={() => dialog.current?.close()}>关闭</button></div>
       {page && page.count > 1 && <div className="pagebar">
-        <button aria-label="词表上一页" disabled={page.index === 0} onClick={() => setSelected(page.at(page.index-1))}>‹</button>
-        <label>页 <NumberBox n={page.index+1} min={1} max={page.count} label="词表页码" defer set={n => setSelected(page.at(n-1))}/></label>
+        <button type="button" aria-label="词表上一页" disabled={page.index === 0} onClick={() => setSelected(page.at(page.index-1))}>‹</button>
+        <label htmlFor="matrix-page-input">页 <NumberBox id="matrix-page-input" n={page.index+1} min={1} max={page.count} label="词表页码" defer set={n => setSelected(page.at(n-1))}/></label>
         / {page.count}
-        <button aria-label="词表下一页" disabled={page.index+1 === page.count} onClick={() => setSelected(page.at(page.index+1))}>›</button>
+        <button type="button" aria-label="词表下一页" disabled={page.index+1 === page.count} onClick={() => setSelected(page.at(page.index+1))}>›</button>
       </div>}
       <div id="enlarged" key={page?.index}><Grid {...selected} rowIds={selected.zoomRowIds ?? selected.rowIds} mini /></div>
     </dialog>}

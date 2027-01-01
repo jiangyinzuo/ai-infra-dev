@@ -27,7 +27,7 @@ export function embeddingOwner(s: Stage, id: number) {
 
 // 每个 tp_rank 都有独立的 pcp_group。所有列都查表，只有命中 ID 的卡提供该行向量。
 // ReduceScatter 把每个 pcp_group 的部分和交给原 pcp_rank，随后在 tp_group 做 AllReduce。
-export function embeddingGroups(s: Stage, p: number, owner: ReturnType<typeof embeddingOwner>) {
+function embeddingGroups(s: Stage, p: number, owner: ReturnType<typeof embeddingOwner>) {
   const row = rankSeries(rankId(p,0,s.tp), 1, s.tp)
   const columns = Array.from({ length:s.tp }, (_,t) => ({
     group:rankSeries(t,s.tp,s.pcp), receiver:row.at(t), hit:t === owner.t,

@@ -19,7 +19,7 @@ import {
 } from '../core/layout.ts'
 import { sequence } from '../format.ts'
 
-export interface PoolWriteSharding {
+interface PoolWriteSharding {
   shardRank: number
   shardSize: number
   blockSpan: number
@@ -27,7 +27,7 @@ export interface PoolWriteSharding {
 
 export type MemcacheKeyMode = 'bulk-pool-key' | 'gva-single' | 'gva-shared-dcp' | 'gva-stacked-cp-v3'
 
-export type KeySegmentKind = 'model' | 'dcp' | 'head' | 'layout' | 'meta' | 'hash' | 'layer'
+type KeySegmentKind = 'model' | 'dcp' | 'head' | 'layout' | 'meta' | 'hash' | 'layer'
 
 export interface KeySegment {
   kind: KeySegmentKind
@@ -104,13 +104,13 @@ export function stageBlockSize(s: Stage): number {
  * - DCP-sharded group (`dcp > 1`): `block_size × dcp_size`
  * - Non-DCP group (`dcp == 1`): `block_size`
  */
-export function poolBlockSpan(s: Stage): number {
+function poolBlockSpan(s: Stage): number {
   const bs = stageBlockSize(s)
   return s.dcp > 1 ? s.dcp * bs : bs
 }
 
 /** Display model name used as key prefix in MemCache examples. */
-export function poolModelName(s: Stage): string {
+function poolModelName(s: Stage): string {
   return s.model === 'mla' ? 'DeepSeek-V3' : `Model-${s.model.toUpperCase()}`
 }
 
@@ -137,7 +137,7 @@ export function memcacheKeyMode(s: Stage, layerwise: boolean): MemcacheKeyMode {
  *   `(tp * pcp) / dcp` DCP replica groups so every `@dcp:{dcp_rank}` key has exactly ONE writer.
  * - With `dcp == 1`: blocks rotate across `pcp * put_step` replicas within each KV head group.
  */
-export function poolWriteSharding(s: Stage, r: Rank): PoolWriteSharding {
+function poolWriteSharding(s: Stage, r: Rank): PoolWriteSharding {
   const putStep = poolPutStep(s)
   const blockSpan = poolBlockSpan(s)
   if (s.dcp > 1) {
@@ -156,7 +156,7 @@ export function poolWriteSharding(s: Stage, r: Rank): PoolWriteSharding {
  * Exact writer election from `LayerwiseKVPoolWorker._is_layerwise_save_leader`
  * and `_layerwise_save_mask` (MemCache GVA layerwise path).
  */
-export function isLayerwiseSaveLeader(s: Stage, r: Rank, blockIdx: number): boolean {
+function isLayerwiseSaveLeader(s: Stage, r: Rank, blockIdx: number): boolean {
   const putStep = poolPutStep(s)
   if (s.pcp > 1 && s.dcp > 1) {
     if (s.dcp === s.pcp) return r.t % putStep === r.shard % putStep
@@ -244,7 +244,7 @@ export function formatKeySegments(segments: KeySegment[]): string {
 }
 
 /** Build the MemCache backend key segments with full explicit field names (`group`, `pp_rank`, `head_or_tp_rank`, `dcp`). */
-export function buildMemcacheKeySegments(
+function buildMemcacheKeySegments(
   s: Stage,
   layerwise: boolean,
   coords: { blockEnd: number; dcpRank: number; headOrTpRank: number },
@@ -747,7 +747,7 @@ export function poolWriterCounts(s: Stage, layerwise = false): number[] {
 
 export type LayerwiseGroupKind = 'main-dcp' | 'non-dcp-attn' | 'non-dcp-align' | 'sharded-mamba'
 
-export type LayerwiseElectionRegime =
+type LayerwiseElectionRegime =
   | 'stacked-dcp-eq-pcp'
   | 'stacked-dcp-eq-pcp-tp'
   | 'stacked-non-dcp-attn'
@@ -791,7 +791,7 @@ export interface BlockWriteSlot {
   ellipsis?: boolean
 }
 
-export interface BlockSizeLegendInfo {
+interface BlockSizeLegendInfo {
   dcpSharded: boolean
   blockSize: number
   effectiveBlockSize: number
@@ -909,7 +909,7 @@ function makeDcpBlockSlots(
   return { ...summarizeBlockSlots(allSlots), numBlocks }
 }
 
-export interface LayerwiseLeaderCell {
+interface LayerwiseLeaderCell {
   rank: Rank
   isLeader: boolean
   headOrTpRank: number
@@ -925,15 +925,15 @@ export interface LayerwiseLeaderCell {
   tooltip: string
 }
 
-export interface LayerwiseLeaderRow {
+interface LayerwiseLeaderRow {
   pcpRank: number
   rowSub?: string
   cells: LayerwiseLeaderCell[]
 }
 
-export type KeyHeadModeName = 'TP_STEP' | 'TP_RANK'
+type KeyHeadModeName = 'TP_STEP' | 'TP_RANK'
 
-export interface KeyHeadModeInfo {
+interface KeyHeadModeInfo {
   mode: KeyHeadModeName
   code: 'KeyHeadMode.TP_STEP' | 'KeyHeadMode.TP_RANK'
   formula: string
@@ -957,7 +957,7 @@ function makeKeyHeadModeInfo(mode: KeyHeadModeName): KeyHeadModeInfo {
   }
 }
 
-export interface SaveStageSummary {
+interface SaveStageSummary {
   /** 'active': actively elects/filters; 'pass': returns True for all ranks and hands off to stage 2; 'bypass': returns None */
   state: 'active' | 'pass' | 'bypass'
   fn: string
@@ -966,7 +966,7 @@ export interface SaveStageSummary {
   detail: string
 }
 
-export interface SavePipelineInfo {
+interface SavePipelineInfo {
   ownerStage: SaveStageSummary
   maskStage: SaveStageSummary
 }
@@ -1010,11 +1010,11 @@ export interface LayerwiseLeaderMatrix {
   totalLeaders: number
 }
 
-export interface StackedLeaderMatrixCell extends StackedLeaderDecision {
+interface StackedLeaderMatrixCell extends StackedLeaderDecision {
   rank: Rank
 }
 
-export interface StackedLeaderMatrixRow {
+interface StackedLeaderMatrixRow {
   pcpRank: number
   cells: StackedLeaderMatrixCell[]
 }

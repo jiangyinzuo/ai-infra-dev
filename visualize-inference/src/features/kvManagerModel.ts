@@ -1,4 +1,10 @@
 import type { Config } from '../core/layout.ts'
+import {
+  GLM53_FLASH_KDA_LAYERS,
+  GLM53_FLASH_KPOOL_LAYERS,
+  GLM53_INDEXER_LAYERS,
+  GLM53_LAYERS,
+} from '../core/modelCatalog.ts'
 
 export type KvManagerMode = 'paged' | 'glm53' | 'glm53_c8_hisparse' | 'glm53_flash' | 'hisparse'
 export type HisparseProfile = 'fp8_950dt' | 'int8_a3'
@@ -6,11 +12,11 @@ export type HisparseProfile = 'fp8_950dt' | 'int8_a3'
 /** Canonical real-model defaults applied when switching mode tabs (user can still tweak every field). */
 export const KV_MODE_DEFAULTS: Record<KvManagerMode, Partial<Config>> = {
   paged: { realAttnLayers: 32, realGqaKvHeads: 8, realHeadDim: 128, realKvDtype: 'bf16' },
-  glm53: { realAttnLayers: 78, realIndexerLayers: 21, realKvDtype: 'fp8' },
-  glm53_c8_hisparse: { realAttnLayers: 78, realIndexerLayers: 21, realKvDtype: 'fp8' },
+  glm53: { realAttnLayers: GLM53_LAYERS, realIndexerLayers: GLM53_INDEXER_LAYERS, realKvDtype: 'fp8' },
+  glm53_c8_hisparse: { realAttnLayers: GLM53_LAYERS, realIndexerLayers: GLM53_INDEXER_LAYERS, realKvDtype: 'fp8' },
   glm53_flash: {
-    realAttnLayers: 11,
-    realKdaLayers: 34,
+    realAttnLayers: GLM53_FLASH_KPOOL_LAYERS,
+    realKdaLayers: GLM53_FLASH_KDA_LAYERS,
     realQHeads: 64,
     realHeadDim: 128,
     realTpSize: 8,
@@ -18,8 +24,8 @@ export const KV_MODE_DEFAULTS: Record<KvManagerMode, Partial<Config>> = {
     realKvDtype: 'fp8',
   },
   hisparse: {
-    realAttnLayers: 11,
-    realKdaLayers: 34,
+    realAttnLayers: GLM53_FLASH_KPOOL_LAYERS,
+    realKdaLayers: GLM53_FLASH_KDA_LAYERS,
     realQHeads: 64,
     realHeadDim: 128,
     realTpSize: 8,
@@ -29,7 +35,7 @@ export const KV_MODE_DEFAULTS: Record<KvManagerMode, Partial<Config>> = {
 }
 
 /** One homogeneous spec region packed inside a physical KVCacheGroup block. */
-export interface KvGroupRegion {
+interface KvGroupRegion {
   id: string
   label: string
   color: string
@@ -41,7 +47,7 @@ export interface KvGroupRegion {
   layerFormulaTooltip: string
 }
 
-export interface KvGroupColumn {
+interface KvGroupColumn {
   id: string
   shortLabel: string
   label: string
@@ -69,7 +75,7 @@ export interface KvGroupColumn {
   hostResident: boolean
 }
 
-export interface LogicalBlockEntry {
+interface LogicalBlockEntry {
   reqId: string
   groupId: string
   logicalIndex: number
@@ -81,7 +87,7 @@ export interface LogicalBlockEntry {
   hostBlockId: number | null
 }
 
-export interface ManagedRequest {
+interface ManagedRequest {
   id: string
   label: string
   tokens: number
@@ -92,7 +98,7 @@ export interface ManagedRequest {
   tables: Record<string, LogicalBlockEntry[]>
 }
 
-export interface PhysicalBlockSlot {
+interface PhysicalBlockSlot {
   blockId: number
   state: 'null' | 'shared' | 'active' | 'cached_free' | 'free'
   groupId: string | null
@@ -102,7 +108,7 @@ export interface PhysicalBlockSlot {
   blockHash: string | null
 }
 
-export interface HostBlockSlot {
+interface HostBlockSlot {
   blockId: number
   state: 'null' | 'shared' | 'active' | 'free'
   refCount: number
@@ -110,9 +116,9 @@ export interface HostBlockSlot {
   blockHash: string | null
 }
 
-export type KvLayoutCategoryId = 'gqa' | 'mla' | 'mla_indexer' | 'hisparse' | 'kda'
+type KvLayoutCategoryId = 'gqa' | 'mla' | 'mla_indexer' | 'hisparse' | 'kda'
 
-export interface KvLayoutSection {
+interface KvLayoutSection {
   id: KvLayoutCategoryId
   title: string
   accentColor: string
@@ -322,6 +328,170 @@ function packHomogeneousColumns(opts: {
   }
 
   return cols
+}
+
+function buildHisparseResidentHotColumns(args: {
+  attnLayers: number
+  mainLayerBytes: number
+  mainFormulaSymbolic: string
+  mainFormulaNumeric: string
+  mainFormulaTooltip: string
+  strideBytes: number
+  residentBlocksPerGroup: number
+  hotBlocksPerGroup: number
+  activeTailTip: string
+  hotBufferTip: string
+}): KvGroupColumn[] {
+  return [
+    ...packHomogeneousColumns({
+      idPrefix: 'resident',
+      baseLabel: 'Resident',
+      shortLabel: 'Resident',
+      color: '#008368',
+      totalLayers: args.attnLayers,
+      layerBytes: args.mainLayerBytes,
+      layerFormulaSymbolic: args.mainFormulaSymbolic,
+      layerFormulaNumeric: args.mainFormulaNumeric,
+      layerFormulaTooltip: args.mainFormulaTooltip,
+      strideBytes: args.strideBytes,
+      blocksPerGroupPerReq: args.residentBlocksPerGroup,
+      blocksPerGroupReason: `ACTIVE_TAIL_PAGES (${args.residentBlocksPerGroup})`,
+      blocksFormulaTooltip: args.activeTailTip,
+    }),
+    ...packHomogeneousColumns({
+      idPrefix: 'hot',
+      baseLabel: 'Hot',
+      shortLabel: 'Hot',
+      color: '#2d62c6',
+      totalLayers: args.attnLayers,
+      layerBytes: args.mainLayerBytes,
+      layerFormulaSymbolic: args.mainFormulaSymbolic,
+      layerFormulaNumeric: args.mainFormulaNumeric,
+      layerFormulaTooltip: args.mainFormulaTooltip,
+      strideBytes: args.strideBytes,
+      blocksPerGroupPerReq: args.hotBlocksPerGroup,
+      blocksPerGroupReason: `⌈device_buffer_size / block_size⌉ (${args.hotBlocksPerGroup})`,
+      blocksFormulaTooltip: args.hotBufferTip,
+    }),
+  ]
+}
+
+function buildHostSourceColumn(args: {
+  formatTag: string
+  attnLayers: number
+  mainLayerBytes: number
+  hostBytesPerBlock: number
+  mainFormulaSymbolic: string
+  mainFormulaNumeric: string
+  mainFormulaTooltip: string
+  contextLen: number
+  blockSize: number
+  totalLogicalBlocks: number
+}): KvGroupColumn {
+  const label = `Host Source 源池（${args.formatTag}）`
+  return {
+    id: 'host-source',
+    shortLabel: 'Host 源池',
+    label,
+    color: '#1a5b94',
+    groupCount: 1,
+    layersPerGroup: args.attnLayers,
+    layerBytes: args.mainLayerBytes,
+    regions: [
+      {
+        id: 'host-source',
+        label,
+        color: '#1a5b94',
+        layers: args.attnLayers,
+        layerBytes: args.mainLayerBytes,
+        regionBytes: args.hostBytesPerBlock,
+        layerFormulaSymbolic: args.mainFormulaSymbolic,
+        layerFormulaNumeric: args.mainFormulaNumeric,
+        layerFormulaTooltip: args.mainFormulaTooltip,
+      },
+    ],
+    packFormulaNumeric: null,
+    blocksFormulaNumeric: `blocks_per_request = ⌈num_tokens / block_size⌉ = ⌈${args.contextLen} / ${args.blockSize}⌉ = ${args.totalLogicalBlocks}`,
+    blocksFormulaTooltip: null,
+    padFormulaNumeric: `pad_bytes = 0 B`,
+    payloadBytes: args.hostBytesPerBlock,
+    padBytes: 0,
+    padPercent: 0,
+    blocksPerRequest: args.totalLogicalBlocks,
+    samplePoolBlocks: 0,
+    isTailGroup: false,
+    hostResident: true,
+  }
+}
+
+function buildKdaAndTailColumns(args: {
+  kdaLayers: number
+  kdaLayerBytes: number
+  kdaFormulaSymbolic: string
+  kdaFormulaNumeric: string
+  kdaFormulaTooltip: string
+  attnLayers: number
+  tailLayerBytes: number
+  tailGroupBytes: number
+  tailPad: number
+  tailFormulaSymbolic: string
+  tailFormulaNumeric: string
+  tailFormulaTooltip: string
+  strideBytes: number
+  packLimitBytes?: number
+  compressRatio: number
+}): KvGroupColumn[] {
+  return [
+    ...packHomogeneousColumns({
+      idPrefix: 'kda-state',
+      baseLabel: 'KDA 状态',
+      shortLabel: 'KDA 状态',
+      color: '#b26219',
+      totalLayers: args.kdaLayers,
+      layerBytes: args.kdaLayerBytes,
+      layerFormulaSymbolic: args.kdaFormulaSymbolic,
+      layerFormulaNumeric: args.kdaFormulaNumeric,
+      layerFormulaTooltip: args.kdaFormulaTooltip,
+      strideBytes: args.strideBytes,
+      ...(args.packLimitBytes !== undefined ? { packLimitBytes: args.packLimitBytes } : {}),
+      blocksPerGroupPerReq: 1,
+      blocksPerGroupReason: '1（每组定长状态）',
+      blocksFormulaTooltip: `KDA 为 O(1) 递推状态，不随 num_tokens 增长，每组固定占 1 块`,
+    }),
+    {
+      id: 'kpool-tail',
+      shortLabel: 'Tail Ring',
+      label: 'KPool Tail 环形缓存',
+      color: '#0e7490',
+      groupCount: 1,
+      layersPerGroup: args.attnLayers,
+      layerBytes: args.tailLayerBytes,
+      regions: [
+        {
+          id: 'kpool-tail',
+          label: 'KPool Tail 环形缓存',
+          color: '#0e7490',
+          layers: args.attnLayers,
+          layerBytes: args.tailLayerBytes,
+          regionBytes: args.tailGroupBytes,
+          layerFormulaSymbolic: args.tailFormulaSymbolic,
+          layerFormulaNumeric: args.tailFormulaNumeric,
+          layerFormulaTooltip: args.tailFormulaTooltip,
+        },
+      ],
+      packFormulaNumeric: `group_payload_bytes = ${args.attnLayers} × ${formatExactBytes(args.tailLayerBytes)} = ${formatExactBytes(args.tailGroupBytes)}`,
+      blocksFormulaNumeric: `blocks_per_request = 1（每请求固定 1 块环形缓存）`,
+      blocksFormulaTooltip: `仅暂存最近未凑满 tokens_per_state = ${args.compressRatio} 的尾部状态，与上下文长度无关，每请求恒为 1 块`,
+      padFormulaNumeric: `pad_bytes = ${formatExactBytes(args.strideBytes)} − ${formatExactBytes(args.tailGroupBytes)} = ${formatExactBytes(args.tailPad)}`,
+      payloadBytes: args.tailGroupBytes,
+      padBytes: args.tailPad,
+      padPercent: args.strideBytes > 0 ? (args.tailPad / args.strideBytes) * 100 : 0,
+      blocksPerRequest: 1,
+      samplePoolBlocks: 0,
+      isTailGroup: false,
+      hostResident: false,
+    },
+  ]
 }
 
 /**
@@ -605,71 +775,32 @@ export function buildKvManagerSnapshot(
         isTailGroup: false,
         hostResident: false,
       },
-      ...packHomogeneousColumns({
-        idPrefix: 'resident',
-        baseLabel: 'Resident',
-        shortLabel: 'Resident',
-        color: '#008368',
-        totalLayers: attnLayers,
-        layerBytes: mainLayerBytes,
-        layerFormulaSymbolic: mainFormulaSymbolic,
-        layerFormulaNumeric: mainFormulaNumeric,
-        layerFormulaTooltip: mainFormulaTooltip,
+      ...buildHisparseResidentHotColumns({
+        attnLayers,
+        mainLayerBytes,
+        mainFormulaSymbolic,
+        mainFormulaNumeric,
+        mainFormulaTooltip,
         strideBytes,
-        blocksPerGroupPerReq: residentBlocksPerGroup,
-        blocksPerGroupReason: `ACTIVE_TAIL_PAGES (${residentBlocksPerGroup})`,
-        blocksFormulaTooltip: activeTailTip,
-      }),
-      ...packHomogeneousColumns({
-        idPrefix: 'hot',
-        baseLabel: 'Hot',
-        shortLabel: 'Hot',
-        color: '#2d62c6',
-        totalLayers: attnLayers,
-        layerBytes: mainLayerBytes,
-        layerFormulaSymbolic: mainFormulaSymbolic,
-        layerFormulaNumeric: mainFormulaNumeric,
-        layerFormulaTooltip: mainFormulaTooltip,
-        strideBytes,
-        blocksPerGroupPerReq: hotBlocksPerGroup,
-        blocksPerGroupReason: `⌈device_buffer_size / block_size⌉ (${hotBlocksPerGroup})`,
-        blocksFormulaTooltip: hotBufferTip,
+        residentBlocksPerGroup,
+        hotBlocksPerGroup,
+        activeTailTip,
+        hotBufferTip,
       }),
     ]
 
-    hostColumn = {
-      id: 'host-source',
-      shortLabel: 'Host 源池',
-      label: `Host Source 源池（${formatTag}）`,
-      color: '#1a5b94',
-      groupCount: 1,
-      layersPerGroup: attnLayers,
-      layerBytes: mainLayerBytes,
-      regions: [
-        {
-          id: 'host-source',
-          label: `Host Source 源池（${formatTag}）`,
-          color: '#1a5b94',
-          layers: attnLayers,
-          layerBytes: mainLayerBytes,
-          regionBytes: hostBytesPerBlock,
-          layerFormulaSymbolic: mainFormulaSymbolic,
-          layerFormulaNumeric: mainFormulaNumeric,
-          layerFormulaTooltip: mainFormulaTooltip,
-        },
-      ],
-      packFormulaNumeric: null,
-      blocksFormulaNumeric: `blocks_per_request = ⌈num_tokens / block_size⌉ = ⌈${contextLen} / ${blockSize}⌉ = ${totalLogicalBlocksA}`,
-      blocksFormulaTooltip: null,
-      padFormulaNumeric: `pad_bytes = 0 B`,
-      payloadBytes: hostBytesPerBlock,
-      padBytes: 0,
-      padPercent: 0,
-      blocksPerRequest: totalLogicalBlocksA,
-      samplePoolBlocks: 0,
-      isTailGroup: false,
-      hostResident: true,
-    }
+    hostColumn = buildHostSourceColumn({
+      formatTag,
+      attnLayers,
+      mainLayerBytes,
+      hostBytesPerBlock,
+      mainFormulaSymbolic,
+      mainFormulaNumeric,
+      mainFormulaTooltip,
+      contextLen,
+      blockSize,
+      totalLogicalBlocks: totalLogicalBlocksA,
+    })
   } else if (mode === 'glm53_flash') {
     // Mode 4: Real GLM-5.3-Flash (Glm5Next, HiSparse OFF — all groups resident on HBM)
     compressedRowsPerBlock = baseCompressedRows
@@ -754,54 +885,22 @@ export function buildKvManagerSnapshot(
         isTailGroup: false,
         hostResident: false,
       },
-      ...packHomogeneousColumns({
-        idPrefix: 'kda-state',
-        baseLabel: 'KDA 状态',
-        shortLabel: 'KDA 状态',
-        color: '#b26219',
-        totalLayers: kdaLayers,
-        layerBytes: kdaLayerBytes,
-        layerFormulaSymbolic: kdaFormulaSymbolic,
-        layerFormulaNumeric: kdaFormulaNumeric,
-        layerFormulaTooltip: kdaFormulaTooltip,
+      ...buildKdaAndTailColumns({
+        kdaLayers,
+        kdaLayerBytes,
+        kdaFormulaSymbolic,
+        kdaFormulaNumeric,
+        kdaFormulaTooltip,
+        attnLayers,
+        tailLayerBytes,
+        tailGroupBytes,
+        tailPad,
+        tailFormulaSymbolic,
+        tailFormulaNumeric,
+        tailFormulaTooltip,
         strideBytes,
-        blocksPerGroupPerReq: 1,
-        blocksPerGroupReason: '1（每组定长状态）',
-        blocksFormulaTooltip: `KDA 为 O(1) 递推状态，不随 num_tokens 增长，每组固定占 1 块`,
+        compressRatio: r,
       }),
-      {
-        id: 'kpool-tail',
-        shortLabel: 'Tail Ring',
-        label: 'KPool Tail 环形缓存',
-        color: '#0e7490',
-        groupCount: 1,
-        layersPerGroup: attnLayers,
-        layerBytes: tailLayerBytes,
-        regions: [
-          {
-            id: 'kpool-tail',
-            label: 'KPool Tail 环形缓存',
-            color: '#0e7490',
-            layers: attnLayers,
-            layerBytes: tailLayerBytes,
-            regionBytes: tailGroupBytes,
-            layerFormulaSymbolic: tailFormulaSymbolic,
-            layerFormulaNumeric: tailFormulaNumeric,
-            layerFormulaTooltip: tailFormulaTooltip,
-          },
-        ],
-        packFormulaNumeric: `group_payload_bytes = ${attnLayers} × ${formatExactBytes(tailLayerBytes)} = ${formatExactBytes(tailGroupBytes)}`,
-        blocksFormulaNumeric: `blocks_per_request = 1（每请求固定 1 块环形缓存）`,
-        blocksFormulaTooltip: `仅暂存最近未凑满 tokens_per_state = ${r} 的尾部状态，与上下文长度无关，每请求恒为 1 块`,
-        padFormulaNumeric: `pad_bytes = ${formatExactBytes(strideBytes)} − ${formatExactBytes(tailGroupBytes)} = ${formatExactBytes(tailPad)}`,
-        payloadBytes: tailGroupBytes,
-        padBytes: tailPad,
-        padPercent: strideBytes > 0 ? (tailPad / strideBytes) * 100 : 0,
-        blocksPerRequest: 1,
-        samplePoolBlocks: 0,
-        isTailGroup: false,
-        hostResident: false,
-      },
     ]
   } else {
     // Mode 4: Real GLM-5.3-Flash + HiSparse (vllm_ascend/hisparse/layout.py: PooledSFAHiSparseLayout, PR #23263)
@@ -905,120 +1004,49 @@ export function buildKvManagerSnapshot(
         isTailGroup: false,
         hostResident: false,
       },
-      ...packHomogeneousColumns({
-        idPrefix: 'resident',
-        baseLabel: 'Resident',
-        shortLabel: 'Resident',
-        color: '#008368',
-        totalLayers: attnLayers,
-        layerBytes: mainLayerBytes,
-        layerFormulaSymbolic: mainFormulaSymbolic,
-        layerFormulaNumeric: mainFormulaNumeric,
-        layerFormulaTooltip: mainFormulaTooltip,
+      ...buildHisparseResidentHotColumns({
+        attnLayers,
+        mainLayerBytes,
+        mainFormulaSymbolic,
+        mainFormulaNumeric,
+        mainFormulaTooltip,
         strideBytes,
-        blocksPerGroupPerReq: residentBlocksPerGroup,
-        blocksPerGroupReason: `ACTIVE_TAIL_PAGES (${residentBlocksPerGroup})`,
-        blocksFormulaTooltip: activeTailTip,
+        residentBlocksPerGroup,
+        hotBlocksPerGroup,
+        activeTailTip,
+        hotBufferTip,
       }),
-      ...packHomogeneousColumns({
-        idPrefix: 'hot',
-        baseLabel: 'Hot',
-        shortLabel: 'Hot',
-        color: '#2d62c6',
-        totalLayers: attnLayers,
-        layerBytes: mainLayerBytes,
-        layerFormulaSymbolic: mainFormulaSymbolic,
-        layerFormulaNumeric: mainFormulaNumeric,
-        layerFormulaTooltip: mainFormulaTooltip,
-        strideBytes,
-        blocksPerGroupPerReq: hotBlocksPerGroup,
-        blocksPerGroupReason: `⌈device_buffer_size / block_size⌉ (${hotBlocksPerGroup})`,
-        blocksFormulaTooltip: hotBufferTip,
-      }),
-      ...packHomogeneousColumns({
-        idPrefix: 'kda-state',
-        baseLabel: 'KDA 状态',
-        shortLabel: 'KDA 状态',
-        color: '#b26219',
-        totalLayers: kdaLayers,
-        layerBytes: kdaLayerBytes,
-        layerFormulaSymbolic: kdaFormulaSymbolic,
-        layerFormulaNumeric: kdaFormulaNumeric,
-        layerFormulaTooltip: kdaFormulaTooltip,
+      ...buildKdaAndTailColumns({
+        kdaLayers,
+        kdaLayerBytes,
+        kdaFormulaSymbolic,
+        kdaFormulaNumeric,
+        kdaFormulaTooltip,
+        attnLayers,
+        tailLayerBytes,
+        tailGroupBytes,
+        tailPad,
+        tailFormulaSymbolic,
+        tailFormulaNumeric,
+        tailFormulaTooltip,
         strideBytes,
         packLimitBytes: targetBytes,
-        blocksPerGroupPerReq: 1,
-        blocksPerGroupReason: '1（每组定长状态）',
-        blocksFormulaTooltip: `KDA 为 O(1) 递推状态，不随 num_tokens 增长，每组固定占 1 块`,
+        compressRatio: r,
       }),
-      {
-        id: 'kpool-tail',
-        shortLabel: 'Tail Ring',
-        label: 'KPool Tail 环形缓存',
-        color: '#0e7490',
-        groupCount: 1,
-        layersPerGroup: attnLayers,
-        layerBytes: tailLayerBytes,
-        regions: [
-          {
-            id: 'kpool-tail',
-            label: 'KPool Tail 环形缓存',
-            color: '#0e7490',
-            layers: attnLayers,
-            layerBytes: tailLayerBytes,
-            regionBytes: tailGroupBytes,
-            layerFormulaSymbolic: tailFormulaSymbolic,
-            layerFormulaNumeric: tailFormulaNumeric,
-            layerFormulaTooltip: tailFormulaTooltip,
-          },
-        ],
-        packFormulaNumeric: `group_payload_bytes = ${attnLayers} × ${formatExactBytes(tailLayerBytes)} = ${formatExactBytes(tailGroupBytes)}`,
-        blocksFormulaNumeric: `blocks_per_request = 1（每请求固定 1 块环形缓存）`,
-        blocksFormulaTooltip: `仅暂存最近未凑满 tokens_per_state = ${r} 的尾部状态，与上下文长度无关，每请求恒为 1 块`,
-        padFormulaNumeric: `pad_bytes = ${formatExactBytes(strideBytes)} − ${formatExactBytes(tailGroupBytes)} = ${formatExactBytes(tailPad)}`,
-        payloadBytes: tailGroupBytes,
-        padBytes: tailPad,
-        padPercent: strideBytes > 0 ? (tailPad / strideBytes) * 100 : 0,
-        blocksPerRequest: 1,
-        samplePoolBlocks: 0,
-        isTailGroup: false,
-        hostResident: false,
-      },
     ]
 
-    hostColumn = {
-      id: 'host-source',
-      shortLabel: 'Host 源池',
-      label: 'Host Source 源池（NoPE C8）',
-      color: '#1a5b94',
-      groupCount: 1,
-      layersPerGroup: attnLayers,
-      layerBytes: mainLayerBytes,
-      regions: [
-        {
-          id: 'host-source',
-          label: 'Host Source 源池（NoPE C8）',
-          color: '#1a5b94',
-          layers: attnLayers,
-          layerBytes: mainLayerBytes,
-          regionBytes: hostBytesPerBlock,
-          layerFormulaSymbolic: mainFormulaSymbolic,
-          layerFormulaNumeric: mainFormulaNumeric,
-          layerFormulaTooltip: mainFormulaTooltip,
-        },
-      ],
-      packFormulaNumeric: null,
-      blocksFormulaNumeric: `blocks_per_request = ⌈num_tokens / block_size⌉ = ⌈${contextLen} / ${blockSize}⌉ = ${totalLogicalBlocksA}`,
-      blocksFormulaTooltip: null,
-      padFormulaNumeric: `pad_bytes = 0 B`,
-      payloadBytes: hostBytesPerBlock,
-      padBytes: 0,
-      padPercent: 0,
-      blocksPerRequest: totalLogicalBlocksA,
-      samplePoolBlocks: 0,
-      isTailGroup: false,
-      hostResident: true,
-    }
+    hostColumn = buildHostSourceColumn({
+      formatTag: 'NoPE C8',
+      attnLayers,
+      mainLayerBytes,
+      hostBytesPerBlock,
+      mainFormulaSymbolic,
+      mainFormulaNumeric,
+      mainFormulaTooltip,
+      contextLen,
+      blockSize,
+      totalLogicalBlocks: totalLogicalBlocksA,
+    })
   }
 
   // Build Diagram 1 schematic BlockPool & per-request BlockTables for representative logical blocks

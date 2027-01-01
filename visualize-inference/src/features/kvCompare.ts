@@ -6,7 +6,7 @@
 import { kvCopiesInTP, type Rank, type Stage } from '../core/layout.ts'
 import { rangeText } from '../format.ts'
 
-export type KvCompareKind = 'ref' | 'same' | 'diff-shard' | 'diff-head' | 'diff-both'
+type KvCompareKind = 'ref' | 'same' | 'diff-shard' | 'diff-head' | 'diff-both'
 export type CoordTone = 'none' | 'match' | 'diff-shard' | 'diff-head'
 
 export interface RankKvComparison {

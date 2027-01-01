@@ -66,7 +66,7 @@ export interface VerticalArcGroup {
   nodes: VerticalArcNode[]
 }
 
-export interface OpBadge {
+interface OpBadge {
   id: string
   text: string
   x: number
@@ -84,7 +84,7 @@ export interface FlightScene<T extends FlightSpec = FlightSpec> {
   badges: OpBadge[]
 }
 
-export interface ArrowTip {
+interface ArrowTip {
   tipX: number
   tipY: number
   ux: number
@@ -92,7 +92,7 @@ export interface ArrowTip {
   points: string
 }
 
-export interface VerticalArcBranch {
+interface VerticalArcBranch {
   d: string
   jx: number
   jy: number
@@ -167,7 +167,7 @@ function segsToPath(segs: SpineSeg[]): string {
   return parts.join(' ')
 }
 
-export function arrowHead(
+function arrowHead(
   tipX: number,
   tipY: number,
   ux: number,
@@ -187,7 +187,7 @@ export function arrowHead(
  * Smooth vertical bowed path from (sx, sy) to (ex, ey) whose entry and exit tangents
  * are strictly vertical (0, ±1) so arrowheads align dead-straight with rectangular cell edges.
  */
-export function verticalBowPath(sx: number, sy: number, ex: number, ey: number, bow: number, stem = 0): string {
+function verticalBowPath(sx: number, sy: number, ex: number, ey: number, bow: number, stem = 0): string {
   const dy = ey - sy
   const dir = dy >= 0 ? 1 : -1
   const absDy = Math.abs(dy)

@@ -95,7 +95,7 @@ describe('sparseAttentionModel per-model real topologies and real-scale indexer 
     assert.equal(kpool.defaultLayerIndex, 3)
     assert.equal(kpool.rows[0].role, 'kda_linear')
     assert.equal(kpool.rows[3].role, 'independent')
-    assert.equal(kpool.rows[3].cells.filter(c => c === 'selected').length, 3 * 2)
+    assert.equal(kpool.rows[3].selectedIndices.length, 3)
 
     // CSA (DeepSeek-V4-Flash): 40 layers total = 2 pure SWA + 19 C4 QLI + 19 C128
     const csa = bundleGlm.matrices.csa_qli
@@ -106,7 +106,7 @@ describe('sparseAttentionModel per-model real topologies and real-scale indexer 
     assert.equal(csa.rows[3].role, 'c128_dense')
     assert.equal(csa.rows[3].compressRatio, 128)
     assert.deepEqual(csa.rows[3].selectedIndices, [])
-    assert.equal(csa.rows[2].cells.filter(c => c === 'selected').length, 3)
+    assert.equal(csa.rows[2].selectedIndices.length, 3)
 
     // When num_tokens >= 128, C128 layers actually emit ⌊num_tokens/128⌋ Main KV states
     const longState = update(state, { type: 'configure', changes: { tokens: 140 } })
@@ -140,8 +140,8 @@ describe('sparseAttentionModel per-model real topologies and real-scale indexer 
 
     for (const id of SPARSE_ARCH_ORDER) {
       const mat = bundleGlm.matrices[id]
-      assert.equal(mat.tokenHeaders.length, mat.totalGridUnits)
-      assert.equal(mat.columns.reduce((acc, col) => acc + col.span, 0), mat.totalGridUnits)
+      assert.equal(mat.rows.length, mat.totalLayers)
+      assert.ok(mat.defaultLayerIndex >= 0 && mat.defaultLayerIndex < mat.totalLayers)
     }
   })
 

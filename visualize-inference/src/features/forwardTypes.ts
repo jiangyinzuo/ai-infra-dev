@@ -5,7 +5,7 @@ export type LayerCacheTrack = 'cache' | `cache-${number}`
 export type LayerPoolTrack = 'pool' | `pool-${number}`
 export type LayerHostTrack = 'host' | `host-${number}`
 export type TrackKind = Exclude<RankTrackKind, 'cache'> | LayerCacheTrack | LayerPoolTrack | LayerHostTrack
-export type FlightSide = Side | 'POOL' | 'HOST'
+type FlightSide = Side | 'POOL' | 'HOST'
 
 export function cacheTrackName(layer: number): LayerCacheTrack {
   return layer === 0 ? 'cache' : `cache-${layer}`
@@ -54,7 +54,7 @@ export type CellPhase =
 export type EmbedLayoutMode = 'shard' | 'pcp-scattered' | 'pcp-row'
 export type StepPhase = 'init' | 'prefill' | 'handoff' | 'replay' | 'decode' | 'done'
 
-export type CommOpKind =
+type CommOpKind =
   | 'pcp-reducescatter-embed'
   | 'tp-allreduce-embed'
   | 'tp-allgather-sp'
@@ -87,7 +87,7 @@ export interface InPlaceOpAnnotation {
   color: string
 }
 
-export interface StepCommOp {
+interface StepCommOp {
   kind: CommOpKind
   side: Side
   domain: 'prefill' | 'replay' | 'decode'
@@ -113,7 +113,7 @@ export interface BlockFlight {
   toColor: string
 }
 
-export interface ProducedToken {
+interface ProducedToken {
   pos: number
   char: string
   id?: number

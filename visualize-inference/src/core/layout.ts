@@ -156,7 +156,7 @@ export function defaultReqEndToken({ split, tokens, recompute }: Pick<Config, 's
 //   - [0, startToken)：前置已缓存 / 前序 chunk 已就绪（跳过重算与重传）
 //   - [startToken, endToken)：本轮活跃区间（跨节点传输 / 写池）
 //   - [endToken, prompt)：尾部截断 / 留待后续 chunk 或由 D 首步 Replay
-export function promptPlan(config: Config) {
+function promptPlan(config: Config) {
   const { split, tokens, recompute } = config
   const mode = split ? recompute : 'ignore'
   const last = tokens - 1
@@ -402,7 +402,7 @@ export function rankId(p: number, t: number, tp: number) {
 
 // 先按 PCP 列构组，再按全局 rank 排序确定组内编号。
 // 全网格的组内顺序是 0, 1, …, TP×PCP−1，和遍历列的顺序不同。
-export function dcpCoordinate({ tp, pcp, dcp }: Stage, p: number, t: number) {
+function dcpCoordinate({ tp, pcp, dcp }: Stage, p: number, t: number) {
   const rank = rankId(p, t, tp)
   if (dcp === 1) return { group: rank, shard: 0 }
   if (pcp === 1) return { group: Math.floor(t / dcp), shard: t % dcp }
@@ -472,7 +472,7 @@ export function kvCopiesInTP({ tp, kvHeads }: Stage) {
 // MLA 的两个 A 投影属于同一个 fused_qkv_a_proj。此处按逻辑输出分别画出。
 // mla_v1.py 加载本地 kv_b_proj 后，按头拆出 W_UK_T 和 W_UV。
 // 这里关闭 dcp_q_replicate，两个三维张量均只持有本地 Q 头。
-export function projectionWeights(stage: Stage, t: number): Weight[] {
+function projectionWeights(stage: Stage, t: number): Weight[] {
   const { tp, qHeads, kvHeads, model } = stage
   const q = headRange(qHeads, tp, t)
   const kv = headRange(kvHeads, tp, t)
@@ -645,7 +645,7 @@ export function rankSeries(first: number, step: number, count: number) {
 }
 
 // 选定 PCP 行区间和 TP 列区间，得到一个矩形内的所有 rank。
-export function rectangleRanks([p0, p1]: Range, [t0, t1]: Range, tp: number) {
+function rectangleRanks([p0, p1]: Range, [t0, t1]: Range, tp: number) {
   const width = t1 - t0
   return {
     count: (p1 - p0) * width,

@@ -37,7 +37,7 @@ export function Attention({ stages, stage:s, rank:r, state, dispatch }: {
       <div id="rank-picker">
         {stages.flatMap(stage => pageRanks(stage,state).map(id => {
           const side = stage.side
-          return <button key={side+id} data-comm={side+'-'+id} aria-pressed={side === s.side && id === r.id}
+          return <button key={side+id} type="button" data-comm={side+'-'+id} aria-pressed={side === s.side && id === r.id}
             onClick={() => dispatch({ type:'select',side,id })}>{side}{id}</button>
         }))}
       </div>

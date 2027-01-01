@@ -101,7 +101,7 @@ export function OutputSteps(props: Phase) {
     {s.sp ? <Sequence {...props} row={row} output/> : s.tp > 1 &&
       <Step title="TP · AllReduce" participants={ownerText(row,s.side)} picture={<>
         <Peers sum terms={Array.from({ length:row.count }, (_,t) =>
-          <Tensor name={s.side+row.at(t)} color={yColor} caption={sub('Y',t)} rows={n} cols={s.dims.hidden}/>)}/>
+          <Tensor key={t} name={s.side+row.at(t)} color={yColor} caption={sub('Y',t)} rows={n} cols={s.dims.hidden}/>)}/>
         <Op>=</Op><Tensor name="组内各卡" color={yColor} caption="相同的 Y" rows={n} cols={s.dims.hidden}/>
       </>} formula={tex`Y = \sum_{t=0}^{${s.tp-1}} Y_t`}>
         tp_group 对齐 token {tokenLabel(ranges)}，把各卡的 Y<sub>t</sub> 逐元素相加。每张卡都得到 {n} × {s.dims.hidden} 的 Y。

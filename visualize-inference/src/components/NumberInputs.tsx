@@ -28,9 +28,9 @@ export function TokenPosition({ state, dispatch, prefix = '' }: {
   return <>
     <label htmlFor={id}>位置</label>
     <span className="stepper">
-      <button id={prefix+'back'} aria-label="上一个 token" disabled={token === 0} onClick={() => set(token-1)}>‹</button>
+      <button type="button" id={prefix+'back'} aria-label="上一个 token" disabled={token === 0} onClick={() => set(token-1)}>‹</button>
       <NumberBox id={id} n={token} min={0} max={tokens} label="Token 位置" set={set}/>
-      <button id={prefix+'forward'} aria-label="下一个 token" disabled={token === tokens} onClick={() => set(token+1)}>›</button>
+      <button type="button" id={prefix+'forward'} aria-label="下一个 token" disabled={token === tokens} onClick={() => set(token+1)}>›</button>
     </span>
   </>
 }

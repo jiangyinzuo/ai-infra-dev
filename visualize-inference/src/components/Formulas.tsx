@@ -55,10 +55,11 @@ export function Notes({ stages }: { stages: Stage[] }) {
 }
 
 // 从同一个 TypeScript 文件读取顶层函数，压缩构建后仍能查阅原始公式。
-function formulaSource(...names: (keyof typeof L)[]) {
+function formulaSource(...names: (keyof typeof L | 'promptPlan' | 'dcpCoordinate' | 'projectionWeights')[]) {
   const code = names.map(name => {
-    const start = layoutSource.indexOf(`export function ${name}(`)
-    return layoutSource.slice(start,layoutSource.indexOf('\n}',start)+2)
+    const match = new RegExp(`^(?:export )?function ${name}\\(`, 'm').exec(layoutSource)
+    const start = match ? match.index : -1
+    return start >= 0 ? layoutSource.slice(start, layoutSource.indexOf('\n}', start) + 2) : ''
   })
   return <details><summary>{names.map(n => n+'()').join(' · ')}</summary><pre><code>{code.join('\n\n')}</code></pre></details>
 }
@@ -118,7 +119,7 @@ export function Proof({ stages, stage, rank, state, close }: {
   const sp = sequenceLayout(stage, rank, side === 'D' || (side === 'R' && token === tokens))
   return <dialog id="math" aria-labelledby="math-heading" ref={el => { if (el && !el.open) el.showModal() }}
     onClose={close} onClick={e => { if (e.target === e.currentTarget) close() }}>
-    <div className="dialog-top"><h2 id="math-heading">计算公式</h2><button id="close" aria-label="关闭" onClick={close}>×</button></div>
+    <div className="dialog-top"><h2 id="math-heading">计算公式</h2><button type="button" id="close" aria-label="关闭" onClick={close}>×</button></div>
     <div id="proof">
     <p>{subtitle}</p>
     <h3>1　物理卡与 dcp_group</h3>

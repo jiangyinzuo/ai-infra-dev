@@ -444,6 +444,7 @@
 
 .mathInline math {
   display: inline;
+  /* biome-ignore lint/suspicious/noDuplicateProperties: MathML progressive enhancement fallback */
   display: inline math;
   width: auto;
   margin: 0 2px;

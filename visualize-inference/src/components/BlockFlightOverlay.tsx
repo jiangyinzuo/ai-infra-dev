@@ -40,6 +40,7 @@ export function BlockFlightOverlay({
   const [overlay, setOverlay] = useState<OverlayState | null>(null)
 
   useLayoutEffect(() => {
+    void layoutKey
     const el = containerRef.current
     if (!el || paused) {
       setOverlay(null)

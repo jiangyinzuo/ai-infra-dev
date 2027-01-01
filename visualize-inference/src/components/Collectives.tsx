@@ -16,7 +16,7 @@ export function Step({ title, participants, picture, children, formula }: {
   </div>
 }
 
-export function peers(s:Stage, group:Group, color:string) {
+function peers(s:Stage, group:Group, color:string) {
   return sequence(group.count,i => {
     const id = group.at(i)
     const shade = 100 - (i % 4) * (group.count <= 2 ? 42 : 19)

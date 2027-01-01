@@ -412,8 +412,8 @@ export function Controls({ state, dispatch, error, explain, onReset, children }:
           <option value="">选择示例</option>
           {Object.entries(examples).map(([key,x]) => <option key={key} value={key}>{x.title}</option>)}
         </select>
-        <button id="reset" className="tool" onClick={() => { clearSavedSession(); onReset?.(); dispatch({ type:'example', name:defaultExample }) }}>重置</button>
-        <button id="explain" className="tool code" disabled={!!error} onClick={explain}>计算公式</button>
+        <button type="button" id="reset" className="tool" onClick={() => { clearSavedSession(); onReset?.(); dispatch({ type:'example', name:defaultExample }) }}>重置</button>
+        <button type="button" id="explain" className="tool code" disabled={!!error} onClick={explain}>计算公式</button>
       </div>
     </header>
     <form id="controls" className={styles.form} autoComplete="off" noValidate onSubmit={e => e.preventDefault()}>

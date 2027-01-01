@@ -131,7 +131,7 @@ export function WeightRows({ s, r, inspect, activeWeights, activeLayer }: {
         const layerSuffix = s.layers > 1
           ? ` · 共 ${s.layers} 层叠层权重${active && activeLayer !== undefined ? `（当前计算 L${activeLayer}）` : ''}`
           : ''
-        return <button key={w.name} className={cls} onClick={inspect} data-inspect={`${s.side}-${r.id}`}
+        return <button key={w.name} type="button" className={cls} onClick={inspect} data-inspect={`${s.side}-${r.id}`}
           title={`${s.side}${r.id} · ${w.name} · ${weightMeaning(w)} · ${weightDimensions(w)}${layerSuffix}`}>
           <StackedWeightMatrix w={w} layers={s.layers} activeLayer={activeLayer} active={active} global mini/>
           <span className="w-name-row">

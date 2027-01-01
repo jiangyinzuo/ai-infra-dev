@@ -1,4 +1,4 @@
-export const chapters = {
+const chapters = {
   ranks: '逐卡分布',
   dcpBounds: 'DCP 序列切分与分布',
   kvPool: 'KV 池化 Store',
@@ -15,7 +15,7 @@ export const allChapters = Object.keys(chapters) as Chapter[]
 export function ChapterMenu({ shown, change }: { shown: Chapter[]; change: (next:Chapter[]) => void }) {
   const all = shown.length === allChapters.length
   return <>
-    <button className="tool" id="chapter-button" popoverTarget="chapter-menu">
+    <button type="button" className="tool" id="chapter-button" popoverTarget="chapter-menu">
       显示章节 <span>{shown.length}/{allChapters.length}</span> ▾
     </button>
     <div id="chapter-menu" popover="auto" role="group" aria-label="显示章节">
