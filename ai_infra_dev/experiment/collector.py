@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Auto-discover local P/D runs and expose their metrics to Prometheus."""
 
 import argparse
@@ -21,15 +20,13 @@ from functools import lru_cache, partial
 from ipaddress import IPv4Address
 from typing import Any
 
-_ROOT = pathlib.Path(__file__).resolve().parents[1]
-if str(_ROOT) not in sys.path:
-    sys.path.insert(0, str(_ROOT))
-
 from ai_infra_dev.aisbench import integrity
 from ai_infra_dev.aisbench.gpqa import progress as gpqa_progress
 from ai_infra_dev.aisbench.plan import perf_stage_parts, stage_kind, stages, tasks
 from ai_infra_dev.aisbench.summary import archive_rows as _archived_perf_rows
 from ai_infra_dev.aisbench.summary import stage_row as _live_perf_stage_row
+from ai_infra_dev.common.remote import REPO_ROOT
+from ai_infra_dev.common.yaml_compat import YAMLError
 from ai_infra_dev.experiment.deployment import load_snapshot
 from ai_infra_dev.experiment.orchestration.run_registry import (
     active_group,
@@ -41,7 +38,6 @@ from ai_infra_dev.experiment.orchestration.run_source import accuracy_input, gpq
 from ai_infra_dev.experiment.records import launch_services, read_object
 from ai_infra_dev.experiment.remote_process import on_host
 from ai_infra_dev.experiment.topology import backend_roles, client_role
-from ai_infra_dev.common.yaml_compat import YAMLError
 
 
 def _read(*command: str, timeout: int = 5) -> bytes:
@@ -68,7 +64,7 @@ def _remote_metrics(host: str, address: IPv4Address, port: int, *, timeout: int 
 
 
 def _status(group_dir: pathlib.Path, mode: str, *options: str) -> dict:
-    return json.loads(_read(sys.executable, "-B", str(_ROOT), "experiment", "status",
+    return json.loads(_read(sys.executable, "-B", str(REPO_ROOT), "experiment", "status",
                             str(group_dir), "--mode", mode, *options, timeout=35))
 
 
@@ -651,16 +647,16 @@ def _write_targets(directory: pathlib.Path, name: str, targets: list[dict]) -> N
     staging.replace(destination)
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__,
-                                     epilog="同一个 Prometheus 状态目录使用一个常驻 collector。")
-    parser.add_argument("--bind", required=True, type=IPv4Address, help="WSL Docker bridge IPv4")
-    parser.add_argument("--port", type=int, default=19120)
+def add_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--bind", required=True, type=IPv4Address, help="监听的 IPv4 地址（如 WSL Docker bridge IP）")
+    parser.add_argument("--port", type=int, default=19120, help="监听端口，默认 19120")
     parser.add_argument("--state-dir", type=pathlib.Path, default=state_dir(),
                         help="运行登记和 Prometheus file_sd 目录，默认读取 OBSERVABILITY_STATE_DIR")
     parser.add_argument("--npu", nargs=3, metavar=("HOST", "IPV4", "PORT"), default=[], action="append",
                         help="采集已存在的 NPU exporter，地址和端口在对应 SSH 宿主机上访问")
-    args = parser.parse_args()
+
+
+def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     listener = f"{args.bind}:{args.port}"
     try:
         if any(not 1 <= int(port) <= 65535 for _, _, port in args.npu):
@@ -700,7 +696,4 @@ def main() -> None:
 
         threading.Thread(target=refresh, daemon=True).start()
         server.serve_forever()
-
-
-if __name__ == "__main__":
-    main()
+    return 0

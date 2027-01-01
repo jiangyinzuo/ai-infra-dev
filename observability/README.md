@@ -11,6 +11,12 @@ docker compose up -d
 
 访问 Prometheus `http://127.0.0.1:9090`，Grafana `http://127.0.0.1:3000`。WSL 无法路由到的远端目标会显示为不可达。
 
+常驻指标采集与动态发现网关已收编为统一 CLI 子命令（向 `$OBSERVABILITY_STATE_DIR` 写入 Prometheus `file_sd` 目标并暴露 HTTP exporter）：
+
+```bash
+python3 ~/ai-infra-dev experiment collect --bind <WSL_DOCKER_BRIDGE_IP>
+```
+
 ## Hidevlab 远端
 
 SSH 登录后，在两台机器上都先执行

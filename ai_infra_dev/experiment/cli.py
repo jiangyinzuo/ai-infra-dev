@@ -36,6 +36,7 @@ def deployment_overrides(args: argparse.Namespace) -> dict[str, str]:
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
+    from .collector import add_arguments as add_collector_arguments
     from .orchestration.deadline import parse_return_at
     from .orchestration.status import add_arguments as add_status_arguments
 
@@ -89,6 +90,13 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     status = commands.add_parser("status", help="查看实验状态、AISBench 进度和本地服务日志路径")
     add_status_arguments(status)
     status.set_defaults(command_parser=status)
+    collect = commands.add_parser(
+        "collect",
+        help="启动 Prometheus 指标采集与动态发现网关（供 observability/prometheus.yml 抓取）",
+        epilog="同一个 Prometheus 状态目录使用一个常驻 collector。",
+    )
+    add_collector_arguments(collect)
+    collect.set_defaults(command_parser=collect)
     inspect = commands.add_parser(
         "inspect",
         help="跑前只读预检并输出实验摘要（镜像、目标容器、组配置差异、测评步骤）",
@@ -128,6 +136,10 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         from .orchestration.status import execute as show_status
 
         return show_status(args, parser)
+    if args.experiment_action == "collect":
+        from .collector import execute as run_collector
+
+        return run_collector(args, parser)
     if args.experiment_action == "return-time":
         from .orchestration.deadline import return_time
 

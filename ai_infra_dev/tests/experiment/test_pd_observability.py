@@ -121,7 +121,7 @@ def test_collector_switches_groups_and_preserves_archived_metrics(tmp_path, monk
         registered_runs,
     )
 
-    from observability.collect import _register
+    from ai_infra_dev.experiment.collector import _register
 
     state = tmp_path / "collector"
     monkeypatch.setenv("OBSERVABILITY_STATE_DIR", str(state))
@@ -169,7 +169,7 @@ def test_startup_run_scrapes_only_vllm_in_its_own_network_namespace(tmp_path, mo
     monkeypatch.syspath_prepend(str(REPO))
     monkeypatch.syspath_prepend(str(DEV))
     from ai_infra_dev.experiment.orchestration.deadline import ReturnDeadline
-    from observability import collect
+    from ai_infra_dev.experiment import collector as collect
 
     output = tmp_path / "startup"
     group = output / "single"
@@ -217,7 +217,7 @@ def test_history_separates_tasks_with_same_concurrency(tmp_path, monkeypatch):
         'group,task,concurrency,total_requests,successful_requests,failed_requests\n'
         'group,long,2,40,40,0\ngroup,short,2,2,2,0\ngroup,extra,2,8,8,0\n'
     )
-    from observability.collect import _performance_summary
+    from ai_infra_dev.experiment.collector import _performance_summary
 
     series = _performance_summary(tmp_path / 'aisbench-performance-summary.csv', 'group').decode().splitlines()
     assert 'aisbench_perf_total_requests{concurrency="2",task="long"} 40' in series
@@ -235,7 +235,7 @@ def test_history_and_metrics_retain_native_loads(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(DEV))
     from ai_infra_dev.aisbench.summary import SUMMARY_NAME, write_summary
     from ai_infra_dev.experiment.orchestration.history_results import group_results, summary_rows
-    from observability.collect import _performance_summary
+    from ai_infra_dev.experiment.collector import _performance_summary
 
     group = tmp_path / 'group'
     group.mkdir()
@@ -284,7 +284,7 @@ def test_collector_generalizes_accuracy_datasets_live_and_archived(tmp_path, mon
     monkeypatch.syspath_prepend(str(REPO))
     monkeypatch.syspath_prepend(str(DEV))
     from ai_infra_dev.experiment.orchestration.deadline import ReturnDeadline
-    from observability import collect
+    from ai_infra_dev.experiment import collector as collect
 
     output = tmp_path / "leval-run"
     group = output / "bug1"
@@ -406,7 +406,7 @@ def test_collector_generalizes_accuracy_datasets_live_and_archived(tmp_path, mon
 def test_collector_streams_completed_perf_stages_before_archive_and_dashboard_shows_ttft(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(REPO))
     monkeypatch.syspath_prepend(str(DEV))
-    from observability import collect
+    from ai_infra_dev.experiment import collector as collect
 
     group = tmp_path / "dcp-2"
     stage_meta = group / ".stage-metadata"
@@ -457,7 +457,7 @@ def test_collector_keeps_archived_perf_groups_visible_during_multigroup_run(tmp_
     monkeypatch.syspath_prepend(str(REPO))
     monkeypatch.syspath_prepend(str(DEV))
     from ai_infra_dev.experiment.orchestration.deadline import ReturnDeadline
-    from observability import collect
+    from ai_infra_dev.experiment import collector as collect
 
     output = tmp_path / "multigroup"
     (output / "dcp-2").mkdir(parents=True)
