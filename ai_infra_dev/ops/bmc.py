@@ -8,19 +8,15 @@ and capturing a KVM screenshot.
 from __future__ import annotations
 
 import argparse
-import base64
 from concurrent.futures import ThreadPoolExecutor
 import getpass
-import http.client
 import json
 import os
 from pathlib import Path
-import ssl
 import subprocess
 import sys
-import threading
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
 from ai_infra_dev.common.remote import ssh_arguments
 from ai_infra_dev.common.ssh_config import parse_single_value, read_ssh_hosts
@@ -80,7 +76,7 @@ def confirm_reset(reset_type: str, target: str, bmc_host: str) -> bool:
 
 
 class BMCClient:
-    """Minimal Huawei iBMC Redfish client with keep-alive reuse (proxy-free)."""
+    """Minimal Huawei iBMC Redfish client backed by httpx (proxy-free)."""
 
     def __init__(
         self,
@@ -88,49 +84,29 @@ class BMCClient:
         user: str,
         password: str,
         timeout: int = DEFAULT_TIMEOUT,
+        *,
+        transport: Any = None,
     ) -> None:
+        import httpx
+
         self.host = host
-        token = base64.b64encode(f"{user}:{password}".encode("utf-8")).decode("ascii")
-        self.auth_header = f"Basic {token}"
-        self.timeout = timeout
-        self.ssl_ctx = ssl.create_default_context()
-        self.ssl_ctx.check_hostname = False
-        self.ssl_ctx.verify_mode = ssl.CERT_NONE
-        self._local = threading.local()
-        self._conns_lock = threading.Lock()
-        self._conns: List[http.client.HTTPSConnection] = []
-
-    def _get_conn(self) -> http.client.HTTPSConnection:
-        conn = getattr(self._local, "conn", None)
-        if conn is None:
-            conn = http.client.HTTPSConnection(
-                self.host,
-                timeout=self.timeout,
-                context=self.ssl_ctx,
-            )
-            self._local.conn = conn
-            with self._conns_lock:
-                self._conns.append(conn)
-        return conn
-
-    def _reset_conn(self) -> None:
-        conn = getattr(self._local, "conn", None)
-        if conn is not None:
-            try:
-                conn.close()
-            except OSError:
-                pass
-            self._local.conn = None
+        self._httpx = httpx
+        base_host = f"[{host}]" if ":" in host and not host.startswith("[") else host
+        self._client = httpx.Client(
+            base_url=f"https://{base_host}",
+            auth=(user, password),
+            verify=False,
+            trust_env=False,
+            timeout=timeout,
+            transport=(
+                transport
+                if transport is not None
+                else httpx.HTTPTransport(verify=False, retries=1)
+            ),
+        )
 
     def close(self) -> None:
-        with self._conns_lock:
-            conns, self._conns = self._conns, []
-        for conn in conns:
-            try:
-                conn.close()
-            except OSError:
-                pass
-        self._local.conn = None
+        self._client.close()
 
     def _request(
         self,
@@ -138,31 +114,18 @@ class BMCClient:
         path: str,
         payload: Optional[Dict[str, Any]] = None,
     ) -> bytes:
-        body = None
-        headers = {
-            "Authorization": self.auth_header,
-            "Connection": "keep-alive",
-        }
-        if payload is not None:
-            body = json.dumps(payload).encode("utf-8")
-            headers["Content-Type"] = "application/json"
         for attempt in range(2):
-            conn = self._get_conn()
             try:
-                conn.request(method, path, body=body, headers=headers)
-                resp = conn.getresponse()
-                raw = resp.read()
-                if resp.will_close:
-                    self._reset_conn()
-                if resp.status >= 400:
-                    text = raw.decode("utf-8", errors="replace").strip()
-                    raise RuntimeError(f"HTTP {resp.status} {method} {path}: {text}")
-                return raw
-            except (http.client.HTTPException, OSError, TimeoutError) as exc:
-                self._reset_conn()
+                resp = self._client.request(method, path, json=payload)
+            except self._httpx.HTTPError as exc:
                 if attempt == 0 and method == "GET":
                     continue
                 raise RuntimeError(f"Connection failed {path}: {exc}") from exc
+            if resp.status_code >= 400:
+                raise RuntimeError(
+                    f"HTTP {resp.status_code} {method} {path}: {resp.text.strip()}"
+                )
+            return resp.content
         raise RuntimeError(f"Connection failed {path}")
 
     def get_json(self, path: str) -> Dict[str, Any]:

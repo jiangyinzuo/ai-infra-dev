@@ -63,6 +63,61 @@ def test_bmc_resolve_target_and_ssh_probe(tmp_path, monkeypatch):
     assert parsed.bmc_action == "status"
 
 
+def test_bmc_client_uses_httpx_auth_retry_and_endpoints(tmp_path):
+    import httpx
+
+    attempts = {"power": 0}
+    seen_auth = set()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_auth.add(request.headers.get("Authorization"))
+        if request.url.path == "/redfish/v1/Systems/1":
+            return httpx.Response(
+                200,
+                json={
+                    "PowerState": "On",
+                    "Status": {"Health": "OK", "Oem": {"Huawei": {"Severity": "Informational"}}},
+                    "Oem": {"Huawei": {"PostState": "FinishedPost"}},
+                },
+            )
+        if request.url.path == "/redfish/v1/Chassis/1/Power":
+            attempts["power"] += 1
+            if attempts["power"] == 1:
+                raise httpx.ReadTimeout("transient")
+            return httpx.Response(200, json={"PowerControl": [{"PowerConsumedWatts": 420}]})
+        if request.url.path == "/redfish/v1/Systems/1/Actions/ComputerSystem.Reset":
+            return httpx.Response(200, json={"Reset": "ok"})
+        if request.url.path == "/redfish/v1/Managers/1/DiagnosticService/Actions/DiagnosticService.CaptureScreenShot":
+            return httpx.Response(200, json={})
+        if request.url.path == "/redfish/v1/Managers/1/Actions/Oem/Huawei/Manager.GeneralDownload":
+            return httpx.Response(200, content=b"\xff\xd8JPEG")
+        return httpx.Response(404, text="not found")
+
+    client = bmc.BMCClient(
+        "10.0.1.1",
+        "Admin",
+        "pw#1",
+        transport=httpx.MockTransport(handler),
+    )
+    try:
+        assert client._client.trust_env is False
+        summary = client.system_summary()
+        assert summary["PowerState"] == "On"
+        assert summary["PowerConsumedWatts"] == 420
+        assert attempts["power"] == 2
+        assert client.reset("PowerCycle") == {"Reset": "ok"}
+        shot = tmp_path / "screen.jpeg"
+        assert client.capture_screenshot(shot, wait_seconds=0) == 6
+        assert shot.read_bytes() == b"\xff\xd8JPEG"
+        with pytest.raises(RuntimeError, match="HTTP 404"):
+            client.get_json("/redfish/v1/missing")
+    finally:
+        client.close()
+    assert seen_auth == {
+        "Basic " + base64.b64encode(b"Admin:pw#1").decode("ascii")
+    }
+
+
 def test_proxy_test_reuses_http_proxy_parser_and_remote_dispatch(monkeypatch):
     parsed = proxy_test.parse_proxy("http://u:p%231@[::1]:8888")
     assert parsed.host == "::1"
