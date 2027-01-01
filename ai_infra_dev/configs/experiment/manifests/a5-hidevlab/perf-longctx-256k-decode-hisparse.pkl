@@ -51,28 +51,23 @@ groups {
 local function perfStage(
   stageName: String,
   configPath: String,
-  preparerPath: String,
   n: Int(this > 0),
 ): planSchema.Task = new {
   name = stageName
   config = configPath
-  preparer = preparerPath
+  preparer = "repo:ai_infra_dev/aisbench/perf/preparer.py"
   aisbench_args { "--mode"; "perf"; "--num-warmups"; "0"; "--batch-size"; "\(n)"; "--num-prompts"; "\(n)" }
 }
 
-local warmupPreparer = "repo:ai_infra_dev/aisbench/perf/warmup/preparer.py"
-local cold256kPreparer = "repo:ai_infra_dev/aisbench/perf/cold256k/preparer.py"
-local prefix192kPreparer = "repo:ai_infra_dev/aisbench/perf/prefix192k/preparer.py"
-
 benchmark {
   tasks = new {
-    perfStage("warmup", "repo:ai_infra_dev/aisbench/perf/warmup/c16.py", warmupPreparer, 16)
+    perfStage("warmup", "repo:ai_infra_dev/aisbench/perf/warmup/c16.py", 16)
     for (n in List(1, 4, 8)) {
-      perfStage("cold256k", "repo:ai_infra_dev/aisbench/perf/cold256k/c\(n.toString().padStart(2, "0")).py", cold256kPreparer, n)
+      perfStage("cold256k", "repo:ai_infra_dev/aisbench/perf/cold256k/c\(n.toString().padStart(2, "0")).py", n)
     }
-    perfStage("prefix192k-warm", "repo:ai_infra_dev/aisbench/perf/prefix192k/warm.py", prefix192kPreparer, 1)
+    perfStage("prefix192k-warm", "repo:ai_infra_dev/aisbench/perf/prefix192k/warm.py", 1)
     for (n in List(1, 4, 8)) {
-      perfStage("prefix192k-hit", "repo:ai_infra_dev/aisbench/perf/prefix192k/c\(n.toString().padStart(2, "0")).py", prefix192kPreparer, n)
+      perfStage("prefix192k-hit", "repo:ai_infra_dev/aisbench/perf/prefix192k/c\(n.toString().padStart(2, "0")).py", n)
     }
   }
 }

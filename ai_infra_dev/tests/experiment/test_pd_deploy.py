@@ -1109,7 +1109,7 @@ def test_benchmark_preflight_checks_only_selected_inputs(tmp_path, monkeypatch, 
         else:
             task["preparer"] = "repo:preparer.py"
             source = (
-                "from ai_infra_dev.aisbench.preparation import DatasetPreparer\n"
+                "from ai_infra_dev.aisbench.prepare import DatasetPreparer\n"
                 "class FixturePreparer(DatasetPreparer):\n"
                 "    input_kind = 'tokenizer'\n"
                 "    def prepare(self, source, output):\n"

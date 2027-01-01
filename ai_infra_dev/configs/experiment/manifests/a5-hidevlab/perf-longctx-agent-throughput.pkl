@@ -48,31 +48,26 @@ groups {
 local function perfStage(
   stageName: String,
   configPath: String,
-  preparerPath: String,
   batchSize: Int(this > 0),
   numPrompts: Int(this > 0),
 ): planSchema.Task = new {
   name = stageName
   config = configPath
-  preparer = preparerPath
+  preparer = "repo:ai_infra_dev/aisbench/perf/preparer.py"
   aisbench_args {
     "--mode"; "perf"; "--num-warmups"; "0"
     "--batch-size"; "\(batchSize)"; "--num-prompts"; "\(numPrompts)"
   }
 }
 
-local warmupPreparer = "repo:ai_infra_dev/aisbench/perf/warmup/preparer.py"
-local agent512kPreparer = "repo:ai_infra_dev/aisbench/perf/agent512k/preparer.py"
-local agent1mPreparer = "repo:ai_infra_dev/aisbench/perf/agent1m/preparer.py"
-
 benchmark {
   tasks = new {
-    perfStage("warmup", "repo:ai_infra_dev/aisbench/perf/warmup/c16.py", warmupPreparer, 16, 16)
-    perfStage("agent512k-warm", "repo:ai_infra_dev/aisbench/perf/agent512k/warm.py", agent512kPreparer, 1, 1)
-    perfStage("agent512k-hit", "repo:ai_infra_dev/aisbench/perf/agent512k/c08.py", agent512kPreparer, 8, 8)
-    perfStage("agent512k-hit", "repo:ai_infra_dev/aisbench/perf/agent512k/c16.py", agent512kPreparer, 16, 32)
-    perfStage("agent1m-warm", "repo:ai_infra_dev/aisbench/perf/agent1m/warm.py", agent1mPreparer, 1, 1)
-    perfStage("agent1m-hit", "repo:ai_infra_dev/aisbench/perf/agent1m/c04.py", agent1mPreparer, 4, 4)
-    perfStage("agent1m-hit", "repo:ai_infra_dev/aisbench/perf/agent1m/c08.py", agent1mPreparer, 8, 16)
+    perfStage("warmup", "repo:ai_infra_dev/aisbench/perf/warmup/c16.py", 16, 16)
+    perfStage("agent512k-warm", "repo:ai_infra_dev/aisbench/perf/agent512k/warm.py", 1, 1)
+    perfStage("agent512k-hit", "repo:ai_infra_dev/aisbench/perf/agent512k/c08.py", 8, 8)
+    perfStage("agent512k-hit", "repo:ai_infra_dev/aisbench/perf/agent512k/c16.py", 16, 32)
+    perfStage("agent1m-warm", "repo:ai_infra_dev/aisbench/perf/agent1m/warm.py", 1, 1)
+    perfStage("agent1m-hit", "repo:ai_infra_dev/aisbench/perf/agent1m/c04.py", 4, 4)
+    perfStage("agent1m-hit", "repo:ai_infra_dev/aisbench/perf/agent1m/c08.py", 8, 16)
   }
 }

@@ -31,8 +31,6 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--unit", help="查询该 systemd 用户服务最近一次登记的实验；默认列出所有正在运行的实验组")
     parser.add_argument("--system", action="store_true", help="仅查询登记在 systemd 系统服务下的实验")
     parser.add_argument("-a", "--all", action="store_true", help="列出本地实验及各组已保存的测评结果")
-    accuracy.add_arguments(parser)
-    parser.set_defaults(total=None)
 
 
 def _performance(source: RunSource) -> dict:
@@ -122,7 +120,7 @@ def _remote_generic_accuracy(decode: tuple[str, str], directory: str, reuse: str
     return json.loads(subprocess.check_output(command, timeout=30))
 
 
-def _accuracy(args: argparse.Namespace, source: RunSource) -> dict:
+def _accuracy(source: RunSource) -> dict:
     directory = str(source.directory) if source.directory is not None else None
     if source.generic_accuracy:
         result = dict(source.result or {})
@@ -153,19 +151,20 @@ def _accuracy(args: argparse.Namespace, source: RunSource) -> dict:
                 "stage": source.stage, "status": status}
     collected: dict = {}
     if directory is None:
-        rows, observed_at = {}, args.at
+        rows, observed_at = {}, None
     elif source.decode is not None:
-        rows, write_time = _remote_accuracy(source.decode, directory, source.reused_run, collected)
-        observed_at = args.at or write_time
+        rows, observed_at = _remote_accuracy(source.decode, directory, source.reused_run, collected)
     else:
         try:
-            rows, observed_at = accuracy.snapshot(directory, args.at, stage=source.stage if source.archive else None,
-                                                  collected=collected)
+            rows, observed_at = accuracy.snapshot(
+                directory, stage=source.stage if source.archive else None, collected=collected,
+            )
         except accuracy.NoPredictions:
             if not (source.stage or (source.directory and source.directory.is_dir())):
                 raise
-            rows, observed_at = {}, args.at
-    report = {"source": directory, "unit": source.unit, **accuracy.report(args, rows, observed_at, stage=source.stage)}
+            rows, observed_at = {}, None
+    total = source.expected if source.expected else 198
+    report = {"source": directory, "unit": source.unit, **accuracy.report(rows, observed_at, total=total)}
     if collected.get("predictions"):
         report["integrity"] = integrity.summarize(
             collected["predictions"],
@@ -181,7 +180,7 @@ def _accuracy(args: argparse.Namespace, source: RunSource) -> dict:
     if source.stage or source.mode == "accuracy":
         if source.exit_code or source.startup_failed:
             report["status"] = "failed"
-        elif (source.result or {}).get("complete") or (report["successful"] == args.total and not report["failed"]):
+        elif (source.result or {}).get("complete") or (report["successful"] == total and not report["failed"]):
             report["status"] = "finished"
         elif source.exit_code == 0 or source.archive:
             report["status"] = "incomplete" if rows else "completed_without_results"
@@ -373,9 +372,7 @@ def _history(mode: str) -> list[dict]:
 
 def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     if args.all:
-        if args.source is not None or args.unit or args.system or args.stage or args.total is not None or any(
-            getattr(args, key) is not None for key in ("start", "at", "previous", "previous_at", "target_correct")
-        ):
+        if args.source is not None or args.unit or args.system or args.stage:
             parser.error("--all 仅支持与 --mode 一起使用")
         print(json.dumps(_history(args.mode), ensure_ascii=False, indent=2))
         return 0
@@ -384,8 +381,6 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     if args.stage and (not stage_kind(args.stage) or args.mode not in {"auto", stage_kind(args.stage)}):
         parser.error(f"无效的测评阶段或与 --mode 不匹配：{args.stage}")
     automatic = args.source is None and args.unit is None
-    if automatic and args.previous:
-        parser.error("--previous 只比较同一次运行，请指定 --unit 或预测文件、目录或归档")
     errors = (OSError, TypeError, ValueError, subprocess.SubprocessError, tarfile.TarError)
     reports = []
     failed = False
@@ -405,15 +400,12 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                     if automatic:
                         continue
                     raise ValueError(f"测评模式为 {source.mode}，与 --mode {args.mode} 不匹配")
-                default_total = source.expected if source.mode == "accuracy" and source.expected else 198
-                options = argparse.Namespace(**{**vars(args), "total": default_total if args.total is None else args.total})
-                accuracy.validate(options, parser)
                 if source.mode == "serve":
                     report = _serve(source)
                 elif source.mode == "perf":
                     report = _performance(source)
                 else:
-                    report = _accuracy(options, source)
+                    report = _accuracy(source)
             except accuracy.NoPredictions:
                 if automatic:
                     continue

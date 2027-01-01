@@ -106,7 +106,7 @@ def _gpqa_rows(directory: Path, stage: str) -> dict[str, bool | None]:
     if not source.exists():
         return {}
     try:
-        rows, _ = gpqa.snapshot(str(source), None, stage=stage if archive.is_file() else None)
+        rows, _ = gpqa.snapshot(str(source), stage=stage if archive.is_file() else None)
     except gpqa.NoPredictions:
         return {}
     return rows

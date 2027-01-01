@@ -35,7 +35,7 @@ def test_dataset_preparer_contract_rejects_missing_implementation(monkeypatch, t
 
     incomplete = tmp_path / "incomplete.py"
     incomplete.write_text(
-        "from ai_infra_dev.aisbench.preparation import DatasetPreparer\n"
+        "from ai_infra_dev.aisbench.prepare import DatasetPreparer\n"
         "class Incomplete(DatasetPreparer):\n"
         "    pass\n"
         "preparer = Incomplete()\n"
@@ -78,7 +78,7 @@ def test_failed_preparation_preserves_previous_data(tmp_path):
     output.write_text("previous complete dataset\n")
     config = tmp_path / "broken.py"
     config.write_text(
-        "from ai_infra_dev.aisbench.preparation import DatasetPreparer\n"
+        "from ai_infra_dev.aisbench.prepare import DatasetPreparer\n"
         "class Broken(DatasetPreparer):\n"
         "    def prepare(self, source, output):\n"
         "        output.write_text('partial dataset\\n')\n"
@@ -128,10 +128,8 @@ def _prediction(question, prediction="Answer: A", *, success=True):
                        "prediction": prediction, "gold": "A"}) + "\n"
 
 
-def test_progress_uses_snapshot_bounds_and_counts_distinct_questions(tmp_path):
-    earlier = tmp_path / "earlier checkpoint.jsonl"
+def test_progress_counts_distinct_questions_across_files_and_archives(tmp_path):
     first = _prediction(0, "Answer: C, on reconsideration Answer: $A$")
-    earlier.write_text(first + _prediction(1, success=False))
     results = tmp_path / "custom results" / "predictions" / "custom model"
     (results / "tmp").mkdir(parents=True)
     (results / "GPQA_diamond.jsonl").write_text(first + _prediction(1))
@@ -141,14 +139,10 @@ def test_progress_uses_snapshot_bounds_and_counts_distinct_questions(tmp_path):
     (results / "GPQA_diamond_failed.jsonl").write_text(json.dumps({
         "data_abbr": "GPQA_diamond", "id": 3, "error_info": "connection closed",
     }) + "\n")
-    result = _status_cli(results.parent.parent, "--previous", earlier,
-                         "--target-correct", 2, "--start", "2026-01-01T12:00:00+08:00",
-                         "--previous-at", "2026-01-01T04:01:00Z", "--at", "2026-01-01T04:03:00Z")
+    result = _status_cli(results.parent.parent)
     assert result.returncode == 0, result.stderr
     report = json.loads(result.stdout)
     assert (report["completed"], report["successful"], report["failed"], report["correct"]) == (4, 3, 1, 2)
-    assert report["target"] == {"correct": 2, "reached": True,
-                                "lower_bound_seconds": 60.0, "upper_bound_seconds": 180.0}
 
     archive_path = tmp_path / 'archived GPQA.tar.gz'
     with tarfile.open(archive_path, 'w:gz') as archive:

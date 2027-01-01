@@ -18,6 +18,16 @@ _REMOTE_REPO = PurePosixPath(REMOTE_REPO_DIR.removeprefix("~/"))
 GIT_PROXY_HINT = "若上方有 Ncat 或 HTTP CONNECT 代理报错，请尝试更换DEVTOOLS_HTTP_PROXY，端口有时候是8080，有时候是8888。域名有时候是proxysg.huawei.com，有时候是proxyjp.huawei.com"
 
 
+def resolve_repo_path(directory: Path, value: str, *, label: str = "路径") -> Path:
+    """Resolve a ``repo:<relpath>`` reference or a path relative to ``directory``."""
+    if value.startswith("repo:"):
+        relative = Path(value.removeprefix("repo:"))
+        if relative.is_absolute() or ".." in relative.parts:
+            raise ValueError(f"无效的 repo {label}：{value}")
+        return (REPO_ROOT / relative).resolve()
+    return (directory / Path(value).expanduser()).resolve()
+
+
 def local_commit() -> str:
     return subprocess.check_output(
         ["git", "-C", str(REPO_ROOT), "rev-parse", "HEAD"], text=True

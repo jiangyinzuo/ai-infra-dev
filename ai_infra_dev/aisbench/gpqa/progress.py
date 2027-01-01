@@ -1,6 +1,5 @@
 """Read AISBench GPQA Diamond predictions and compute accuracy progress."""
 
-import argparse
 import json
 import os
 import re
@@ -151,8 +150,7 @@ def _snapshot_lines(stream: BinaryIO, remaining: int) -> Iterator[bytes]:
         yield line
 
 
-def snapshot(source: str, observed_at: datetime | None, *, stage: str | None = None,
-             collected: dict | None = None
+def snapshot(source: str, *, stage: str | None = None, collected: dict | None = None
              ) -> tuple[dict[str, bool | None], datetime | None]:
     outcomes: dict[str, bool | None] = {}
     predictions: dict[str, str] | None = {} if collected is not None else None
@@ -162,12 +160,12 @@ def snapshot(source: str, observed_at: datetime | None, *, stage: str | None = N
         if collected is not None:
             collected["predictions"] = predictions
             collected["output_tokens"] = output_tokens
-        return outcomes, observed_at
+        return outcomes, None
     path = Path(source).expanduser()
     if path.name.endswith((".tar", ".tar.gz", ".tgz")) and path.is_file():
         with tarfile.open(path, "r|*") as archive:
             outcomes, write_time = archive_snapshot(archive, str(path), stage=stage, collected=collected)
-        return outcomes, observed_at or write_time
+        return outcomes, write_time
     files = _prediction_files(path, stage) if path.is_dir() else [path]
     latest_write = 0.0
     for file in files:
@@ -181,73 +179,21 @@ def snapshot(source: str, observed_at: datetime | None, *, stage: str | None = N
         if files and (model := _model_directory(files[0])) is not None and model.parent.name == "predictions":
             if (limit := integrity.max_out_len_in_dir(model.parent.parent)) is not None:
                 collected["max_out_len"] = limit
-    return outcomes, observed_at or datetime.fromtimestamp(latest_write, timezone.utc)
+    return outcomes, datetime.fromtimestamp(latest_write, timezone.utc)
 
 
-def _timestamp(value: str) -> datetime:
-    try:
-        stamp = datetime.fromisoformat(value)
-    except ValueError as error:
-        raise argparse.ArgumentTypeError("请输入带时区的 ISO 8601 时间") from error
-    if stamp.tzinfo is None:
-        raise argparse.ArgumentTypeError("请输入带时区的 ISO 8601 时间")
-    return stamp.astimezone(timezone.utc)
-
-
-def add_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--total", type=int, default=198, help="题目总数，默认 198")
-    parser.add_argument("--target-correct", type=int, help="要达到的已落盘正确题数")
-    parser.add_argument("--start", type=_timestamp, help="开始推理的时间（带时区的 ISO 8601）")
-    parser.add_argument("--at", type=_timestamp, help="当前快照时间，默认取预测文件最近修改时间")
-    parser.add_argument("--previous", help="同一次运行的较早快照（文件、目录或归档），用于收窄达标耗时区间")
-    parser.add_argument("--previous-at", type=_timestamp, help="较早快照的原始时间，用于复制文件后校正时间")
-
-
-def report(args: argparse.Namespace, rows: dict[str, bool | None], observed_at: datetime | None,
-           *, stage: str | None = None) -> dict:
-    if len(rows) > args.total:
-        raise ValueError("预测题数超过 --total，请核对输入")
-    if args.start and observed_at and observed_at < args.start:
-        raise ValueError("快照时间早于开始时间，请核对时区或指定 --at")
-    lower_bound = upper_bound = None
-    if args.previous:
-        earlier, previous_at = snapshot(args.previous, args.previous_at, stage=stage)
-        if observed_at is None:
-            raise ValueError("当前快照暂无时间，请用 --at 指定")
-        if not args.start <= previous_at < observed_at:
-            raise ValueError("较早快照的时间须介于开始和当前快照之间")
-        if any(question not in rows or (grade is not None and rows[question] != grade)
-               for question, grade in earlier.items()):
-            raise ValueError("较早快照的预测与当前快照不一致")
-        previous_elapsed = (previous_at - args.start).total_seconds()
-        if sum(grade is True for grade in earlier.values()) < args.target_correct:
-            lower_bound = previous_elapsed
-        else:
-            upper_bound = previous_elapsed
-
+def report(rows: dict[str, bool | None], observed_at: datetime | None, *, total: int = 198) -> dict:
+    if len(rows) > total:
+        raise ValueError("预测题数超过题目总数，请核对输入")
     correct = sum(grade is True for grade in rows.values())
     failed = sum(grade is None for grade in rows.values())
     successful = len(rows) - failed
-    elapsed = (observed_at - args.start).total_seconds() if observed_at and args.start else None
-    result = {
-        "total": args.total, "completed": len(rows), "successful": successful, "failed": failed,
-        "correct": correct, "accuracy_percent": round(100 * correct / successful, 2) if successful else None,
-        "observed_at": observed_at.isoformat() if observed_at else None, "elapsed_seconds": elapsed,
+    return {
+        "total": total,
+        "completed": len(rows),
+        "successful": successful,
+        "failed": failed,
+        "correct": correct,
+        "accuracy_percent": round(100 * correct / successful, 2) if successful else None,
+        "observed_at": observed_at.isoformat() if observed_at else None,
     }
-    if args.target_correct is not None:
-        reached = correct >= args.target_correct
-        result["target"] = {
-            "correct": args.target_correct, "reached": reached,
-            "lower_bound_seconds": lower_bound if reached else elapsed,
-            "upper_bound_seconds": (elapsed if upper_bound is None else upper_bound) if reached else None,
-        }
-    return result
-
-
-def validate(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
-    if args.total < 1 or (args.target_correct is not None and not 1 <= args.target_correct <= args.total):
-        parser.error("题目总数须为正数，正确题数目标须介于 1 和题目总数之间")
-    if args.previous and (args.previous == "-" or args.start is None or args.target_correct is None):
-        parser.error("--previous 需要文件或目录，并须指定 --start 和 --target-correct")
-    if args.previous_at and not args.previous:
-        parser.error("--previous-at 需要 --previous")

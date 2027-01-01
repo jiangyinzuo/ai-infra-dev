@@ -6,6 +6,7 @@ from pathlib import Path
 
 from ai_infra_dev.aisbench.plan import stages
 from ai_infra_dev.common.pkl_config import evaluate
+from ai_infra_dev.common.remote import resolve_repo_path
 
 from .image_selection import BuildIterator, HostProber, resolve_deployment_images
 from .network import deployment_networks
@@ -13,16 +14,10 @@ from .topology import backend_roles
 from ai_infra_dev.common.yaml_compat import safe_load
 
 SCHEMA_PATH = Path(__file__).resolve().parents[1] / "configs/experiment/schema.pkl"
-_REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def _tiny_preset_path(directory: Path, value: str) -> Path:
-    if value.startswith("repo:"):
-        relative = Path(value.removeprefix("repo:"))
-        if relative.is_absolute() or ".." in relative.parts:
-            raise ValueError(f"无效的 repo tiny_random 路径：{value}")
-        return (_REPO_ROOT / relative).resolve()
-    return (directory / value).resolve()
+    return resolve_repo_path(directory, value, label="tiny_random 路径")
 
 
 def load_deployment(

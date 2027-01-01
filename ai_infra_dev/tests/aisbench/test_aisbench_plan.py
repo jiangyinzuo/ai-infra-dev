@@ -205,12 +205,15 @@ def test_multiload_perf_manifest_groups_and_disjoint_slices(monkeypatch):
         ("prefix24k-hit", 1), ("prefix24k-hit", 8), ("prefix24k-hit", 16), ("prefix24k-hit", 32),
     ]
     benchmark.configure_inputs(config, manifest.parent, {job.id for job in jobs})
+    from ai_infra_dev.aisbench.perf.preparer import WORKLOAD_SLICES
+
+    preparer = load_preparer(DEV / "aisbench/perf/preparer.py")
+    assert preparer.input_kind == "tokenizer"
     for name in ("cold32k", "cold64k", "prefix24k"):
-        preparer = load_preparer(DEV / f"aisbench/perf/{name}/preparer.py")
-        assert preparer.input_kind == "tokenizer"
-        assert preparer.configs
+        slices = WORKLOAD_SLICES[name]
+        assert slices
         # Adjacent slices in each workload must cover disjoint row ranges.
-        ranges = sorted((cfg.row_offset, cfg.row_offset + cfg.request_count) for cfg in preparer.configs.values())
+        ranges = sorted((cfg.row_offset, cfg.row_offset + cfg.request_count) for cfg in slices.values())
         for (_, prev_end), (next_start, _) in itertools.pairwise(ranges):
             assert prev_end <= next_start
 
@@ -287,14 +290,15 @@ def test_longctx_perf_manifests_fair_budgets_and_ablation_groups(monkeypatch):
         assert all(job.args[:4] == ("--mode", "perf", "--num-warmups", "0") for job in jobs)
         benchmark.configure_inputs(config, manifest.parent, {job.id for job in jobs})
 
+    from ai_infra_dev.aisbench.perf.preparer import WORKLOAD_SLICES
+
+    preparer = load_preparer(DEV / "aisbench/perf/preparer.py")
+    assert preparer.input_kind == "tokenizer"
     for name in ("warmup", "cold256k", "cold512k", "cold768k", "cold1m"):
-        preparer = load_preparer(DEV / f"aisbench/perf/{name}/preparer.py")
-        assert preparer.input_kind == "tokenizer"
-        seeds = [cfg.seed for cfg in preparer.configs.values()]
+        seeds = [cfg.seed for cfg in WORKLOAD_SLICES[name].values()]
         assert len(seeds) == len(set(seeds))
     for name in ("prefix192k", "prefix768k"):
-        preparer = load_preparer(DEV / f"aisbench/perf/{name}/preparer.py")
-        ranges = sorted((cfg.row_offset, cfg.row_offset + cfg.request_count) for cfg in preparer.configs.values())
+        ranges = sorted((cfg.row_offset, cfg.row_offset + cfg.request_count) for cfg in WORKLOAD_SLICES[name].values())
         for (_, prev_end), (next_start, _) in itertools.pairwise(ranges):
             assert prev_end <= next_start
 
@@ -369,12 +373,14 @@ def test_longctx_agent_throughput_manifest(monkeypatch):
     ]
     benchmark.configure_inputs(config, manifest.parent, {job.id for job in jobs})
 
+    from ai_infra_dev.aisbench.perf.preparer import WORKLOAD_SLICES
+
     for name in ("agent512k", "agent1m"):
-        preparer = load_preparer(DEV / f"aisbench/perf/{name}/preparer.py")
-        ranges = sorted((cfg.row_offset, cfg.row_offset + cfg.request_count) for cfg in preparer.configs.values())
+        slices = WORKLOAD_SLICES[name]
+        ranges = sorted((cfg.row_offset, cfg.row_offset + cfg.request_count) for cfg in slices.values())
         for (_, prev_end), (next_start, _) in itertools.pairwise(ranges):
             assert prev_end <= next_start
-        for cfg in preparer.configs.values():
+        for cfg in slices.values():
             assert cfg.prefix_len % 512 == 0
             assert cfg.request_size % 512 == 0
 
@@ -449,11 +455,13 @@ def test_longctx_decode_hisparse_longgen_manifest(monkeypatch):
     ]
     benchmark.configure_inputs(config, manifest.parent, {job.id for job in jobs})
 
-    preparer = load_preparer(DEV / "aisbench/perf/decode256k/preparer.py")
-    ranges = sorted((cfg.row_offset, cfg.row_offset + cfg.request_count) for cfg in preparer.configs.values())
+    from ai_infra_dev.aisbench.perf.preparer import WORKLOAD_SLICES
+
+    slices = WORKLOAD_SLICES["decode256k"]
+    ranges = sorted((cfg.row_offset, cfg.row_offset + cfg.request_count) for cfg in slices.values())
     for (_, prev_end), (next_start, _) in itertools.pairwise(ranges):
         assert prev_end <= next_start
-    for cfg in preparer.configs.values():
+    for cfg in slices.values():
         assert cfg.prefix_len % 512 == 0
         assert cfg.request_size % 512 == 0
         assert cfg.request_size + 2048 < 270336

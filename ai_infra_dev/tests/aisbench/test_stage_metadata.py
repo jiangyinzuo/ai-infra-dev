@@ -86,5 +86,5 @@ def test_nested_stage_timestamps_and_empty_managed_roots(tmp_path):
     predictions.mkdir(parents=True)
     row = {"id": 7, "data_abbr": "GPQA_diamond", "success": True, "prediction": "ANSWER: A", "gold": "A"}
     (predictions / "GPQA_diamond.jsonl").write_text(json.dumps(row) + "\n")
-    outcomes, _ = gpqa.snapshot(str(empty), None)
+    outcomes, _ = gpqa.snapshot(str(empty))
     assert outcomes == {"7": True}

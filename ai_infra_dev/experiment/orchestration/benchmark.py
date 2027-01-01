@@ -16,6 +16,7 @@ if not __package__:
 from ai_infra_dev.aisbench.config_files import config_files
 from ai_infra_dev.aisbench.plan import Stage, numbered_stages, option_value, stages
 from ai_infra_dev.aisbench.run import build_command
+from ai_infra_dev.common.remote import resolve_repo_path
 from ai_infra_dev.experiment.deployment import load_deployment, load_snapshot
 from ai_infra_dev.experiment.directories import experiment_directory, runtime_root
 from ai_infra_dev.experiment.network import service_network
@@ -82,12 +83,7 @@ def _run(
 
 def task_config_path(directory: Path, value: str) -> Path:
     """Resolve a native AISBench config reference on the controller."""
-    if value.startswith("repo:"):
-        relative = Path(value.removeprefix("repo:"))
-        if relative.is_absolute() or ".." in relative.parts:
-            raise ValueError(f"无效的 repo AISBench 路径：{value}")
-        return (REPO_ROOT / relative).resolve()
-    return (directory / Path(value).expanduser()).resolve()
+    return resolve_repo_path(directory, value, label="AISBench 路径")
 
 
 def _remote_task(directory: Path, value: str, home: Path) -> Path:

@@ -4,7 +4,7 @@ import json
 import shutil
 from pathlib import Path
 
-from ai_infra_dev.aisbench.preparation import DatasetPreparer
+from ai_infra_dev.aisbench.prepare import DatasetPreparer
 
 
 class LevalCourseraPreparer(DatasetPreparer):

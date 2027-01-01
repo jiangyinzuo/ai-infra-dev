@@ -45,29 +45,25 @@ groups {
 local function perfStage(
   stageName: String,
   configPath: String,
-  preparerPath: String,
   batchSize: Int(this > 0),
   numPrompts: Int(this > 0),
 ): planSchema.Task = new {
   name = stageName
   config = configPath
-  preparer = preparerPath
+  preparer = "repo:ai_infra_dev/aisbench/perf/preparer.py"
   aisbench_args {
     "--mode"; "perf"; "--num-warmups"; "0"
     "--batch-size"; "\(batchSize)"; "--num-prompts"; "\(numPrompts)"
   }
 }
 
-local warmupPreparer = "repo:ai_infra_dev/aisbench/perf/warmup/preparer.py"
-local decode256kPreparer = "repo:ai_infra_dev/aisbench/perf/decode256k/preparer.py"
-
 benchmark {
   tasks = new {
-    perfStage("warmup", "repo:ai_infra_dev/aisbench/perf/warmup/c16.py", warmupPreparer, 16, 16)
-    perfStage("decode256k-warm", "repo:ai_infra_dev/aisbench/perf/decode256k/warm.py", decode256kPreparer, 1, 1)
-    perfStage("decode256k-hit", "repo:ai_infra_dev/aisbench/perf/decode256k/c01.py", decode256kPreparer, 1, 1)
-    perfStage("decode256k-hit", "repo:ai_infra_dev/aisbench/perf/decode256k/c08.py", decode256kPreparer, 8, 8)
-    perfStage("decode256k-hit", "repo:ai_infra_dev/aisbench/perf/decode256k/c16.py", decode256kPreparer, 16, 32)
-    perfStage("decode256k-hit", "repo:ai_infra_dev/aisbench/perf/decode256k/c24.py", decode256kPreparer, 24, 24)
+    perfStage("warmup", "repo:ai_infra_dev/aisbench/perf/warmup/c16.py", 16, 16)
+    perfStage("decode256k-warm", "repo:ai_infra_dev/aisbench/perf/decode256k/warm.py", 1, 1)
+    perfStage("decode256k-hit", "repo:ai_infra_dev/aisbench/perf/decode256k/c01.py", 1, 1)
+    perfStage("decode256k-hit", "repo:ai_infra_dev/aisbench/perf/decode256k/c08.py", 8, 8)
+    perfStage("decode256k-hit", "repo:ai_infra_dev/aisbench/perf/decode256k/c16.py", 16, 32)
+    perfStage("decode256k-hit", "repo:ai_infra_dev/aisbench/perf/decode256k/c24.py", 24, 24)
   }
 }

@@ -10,6 +10,7 @@ import subprocess
 from pathlib import Path
 
 from ai_infra_dev.common.completers import config_tree
+from ai_infra_dev.common.remote import resolve_repo_path
 from .plan import Stage, option_value, read_plan, stages
 from .summary import SUMMARY_NAME, write_summary
 
@@ -53,16 +54,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--dry-run", action="store_true", help="仅打印命令")
 
 
-_REPO_ROOT = Path(__file__).resolve().parents[2]
-
-
 def _task_path(directory: Path, value: str) -> Path:
-    if value.startswith("repo:"):
-        relative = Path(value.removeprefix("repo:"))
-        if relative.is_absolute() or ".." in relative.parts:
-            raise ValueError(f"无效的 repo 任务路径：{value}")
-        return (_REPO_ROOT / relative).resolve()
-    return (directory / Path(value).expanduser()).resolve()
+    return resolve_repo_path(directory, value, label="任务路径")
 
 
 def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:

@@ -208,7 +208,7 @@ def _archived_details(archive_str: str, mtime_ns: int, stage: str, group: str, i
     try:
         if is_gpqa:
             collected: dict = {}
-            outcomes, _ = gpqa_progress.snapshot(archive_str, None, stage=stage, collected=collected)
+            outcomes, _ = gpqa_progress.snapshot(archive_str, stage=stage, collected=collected)
             preds = collected.get("predictions") or {}
             summary = (
                 integrity.summarize(

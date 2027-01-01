@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from abc import ABC, abstractmethod
 import argparse
 import hashlib
 import importlib.util
@@ -11,14 +12,28 @@ import sys
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Literal
 
-from .preparation import DatasetPreparer
+
+class DatasetPreparer(ABC):
+    """Implement the operation that turns one declared input into a dataset file.
+
+    Set ``input_kind`` to ``"tokenizer"`` only when the source is a local tokenizer
+    directory that the experiment manifest can supply. Use ``"file"`` for a
+    reusable source file declared by the task under ``dataset_source_dir``.
+    """
+
+    input_kind: Literal["tokenizer", "file"] = "file"
+
+    @abstractmethod
+    def prepare(self, source: Path, output: Path) -> None:
+        """Write a complete dataset to output using source as the input."""
 
 
 def load_preparer(path: Path) -> DatasetPreparer:
     path = path.expanduser().resolve()
     package_root = next((parent for parent in path.parents
-                         if parent.name == "aisbench" and (parent / "preparation.py").is_file()), None)
+                         if parent.name == "aisbench" and (parent / "prepare.py").is_file()), None)
     if package_root is not None:
         sys.path.insert(0, str(package_root.parents[1]))
     sys.path.insert(0, str(path.parent))

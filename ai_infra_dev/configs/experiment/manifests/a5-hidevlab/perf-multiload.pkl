@@ -43,31 +43,26 @@ groups {
 local function perfStage(
   stageName: String,
   configPath: String,
-  preparerPath: String,
   n: Int(this > 0),
 ): planSchema.Task = new {
   name = stageName
   config = configPath
-  preparer = preparerPath
+  preparer = "repo:ai_infra_dev/aisbench/perf/preparer.py"
   aisbench_args { "--mode"; "perf"; "--num-warmups"; "0"; "--batch-size"; "\(n)"; "--num-prompts"; "\(n)" }
 }
 
-local cold32kPreparer = "repo:ai_infra_dev/aisbench/perf/cold32k/preparer.py"
-local cold64kPreparer = "repo:ai_infra_dev/aisbench/perf/cold64k/preparer.py"
-local prefix24kPreparer = "repo:ai_infra_dev/aisbench/perf/prefix24k/preparer.py"
-
 benchmark {
   tasks = new {
-    perfStage("warmup", "repo:ai_infra_dev/aisbench/perf/cold32k/warmup.py", cold32kPreparer, 1)
+    perfStage("warmup", "repo:ai_infra_dev/aisbench/perf/cold32k/warmup.py", 1)
     for (n in List(1, 8, 16, 32, 48, 64)) {
-      perfStage("cold32k", "repo:ai_infra_dev/aisbench/perf/cold32k/c\(n.toString().padStart(2, "0")).py", cold32kPreparer, n)
+      perfStage("cold32k", "repo:ai_infra_dev/aisbench/perf/cold32k/c\(n.toString().padStart(2, "0")).py", n)
     }
     for (n in List(1, 4, 8, 16, 32)) {
-      perfStage("cold64k", "repo:ai_infra_dev/aisbench/perf/cold64k/c\(n.toString().padStart(2, "0")).py", cold64kPreparer, n)
+      perfStage("cold64k", "repo:ai_infra_dev/aisbench/perf/cold64k/c\(n.toString().padStart(2, "0")).py", n)
     }
-    perfStage("prefix24k-warm", "repo:ai_infra_dev/aisbench/perf/prefix24k/warm.py", prefix24kPreparer, 1)
+    perfStage("prefix24k-warm", "repo:ai_infra_dev/aisbench/perf/prefix24k/warm.py", 1)
     for (n in List(1, 8, 16, 32)) {
-      perfStage("prefix24k-hit", "repo:ai_infra_dev/aisbench/perf/prefix24k/c\(n.toString().padStart(2, "0")).py", prefix24kPreparer, n)
+      perfStage("prefix24k-hit", "repo:ai_infra_dev/aisbench/perf/prefix24k/c\(n.toString().padStart(2, "0")).py", n)
     }
   }
 }
