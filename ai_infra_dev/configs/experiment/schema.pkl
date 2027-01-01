@@ -1,7 +1,6 @@
 module Deployment
 
 import "../aisbench/plan-schema.pkl" as plan
-import "../coordinator.pkl" as coord
 import "../memcache.pkl" as memcache
 
 typealias Name = String(matches(Regex("[A-Za-z0-9][A-Za-z0-9_.-]*")))
@@ -41,17 +40,12 @@ class Proxy {
   port: Port
 }
 
-class ProxyCommand {
-  command: Listing<Text>(!isEmpty)
-}
-
 class Group {
   server: Dynamic? = Null(new Dynamic {})
   prefill: Dynamic? = Null(new Dynamic {})
   decode: Dynamic? = Null(new Dynamic {})
   vllm_ascend_worktree: Worktree?
   vllm_worktree: Worktree?
-  proxy: ProxyCommand?
 }
 
 // AISBench config/preparer files must live in ai-infra-dev and follow its pinned commit; runs do not copy script snapshots.
@@ -78,10 +72,8 @@ reproducibility: Reproducibility = new {}
 server: Node? = Null(new Node {})
 prefill: Node? = Null(new Node {})
 decode: Node? = Null(new Node {})
+// P/D 调度统一使用 mindie-motor-coord；example-proxy 有性能和功能问题，禁止使用。
 proxy: Proxy? = Null(new Proxy {})
-// P/D 调度器类型（默认 mindie-motor-coord，可选 example-proxy），进程启动命令与预检定义见 ../coordinator.pkl。
-coordinator: coord.Name?
-coordinators: Mapping<coord.Name, coord.CoordinatorSpec> = coord.byName
 // 新组用 ["名称"] { ... } 继承顶层 worktree；显式 null 才改用镜像内安装。
 groups: Mapping<Name, Group>(!isEmpty) = new {
   default = (_) -> new Group {

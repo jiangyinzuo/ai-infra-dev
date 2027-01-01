@@ -397,7 +397,7 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     overrides = deployment_overrides(args)
     if args.runtime_dir is not None:
         if overrides:
-            parser.error("--runtime-dir 沿用已准备的工作树和调度器，请用 --config 开启新实验以更改它们")
+            parser.error("--runtime-dir 沿用已准备的工作树，请用 --config 开启新实验以更改")
         runtime = args.runtime_dir.expanduser().resolve()
         source = read_object(runtime / "runtime.json")
         if not source or "ai_infra_dev_commit" not in source:

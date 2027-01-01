@@ -155,8 +155,7 @@ def _service_facts(ctx: Context, role: str, entry: dict[str, Any], config: Path 
     facts = {'vLLM-Ascend': entry.get('commit') or '镜像安装或未记录',
              'vLLM Core': entry.get('core_commit') or '镜像安装或未记录'}
     if role == 'proxy':
-        if entry.get('coordinator'):
-            facts['Coordinator'] = entry['coordinator']
+        facts['Coordinator'] = entry.get('coordinator') or deploy.MINDIE_MOTOR_COORD
         return facts
     node = ctx.config[role]
     requested = node['devices']

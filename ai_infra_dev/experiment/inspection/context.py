@@ -127,7 +127,7 @@ class Context:
                           host_plans=host_plans, live_containers=live)
         else:
             if overrides:
-                raise ValueError("--evidence 仅展示已有实验，请用 --config 预览其他工作树或调度器")
+                raise ValueError("--evidence 仅展示已有实验，请用 --config 预览其他工作树")
             context = cls._from_evidence(evidence.expanduser().resolve())
         if requested := parse_groups(groups):
             missing = [group for group in requested if group not in context.groups]

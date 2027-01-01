@@ -20,16 +20,8 @@ if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 from ai_infra_dev.common.yaml_compat import YAMLError
 from ai_infra_dev.experiment.cli import add_deployment_arguments, deployment_overrides
-from ai_infra_dev.experiment.coordinators import (
-    CoordinatorContext,
-    Readiness,
-    build_coordinator,
-    coordinator_readiness,
-    coordinator_spec,
-)
 from ai_infra_dev.experiment.deployment import (
     ascend_worktree,
-    coordinator_name,
     core_worktree,
     load_deployment,
     load_snapshot,
@@ -66,6 +58,24 @@ from ai_infra_dev.dev.tiny_random import read_tiny_preset, tiny_model_args
 _CACHE_DIRS = ("TRITON_CACHE_DIR", "PROMETHEUS_MULTIPROC_DIR")
 _VISIBLE_DEVICES = device_visibility_variable("vllm-ascend")
 _WORKSPACE = Path("code/vllm-ascend-workspace")
+# P/D 调度统一使用 mindie-motor-coord；example-proxy 有性能和功能问题，禁止使用。
+MINDIE_MOTOR_COORD = "mindie-motor-coord"
+_MOTOR_PREFLIGHT = (
+    "bash",
+    "-ec",
+    "python3 -m coord --help >/dev/null || { echo '请使用带有 mindie-motor-coord 独立启动入口的镜像' >&2; exit 1; }",
+)
+
+
+def _mindie_motor_ready(body: bytes) -> bool:
+    # /v1/models can answer after a model is discovered on just one side.
+    try:
+        return any(
+            model["p_instances_num"] > 0 and model["d_instances_num"] > 0
+            for model in json.loads(body)["data"]
+        )
+    except (KeyError, TypeError, ValueError):
+        return False
 
 
 @dataclass(frozen=True)
@@ -86,16 +96,14 @@ class Service:
     python: Path | None = None
     core: Path | None = None
     core_commit: str | None = None
-    coordinator: str | None = None
-    readiness: Readiness = Readiness("/health")
     auto_device_count: int | None = None
     skip_npu_util_check: bool = False
     chat_smoke_model: str | None = None
 
     @property
     def name(self) -> str:
-        # 记录和编排保留 proxy 角色，日志和诊断使用实际调度器名。
-        return self.coordinator or self.role
+        # 记录和编排保留 proxy 角色，日志和诊断使用 mindie-motor-coord。
+        return MINDIE_MOTOR_COORD if self.role == "proxy" else self.role
 
     @property
     def url(self):
@@ -348,21 +356,20 @@ exec {shlex.join(entrypoint)} serve "$VLLM_TINY_MODEL_DIR" --tokenizer "$1" "${{
     decoder_role = client_role(config)
     decode = backends[decoder_role]
     proxy_port = endpoint_port(config)
-    name = coordinator_name(config, group)
-    spec = coordinator_spec(config, name)
-    custom = (selected.get("proxy") or {}).get("command")
-    frontend = build_coordinator(spec, CoordinatorContext(
-        prefill=prefill, decode=decode, port=proxy_port,
-        layerwise=_uses_layerwise_mooncake(scenarios["decode"]["kv-transfer-config"]),
-        decode_worktree=decode.worktree, frozen_sources=source_dirs is not None,
-        custom_command=[expand_home(arg, homes[decoder_role]) for arg in custom] if custom else None,
-    ))
+    # Layerwise Mooncake 需要启用 concurrent dispatch（cdp）并注入 POD_IP 供回调。
+    layerwise = _uses_layerwise_mooncake(scenarios["decode"]["kv-transfer-config"])
+    motor_command = [
+        "python3", "-m", "coord",
+        "--host", decode.address, "--port", str(proxy_port),
+        "--prefill", f"{prefill.address}:{prefill.port}",
+        "--decode", f"{decode.address}:{decode.port}",
+        "--dispatch-mode", "cdp" if layerwise else "cpcd",
+    ]
+    motor_env = {**no_proxy, **({"POD_IP": decode.address} if layerwise else {}), _VISIBLE_DEVICES: ""}
     return prefill, decode, Service(
-        "proxy", decode.host, decode.container, decode.address, proxy_port, frontend.command,
-        {**no_proxy, **frontend.environment, _VISIBLE_DEVICES: ""}, decode.checkout,
-        commit=commit, worktree=frontend.cwd, coordinator=name,
-        readiness=coordinator_readiness(spec), preflight=tuple(spec.get("preflight") or ()),
-        chat_smoke_model=chat_smoke_model,
+        "proxy", decode.host, decode.container, decode.address, proxy_port,
+        motor_command, motor_env, decode.checkout,
+        commit=commit, preflight=_MOTOR_PREFLIGHT, chat_smoke_model=chat_smoke_model,
     )
 
 
@@ -379,9 +386,9 @@ def check_running(processes, logs):
 
 
 def wait_ready(service, probe_source, processes, logs, *, stop_at=None, cancel=None):
-    url = service.url + service.readiness.path
-    check_body = service.readiness.check_body
-    stdout = subprocess.PIPE if check_body is not None else subprocess.DEVNULL
+    is_motor = service.role == "proxy"
+    url = service.url + ("/v1/models" if is_motor else "/health")
+    stdout = subprocess.PIPE if is_motor else subprocess.DEVNULL
     probe = in_container(
         probe_source.host, probe_source.container, "curl", "--noproxy", "*", "-fsS",
         "--max-time", "2", url,
@@ -395,7 +402,7 @@ def wait_ready(service, probe_source, processes, logs, *, stop_at=None, cancel=N
         try:
             result = subprocess.run(probe, stdin=subprocess.DEVNULL, stdout=stdout,
                                     stderr=subprocess.DEVNULL, timeout=probe_timeout, check=False)
-            if result.returncode == 0 and (check_body is None or check_body(result.stdout)):
+            if result.returncode == 0 and (not is_motor or _mindie_motor_ready(result.stdout)):
                 observed = time.monotonic()
                 check_running(processes, logs)
                 return observed
@@ -655,7 +662,7 @@ def _record_launch(plan, logs):
     pending = launch_record.with_suffix(".tmp")
     pending.write_text(json.dumps([
         {"role": s.role, "host": s.host, "container": s.container, "address": s.address, "port": s.port,
-         **({"coordinator": s.coordinator} if s.coordinator else {}),
+         **({"coordinator": MINDIE_MOTOR_COORD} if s.role == "proxy" else {}),
          "command": s.command, "env": s.environment, "commit": s.commit,
          "cwd": str(s.worktree) if s.worktree is not None else None, "checkout": str(s.checkout),
          "config_file": s.command[-1] if s.config_file is not None else None, "temp_dirs": list(s.temp_dirs),
@@ -725,7 +732,7 @@ def main() -> int:
         resolved = args.config.suffix == ".yaml"
         overrides = deployment_overrides(args)
         if resolved and overrides:
-            parser.error("运行时清单已固定工作树和调度器，请用 Pkl 清单更改它们")
+            parser.error("运行时清单已固定工作树，请用 Pkl 清单更改")
         config = load_snapshot(args.config) if resolved else load_deployment(args.config, **overrides)
         roles = backend_roles(config)
         split = len(roles) > 1

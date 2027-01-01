@@ -106,7 +106,7 @@ def test_tiny_hidevlab_recipe_runs_without_controller_snapshot(tmp_path, monkeyp
         "python3", "-m", "coord", "--host", "192.0.2.21", "--port", "18300",
         "--prefill", "192.0.2.20:18301", "--decode", "192.0.2.21:18302", "--dispatch-mode", "cpcd",
     ]
-    assert plan[-1].worktree is None and plan[-1].readiness.path == "/v1/models"
+    assert plan[-1].worktree is None
 
 
 @pytest.mark.parametrize("case", ["success", "http-error", "invalid-json", "empty-choices", "no-tokens", "startup-only"])
@@ -385,9 +385,6 @@ def test_device_override_updates_layerwise_mooncake_topology(monkeypatch):
     )
     assert plan[2].command[-2:] == ["--dispatch-mode", "cdp"]
     assert plan[2].environment["POD_IP"] == plan[1].address
-    config["coordinator"] = "example-proxy"
-    example = services(config, "kvoffload", PERF_MANIFEST.parent, dry_run=True)[2]
-    assert Path(example.command[1]).name == "load_balance_proxy_layerwise_server_example.py"
     for service in plan[:2]:
         transfer = json.loads(service.command[service.command.index("--kv-transfer-config") + 1])
         mooncake = next(
@@ -686,7 +683,7 @@ def test_experiment_help_distinguishes_orchestration_and_native_reuse():
     assert "experiment inspect --config" in native and "<stage>.log" in native
     assert "--dry-run" not in result.stdout and "--check" not in result.stdout
     assert "--window-start" not in result.stdout and "--window-end" not in result.stdout
-    assert "--coordinator {example-proxy,mindie-motor-coord}" in orchestration
+    assert "--coordinator" not in orchestration
     assert "--worktree NAME" in orchestration
 
 
@@ -873,7 +870,6 @@ def test_parallel_deployment_launches_both_backends_before_probing(tmp_path, mon
             return 1 if self.role == fail_role else None
 
     config = load_manifest_offline(DEV / "configs/experiment/manifests/a5-lianqiuhu/hisparse-126-127.pkl", monkeypatch)
-    config["coordinator"] = "example-proxy"
     plan = deploy.services(config, "p-dcp-d-hisparse", EXPERIMENT, dry_run=True)
     events = []
     decode_probed = Event()
@@ -896,7 +892,8 @@ def test_parallel_deployment_launches_both_backends_before_probing(tmp_path, mon
             assert decode_probed.wait(2), "D 的就绪探测不能等待 P 完成"
         elif url == f"{plan[1].url}/health":
             decode_probed.set()
-        return subprocess.CompletedProcess(command, 0)
+        stdout = b'{"data":[{"p_instances_num":1,"d_instances_num":1}]}' if url.endswith("/v1/models") else b""
+        return subprocess.CompletedProcess(command, 0, stdout=stdout)
 
     monkeypatch.setattr(deploy, "_service_control", lambda *_: "free")
 
@@ -945,7 +942,7 @@ def test_parallel_deployment_launches_both_backends_before_probing(tmp_path, mon
             assert events[2:4] == [("launch", "prefill"), ("launch", "decode")]
             assert set(events[4:6]) == {("health", f"{service.url}/health") for service in plan[:2]}
             assert events[6:] == [
-                ("launch", "example-proxy"), ("health", f"{plan[2].url}/healthcheck"),
+                ("launch", "mindie-motor-coord"), ("health", f"{plan[2].url}/v1/models"),
             ]
 
 
@@ -1430,13 +1427,11 @@ def test_a3_deployment_uses_sdma_with_matched_int8_scenarios(monkeypatch):
 
     config = load_manifest_offline(DEV / "configs/experiment/manifests/a3/suzhou-hisparse-133-135.pkl", monkeypatch)
     a5 = load_manifest_offline(A5_MANIFEST, monkeypatch)
-    config["coordinator"] = a5["coordinator"] = "example-proxy"
     launches = []
     for group, a5_group in (("p-dcp1-d-hisparse", "p-dcp-d"), ("p-dcp16-d-hisparse", "p-dcp-d-hisparse")):
         prefill, decode, proxy = deploy.services(config, group, EXPERIMENT, dry_run=True)
         a5_proxy = deploy.services(a5, a5_group, EXPERIMENT, dry_run=True)[2]
-        assert Path(proxy.command[1]).parts[-3:] == Path(a5_proxy.command[1]).parts[-3:]
-        assert Path(proxy.command[1]).parts[-4] == Path(a5_proxy.command[1]).parts[-4]
+        assert proxy.command[:3] == a5_proxy.command[:3] == ["python3", "-m", "coord"]
         launches.extend((prefill, decode))
     for index, service in enumerate(launches):
         argv = service.command

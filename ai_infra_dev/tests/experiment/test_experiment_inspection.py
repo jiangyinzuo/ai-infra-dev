@@ -304,7 +304,7 @@ def test_inspect_config_falls_back_when_hosts_unreachable_during_image_selection
     )
     monkeypatch.setattr(image_selection, "_default_workspace", lambda: workspace)
 
-    args = SimpleNamespace(config=manifest, evidence=None, group=["kvoffload"], worktree="wt-offline", coordinator=None)
+    args = SimpleNamespace(config=manifest, evidence=None, group=["kvoffload"], worktree="wt-offline")
     assert cli.inspect_experiment(args) == 0
     output = capsys.readouterr().out
     assert "auto（远端不可达，已回退离线预览）" in output

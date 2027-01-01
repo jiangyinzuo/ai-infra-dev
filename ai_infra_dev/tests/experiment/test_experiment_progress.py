@@ -20,7 +20,7 @@ _RENDEZVOUS = """
 import sys, time
 from pathlib import Path
 root, role = Path(sys.argv[1]), sys.argv[2]
-if role == "coordinator":
+if role == "mindie-motor-coord":
     assert all((root / (name + ".done")).is_file() for name in ("prefill", "decode"))
 else:
     other = "prefill" if role == "decode" else "decode"
@@ -70,9 +70,9 @@ def test_runtime_waits_for_both_backends_before_coordinator(parallel, tmp_path, 
     from ai_infra_dev.experiment.vllm_ascend import deploy
 
     nodes = [deploy.Service(role, host, "c", "127.0.0.1", 1234, [], {}, tmp_path,
-                            coordinator=name if role == "proxy" else None, preflight=(name,))
+                            preflight=(name,))
              for role, name, host in (("prefill", "prefill", "p"), ("decode", "decode", "d"),
-                                      ("proxy", "coordinator", "d"))]
+                                      ("proxy", "mindie-motor-coord", "d"))]
 
     def transport(host, box, *args):
         return [sys.executable, "-c", _RENDEZVOUS, str(tmp_path), args[-1].split()[-1]]

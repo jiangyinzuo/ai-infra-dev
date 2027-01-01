@@ -69,7 +69,6 @@ tmp = Path({str(tmp_path)!r})
 manifest = tmp / "deployment.yaml"
 payload = {{
     "served_model": "glm",
-    "coordinator": "mindie-motor-coord",
     "prefill": {{"host": "h1", "container": "c1", "home": "/home/u"}},
     "decode": {{"host": "h2", "container": "c2", "home": "/home/u"}},
     "groups": {{"g1": {{"prefill": {{"config": {{"tensor-parallel-size": 2}}}}, "decode": {{"config": {{"data-parallel-size": 4}}}}}}}},

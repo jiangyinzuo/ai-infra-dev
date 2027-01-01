@@ -26,16 +26,13 @@ def parse_groups(raw: str | Sequence[str] | None) -> list[str]:
 
 
 def add_deployment_arguments(parser) -> None:
-    from .coordinators import COORDINATOR_NAMES, DEFAULT_COORDINATOR
-
     parser.add_argument("--worktree", type=worktree_name, metavar="NAME",
                         help="覆盖 Pkl 顶层及所有组的 vllm_ascend_worktree，填 code/vllm-ascend-workspace/ 下的目录名").completer = ascend_worktrees
-    parser.add_argument("--coordinator", choices=COORDINATOR_NAMES,
-                        help=f"覆盖 P/D 调度器类型，默认 {DEFAULT_COORDINATOR}")
 
 
 def deployment_overrides(args: argparse.Namespace) -> dict[str, str]:
-    return {name: value for name in ("worktree", "coordinator") if (value := getattr(args, name, None)) is not None}
+    value = getattr(args, "worktree", None)
+    return {"worktree": value} if value is not None else {}
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:

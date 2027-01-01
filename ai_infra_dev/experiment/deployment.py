@@ -7,7 +7,6 @@ from pathlib import Path
 from ai_infra_dev.aisbench.plan import stages
 from ai_infra_dev.common.pkl_config import evaluate
 
-from .coordinators import DEFAULT_COORDINATOR, EXAMPLE_PROXY, coordinator_spec
 from .image_selection import BuildIterator, HostProber, resolve_deployment_images
 from .network import deployment_networks
 from .topology import backend_roles
@@ -30,7 +29,6 @@ def load_deployment(
     path: Path,
     *,
     worktree: str | None = None,
-    coordinator: str | None = None,
     workspace: Path | None = None,
     host_prober: HostProber | None = None,
     build_iterator: BuildIterator | None = None,
@@ -47,14 +45,6 @@ def load_deployment(
             config["vllm_ascend_worktree"] = worktree
             for group in config["groups"].values():
                 group["vllm_ascend_worktree"] = worktree
-        if coordinator is not None:
-            config["coordinator"] = coordinator
-        elif config.get("coordinator") is None and backend_roles(config) != ("server",):
-            config["coordinator"] = DEFAULT_COORDINATOR
-            # Preserve existing custom ProxyCommand recipes when upgrading their manifest.
-            for group in config["groups"].values():
-                if group.get("proxy"):
-                    group["coordinator"] = EXAMPLE_PROXY
         _check_deployment(config, manifest.parent)
         if preset := config.pop("tiny_random"):
             from ai_infra_dev.dev.tiny_random import read_tiny_preset
@@ -92,9 +82,6 @@ def load_snapshot(path: Path) -> dict:
     config = safe_load(path.read_bytes())
     if not isinstance(config, dict):
         raise TypeError(f"{path} 必须是展开后的部署清单")
-    if backend_roles(config) != ("server",) and config.get("coordinator") is None:
-        # Resolved manifests predating the coordinator field launched example-proxy.
-        config["coordinator"] = EXAMPLE_PROXY
     return config
 
 
@@ -107,11 +94,7 @@ def _check_deployment(config: dict, directory: Path) -> None:
     roles = backend_roles(config)
     standalone = roles == ("server",)
     deployment_networks(config, preview=True)
-    if standalone:
-        if config.pop("coordinator", None) is not None:
-            raise ValueError("coordinator 仅适用于 P/D 部署")
-        config.pop("coordinators", None)
-    else:
+    if not standalone:
         for role in roles:
             for port in ("rpc_port", "kv_port"):
                 if config[role][port] is None:
@@ -123,21 +106,10 @@ def _check_deployment(config: dict, directory: Path) -> None:
         group_roles = {role for role in ("server", "prefill", "decode") if group[role] is not None}
         if group_roles != set(roles):
             raise ValueError(f"{name} 的服务配置必须与部署角色一致：{', '.join(roles)}")
-        if standalone and group["proxy"] is not None:
-            raise ValueError(f"{name} 的 proxy.command 需要 P/D 部署")
         ascend, core = ascend_worktree(config, name), core_worktree(config, name)
         if core is not None and (ascend is None or core == ascend):
             raise ValueError(f"{name} 的 vllm_worktree 需要与 vllm_ascend_worktree 分别指定不同目录")
-        if not standalone:
-            kind = coordinator_name(config, name)
-            spec = coordinator_spec(config, kind)
-            if spec.get("requires_worktree") and ascend is None and group["proxy"] is None:
-                raise ValueError(f"{name} 的 {kind} 需要 proxy.command 或 vllm_ascend_worktree")
     validate_memcache_meta_service(config, directory)
-
-
-def coordinator_name(config: dict, group: str) -> str:
-    return config["groups"][group].get("coordinator") or config.get("coordinator") or DEFAULT_COORDINATOR
 
 
 def ascend_worktree(config: dict, group: str) -> str | None:

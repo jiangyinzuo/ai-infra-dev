@@ -3,7 +3,7 @@
 import json
 from pathlib import Path
 
-from .coordinators import COORDINATOR_NAMES
+_COORDINATOR_LOG = "mindie-motor-coord"
 
 
 def launch_services(directory: Path) -> dict[str, dict]:
@@ -16,19 +16,12 @@ def launch_services(directory: Path) -> dict[str, dict]:
 
 def service_log_path(directory: Path, role: str, entry: dict, suffix: str = ".log") -> Path:
     """Use launch.json when available, including support for historical proxy.log."""
-    path = directory / f"{role}{suffix}"
     if role != "proxy":
-        return path
-    name = entry.get("coordinator")
-    if isinstance(name, str) and name in COORDINATOR_NAMES:
-        return directory / f"{name}{suffix}"
-    # Paused preparations have no launch.json yet.
-    if not path.is_file():
-        for name in COORDINATOR_NAMES:
-            candidate = directory / f"{name}{suffix}"
-            if candidate.is_file():
-                return candidate
-    return path
+        return directory / f"{role}{suffix}"
+    motor = directory / f"{_COORDINATOR_LOG}{suffix}"
+    if entry.get("coordinator") == _COORDINATOR_LOG or motor.is_file():
+        return motor
+    return directory / f"proxy{suffix}"
 
 
 def read_object(path: Path) -> dict:
