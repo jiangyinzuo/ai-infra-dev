@@ -1,7 +1,12 @@
-"""Auto-discover local P/D runs and expose their metrics to Prometheus."""
+"""Auto-discover live P/D runs and expose real-time metrics to Prometheus.
+
+Historical/completed experiment results are NOT re-scraped into Prometheus;
+use ``experiment results`` (local DuckDB ledger) for cross-run history analysis.
+"""
+
+from __future__ import annotations
 
 import argparse
-import csv
 import hashlib
 import http.server
 import json
@@ -10,27 +15,22 @@ import pathlib
 import re
 import subprocess
 import sys
-import tarfile
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from functools import lru_cache, partial
+from functools import partial
 from ipaddress import IPv4Address
 from typing import Any
 
-from ai_infra_dev.aisbench import integrity
-from ai_infra_dev.aisbench.gpqa import progress as gpqa_progress
 from ai_infra_dev.aisbench.plan import perf_stage_parts, stage_kind, stages, tasks
-from ai_infra_dev.aisbench.summary import archive_rows as _archived_perf_rows
 from ai_infra_dev.aisbench.summary import stage_row as _live_perf_stage_row
 from ai_infra_dev.common.remote import REPO_ROOT
 from ai_infra_dev.common.yaml_compat import YAMLError
 from ai_infra_dev.experiment.deployment import load_snapshot
 from ai_infra_dev.experiment.orchestration.run_registry import (
     active_group,
-    historical_runs,
     registered_runs,
     state_dir,
 )
@@ -72,7 +72,7 @@ def _prom_label(value: str) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
-def _accuracy_score_value(metrics: dict) -> float | None:
+def _accuracy_score_value(metrics: Any) -> float | None:
     if not isinstance(metrics, dict):
         return None
     for key in ("accuracy", "exact_match", "score"):
@@ -140,10 +140,7 @@ def _render_accuracy_lines(
 
 
 def _progress(group_dir: pathlib.Path, total: int | None, stage: str) -> bytes:
-    options = ["--stage", stage]
-    if total is not None:
-        options += ["--total", str(total)]
-    report = _status(group_dir, "accuracy", *options)
+    report = _status(group_dir, "accuracy", "--stage", stage)
     declared: set[str] = set()
     if "correct" in report:
         states = ("total", "completed", "successful", "correct", "failed")
@@ -174,9 +171,9 @@ def _progress(group_dir: pathlib.Path, total: int | None, stage: str) -> bytes:
         fallback_name = stage.removeprefix("accuracy-") if stage.startswith("accuracy-") else stage
         seen_datasets[fallback_name] = {}
 
-    rows: list[str] = []
+    rows = []
     for ds_name, info in sorted(seen_datasets.items()):
-        counts: dict[str, int] = {}
+        counts = {}
         if expected is not None:
             counts["total"] = int(expected)
         for state in ("completed", "successful", "failed"):
@@ -198,126 +195,6 @@ def _progress(group_dir: pathlib.Path, total: int | None, stage: str) -> bytes:
             declared_types=declared,
         ))
     return ("\n".join(rows) + "\n").encode() if rows else b""
-
-
-@lru_cache(maxsize=256)
-def _archived_details(archive_str: str, mtime_ns: int, stage: str, group: str, is_gpqa: bool) -> dict[str, dict]:
-    del mtime_ns
-    try:
-        if is_gpqa:
-            collected: dict = {}
-            outcomes, _ = gpqa_progress.snapshot(archive_str, stage=stage, collected=collected)
-            preds = collected.get("predictions") or {}
-            summary = (
-                integrity.summarize(
-                    preds,
-                    output_tokens=collected.get("output_tokens"),
-                    max_out_len=collected.get("max_out_len"),
-                )
-                if preds
-                else {}
-            )
-            failed = sum(grade is None for grade in outcomes.values())
-            counts = {
-                "completed": len(outcomes),
-                "successful": len(outcomes) - failed,
-                "failed": failed,
-                "correct": sum(grade is True for grade in outcomes.values()),
-            } if outcomes else {}
-            if not (counts or summary):
-                return {}
-            return {"GPQA_diamond": {
-                "counts": counts,
-                "anomalies": summary.get("counts"),
-                "output_tokens": summary.get("output_tokens"),
-            }}
-        snapshot = integrity.generic_archive_snapshot(pathlib.Path(archive_str), stage=stage, group=group)
-        details: dict[str, dict] = {}
-        for ds_name, info in (snapshot.get("datasets") or {}).items():
-            counts = {
-                state: int(info[state])
-                for state in ("completed", "successful", "failed")
-                if info.get(state) is not None
-            }
-            if "completed" in counts:
-                counts["total"] = counts["completed"]
-            integrity_info = info.get("integrity") or {}
-            anomalies = integrity_info.get("counts")
-            out_tokens = integrity_info.get("output_tokens")
-            if counts or anomalies or out_tokens:
-                details[ds_name] = {"counts": counts, "anomalies": anomalies, "output_tokens": out_tokens}
-        return details
-    except (OSError, ValueError, tarfile.TarError, gpqa_progress.NoPredictions):
-        return {}
-
-
-def _archived_accuracy(results_path: pathlib.Path, stage: str) -> bytes:
-    entry = read_object(results_path).get(stage)
-    if not isinstance(entry, dict):
-        return b""
-    rows: list[str] = []
-    declared: set[str] = set()
-    is_gpqa = gpqa_result(entry)
-    archive = results_path.parent / "aisbench-results.tar.gz"
-    details_by_ds: dict[str, dict] = {}
-    if archive.is_file():
-        details_by_ds = _archived_details(str(archive), archive.stat().st_mtime_ns, stage,
-                                          results_path.parent.name, is_gpqa)
-    if is_gpqa:
-        archive_entry = details_by_ds.get("GPQA_diamond") or {}
-        counts = dict(archive_entry.get("counts") or {})
-        for state, key in (("total", "expected"), ("successful", "successful"), ("failed", "failed")):
-            if entry.get(key) is not None:
-                counts[state] = int(entry[key])
-        if "successful" in counts and "failed" in counts:
-            counts["completed"] = counts["successful"] + counts["failed"]
-        accuracy = entry.get("accuracy_percent")
-        if "correct" not in counts and accuracy is not None and (denom := counts.get("successful") or counts.get("total")):
-            counts["correct"] = round(float(accuracy) * denom / 100)
-        rows.extend(_render_accuracy_lines(
-            "GPQA_diamond",
-            counts=counts or None,
-            accuracy=float(accuracy) if accuracy is not None else None,
-            anomalies=archive_entry.get("anomalies"),
-            output_tokens=archive_entry.get("output_tokens"),
-            declared_types=declared,
-        ))
-    elif isinstance(scores := entry.get("scores"), dict):
-        for key, metrics in sorted(scores.items()):
-            ds_name = key.rsplit("/", 1)[-1]
-            accuracy = _accuracy_score_value(metrics)
-            if accuracy is not None:
-                archive_entry = details_by_ds.get(ds_name) or {}
-                counts = dict(archive_entry.get("counts") or {})
-                if 0 <= accuracy <= 100 and (denom := counts.get("total") or counts.get("completed")):
-                    counts["correct"] = round(accuracy * denom / 100)
-                rows.extend(_render_accuracy_lines(
-                    ds_name,
-                    counts=counts or None,
-                    accuracy=accuracy,
-                    anomalies=archive_entry.get("anomalies"),
-                    output_tokens=archive_entry.get("output_tokens"),
-                    declared_types=declared,
-                ))
-    return ("\n".join(rows) + "\n").encode() if rows else b""
-
-
-@lru_cache(maxsize=64)
-def _cached_archived_perf_rows(path: str, mtime_ns: int, size: int) -> tuple[dict[str, Any], ...]:
-    del mtime_ns, size
-    try:
-        return tuple(_archived_perf_rows(pathlib.Path(path)))
-    except (OSError, ValueError, tarfile.TarError):
-        return ()
-
-
-def _archived_group_perf_rows(group_dir: pathlib.Path) -> tuple[dict[str, Any], ...]:
-    archive = group_dir / "aisbench-results.tar.gz"
-    try:
-        stat = archive.stat()
-    except OSError:
-        return ()
-    return _cached_archived_perf_rows(str(archive), stat.st_mtime_ns, stat.st_size)
 
 
 def _live_performance_rows(group_dir: pathlib.Path) -> list[dict[str, Any]]:
@@ -343,28 +220,24 @@ def _live_performance_rows(group_dir: pathlib.Path) -> list[dict[str, Any]]:
     return rows
 
 
-def _performance_summary(
-    path: pathlib.Path,
-    group: str,
-    live_rows: Sequence[Mapping[str, Any]] = (),
-) -> bytes:
+def _performance_summary(group: str, rows: Sequence[Mapping[str, Any]]) -> bytes:
     samples: dict[str, list[tuple[str, float]]] = {}
     loads: dict[str, bool] = {}
 
-    def ingest(row: Mapping[str, Any]) -> None:
+    for row in rows:
         if row.get("group") != group:
-            return
+            continue
         raw_concurrency = row.get("concurrency")
         concurrency = "" if raw_concurrency is None else str(raw_concurrency)
         if concurrency and not concurrency.isdecimal():
-            return
+            continue
         labels = f'concurrency="{concurrency}"'
         if task := row.get("task"):
             labels += f",task={json.dumps(str(task), ensure_ascii=False)}"
         if (stage := row.get("stage")) and (load := perf_stage_parts(str(stage))) and load[1] is None:
             labels += f",stage={json.dumps(str(stage), ensure_ascii=False)}"
         if labels in loads:
-            return
+            continue
         loads[labels] = False
         for column, value in row.items():
             if column in {"group", "task", "concurrency", "stage"} or value in (None, ""):
@@ -378,13 +251,6 @@ def _performance_summary(
             if math.isfinite(number):
                 samples.setdefault(f"aisbench_perf_{column}", []).append((labels, number))
                 loads[labels] = True
-
-    if path.is_file():
-        with path.open(encoding="utf-8-sig", newline="") as file:
-            for row in csv.DictReader(file):
-                ingest(row)
-    for row in live_rows:
-        ingest(row)
 
     lines = ["# TYPE aisbench_perf_summary_available gauge", f"aisbench_perf_summary_available {int(bool(loads))}"]
     if loads:
@@ -421,20 +287,16 @@ def _active_stage(group_dir: pathlib.Path, fallback: str | None) -> str | None:
         return fallback
 
 
-def _performance_metrics(summary: pathlib.Path, group_dir: pathlib.Path, active: Callable[[], bool] | None) -> bytes:
-    is_live = active is not None and active()
-    extra_rows: Sequence[Mapping[str, Any]] = (
-        _live_performance_rows(group_dir) if is_live else _archived_group_perf_rows(group_dir)
-    )
-    archived = _performance_summary(summary, group_dir.name, extra_rows)
-    if is_live:
-        try:
-            return archived + _performance_progress(group_dir)
-        except (OSError, ValueError, subprocess.SubprocessError) as error:
-            if not summary.is_file() and not extra_rows:
-                raise
-            print(f"{group_dir}: {error}", file=sys.stderr, flush=True)
-    return archived
+def _performance_metrics(group_dir: pathlib.Path) -> bytes:
+    live_rows = _live_performance_rows(group_dir)
+    completed = _performance_summary(group_dir.name, live_rows)
+    try:
+        return completed + _performance_progress(group_dir)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        if not live_rows:
+            raise
+        print(f"{group_dir}: {error}", file=sys.stderr, flush=True)
+        return completed
 
 
 @dataclass
@@ -485,8 +347,8 @@ def _handler(routes: dict[str, _Scrape]) -> type[http.server.BaseHTTPRequestHand
 
 
 def _register(runs: set[pathlib.Path], listener: str) -> tuple[dict[str, _Scrape], dict[str, list[dict]]]:
-    routes = {}
-    jobs = {"vllm": [], "aisbench": [], "aisbench_perf": [], "memcache": []}
+    routes: dict[str, _Scrape] = {}
+    jobs: dict[str, list[dict]] = {"vllm": [], "aisbench": [], "aisbench_perf": [], "memcache": []}
     for output in sorted(runs):
         try:
             _register_run(routes, jobs, listener, output)
@@ -495,42 +357,24 @@ def _register(runs: set[pathlib.Path], listener: str) -> tuple[dict[str, _Scrape
     return routes, jobs
 
 
-def _archived_accuracy_stages(group_dir: pathlib.Path) -> list[str]:
-    saved = read_object(group_dir / "benchmark-results.json")
-    return [
-        stage for stage, entry in saved.items()
-        if stage_kind(stage) == "accuracy" and isinstance(entry, dict)
-        and (
-            (gpqa_result(entry) and entry.get("accuracy_percent") is not None)
-            or (isinstance(entry.get("scores"), dict) and any(_accuracy_score_value(m) is not None for m in entry["scores"].values()))
-        )
-    ]
-
-
-def _register_run(routes, jobs, listener, output):
-    summary = output / "aisbench-performance-summary.csv"
+def _register_run(
+    routes: dict[str, _Scrape],
+    jobs: dict[str, list[dict]],
+    listener: str,
+    output: pathlib.Path,
+) -> None:
     current_group = active_group(output)
+    if current_group is None:
+        return
 
     config = load_snapshot(output / "deployment.yaml")
-    archived_accuracy = {
-        group: stages_found
-        for group in config["groups"]
-        if (stages_found := _archived_accuracy_stages(output / group))
-    }
-    benchmark = config["benchmark"]
-    has_perf = any(task["kind"] == "perf" for task in tasks(benchmark))
-    archived_perf_groups = {
-        group for group in config["groups"]
-        if has_perf and (output / group / "aisbench-results.tar.gz").is_file()
-    }
-    if current_group is None and not summary.is_file() and not archived_accuracy and not archived_perf_groups:
+    group_dir = output / current_group
+    if current_group not in config["groups"]:
         return
-    summary_groups = set()
-    if summary.is_file():
-        with summary.open(encoding="utf-8-sig", newline="") as file:
-            summary_groups.update(row["group"] for row in csv.DictReader(file))
 
     run_id = (output / "run-id").read_text().strip()
+    benchmark = config["benchmark"]
+    has_perf = any(task["kind"] == "perf" for task in tasks(benchmark))
     fallback_accuracy = "accuracy" if benchmark.get("tasks") is None else None
     plan = {stage.id: stage for stage in stages(benchmark)} if "tasks" in benchmark else {}
     hosts = {f"{role}_host": config[role]["host"] for role in backend_roles(config)}
@@ -540,7 +384,8 @@ def _register_run(routes, jobs, listener, output):
     site = config[client_role(config)]["host"].partition("-")[0]
     if site == "hidevlab":
         site = "Hidevlab"
-    if current_group is not None and (meta_path := output / "memcache-meta-launch.json").is_file():
+
+    if (meta_path := output / "memcache-meta-launch.json").is_file():
         meta = read_object(meta_path)
         metrics_port = (meta.get("ports") or {}).get("metrics")
         if meta.get("status") == "ready" and metrics_port and meta.get("host"):
@@ -558,75 +403,66 @@ def _register_run(routes, jobs, listener, output):
                 "site": site, "experiment": run_id, "group": current_group, **model_label, **hosts,
                 "endpoint": meta_endpoint, "instance": meta["host"], "role": meta.get("role", "prefill"),
             }})
-    for group in config["groups"]:
-        group_dir = output / group
-        live = group == current_group and (group_dir / "launch.json").is_file()
-        group_archived_accuracy = archived_accuracy.get(group, ())
-        has_group_perf_archive = group in archived_perf_groups
-        if not live and group not in summary_groups and not group_archived_accuracy and not has_group_perf_archive:
+
+    if not (group_dir / "launch.json").is_file():
+        return
+
+    key = hashlib.sha256(f"{output}/{current_group}".encode()).hexdigest()
+    labels = {"site": site, "experiment": run_id, "group": current_group, **model_label, **hosts}
+
+    def active(group: str = current_group) -> bool:
+        return active_group(output) == group
+
+    def target(job: str, endpoint: str, instance: str, **extra: str) -> None:
+        jobs[job].append({"targets": [listener], "labels": {
+            **labels, "endpoint": endpoint, "instance": instance, **extra,
+        }})
+
+    for role, node in launch_services(group_dir).items():
+        if role == "proxy":
             continue
-        key = hashlib.sha256(f"{output}/{group}".encode()).hexdigest()
-        labels = {"site": site, "experiment": run_id, "group": group, **model_label, **hosts}
+        endpoint = f"/vllm/{key}/{role}"
+        routes[endpoint] = _Scrape(endpoint, partial(_metrics, node), 55, active)
+        target("vllm", endpoint, node["host"], role=role)
 
-        def active(group=group):
-            return active_group(output) == group
+    accuracy_stage = _active_stage(group_dir, fallback_accuracy)
+    if accuracy_stage and stage_kind(accuracy_stage) == "accuracy":
+        spec = plan.get(accuracy_stage)
+        total = None
+        input_path = accuracy_input(group_dir, accuracy_stage)
+        if input_path.is_file():
+            total = read_object(input_path).get("expected")
+        else:
+            result = read_object(group_dir / "benchmark-results.json").get(accuracy_stage, {})
+            if (spec and spec.gpqa_dataset) or gpqa_result(result):
+                total = result.get("expected") or result.get("expected_questions")
+            elif spec is not None and spec.num_prompts is not None:
+                total = spec.num_prompts
+        is_known_stage = (
+            total is not None
+            or spec is not None
+            or (group_dir / ".stage-metadata" / f"{accuracy_stage}.json").is_file()
+        )
+        if is_known_stage:
+            expected_total = int(total) if total is not None else None
 
-        def target(job, endpoint, instance, *, labels=labels, **extra):
-            jobs[job].append({"targets": [listener], "labels": {
-                **labels, "endpoint": endpoint, "instance": instance, **extra,
-            }})
+            def active_accuracy(stage: str = accuracy_stage) -> bool:
+                return active() and _active_stage(group_dir, fallback_accuracy) == stage
 
-        live_accuracy_stage = None
-        if live:
-            for role, node in launch_services(group_dir).items():
-                if role == "proxy":
-                    continue
-                endpoint = f"/vllm/{key}/{role}"
-                routes[endpoint] = _Scrape(endpoint, partial(_metrics, node), 55, active)
-                target("vllm", endpoint, node["host"], role=role)
-            accuracy_stage = _active_stage(group_dir, fallback_accuracy)
-            if accuracy_stage and stage_kind(accuracy_stage) == "accuracy":
-                spec = plan.get(accuracy_stage)
-                total = None
-                input_path = accuracy_input(group_dir, accuracy_stage)
-                if input_path.is_file():
-                    total = read_object(input_path).get("expected")
-                else:
-                    result = read_object(group_dir / "benchmark-results.json").get(accuracy_stage, {})
-                    if (spec and spec.gpqa_dataset) or gpqa_result(result):
-                        total = result.get("expected") or result.get("expected_questions")
-                    elif spec is not None and spec.num_prompts is not None:
-                        total = spec.num_prompts
-                is_known_stage = (
-                    total is not None
-                    or spec is not None
-                    or (group_dir / ".stage-metadata" / f"{accuracy_stage}.json").is_file()
-                )
-                if is_known_stage:
-                    live_accuracy_stage = accuracy_stage
-                    expected_total = int(total) if total is not None else None
+            endpoint = f"/aisbench/{key}" if accuracy_stage == "accuracy" else f"/aisbench/{key}/{accuracy_stage}"
+            routes[endpoint] = _Scrape(
+                endpoint,
+                partial(_progress, group_dir, expected_total, accuracy_stage),
+                115,
+                active_accuracy,
+            )
+            target("aisbench", endpoint, run_id, stage=accuracy_stage)
 
-                    def active_accuracy(stage=accuracy_stage, group_dir=group_dir, active=active):
-                        return active() and _active_stage(group_dir, fallback_accuracy) == stage
-
-                    endpoint = f"/aisbench/{key}" if accuracy_stage == "accuracy" else f"/aisbench/{key}/{accuracy_stage}"
-                    routes[endpoint] = _Scrape(endpoint, partial(_progress, group_dir, expected_total, accuracy_stage),
-                                                115, active_accuracy)
-                    target("aisbench", endpoint, run_id, stage=accuracy_stage)
-        for stage in group_archived_accuracy:
-            if stage == live_accuracy_stage:
-                continue
-            endpoint = f"/aisbench-archived/{key}/{stage}"
-            routes[endpoint] = _Scrape(endpoint, partial(_archived_accuracy, group_dir / "benchmark-results.json", stage), 120)
-            target("aisbench", endpoint, run_id, stage=stage)
-        current = _active_stage(group_dir, None) if live and has_perf else None
-        live_perf = live and has_perf and (current is None or stage_kind(current) == "perf")
-        if live_perf or group in summary_groups or has_group_perf_archive:
-            endpoint = f"/aisbench-perf/{key}" + ("/live" if live_perf else "")
-            routes[endpoint] = _Scrape(endpoint, partial(_performance_metrics, summary, group_dir,
-                                                          active if live_perf else None),
-                                       30 if live_perf else 120)
-            target("aisbench_perf", endpoint, run_id)
+    current_stage = _active_stage(group_dir, None) if has_perf else None
+    if has_perf and (current_stage is None or stage_kind(current_stage) == "perf"):
+        endpoint = f"/aisbench-perf/{key}/live"
+        routes[endpoint] = _Scrape(endpoint, partial(_performance_metrics, group_dir), 30, active)
+        target("aisbench_perf", endpoint, run_id)
 
 
 def _register_npu(exporters: list[list[str]], listener: str, routes: dict[str, _Scrape]) -> list[dict]:
@@ -661,15 +497,14 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     try:
         if any(not 1 <= int(port) <= 65535 for _, _, port in args.npu):
             raise ValueError("--npu 端口必须介于 1 和 65535")
-        history = historical_runs()
-        npu_routes = {}
+        npu_routes: dict[str, _Scrape] = {}
         npu_targets = _register_npu(args.npu, listener, npu_routes)
     except ValueError as error:
         parser.error(str(error))
     routes = dict(npu_routes)
 
     def refresh_once() -> None:
-        updated_routes, updated_jobs = _register(history | registered_runs(args.state_dir), listener)
+        updated_routes, updated_jobs = _register(registered_runs(args.state_dir), listener)
         for endpoint, scrape in updated_routes.items():
             routes.setdefault(endpoint, scrape)
         for job, targets in updated_jobs.items():
@@ -684,7 +519,7 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         args.state_dir.mkdir(parents=True, exist_ok=True)
         _write_targets(args.state_dir, "npu", npu_targets)
         refresh_once()
-        print(f"Serving read-only metrics on {listener}", flush=True)
+        print(f"Serving live metrics on {listener}", flush=True)
 
         def refresh() -> None:
             while True:

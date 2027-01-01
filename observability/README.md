@@ -1,4 +1,9 @@
-# 监控
+# 可观测性
+
+本仓库将**实时时序监控**与**历史实验结果分析**解耦：
+
+- **Prometheus + Grafana（实时态）**：仅采集正在运行中的 vLLM、MemCache、AISBench 实时进度与 NPU/宿主机指标。实验结束后不再把静态 CSV / `.tar.gz` 历史批处理结果反复灌进时序库。
+- **DuckDB（历史态）**：本机 WSL 侧通过 `python3 ~/ai-infra-dev experiment results` 从本地实验目录增量构建可重建的 `~/ai-infra-dev-runtime-data/experiments.duckdb`（包含 `runs`、`run_groups`、`perf_results`、`accuracy_results` 四张表），支持跨实验对比与只读 SQL 查询。
 
 依赖 Docker Engine 和 Docker Compose。WSL 用 `docker compose`，Hidevlab 用独立版 `docker-compose` v2.40.3。两端直接挂载仓库里的 Prometheus 配置、抓取目标和 Grafana 仪表盘。
 
@@ -11,10 +16,17 @@ docker compose up -d
 
 访问 Prometheus `http://127.0.0.1:9090`，Grafana `http://127.0.0.1:3000`。WSL 无法路由到的远端目标会显示为不可达。
 
-常驻指标采集与动态发现网关已收编为统一 CLI 子命令（向 `$OBSERVABILITY_STATE_DIR` 写入 Prometheus `file_sd` 目标并暴露 HTTP exporter）：
+常驻实时指标采集与动态发现网关已收编为统一 CLI 子命令（向 `$OBSERVABILITY_STATE_DIR` 写入 Prometheus `file_sd` 目标并暴露 HTTP exporter，仅追踪运行中的实验和 `--npu` 宿主机）：
 
 ```bash
 python3 ~/ai-infra-dev experiment collect --bind <WSL_DOCKER_BRIDGE_IP>
+```
+
+历史实验结果汇总与 SQL 查询（纯离线，不连 SSH）：
+
+```bash
+python3 ~/ai-infra-dev experiment results
+python3 ~/ai-infra-dev experiment results sql "SELECT run_id, group_name, concurrency, ttft_median_ms, output_throughput_tok_s FROM perf_results WHERE complete ORDER BY run_id DESC LIMIT 20"
 ```
 
 ## Hidevlab 远端

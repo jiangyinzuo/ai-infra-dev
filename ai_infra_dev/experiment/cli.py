@@ -39,6 +39,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     from .collector import add_arguments as add_collector_arguments
     from .orchestration.deadline import parse_return_at
     from .orchestration.status import add_arguments as add_status_arguments
+    from .results_db import add_arguments as add_results_arguments
 
     commands = parser.add_subparsers(dest="experiment_action", required=True)
     run = commands.add_parser(
@@ -92,11 +93,18 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     status.set_defaults(command_parser=status)
     collect = commands.add_parser(
         "collect",
-        help="启动 Prometheus 指标采集与动态发现网关（供 observability/prometheus.yml 抓取）",
-        epilog="同一个 Prometheus 状态目录使用一个常驻 collector。",
+        help="启动实时 Prometheus 指标采集与动态发现网关（仅采集运行中实验与 NPU）",
+        epilog="同一个 Prometheus 状态目录使用一个常驻 collector；历史结果分析请用 experiment results。",
     )
     add_collector_arguments(collect)
     collect.set_defaults(command_parser=collect)
+    results = commands.add_parser(
+        "results",
+        help="用本机 DuckDB 索引并查询历史实验结果（性能 / 精度 / 启动耗时 / SQL）",
+        epilog="DuckDB 文件是本地实验目录的可重建派生索引；也可直接用 duckdb CLI 打开查询。",
+    )
+    add_results_arguments(results)
+    results.set_defaults(command_parser=results)
     inspect = commands.add_parser(
         "inspect",
         help="跑前只读预检并输出实验摘要（镜像、目标容器、组配置差异、测评步骤）",
@@ -140,6 +148,10 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         from .collector import execute as run_collector
 
         return run_collector(args, parser)
+    if args.experiment_action == "results":
+        from .results_db import execute as run_results
+
+        return run_results(args, parser)
     if args.experiment_action == "return-time":
         from .orchestration.deadline import return_time
 

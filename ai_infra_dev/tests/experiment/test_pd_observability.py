@@ -112,16 +112,15 @@ def test_status_all_lists_local_history_without_ssh(tmp_path):
     assert scores["successful_questions"] == 2 and scores["new_successful_questions"] is None
 
 
-def test_collector_switches_groups_and_preserves_archived_metrics(tmp_path, monkeypatch):
+def test_collector_switches_groups_and_stops_scraping_finished_runs(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(REPO))
     monkeypatch.syspath_prepend(str(DEV))
+    from ai_infra_dev.experiment.collector import _register
     from ai_infra_dev.experiment.orchestration.deadline import ReturnDeadline
     from ai_infra_dev.experiment.orchestration.run_registry import (
         register,
         registered_runs,
     )
-
-    from ai_infra_dev.experiment.collector import _register
 
     state = tmp_path / "collector"
     monkeypatch.setenv("OBSERVABILITY_STATE_DIR", str(state))
@@ -154,13 +153,8 @@ def test_collector_switches_groups_and_preserves_archived_metrics(tmp_path, monk
         "group,concurrency,output_throughput_tok_s\ndcp-2,64,319.73\n"
     )
     routes, jobs = _register(registered_runs(state), "127.0.0.1:19120")
-    assert not jobs["vllm"]
-    assert not jobs["aisbench"]
-    assert [item["labels"]["group"] for item in jobs["aisbench_perf"]] == ["dcp-2"]
-    status, payload = routes[jobs["aisbench_perf"][0]["labels"]["endpoint"]].read()
-    assert status == 200
-    assert b'aisbench_perf_output_throughput_tok_s{concurrency="64"} 319.73' in payload
-    assert b"aisbench_perf_stage_info" not in payload
+    assert not routes
+    assert not any(jobs.values())
 
 
 def test_startup_run_scrapes_only_vllm_in_its_own_network_namespace(tmp_path, monkeypatch):
@@ -219,7 +213,8 @@ def test_history_separates_tasks_with_same_concurrency(tmp_path, monkeypatch):
     )
     from ai_infra_dev.experiment.collector import _performance_summary
 
-    series = _performance_summary(tmp_path / 'aisbench-performance-summary.csv', 'group').decode().splitlines()
+    summary_rows_list = list(summary_rows(tmp_path)["group"].values())
+    series = _performance_summary("group", summary_rows_list).decode().splitlines()
     assert 'aisbench_perf_total_requests{concurrency="2",task="long"} 40' in series
     assert 'aisbench_perf_total_requests{concurrency="2",task="short"} 2' in series
     (group / 'benchmark-results.json').write_text('{"perf-extra-c02":{"expected":8}}')
@@ -259,7 +254,7 @@ def test_history_and_metrics_retain_native_loads(tmp_path, monkeypatch):
     assert counts['batch']['complete_concurrencies'] == [4]
     assert counts['unknown']['completed_with_unknown_concurrency'] is True
     assert counts['unknown']['complete_requests'] == 9
-    series = _performance_summary(summary, group.name).decode().splitlines()
+    series = _performance_summary(group.name, list(rows.values())).decode().splitlines()
     assert 'aisbench_perf_total_requests{concurrency="",task="unknown",stage="perf-unknown-cauto"} 9' in series
 
 
@@ -280,11 +275,11 @@ def test_history_recovers_gpqa_kind_from_persisted_input_and_results(tmp_path, m
     assert results['from-result']['successful_questions'] == results['from-input']['successful_questions'] == 1
 
 
-def test_collector_generalizes_accuracy_datasets_live_and_archived(tmp_path, monkeypatch):
+def test_collector_scrapes_live_accuracy_and_memcache_without_archived_stages(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(REPO))
     monkeypatch.syspath_prepend(str(DEV))
-    from ai_infra_dev.experiment.orchestration.deadline import ReturnDeadline
     from ai_infra_dev.experiment import collector as collect
+    from ai_infra_dev.experiment.orchestration.deadline import ReturnDeadline
 
     output = tmp_path / "leval-run"
     group = output / "bug1"
@@ -332,29 +327,36 @@ def test_collector_generalizes_accuracy_datasets_live_and_archived(tmp_path, mon
         assert jobs["memcache"][0]["labels"]["instance"] == "hidevlab-4-52"
         assert jobs["memcache"][0]["labels"]["group"] == "bug1"
         assert jobs["memcache"][0]["labels"]["model"] == "Qwen3.8-Flash-Next-w4a8-mxfp"
-        assert all(item["labels"]["model"] == "Qwen3.8-Flash-Next-w4a8-mxfp" for item in jobs["aisbench"])
         by_stage = {item["labels"]["stage"]: item["labels"]["endpoint"] for item in jobs["aisbench"]}
-        assert set(by_stage) == {"accuracy-leval-hit", "accuracy-leval-warm", "accuracy"}
+        assert set(by_stage) == {"accuracy-leval-hit"}
 
-        monkeypatch.setattr(collect, "_status", lambda *_args, **_kw: {
-            "mode": "accuracy", "stage": "accuracy-leval-hit", "total": 45,
-            "datasets": {"LEval_coursera": {
-                "completed": 30, "successful": 30, "failed": 0,
-                "integrity": {
-                    "checked": 30,
-                    "max_out_len": 8192,
-                    "counts": {
-                        "truncated_think_max_len": 1, "truncated_think_premature": 1,
-                        "repetition_loop": 0, "garbled": 1, "empty": 0,
+        status_calls: list[tuple] = []
+
+        def fake_status(group_dir, mode, *options):
+            status_calls.append((group_dir, mode, options))
+            return {
+                "mode": "accuracy", "stage": "accuracy-leval-hit", "total": 45,
+                "datasets": {"LEval_coursera": {
+                    "completed": 30, "successful": 30, "failed": 0,
+                    "integrity": {
+                        "checked": 30,
+                        "max_out_len": 8192,
+                        "counts": {
+                            "truncated_think_max_len": 1, "truncated_think_premature": 1,
+                            "repetition_loop": 0, "garbled": 1, "empty": 0,
+                        },
+                        "anomalous_ids": {"truncated_think_max_len": [7], "truncated_think_premature": [20], "garbled": [11]},
                     },
-                    "anomalous_ids": {"truncated_think_max_len": [7], "truncated_think_premature": [20], "garbled": [11]},
-                },
-            }},
-            "scores": {"vllm-api-stream-chat/LEval_coursera": {"accuracy": 84.44}},
-            "observed_at": "2026-12-27T05:00:00+00:00",
-        })
+                }},
+                "scores": {"vllm-api-stream-chat/LEval_coursera": {"accuracy": 84.44}},
+                "observed_at": "2026-12-27T05:00:00+00:00",
+            }
+
+        monkeypatch.setattr(collect, "_status", fake_status)
         status, live_payload = routes[by_stage["accuracy-leval-hit"]].read()
         assert status == 200
+        # Regression guard: experiment status dropped --total; collector must only pass --stage.
+        assert status_calls == [(group, "accuracy", ("--stage", "accuracy-leval-hit"))]
         live_text = live_payload.decode()
         assert 'aisbench_accuracy_questions{dataset="LEval_coursera",state="total"} 45' in live_text
         assert 'aisbench_accuracy_questions{dataset="LEval_coursera",state="completed"} 30' in live_text
@@ -362,43 +364,6 @@ def test_collector_generalizes_accuracy_datasets_live_and_archived(tmp_path, mon
         assert 'aisbench_accuracy_anomalies{dataset="LEval_coursera",kind="truncated_think_max_len"} 1' in live_text
         assert 'aisbench_accuracy_anomalies{dataset="LEval_coursera",kind="truncated_think_premature"} 1' in live_text
         assert 'aisbench_accuracy_anomalies{dataset="LEval_coursera",kind="garbled"} 1' in live_text
-
-        _archive(group, {
-            "accuracy-leval-warm/native/configs/20261227_000001.py": "models = [dict(max_out_len=8192)]\n",
-            "accuracy-leval-warm/native/predictions/model/LEval_coursera.jsonl": (
-                json.dumps({"data_abbr": "LEval_coursera", "id": 0, "success": True, "output_tokens": 50,
-                            "prediction": "Thinking </think> A"}) + "\n"
-                + json.dumps({"data_abbr": "LEval_coursera", "id": 1, "success": True, "output_tokens": 8192,
-                              "prediction": "Hit max length without close"}) + "\n"
-                + json.dumps({"data_abbr": "LEval_coursera", "id": 2, "success": True, "output_tokens": 1200,
-                              "prediction": "Stopped early without close"}) + "\n"
-            ),
-            "accuracy/native/configs/20261227_000001.py": "models = [dict(max_out_len=65536)]\n",
-            "accuracy/native/predictions/model/GPQA_diamond.jsonl": (
-                json.dumps({"data_abbr": "GPQA_diamond", "id": 0, "success": True, "output_tokens": 100,
-                            "gold": "A", "prediction": "Answer: A"}) + "\n"
-            ),
-        })
-        status, warm_payload = routes[by_stage["accuracy-leval-warm"]].read()
-        assert status == 200
-        warm_text = warm_payload.decode()
-        assert 'aisbench_accuracy_percent{dataset="LEval_coursera"} 86.67' in warm_text
-        assert 'aisbench_accuracy_questions{dataset="LEval_coursera",state="total"} 3' in warm_text
-        assert 'aisbench_accuracy_questions{dataset="LEval_coursera",state="correct"} 3' in warm_text
-        assert 'aisbench_accuracy_output_tokens{dataset="LEval_coursera",stat="mean"} 3147.3' in warm_text
-        assert 'aisbench_accuracy_output_tokens{dataset="LEval_coursera",stat="p95"} 1200' in warm_text
-        assert 'aisbench_accuracy_anomalies{dataset="LEval_coursera",kind="truncated_think_max_len"} 1' in warm_text
-        assert 'aisbench_accuracy_anomalies{dataset="LEval_coursera",kind="truncated_think_premature"} 1' in warm_text
-        assert 'aisbench_accuracy_anomalies{dataset="LEval_coursera",kind="repetition_loop"} 0' in warm_text
-
-        status, gpqa_payload = routes[by_stage["accuracy"]].read()
-        assert status == 200
-        gpqa_text = gpqa_payload.decode()
-        assert 'aisbench_accuracy_percent{dataset="GPQA_diamond"} 88.89' in gpqa_text
-        assert 'aisbench_accuracy_questions{dataset="GPQA_diamond",state="total"} 198' in gpqa_text
-        assert 'aisbench_accuracy_questions{dataset="GPQA_diamond",state="correct"} 1' in gpqa_text
-        assert 'aisbench_accuracy_anomalies{dataset="GPQA_diamond",kind="truncated_think_max_len"} 0' in gpqa_text
-        assert 'aisbench_accuracy_anomalies{dataset="GPQA_diamond",kind="truncated_think_premature"} 0' in gpqa_text
     finally:
         deadline.finish()
 
@@ -434,7 +399,7 @@ def test_collector_streams_completed_perf_stages_before_archive_and_dashboard_sh
     (stage_meta / "perf-cold32k-c08.json").write_text(json.dumps({"work_dir": str(active_work)}))
 
     monkeypatch.setattr(collect, "_performance_progress", lambda _g: b'aisbench_perf_stage_info{stage="perf-cold32k-c08",concurrency="8",status="running"} 1\n')
-    payload = collect._performance_metrics(tmp_path / "aisbench-performance-summary.csv", group, lambda: True).decode()
+    payload = collect._performance_metrics(group).decode()
     assert 'aisbench_perf_summary_available 1' in payload
     assert 'aisbench_perf_summary_load_available{concurrency="1",task="cold32k"} 1' in payload
     assert 'aisbench_perf_ttft_median_ms{concurrency="1",task="cold32k"} 3120.5' in payload
@@ -451,48 +416,3 @@ def test_collector_streams_completed_perf_stages_before_archive_and_dashboard_sh
     summary_panel = next(p for p in perf_row["panels"] if p["id"] == 63)
     organize = next(t for t in summary_panel["transformations"] if t["id"] == "organize")
     assert organize["options"]["indexByName"]["ttft_median_ms"] < organize["options"]["indexByName"]["prefill_host"]
-
-
-def test_collector_keeps_archived_perf_groups_visible_during_multigroup_run(tmp_path, monkeypatch):
-    monkeypatch.syspath_prepend(str(REPO))
-    monkeypatch.syspath_prepend(str(DEV))
-    from ai_infra_dev.experiment.orchestration.deadline import ReturnDeadline
-    from ai_infra_dev.experiment import collector as collect
-
-    output = tmp_path / "multigroup"
-    (output / "dcp-2").mkdir(parents=True)
-    (output / "dcp-4").mkdir(parents=True)
-    (output / "run-id").write_text("20261227T213210-1")
-    (output / "deployment.yaml").write_text(yaml.safe_dump({
-        "prefill": {"host": "hidevlab-3-51"},
-        "decode": {"host": "hidevlab-4-52"},
-        "groups": {"dcp-2": {}, "dcp-4": {}},
-        "benchmark": {"tasks": [
-            {"name": "cold32k", "config": "repo:ai_infra_dev/aisbench/perf/cold32k/c01.py",
-             "aisbench_args": ["--mode", "perf", "--batch-size", "1", "--num-prompts", "1"]},
-        ]},
-    }))
-    _archive(output / "dcp-2", {
-        "perf-cold32k-c01/20261227_134500/performances/model/ds.json": json.dumps({
-            "Total Requests": {"total": 1}, "Success Requests": {"total": 1}, "Failed Requests": {"total": 0},
-            "Output Token Throughput": {"total": "37.0 token/s"},
-        }),
-        "perf-cold32k-c01/20261227_134500/performances/model/ds.csv": (
-            "Performance Parameters,Stage,Median,P90,P99,N\n"
-            "TTFT,total,4416.6 ms,4416.6 ms,4416.6 ms,1\n"
-        ),
-    })
-    (output / "dcp-4" / "launch.json").write_text(json.dumps([]))
-    (output / ".active-group").symlink_to("dcp-4")
-    deadline = ReturnDeadline(output, None)
-    try:
-        routes, jobs = collect._register({output}, "127.0.0.1:19120")
-        perf_targets = {item["labels"]["group"]: item["labels"]["endpoint"] for item in jobs["aisbench_perf"]}
-        assert set(perf_targets) == {"dcp-2", "dcp-4"}
-        status, payload = routes[perf_targets["dcp-2"]].read()
-        assert status == 200
-        text = payload.decode()
-        assert 'aisbench_perf_ttft_median_ms{concurrency="1",task="cold32k"} 4416.6' in text
-        assert 'aisbench_perf_output_throughput_tok_s{concurrency="1",task="cold32k"} 37' in text
-    finally:
-        deadline.finish()

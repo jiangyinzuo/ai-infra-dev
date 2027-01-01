@@ -18,17 +18,9 @@ ssh2 suzhou-a3-130
 ssh2 hidevlab-1
 ```
 
-## 运维文档
-
-- [网络连接与代理说明](note/ops/network.md)
-- [批量账号管理（createuser）](note/ops/createuser.md)
-- [NFS 挂载排查](note/ops/nfs.md)
-- [防火墙与双机网络](note/ops/firewalld.md)
-- [129 机器网卡重置配置](note/ops/129机器网卡重置配置.md)
-
 ## 测试与检查
 
-WSL 控制端依赖（系统 Python，无需 venv）：`sudo apt install python3-httpx python3-argcomplete python3-yaml python3-rich python3-pytest`（或 `pip install --break-system-packages`）。
+WSL 控制端依赖（系统 Python，无需 venv）：`sudo apt install python3-httpx python3-argcomplete python3-yaml python3-rich python3-pytest`，DuckDB 账本依赖：`pip install --break-system-packages duckdb`。
 
 ```bash
 python3 -m pytest ai_infra_dev/tests -q
