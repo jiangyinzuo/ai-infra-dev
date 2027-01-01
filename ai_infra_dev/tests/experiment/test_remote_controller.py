@@ -47,7 +47,7 @@ import json
 import sys
 from pathlib import Path
 
-_BLOCKED = ("yaml", "pydantic", "httpx", "argcomplete", "duckdb")
+_BLOCKED = ("yaml", "pydantic", "httpx", "argcomplete", "duckdb", "prometheus_client")
 
 class BlockThirdParty(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path, target=None):

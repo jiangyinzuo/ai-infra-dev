@@ -12,6 +12,17 @@ REPO = Path(__file__).resolve().parents[3]
 DEV = REPO / "ai_infra_dev"
 
 
+def _parse_prom(payload: bytes | str) -> dict[tuple[str, tuple[tuple[str, str], ...]], float]:
+    from prometheus_client.parser import text_string_to_metric_families
+
+    text = payload.decode("utf-8") if isinstance(payload, bytes) else payload
+    return {
+        (sample.name, tuple(sorted(sample.labels.items()))): sample.value
+        for family in text_string_to_metric_families(text)
+        for sample in family.samples
+    }
+
+
 def _output(path, run_id, *, mode="perf"):
     path.mkdir(parents=True)
     (path / "run-id").write_text(run_id)
@@ -132,8 +143,8 @@ def test_collector_switches_groups_and_stops_scraping_finished_runs(tmp_path, mo
         folder = output / group
         folder.mkdir()
         nodes = [
-            {"host": "test-p", "command": ["--host", "192.0.2.1", "--port", "18100"]},
-            {"host": "test-d", "command": ["--host", "192.0.2.2", "--port", "18200"]},
+            {"host": "test-p", "address": "192.0.2.1", "port": 18100},
+            {"host": "test-d", "address": "192.0.2.2", "port": 18200},
         ]
         (folder / "launch.json").write_text(json.dumps(nodes))
     marker.symlink_to("dcp-2")
@@ -214,9 +225,9 @@ def test_history_separates_tasks_with_same_concurrency(tmp_path, monkeypatch):
     from ai_infra_dev.experiment.collector import _performance_summary
 
     summary_rows_list = list(summary_rows(tmp_path)["group"].values())
-    series = _performance_summary("group", summary_rows_list).decode().splitlines()
-    assert 'aisbench_perf_total_requests{concurrency="2",task="long"} 40' in series
-    assert 'aisbench_perf_total_requests{concurrency="2",task="short"} 2' in series
+    parsed = _parse_prom(_performance_summary("group", summary_rows_list))
+    assert parsed[("aisbench_perf_total_requests", (("concurrency", "2"), ("task", "long")))] == 40.0
+    assert parsed[("aisbench_perf_total_requests", (("concurrency", "2"), ("task", "short")))] == 2.0
     (group / 'benchmark-results.json').write_text('{"perf-extra-c02":{"expected":8}}')
     counts = group_results(group, 'auto', {'tasks': tasks}, summary_rows(tmp_path)['group'])
     assert counts['long']['complete_requests'] == 40
@@ -254,8 +265,8 @@ def test_history_and_metrics_retain_native_loads(tmp_path, monkeypatch):
     assert counts['batch']['complete_concurrencies'] == [4]
     assert counts['unknown']['completed_with_unknown_concurrency'] is True
     assert counts['unknown']['complete_requests'] == 9
-    series = _performance_summary(group.name, list(rows.values())).decode().splitlines()
-    assert 'aisbench_perf_total_requests{concurrency="",task="unknown",stage="perf-unknown-cauto"} 9' in series
+    parsed = _parse_prom(_performance_summary(group.name, list(rows.values())))
+    assert parsed[("aisbench_perf_total_requests", (("concurrency", ""), ("stage", "perf-unknown-cauto"), ("task", "unknown")))] == 9.0
 
 
 def test_history_recovers_gpqa_kind_from_persisted_input_and_results(tmp_path, monkeypatch):
@@ -357,13 +368,26 @@ def test_collector_scrapes_live_accuracy_and_memcache_without_archived_stages(tm
         assert status == 200
         # Regression guard: experiment status dropped --total; collector must only pass --stage.
         assert status_calls == [(group, "accuracy", ("--stage", "accuracy-leval-hit"))]
-        live_text = live_payload.decode()
-        assert 'aisbench_accuracy_questions{dataset="LEval_coursera",state="total"} 45' in live_text
-        assert 'aisbench_accuracy_questions{dataset="LEval_coursera",state="completed"} 30' in live_text
-        assert 'aisbench_accuracy_percent{dataset="LEval_coursera"} 84.44' in live_text
-        assert 'aisbench_accuracy_anomalies{dataset="LEval_coursera",kind="truncated_think_max_len"} 1' in live_text
-        assert 'aisbench_accuracy_anomalies{dataset="LEval_coursera",kind="truncated_think_premature"} 1' in live_text
-        assert 'aisbench_accuracy_anomalies{dataset="LEval_coursera",kind="garbled"} 1' in live_text
+        live_metrics = _parse_prom(live_payload)
+        assert live_metrics[("aisbench_accuracy_questions", (("dataset", "LEval_coursera"), ("state", "total")))] == 45.0
+        assert live_metrics[("aisbench_accuracy_questions", (("dataset", "LEval_coursera"), ("state", "completed")))] == 30.0
+        assert live_metrics[("aisbench_accuracy_percent", (("dataset", "LEval_coursera"),))] == 84.44
+        assert live_metrics[("aisbench_accuracy_anomalies", (("dataset", "LEval_coursera"), ("kind", "truncated_think_max_len")))] == 1.0
+        assert live_metrics[("aisbench_accuracy_anomalies", (("dataset", "LEval_coursera"), ("kind", "truncated_think_premature")))] == 1.0
+        assert live_metrics[("aisbench_accuracy_anomalies", (("dataset", "LEval_coursera"), ("kind", "garbled")))] == 1.0
+        assert not any(name.startswith("aisbench_gpqa_") for name, _ in live_metrics)
+
+        # GPQA flat status report also emits only aisbench_accuracy_* (no legacy aisbench_gpqa_*).
+        monkeypatch.setattr(collect, "_status", lambda *_a, **_kw: {
+            "total": 198, "completed": 50, "successful": 49, "correct": 45, "failed": 1,
+            "accuracy_percent": 91.84,
+            "integrity": {"counts": {"truncated_think_max_len": 2}, "output_tokens": {"mean": 1200.5}},
+            "observed_at": "2026-12-27T05:00:00+00:00",
+        })
+        gpqa_metrics = _parse_prom(collect._progress(group, "accuracy"))
+        assert gpqa_metrics[("aisbench_accuracy_questions", (("dataset", "GPQA_diamond"), ("state", "correct")))] == 45.0
+        assert gpqa_metrics[("aisbench_accuracy_percent", (("dataset", "GPQA_diamond"),))] == 91.84
+        assert not any(name.startswith("aisbench_gpqa_") for name, _ in gpqa_metrics)
     finally:
         deadline.finish()
 
@@ -398,15 +422,18 @@ def test_collector_streams_completed_perf_stages_before_archive_and_dashboard_sh
     (active_work / "20261227_134600" / "performances" / "vllm-api-stream-chat" / "tmp").mkdir(parents=True)
     (stage_meta / "perf-cold32k-c08.json").write_text(json.dumps({"work_dir": str(active_work)}))
 
-    monkeypatch.setattr(collect, "_performance_progress", lambda _g: b'aisbench_perf_stage_info{stage="perf-cold32k-c08",concurrency="8",status="running"} 1\n')
-    payload = collect._performance_metrics(group).decode()
-    assert 'aisbench_perf_summary_available 1' in payload
-    assert 'aisbench_perf_summary_load_available{concurrency="1",task="cold32k"} 1' in payload
-    assert 'aisbench_perf_ttft_median_ms{concurrency="1",task="cold32k"} 3120.5' in payload
-    assert 'aisbench_perf_tpot_median_ms{concurrency="1",task="cold32k"} 21.4' in payload
-    assert 'aisbench_perf_output_throughput_tok_s{concurrency="1",task="cold32k"} 45.6' in payload
-    assert 'concurrency="8",task="cold32k"' not in payload
-    assert 'aisbench_perf_stage_info{stage="perf-cold32k-c08",concurrency="8",status="running"} 1' in payload
+    monkeypatch.setattr(collect, "_status", lambda *_args, **_kw: {
+        "stage": "perf-cold32k-c08", "concurrency": 8, "status": "running", "total": 8, "completed": 3,
+    })
+    metrics = _parse_prom(collect._performance_metrics(group))
+    assert metrics[("aisbench_perf_summary_available", ())] == 1.0
+    assert metrics[("aisbench_perf_summary_load_available", (("concurrency", "1"), ("task", "cold32k")))] == 1.0
+    assert metrics[("aisbench_perf_ttft_median_ms", (("concurrency", "1"), ("task", "cold32k")))] == 3120.5
+    assert metrics[("aisbench_perf_tpot_median_ms", (("concurrency", "1"), ("task", "cold32k")))] == 21.4
+    assert metrics[("aisbench_perf_output_throughput_tok_s", (("concurrency", "1"), ("task", "cold32k")))] == 45.6
+    assert ("aisbench_perf_summary_load_available", (("concurrency", "8"), ("task", "cold32k"))) not in metrics
+    assert metrics[("aisbench_perf_stage_info", (("concurrency", "8"), ("stage", "perf-cold32k-c08"), ("status", "running")))] == 1.0
+    assert metrics[("aisbench_perf_requests", (("concurrency", "8"), ("stage", "perf-cold32k-c08"), ("state", "completed")))] == 3.0
 
     dashboard = json.loads((REPO / "observability/grafana/dashboards/pd-overview.json").read_text(encoding="utf-8"))
     top_panels = {panel["id"]: panel for panel in dashboard["panels"]}

@@ -20,7 +20,7 @@ ssh2 hidevlab-1
 
 ## 测试与检查
 
-WSL 控制端依赖（系统 Python，无需 venv）：`sudo apt install python3-httpx python3-argcomplete python3-yaml python3-rich python3-pytest`，DuckDB 账本依赖：`pip install --break-system-packages duckdb`。
+WSL 控制端依赖（系统 Python，无需 venv）：`sudo apt install python3-httpx python3-argcomplete python3-yaml python3-rich python3-prometheus-client python3-pytest`，DuckDB 账本依赖：`pip install --break-system-packages duckdb`。
 
 ```bash
 python3 -m pytest ai_infra_dev/tests -q

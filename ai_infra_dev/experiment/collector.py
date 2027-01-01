@@ -2,6 +2,8 @@
 
 Historical/completed experiment results are NOT re-scraped into Prometheus;
 use ``experiment results`` (local DuckDB ledger) for cross-run history analysis.
+Imports ``prometheus_client`` lazily so remote pure-stdlib controllers never
+require third-party packages.
 """
 
 from __future__ import annotations
@@ -24,7 +26,7 @@ from functools import partial
 from ipaddress import IPv4Address
 from typing import Any
 
-from ai_infra_dev.aisbench.plan import perf_stage_parts, stage_kind, stages, tasks
+from ai_infra_dev.aisbench.plan import perf_stage_parts, stage_kind, tasks
 from ai_infra_dev.aisbench.summary import stage_row as _live_perf_stage_row
 from ai_infra_dev.common.remote import REPO_ROOT
 from ai_infra_dev.common.yaml_compat import YAMLError
@@ -34,10 +36,46 @@ from ai_infra_dev.experiment.orchestration.run_registry import (
     registered_runs,
     state_dir,
 )
-from ai_infra_dev.experiment.orchestration.run_source import accuracy_input, gpqa_result
 from ai_infra_dev.experiment.records import launch_services, read_object
 from ai_infra_dev.experiment.remote_process import on_host
 from ai_infra_dev.experiment.topology import backend_roles, client_role
+
+
+class _Gauges:
+    """Collect gauge samples and serialize via official prometheus_client."""
+
+    def __init__(self) -> None:
+        self._samples: dict[str, list[tuple[dict[str, str], float]]] = {}
+
+    def add(self, name: str, value: float | int, labels: Mapping[str, str] | None = None, **extra: str) -> None:
+        merged = {**(labels or {}), **extra}
+        self._samples.setdefault(name, []).append((merged, float(value)))
+
+    def encode(self) -> bytes:
+        if not self._samples:
+            return b""
+        try:
+            from prometheus_client import CollectorRegistry, generate_latest
+            from prometheus_client.metrics_core import Metric
+        except ImportError as error:
+            raise RuntimeError(
+                "未安装 prometheus_client。请在 WSL 控制端执行：sudo apt install python3-prometheus-client"
+            ) from error
+
+        families = []
+        for name, entries in self._samples.items():
+            family = Metric(name, "", "gauge")
+            for labels, value in entries:
+                family.add_sample(name, labels, value)
+            families.append(family)
+
+        class _StaticCollector:
+            def collect(self):
+                return iter(families)
+
+        registry = CollectorRegistry(auto_describe=False)
+        registry.register(_StaticCollector())
+        return generate_latest(registry)
 
 
 def _read(*command: str, timeout: int = 5) -> bytes:
@@ -45,13 +83,10 @@ def _read(*command: str, timeout: int = 5) -> bytes:
                           timeout=timeout, check=True).stdout
 
 
-def _metrics(node: dict) -> bytes:
-    if "address" in node:
-        address, port = node["address"], node["port"]
-    else:  # Historical launch.json only recorded the command.
-        argv = node["command"]
-        address, port = argv[argv.index("--host") + 1], argv[argv.index("--port") + 1]
-    return _remote_metrics(node["host"], IPv4Address(address), int(port), container=node.get("container"))
+def _metrics(node: Mapping[str, Any]) -> bytes:
+    return _remote_metrics(
+        node["host"], IPv4Address(node["address"]), int(node["port"]), container=node.get("container")
+    )
 
 
 def _remote_metrics(host: str, address: IPv4Address, port: int, *, timeout: int = 8, container: str | None = None) -> bytes:
@@ -63,13 +98,9 @@ def _remote_metrics(host: str, address: IPv4Address, port: int, *, timeout: int 
     return _read(*on_host(host, *command), timeout=timeout)
 
 
-def _status(group_dir: pathlib.Path, mode: str, *options: str) -> dict:
+def _status(group_dir: pathlib.Path, mode: str, *options: str) -> dict[str, Any]:
     return json.loads(_read(sys.executable, "-B", str(REPO_ROOT), "experiment", "status",
                             str(group_dir), "--mode", mode, *options, timeout=35))
-
-
-def _prom_label(value: str) -> str:
-    return json.dumps(value, ensure_ascii=False)
 
 
 def _accuracy_score_value(metrics: Any) -> float | None:
@@ -85,116 +116,74 @@ def _accuracy_score_value(metrics: Any) -> float | None:
     return None
 
 
-def _render_accuracy_lines(
+def _add_accuracy_samples(
+    gauges: _Gauges,
     dataset: str,
     *,
-    counts: dict[str, int] | None = None,
+    counts: Mapping[str, int] | None = None,
     accuracy: float | None = None,
-    anomalies: dict[str, int] | None = None,
-    output_tokens: dict[str, float | int] | None = None,
+    anomalies: Mapping[str, int] | None = None,
+    output_tokens: Mapping[str, float | int] | None = None,
     observed_at: str | None = None,
-    emit_legacy_gpqa: bool = False,
-    declared_types: set[str] | None = None,
-) -> list[str]:
-    ds_label = f"dataset={_prom_label(dataset)}"
-    rows: list[str] = []
-    seen = declared_types if declared_types is not None else set()
-
-    def declare(metric: str) -> None:
-        if metric not in seen:
-            seen.add(metric)
-            rows.append(f"# TYPE {metric} gauge")
-
-    if counts:
-        declare("aisbench_accuracy_questions")
-        rows.extend(f'aisbench_accuracy_questions{{{ds_label},state="{state}"}} {int(value)}'
-                    for state, value in counts.items())
+) -> None:
+    for state, value in (counts or {}).items():
+        gauges.add("aisbench_accuracy_questions", int(value), dataset=dataset, state=state)
     if accuracy is not None:
-        declare("aisbench_accuracy_percent")
-        rows.append(f"aisbench_accuracy_percent{{{ds_label}}} {float(accuracy)}")
-    if anomalies:
-        declare("aisbench_accuracy_anomalies")
-        rows.extend(f'aisbench_accuracy_anomalies{{{ds_label},kind="{kind}"}} {int(value)}'
-                    for kind, value in anomalies.items())
-    if output_tokens:
-        declare("aisbench_accuracy_output_tokens")
-        rows.extend(f'aisbench_accuracy_output_tokens{{{ds_label},stat="{stat}"}} {value}'
-                    for stat, value in output_tokens.items() if type(value) in (int, float) and math.isfinite(value))
+        gauges.add("aisbench_accuracy_percent", accuracy, dataset=dataset)
+    for kind, value in (anomalies or {}).items():
+        gauges.add("aisbench_accuracy_anomalies", int(value), dataset=dataset, kind=kind)
+    for stat, value in (output_tokens or {}).items():
+        if type(value) in (int, float) and math.isfinite(value):
+            gauges.add("aisbench_accuracy_output_tokens", value, dataset=dataset, stat=stat)
     if observed_at:
-        ts = datetime.fromisoformat(observed_at).timestamp()
-        declare("aisbench_accuracy_observed_timestamp_seconds")
-        rows.append(f"aisbench_accuracy_observed_timestamp_seconds{{{ds_label}}} {ts}")
-    if emit_legacy_gpqa:
-        if counts:
-            declare("aisbench_gpqa_questions")
-            rows.extend(f'aisbench_gpqa_questions{{state="{state}"}} {int(value)}'
-                        for state, value in counts.items())
-        if accuracy is not None:
-            declare("aisbench_gpqa_accuracy_percent")
-            rows.append(f"aisbench_gpqa_accuracy_percent {float(accuracy)}")
-        if observed_at:
-            ts = datetime.fromisoformat(observed_at).timestamp()
-            declare("aisbench_gpqa_prediction_timestamp_seconds")
-            rows.append(f"aisbench_gpqa_prediction_timestamp_seconds {ts}")
-    return rows
+        gauges.add("aisbench_accuracy_observed_timestamp_seconds",
+                   datetime.fromisoformat(observed_at).timestamp(), dataset=dataset)
 
 
-def _progress(group_dir: pathlib.Path, total: int | None, stage: str) -> bytes:
+def _progress(group_dir: pathlib.Path, stage: str) -> bytes:
     report = _status(group_dir, "accuracy", "--stage", stage)
-    declared: set[str] = set()
+    gauges = _Gauges()
+    observed_at = report.get("observed_at")
     if "correct" in report:
-        states = ("total", "completed", "successful", "correct", "failed")
-        counts = {state: int(report[state]) for state in states if report.get(state) is not None}
+        counts = {
+            state: int(report[state])
+            for state in ("total", "completed", "successful", "correct", "failed")
+            if report.get(state) is not None
+        }
         accuracy = report.get("accuracy_percent")
         integrity_info = report.get("integrity") or {}
-        rows = _render_accuracy_lines(
-            "GPQA_diamond",
-            counts=counts,
+        _add_accuracy_samples(
+            gauges, "GPQA_diamond", counts=counts,
             accuracy=float(accuracy) if accuracy is not None else None,
             anomalies=integrity_info.get("counts"),
             output_tokens=integrity_info.get("output_tokens"),
-            observed_at=report.get("observed_at"),
-            emit_legacy_gpqa=True,
-            declared_types=declared,
+            observed_at=observed_at,
         )
-        return ("\n".join(rows) + "\n").encode()
+        return gauges.encode()
 
-    datasets = report.get("datasets") or {}
-    scores = report.get("scores") or {}
-    expected = report.get("total") if report.get("total") is not None else total
-    observed_at = report.get("observed_at")
-    seen_datasets: dict[str, dict] = {name: dict(info) for name, info in datasets.items()}
-    for key, metrics in scores.items():
-        ds_name = key.rsplit("/", 1)[-1]
-        seen_datasets.setdefault(ds_name, {})["scores"] = metrics
-    if not seen_datasets:
-        fallback_name = stage.removeprefix("accuracy-") if stage.startswith("accuracy-") else stage
-        seen_datasets[fallback_name] = {}
+    datasets = {name: dict(info) for name, info in (report.get("datasets") or {}).items()}
+    for key, metrics in (report.get("scores") or {}).items():
+        datasets.setdefault(key.rsplit("/", 1)[-1], {})["scores"] = metrics
+    if not datasets:
+        datasets[stage.removeprefix("accuracy-") if stage.startswith("accuracy-") else stage] = {}
 
-    rows = []
-    for ds_name, info in sorted(seen_datasets.items()):
-        counts = {}
-        if expected is not None:
-            counts["total"] = int(expected)
+    expected = report.get("total")
+    for ds_name, info in sorted(datasets.items()):
+        counts: dict[str, int] = {"total": int(expected)} if expected is not None else {}
         for state in ("completed", "successful", "failed"):
             if info.get(state) is not None:
                 counts[state] = int(info[state])
         accuracy = _accuracy_score_value(info.get("scores"))
-        if accuracy is not None and 0 <= accuracy <= 100:
-            denom = counts.get("completed") or counts.get("total")
-            if denom:
-                counts["correct"] = round(accuracy * denom / 100)
+        if accuracy is not None and 0 <= accuracy <= 100 and (denom := counts.get("completed") or counts.get("total")):
+            counts["correct"] = round(accuracy * denom / 100)
         integrity_info = info.get("integrity") or {}
-        rows.extend(_render_accuracy_lines(
-            ds_name,
-            counts=counts or None,
-            accuracy=accuracy,
+        _add_accuracy_samples(
+            gauges, ds_name, counts=counts or None, accuracy=accuracy,
             anomalies=integrity_info.get("counts"),
             output_tokens=integrity_info.get("output_tokens"),
             observed_at=observed_at,
-            declared_types=declared,
-        ))
-    return ("\n".join(rows) + "\n").encode() if rows else b""
+        )
+    return gauges.encode()
 
 
 def _live_performance_rows(group_dir: pathlib.Path) -> list[dict[str, Any]]:
@@ -206,23 +195,18 @@ def _live_performance_rows(group_dir: pathlib.Path) -> list[dict[str, Any]]:
     for path in sorted(metadata_dir.glob("perf*.json")):
         try:
             metadata = json.loads(path.read_text(encoding="utf-8"))
+            work_dir = metadata.get("work_dir")
+            if isinstance(work_dir, str) and work_dir:
+                if row := _live_perf_stage_row(group_dir.name, pathlib.Path(work_dir)):
+                    rows.append(row)
         except (OSError, ValueError):
             continue
-        work_dir = metadata.get("work_dir")
-        if not isinstance(work_dir, str) or not work_dir:
-            continue
-        try:
-            row = _live_perf_stage_row(group_dir.name, pathlib.Path(work_dir))
-        except (OSError, ValueError):
-            continue
-        if row is not None:
-            rows.append(row)
     return rows
 
 
-def _performance_summary(group: str, rows: Sequence[Mapping[str, Any]]) -> bytes:
-    samples: dict[str, list[tuple[str, float]]] = {}
-    loads: dict[str, bool] = {}
+def _add_performance_summary(gauges: _Gauges, group: str, rows: Sequence[Mapping[str, Any]]) -> None:
+    loads: dict[tuple[tuple[str, str], ...], bool] = {}
+    metric_entries: dict[str, list[tuple[dict[str, str], float]]] = {}
 
     for row in rows:
         if row.get("group") != group:
@@ -231,14 +215,15 @@ def _performance_summary(group: str, rows: Sequence[Mapping[str, Any]]) -> bytes
         concurrency = "" if raw_concurrency is None else str(raw_concurrency)
         if concurrency and not concurrency.isdecimal():
             continue
-        labels = f'concurrency="{concurrency}"'
+        labels: dict[str, str] = {"concurrency": concurrency}
         if task := row.get("task"):
-            labels += f",task={json.dumps(str(task), ensure_ascii=False)}"
+            labels["task"] = str(task)
         if (stage := row.get("stage")) and (load := perf_stage_parts(str(stage))) and load[1] is None:
-            labels += f",stage={json.dumps(str(stage), ensure_ascii=False)}"
-        if labels in loads:
+            labels["stage"] = str(stage)
+        label_key = tuple(sorted(labels.items()))
+        if label_key in loads:
             continue
-        loads[labels] = False
+        loads[label_key] = False
         for column, value in row.items():
             if column in {"group", "task", "concurrency", "stage"} or value in (None, ""):
                 continue
@@ -249,54 +234,53 @@ def _performance_summary(group: str, rows: Sequence[Mapping[str, Any]]) -> bytes
             except (TypeError, ValueError):
                 continue
             if math.isfinite(number):
-                samples.setdefault(f"aisbench_perf_{column}", []).append((labels, number))
-                loads[labels] = True
+                metric_entries.setdefault(f"aisbench_perf_{column}", []).append((labels, number))
+                loads[label_key] = True
 
-    lines = ["# TYPE aisbench_perf_summary_available gauge", f"aisbench_perf_summary_available {int(bool(loads))}"]
-    if loads:
-        lines.append("# TYPE aisbench_perf_summary_load_available gauge")
-        lines.extend(f"aisbench_perf_summary_load_available{{{labels}}} {int(available)}"
-                     for labels, available in loads.items())
-    for metric, values in sorted(samples.items()):
-        lines.append(f"# TYPE {metric} gauge")
-        lines.extend(f"{metric}{{{labels}}} {value:.15g}" for labels, value in values)
-    return ("\n".join(lines) + "\n").encode()
+    gauges.add("aisbench_perf_summary_available", int(bool(loads)))
+    for label_key, available in loads.items():
+        gauges.add("aisbench_perf_summary_load_available", int(available), dict(label_key))
+    for metric, entries in sorted(metric_entries.items()):
+        for labels, number in entries:
+            gauges.add(metric, number, labels)
 
 
-def _performance_progress(group_dir: pathlib.Path) -> bytes:
+def _performance_summary(group: str, rows: Sequence[Mapping[str, Any]]) -> bytes:
+    gauges = _Gauges()
+    _add_performance_summary(gauges, group, rows)
+    return gauges.encode()
+
+
+def _add_performance_progress(gauges: _Gauges, group_dir: pathlib.Path) -> None:
     report = _status(group_dir, "perf")
-    labels = {"stage": report.get("stage") or "", "concurrency": str(report.get("concurrency") or "")}
-    context = ",".join(f"{key}={json.dumps(value, ensure_ascii=False)}" for key, value in labels.items())
-    status = json.dumps(report["status"], ensure_ascii=False)
-    lines = ["# TYPE aisbench_perf_stage_info gauge", "# TYPE aisbench_perf_requests gauge",
-             "# TYPE aisbench_perf_observed_timestamp_seconds gauge",
-             f"aisbench_perf_stage_info{{{context},status={status}}} 1"]
+    base = {"stage": str(report.get("stage") or ""), "concurrency": str(report.get("concurrency") or "")}
+    gauges.add("aisbench_perf_stage_info", 1, base, status=str(report["status"]))
     for state in ("total", "completed", "successful", "failed", "posted", "received"):
         if (value := report.get(state)) is not None:
-            lines.append(f'aisbench_perf_requests{{{context},state="{state}"}} {int(value)}')
+            gauges.add("aisbench_perf_requests", int(value), base, state=state)
     if timestamp := report.get("observed_at"):
-        value = datetime.fromisoformat(timestamp).timestamp()
-        lines.append(f"aisbench_perf_observed_timestamp_seconds{{{context}}} {value}")
-    return ("\n".join(lines) + "\n").encode()
+        gauges.add("aisbench_perf_observed_timestamp_seconds",
+                   datetime.fromisoformat(timestamp).timestamp(), base)
 
 
-def _active_stage(group_dir: pathlib.Path, fallback: str | None) -> str | None:
+def _active_stage(group_dir: pathlib.Path) -> str | None:
     try:
-        return (group_dir / ".active-stage").read_text().strip()
+        return (group_dir / ".active-stage").read_text(encoding="utf-8").strip() or None
     except FileNotFoundError:
-        return fallback
+        return None
 
 
 def _performance_metrics(group_dir: pathlib.Path) -> bytes:
     live_rows = _live_performance_rows(group_dir)
-    completed = _performance_summary(group_dir.name, live_rows)
+    gauges = _Gauges()
+    _add_performance_summary(gauges, group_dir.name, live_rows)
     try:
-        return completed + _performance_progress(group_dir)
+        _add_performance_progress(gauges, group_dir)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         if not live_rows:
             raise
         print(f"{group_dir}: {error}", file=sys.stderr, flush=True)
-        return completed
+    return gauges.encode()
 
 
 @dataclass
@@ -372,16 +356,14 @@ def _register_run(
     if current_group not in config["groups"]:
         return
 
-    run_id = (output / "run-id").read_text().strip()
-    benchmark = config["benchmark"]
-    has_perf = any(task["kind"] == "perf" for task in tasks(benchmark))
-    fallback_accuracy = "accuracy" if benchmark.get("tasks") is None else None
-    plan = {stage.id: stage for stage in stages(benchmark)} if "tasks" in benchmark else {}
+    run_id = (output / "run-id").read_text(encoding="utf-8").strip()
+    has_perf = any(task["kind"] == "perf" for task in tasks(config["benchmark"]))
     hosts = {f"{role}_host": config[role]["host"] for role in backend_roles(config)}
     model_path = next((config[role].get("model") for role in backend_roles(config) if config.get(role, {}).get("model")), None)
     model = pathlib.Path(model_path).name if isinstance(model_path, str) and model_path else config.get("served_model")
     model_label = {"model": str(model)} if model else {}
     site = config[client_role(config)]["host"].partition("-")[0]
+    # Keep "Hidevlab" casing aligned with static observability/targets/{vllm,node}.json.
     if site == "hidevlab":
         site = "Hidevlab"
 
@@ -425,40 +407,15 @@ def _register_run(
         routes[endpoint] = _Scrape(endpoint, partial(_metrics, node), 55, active)
         target("vllm", endpoint, node["host"], role=role)
 
-    accuracy_stage = _active_stage(group_dir, fallback_accuracy)
-    if accuracy_stage and stage_kind(accuracy_stage) == "accuracy":
-        spec = plan.get(accuracy_stage)
-        total = None
-        input_path = accuracy_input(group_dir, accuracy_stage)
-        if input_path.is_file():
-            total = read_object(input_path).get("expected")
-        else:
-            result = read_object(group_dir / "benchmark-results.json").get(accuracy_stage, {})
-            if (spec and spec.gpqa_dataset) or gpqa_result(result):
-                total = result.get("expected") or result.get("expected_questions")
-            elif spec is not None and spec.num_prompts is not None:
-                total = spec.num_prompts
-        is_known_stage = (
-            total is not None
-            or spec is not None
-            or (group_dir / ".stage-metadata" / f"{accuracy_stage}.json").is_file()
-        )
-        if is_known_stage:
-            expected_total = int(total) if total is not None else None
+    current_stage = _active_stage(group_dir)
+    if current_stage and stage_kind(current_stage) == "accuracy":
+        def active_accuracy(stage: str = current_stage) -> bool:
+            return active() and _active_stage(group_dir) == stage
 
-            def active_accuracy(stage: str = accuracy_stage) -> bool:
-                return active() and _active_stage(group_dir, fallback_accuracy) == stage
+        endpoint = f"/aisbench/{key}" if current_stage == "accuracy" else f"/aisbench/{key}/{current_stage}"
+        routes[endpoint] = _Scrape(endpoint, partial(_progress, group_dir, current_stage), 115, active_accuracy)
+        target("aisbench", endpoint, run_id, stage=current_stage)
 
-            endpoint = f"/aisbench/{key}" if accuracy_stage == "accuracy" else f"/aisbench/{key}/{accuracy_stage}"
-            routes[endpoint] = _Scrape(
-                endpoint,
-                partial(_progress, group_dir, expected_total, accuracy_stage),
-                115,
-                active_accuracy,
-            )
-            target("aisbench", endpoint, run_id, stage=accuracy_stage)
-
-    current_stage = _active_stage(group_dir, None) if has_perf else None
     if has_perf and (current_stage is None or stage_kind(current_stage) == "perf"):
         endpoint = f"/aisbench-perf/{key}/live"
         routes[endpoint] = _Scrape(endpoint, partial(_performance_metrics, group_dir), 30, active)
