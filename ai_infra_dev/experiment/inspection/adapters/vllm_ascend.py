@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from ai_infra_dev.dev.serve_config.native import render_scenario
+from ai_infra_dev.common.vllm_config import render_scenario
 from ai_infra_dev.common.remote import REPO_ROOT
 
 from ...deployment import ascend_worktree, core_worktree

@@ -1,5 +1,7 @@
 """Read tiny-random model presets and build their vLLM CLI arguments."""
 
+from __future__ import annotations
+
 import json
 from pathlib import Path
 
@@ -23,8 +25,12 @@ def validate_tiny_preset(preset: dict, path: Path | str) -> dict:
 
 def tiny_model_args(preset: dict) -> list[str]:
     return [
-        "--served-model-name", preset["served_model_name"],
-        "--load-format", preset["load_format"],
-        "--dtype", preset["dtype"],
-        "--hf-overrides", json.dumps(preset["hf_overrides"]),
+        "--served-model-name",
+        preset["served_model_name"],
+        "--load-format",
+        preset["load_format"],
+        "--dtype",
+        preset["dtype"],
+        "--hf-overrides",
+        json.dumps(preset["hf_overrides"]),
     ]

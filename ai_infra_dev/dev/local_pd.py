@@ -18,8 +18,7 @@ if __name__ == "__main__":
     if _root not in sys.path:
         sys.path.insert(0, _root)
 
-from ai_infra_dev.dev.serve_config.native import render_scenario
-from ai_infra_dev.dev.serve_config.parallelism import device_count, parallelism
+from ai_infra_dev.common.vllm_config import device_count, parallelism, render_scenario
 from ai_infra_dev.dev.serve_resources import device_visibility_variable, parse_npu_ids
 from ai_infra_dev.dev.tiny_random import tiny_model_args
 

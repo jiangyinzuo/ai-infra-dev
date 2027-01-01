@@ -40,26 +40,30 @@ class _FakeFollowProcess:
 
 
 def test_execute_modules_work_without_pyyaml_or_pkl_cli(tmp_path):
-    """Verify the entire remote execute path runs on pure Python stdlib without PyYAML or pkl."""
+    """Verify the entire remote execute path runs on pure Python stdlib without third-party packages."""
     script = f"""
 import importlib.abc
 import json
 import sys
 from pathlib import Path
 
-class BlockYaml(importlib.abc.MetaPathFinder):
+_BLOCKED = ("yaml", "pydantic", "httpx", "argcomplete")
+
+class BlockThirdParty(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path, target=None):
-        if fullname == "yaml" or fullname.startswith("yaml."):
-            raise ImportError("PyYAML blocked for stdlib test")
+        if any(fullname == name or fullname.startswith(f"{{name}}.") for name in _BLOCKED):
+            raise ImportError(f"{{fullname}} blocked for stdlib test")
         return None
 
-sys.meta_path.insert(0, BlockYaml())
+sys.meta_path.insert(0, BlockThirdParty())
 sys.path[:0] = [{str(DEV)!r}, {str(REPO)!r}]
 
 from ai_infra_dev.experiment.deployment import load_snapshot
 from ai_infra_dev.experiment.orchestration import benchmark, deadline, remote_controller, remote_state_probe, results, run, run_source, status
+from ai_infra_dev.experiment.vllm_ascend import deploy
 from ai_infra_dev.common.yaml_compat import YAMLError, dump_json_yaml, safe_dump, safe_load
-from ai_infra_dev.dev.serve_config.native import render_scenario, scenario_file
+from ai_infra_dev.common.vllm_config import render_scenario, scenario_file
+from ai_infra_dev.dev.tiny_random import tiny_model_args
 
 tmp = Path({str(tmp_path)!r})
 manifest = tmp / "deployment.yaml"
@@ -78,6 +82,8 @@ rendered = render_scenario({{"tensor-parallel-size": 2, "enforce-eager": True}})
 assert json.loads(rendered)["enforce-eager"] is True
 parsed, raw = scenario_file({{"block-size": 128}}, tmp)
 assert parsed == {{"block-size": 128}} and json.loads(raw)["block-size"] == 128
+assert tiny_model_args({{"served_model_name": "m", "load_format": "dummy", "dtype": "auto", "hf_overrides": {{"a": 1}}}})[0] == "--served-model-name"
+assert callable(deploy.services)
 assert run_source._deployment(tmp)["served_model"] == "glm"
 assert safe_load(safe_dump({{"a": 1}})) == {{"a": 1}}
 assert YAMLError is json.JSONDecodeError

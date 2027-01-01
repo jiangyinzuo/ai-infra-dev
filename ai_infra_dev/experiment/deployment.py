@@ -6,7 +6,6 @@ from pathlib import Path
 
 from ai_infra_dev.aisbench.plan import stages
 from ai_infra_dev.common.pkl_config import evaluate
-from ai_infra_dev.dev.tiny_random import read_tiny_preset
 
 from .coordinators import DEFAULT_COORDINATOR, EXAMPLE_PROXY, coordinator_spec
 from .image_selection import BuildIterator, HostProber, resolve_deployment_images
@@ -58,6 +57,8 @@ def load_deployment(
                     group["coordinator"] = EXAMPLE_PROXY
         _check_deployment(config, manifest.parent)
         if preset := config.pop("tiny_random"):
+            from ai_infra_dev.dev.tiny_random import read_tiny_preset
+
             config["tiny_random"] = read_tiny_preset(_tiny_preset_path(manifest.parent, preset))
             config["served_model"] = config["tiny_random"]["served_model_name"]
         resolve_deployment_images(

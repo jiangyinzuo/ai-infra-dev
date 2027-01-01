@@ -1,15 +1,117 @@
-function render(recipe: Typed): String = new JsonRenderer { omitNullProperties = false }.renderDocument(fields(recipe.toDynamic()))
+module ServeSchema
 
-local function fields(recipe: Dynamic): Dynamic = new Dynamic {
-  runtime_dir = recipe.getPropertyOrNull("runtime_dir")
-  model_path = recipe.getPropertyOrNull("model_path")
-  devices = recipe.getPropertyOrNull("devices")
-  serve = recipe.getPropertyOrNull("serve")
-  prefill = recipe.getPropertyOrNull("prefill")
-  decode = recipe.getPropertyOrNull("decode")
-  proxy = recipe.getPropertyOrNull("proxy")
-  platform = recipe.getPropertyOrNull("platform")
-  role_env = recipe.getPropertyOrNull("role_env")
-  tiny_random = recipe.getPropertyOrNull("tiny_random")
-  env = recipe.getPropertyOrNull("env") ?? new Mapping {}
+typealias NonBlank = String(!isBlank)
+typealias Port = Int(this >= 1, this <= 65535)
+typealias Positive = Int(this > 0)
+typealias Platform = "cuda" | "ascend"
+typealias RuntimeDir = String(!contains("\u{0}"), startsWith("/") || startsWith("~/"))
+typealias EnvKey = String(!isEmpty, !contains("="), !contains("\u{0}"))
+typealias EnvVal = String(!contains("\u{0}"))
+typealias EnvMap = Mapping<EnvKey, EnvVal>
+typealias Devices = Positive | Listing<Int(this >= 0)>(!isEmpty, isDistinct) | List<Int(this >= 0)>(!isEmpty, isDistinct)
+
+const local function positiveInt(config: Dynamic, key: String): Positive =
+  config.getPropertyOrNull(key) ?? 1
+
+const local function roleDevices(config: Dynamic): Positive =
+  let (tp = positiveInt(config, "tensor-parallel-size"))
+  let (dp = positiveInt(config, "data-parallel-size"))
+  let (pp = positiveInt(config, "pipeline-parallel-size"))
+  let (pcp = positiveInt(config, "prefill-context-parallel-size"))
+  let (dcp = positiveInt(config, "decode-context-parallel-size"))
+    if (pcp == 1 && tp % dcp != 0)
+      throw("TP=\(tp) 必须能被 DCP=\(dcp) 整除")
+    else if (pcp > 1 && dcp != 1 && dcp != pcp && dcp != tp * pcp)
+      throw("PCP=\(pcp) 时 DCP=\(dcp) 必须为 1、PCP 或 TP×PCP")
+    else
+      tp * pp * pcp * dp
+
+const local function checkDeviceCount(devices: Devices, expected: Positive): Boolean =
+  let (actual = if (devices is Int) devices else devices.length)
+    if (actual != expected)
+      throw("devices 数量须与并行配置一致，需要 \(expected) 张，收到 \(actual) 张")
+    else true
+
+const local function checkServe(serve: Dynamic): Boolean =
+  let (model = serve.getPropertyOrNull("model"))
+    (model == null || (model is NonBlank)) && roleDevices(serve) > 0
+
+const local function checkEndpoint(obj: Dynamic): Boolean =
+  (obj.getPropertyOrNull("host") is NonBlank) && (obj.getPropertyOrNull("port") is Port)
+
+const local function checkProxy(proxy: Dynamic, prefill: Dynamic, decode: Dynamic): Boolean =
+  let (args = proxy.getPropertyOrNull("args"))
+  let (traceFlag = proxy.getPropertyOrNull("trace"))
+    checkEndpoint(proxy)
+      && (proxy.getPropertyOrNull("script") is NonBlank)
+      && (args == null || args is Listing<String> || args is List<String>)
+      && (traceFlag == null || traceFlag is Boolean)
+      && (
+        if (Set(prefill.getProperty("port"), decode.getProperty("port"), proxy.getProperty("port")).length != 3)
+          throw("本机 prefill、decode、proxy 需要各自独立的有效 HTTP 端口")
+        else true
+      )
+
+local function asRoleEnv(value: Any?): Mapping<"prefill" | "decode", EnvMap> =
+  if (value == null) new Mapping {}
+  else if (value is Mapping) value
+  else if (value is Dynamic)
+    value.toMap().fold(new Mapping {}, (acc, k, v) -> (acc) { [k] = v })
+  else throw("role_env 必须是映射，收到 \(value)")
+
+local class RoleRecipe {
+  serve: Dynamic(checkServe(this))
+  env: EnvMap = new {}
+  runtime_dir: RuntimeDir = "/tmp"
+  platform: Platform? = null
+  devices: Devices(checkDeviceCount(this, roleDevices(serve)))? = null
 }
+
+local class PDRecipe {
+  prefill: Dynamic(checkEndpoint(this) && roleDevices(this) > 0)
+  decode: Dynamic(checkEndpoint(this) && roleDevices(this) > 0)
+  proxy: Dynamic(checkProxy(this, prefill, decode))
+  tiny_random: NonBlank
+  env: EnvMap = new {}
+  runtime_dir: RuntimeDir = "/tmp"
+  platform: Platform = "ascend"
+  role_env: Mapping<"prefill" | "decode", EnvMap> = new {}
+  model_path: String(startsWith("/"))? = null
+  devices: Devices(checkDeviceCount(this, roleDevices(prefill) + roleDevices(decode)))? = null
+}
+
+local function validate(raw: Dynamic): RoleRecipe | PDRecipe =
+  let (rawServe = raw.getPropertyOrNull("serve"))
+  let (rawPrefill = raw.getPropertyOrNull("prefill"))
+  let (rawDecode = raw.getPropertyOrNull("decode"))
+  let (rawProxy = raw.getPropertyOrNull("proxy"))
+  let (hasPD = rawPrefill != null || rawDecode != null || rawProxy != null)
+    if (rawServe != null && !hasPD)
+      if (raw.getPropertyOrNull("tiny_random") != null || raw.getPropertyOrNull("role_env") != null || raw.getPropertyOrNull("model_path") != null)
+        throw("单角色配方不支持 tiny_random / role_env / model_path")
+      else
+        new RoleRecipe {
+          serve = rawServe
+          env = raw.getPropertyOrNull("env") ?? new Mapping {}
+          runtime_dir = raw.getPropertyOrNull("runtime_dir") ?? "/tmp"
+          platform = raw.getPropertyOrNull("platform")
+          devices = raw.getPropertyOrNull("devices")
+        }
+    else if (rawServe == null && hasPD)
+      new PDRecipe {
+        prefill = rawPrefill
+        decode = rawDecode
+        proxy = rawProxy
+        tiny_random = raw.getPropertyOrNull("tiny_random")
+        env = raw.getPropertyOrNull("env") ?? new Mapping {}
+        runtime_dir = raw.getPropertyOrNull("runtime_dir") ?? "/tmp"
+        platform = raw.getPropertyOrNull("platform") ?? "ascend"
+        role_env = asRoleEnv(raw.getPropertyOrNull("role_env"))
+        model_path = raw.getPropertyOrNull("model_path")
+        devices = raw.getPropertyOrNull("devices")
+      }
+    else
+      throw("Pkl 配方须提供 serve，或同时提供 prefill、decode、proxy 和 tiny_random")
+
+function render(recipe: Typed): String =
+  new JsonRenderer { omitNullProperties = false }.renderDocument(validate(recipe.toDynamic()))

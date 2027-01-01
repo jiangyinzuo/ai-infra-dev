@@ -194,11 +194,11 @@ def remote_command(args):
         if args.print_log:
             command += " --print-log"
         if args.config is not None:
-            from .serve_config import read_recipe
+            from .serve import read_recipe
 
             # 保留 SSH 的交互终端用于选模型、选卡。远端只接收已求值的数据。
             recipe = read_recipe(args.config)
-            command += " " + shlex.join(["--rendered-config", json.dumps(vars(recipe))])
+            command += " " + shlex.join(["--rendered-config", json.dumps(recipe)])
     return command
 
 

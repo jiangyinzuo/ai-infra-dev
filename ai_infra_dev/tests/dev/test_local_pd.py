@@ -70,7 +70,7 @@ def test_local_pd_process_lifecycle(tmp_path, monkeypatch, cuda, ending):
         launcher.write_bytes((DEV / "dev/local_pd.py").read_bytes())
         (tmp_path / "ai_infra_dev/__init__.py").touch()
         (tmp_path / "ai_infra_dev/dev/__init__.py").touch()
-        for helper in ("serve_config", "serve_resources.py", "tiny_random.py"):
+        for helper in ("serve_resources.py", "tiny_random.py"):
             src = DEV / "dev" / helper
             dst = tmp_path / "ai_infra_dev/dev" / helper
             dst.symlink_to(src, target_is_directory=src.is_dir())
@@ -230,19 +230,18 @@ def test_forwarded_gpu_recipe_preserves_model_selection(tmp_path, monkeypatch):
     from ai_infra_dev import cli as root_cli
     from ai_infra_dev.dev import cli as dev_cli, local_pd
     from ai_infra_dev.dev.serve import launch_config, select_resources
-    from ai_infra_dev.dev.serve_config import recipe_from_mapping
 
     recipe = DEV / "configs/vllm/pd/glm-5.3-hisparse-pd-push.pkl"
     args = root_cli.build_parser().parse_args(["vllm", "serve", "--config", str(recipe), "--devices", "GPU-Z,GPU-A"])
     forwarded = root_cli.build_parser().parse_args(shlex.split(dev_cli.remote_command(args))[3:])
-    monkeypatch.setattr("ai_infra_dev.dev.serve_config.read_recipe", lambda _: pytest.fail("Pkl evaluation on the target"))
+    monkeypatch.setattr("ai_infra_dev.dev.serve.read_recipe", lambda _: pytest.fail("Pkl evaluation on the target"))
     monkeypatch.setattr("ai_infra_dev.dev.serve_resources.choose_devices", lambda devices, resource, count: devices)
     # The target needs only its native proxy and the evaluated recipe transported by the controller.
     monkeypatch.setattr(local_pd, "ROOT", tmp_path)
     proxy = tmp_path / forwarded.rendered_config["proxy"]["script"]
     proxy.parent.mkdir(parents=True)
     proxy.touch()
-    parsed = recipe_from_mapping(forwarded.rendered_config)
+    parsed = forwarded.rendered_config
     _, _, rendered = launch_config(forwarded.resource, tmp_path, parsed)
     transported = json.loads(rendered)
     assert transported["role_env"]["decode"]["VLLM_NIXL_SIDE_CHANNEL_PORT"] == "5601"

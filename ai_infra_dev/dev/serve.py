@@ -13,7 +13,47 @@ import sys
 import time
 from urllib.error import URLError
 from urllib.request import urlopen
+from ai_infra_dev.common.pkl_config import evaluate
+from ai_infra_dev.common.vllm_config import device_count, parallelism, render_scenario
 from ai_infra_dev.dev.process_identity import process_identity
+from ai_infra_dev.dev.tiny_random import read_tiny_preset
+
+
+def read_recipe(path: Path) -> dict:
+    if path.suffix != ".pkl":
+        raise ValueError(f"--config 需要角色配方 .pkl：{path}")
+    pkg_root = Path(__file__).resolve().parents[1]
+    data = evaluate(
+        path,
+        pkg_root / "configs/serve-schema.pkl",
+        preset_directory=pkg_root / "tinyrandom_model",
+    )
+    if "tiny_random" in data:
+        preset = read_tiny_preset(path.expanduser().resolve().parent / data["tiny_random"])
+        if data.get("platform") == "cuda":
+            model = preset.get("model")
+            if not isinstance(model, str) or not model.strip():
+                raise ValueError("GPU P/D 的 tiny_random 需要默认模型 model")
+        data["tiny_random"] = preset
+    return data
+
+
+def recipe_model(recipe: dict) -> str | None:
+    if "prefill" in recipe:
+        if recipe.get("model_path") is not None:
+            return recipe["model_path"]
+        return recipe["tiny_random"]["model"] if recipe.get("platform") == "cuda" else None
+    model = recipe["serve"].get("model")
+    if model and model.startswith("./"):
+        # Bundled model metadata is located in the target checkout, including over SSH.
+        return str(Path(__file__).resolve().parents[2] / model)
+    return model
+
+
+def recipe_device_count(recipe: dict) -> int:
+    if "prefill" in recipe:
+        return sum(device_count(parallelism(recipe[role], role)) for role in ("prefill", "decode"))
+    return device_count(parallelism(recipe["serve"], "serve"))
 
 
 def state_directory(resource, runtime_dir="/tmp"):
@@ -45,24 +85,23 @@ def stop(state, timeout=30):
 
 
 def launch_config(resource, directory, recipe):
-    from ai_infra_dev.dev.serve_config import PDRecipe
-    from ai_infra_dev.dev.serve_config.native import render_scenario
-
-    if recipe.platform is not None:
-        expected = "vllm" if recipe.platform == "cuda" else "vllm-ascend"
+    platform = recipe.get("platform")
+    if platform is not None:
+        expected = "vllm" if platform == "cuda" else "vllm-ascend"
         if resource != expected:
-            raise ValueError(f"本机 {recipe.platform} 配方请使用 {expected} serve")
-    if isinstance(recipe, PDRecipe):
+            raise ValueError(f"本机 {platform} 配方请使用 {expected} serve")
+    if "prefill" in recipe:
         import ai_infra_dev.dev.local_pd as local_pd
 
-        local_pd.proxy_path(recipe.proxy["script"])
+        local_pd.proxy_path(recipe["proxy"]["script"])
         path = directory / f"serve-{time.time_ns()}.json"
         command = [sys.executable, local_pd.__file__, str(path), "{model}"]
-        return path, command, json.dumps(vars(recipe)).encode()
+        return path, command, json.dumps(recipe).encode()
     path = directory / f"serve-{time.time_ns()}.yaml"
-    executable = [sys.executable, "-m", "vllm.entrypoints.cli.main"] if recipe.platform == "cuda" else ["vllm"]
+    executable = [sys.executable, "-m", "vllm.entrypoints.cli.main"] if platform == "cuda" else ["vllm"]
     command = [*executable, "serve", "{model}", "--config", str(path)]
-    return path, command, render_scenario(recipe.serve_options)
+    serve_options = {key: value for key, value in recipe["serve"].items() if key != "model"}
+    return path, command, render_scenario(serve_options)
 
 
 def prepare_existing_service(state_file, stopping):
@@ -94,13 +133,14 @@ def select_resources(args, config):
         device_visibility_variable,
     )
 
-    default_model = config.model
+    default_model = recipe_model(config)
     model = default_model if args.model is None and default_model is not None else choose_model(args.model)
     visibility = device_visibility_variable(args.resource)
-    count = config.device_count
+    count = recipe_device_count(config)
     requested = args.devices
-    if requested is None and config.devices is not None:
-        requested = ",".join(map(str, config.devices)) if isinstance(config.devices, list) else "auto"
+    recipe_devices = config.get("devices")
+    if requested is None and recipe_devices is not None:
+        requested = ",".join(map(str, recipe_devices)) if isinstance(recipe_devices, list) else "auto"
     devices = choose_devices(requested, args.resource, count)
     if len(devices.split(",")) != count:
         raise ValueError(
@@ -183,7 +223,7 @@ def start_service(args, directory, recipe, launch):
     command = [model if arg == "{model}" else arg for arg in command]
     # 不要为日志跟随添加 PYTHONUNBUFFERED=1：它会改变 vLLM 进程的输出缓冲，
     # 可能增加写系统调用和 I/O 开销、影响性能；宁可接受日志延迟，也要保留 vLLM 进程原有环境。
-    environment = {**os.environ, **recipe.env, "MODEL_PATH": model}
+    environment = {**os.environ, **recipe.get("env", {}), "MODEL_PATH": model}
     environment[visibility] = devices
     if args.resource == "vllm-ascend":
         add_memfabric_library_path(environment)
@@ -351,14 +391,15 @@ def show_service_logs(directory, resource):
 
 def execute(args):
     action = "log" if getattr(args, "print_log", False) else args.serve_action
-    from ai_infra_dev.dev.serve_config import read_recipe, recipe_from_mapping
 
     recipe = None
     if getattr(args, "rendered_config", None) is not None:
-        recipe = recipe_from_mapping(args.rendered_config)
+        recipe = args.rendered_config
     elif getattr(args, "config", None) is not None:
         recipe = read_recipe(args.config)
-    directory = state_directory(args.resource, recipe.runtime_dir if recipe is not None else "/tmp")
+    directory = state_directory(
+        args.resource, (recipe.get("runtime_dir") or "/tmp") if recipe is not None else "/tmp"
+    )
     launch = None
     match action:
         case None:

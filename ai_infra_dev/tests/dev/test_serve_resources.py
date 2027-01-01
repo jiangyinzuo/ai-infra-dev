@@ -139,8 +139,7 @@ def test_machine_recipe_selects_model_and_four_devices_without_prompt(resources,
     monkeypatch.syspath_prepend(str(dev))
     monkeypatch.setitem(sys.modules, "serve_resources", resources)
     from ai_infra_dev.dev.local_pd import role_devices
-    from ai_infra_dev.dev.serve import select_resources
-    from ai_infra_dev.dev.serve_config import read_recipe, recipe_from_mapping
+    from ai_infra_dev.dev.serve import read_recipe, select_resources
 
     path = dev / "configs/vllm-ascend/pd-hisparse/tiny-glm53/pd-single-machine-xiaoqiaoling-a5-125.pkl"
     recipe = read_recipe(path)
@@ -151,8 +150,8 @@ def test_machine_recipe_selects_model_and_four_devices_without_prompt(resources,
     assert model == "/mnt/weight/GLM-5.3-BF16"
     assert devices == "7,3,6,2"
     monkeypatch.setenv(variable, devices)
-    assert role_devices(vars(recipe), variable) == {"prefill": "7,3", "decode": "6,2"}
-    recipe = recipe_from_mapping({**vars(recipe), "devices": [3, 2, 6, 7]})
+    assert role_devices(recipe, variable) == {"prefill": "7,3", "decode": "6,2"}
+    recipe = {**recipe, "devices": [3, 2, 6, 7]}
     assert select_resources(args, recipe)[2] == "3,2,6,7"
     monkeypatch.setenv(variable, "7,3,6")
     with pytest.raises(ValueError, match="outside"):

@@ -3,7 +3,7 @@
 from collections.abc import Mapping
 from pathlib import Path
 
-from ai_infra_dev.dev.serve_config.parallelism import device_count, parallelism
+from ai_infra_dev.common.vllm_config import device_count, parallelism
 
 
 def _context(source: Path | str, group: str, role: str) -> str:

@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-from ai_infra_dev.dev.serve_config.native import scenario_file
+from ai_infra_dev.common.vllm_config import scenario_file
 
 from .topology import backend_roles
 
