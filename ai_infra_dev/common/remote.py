@@ -11,11 +11,11 @@ import sys
 from pathlib import Path, PurePosixPath
 from typing import Optional
 
-from .config import CONTAINER_DEV_DIR, REMOTE_CONTAINER_DEV_DIR, REMOTE_USER
+from .config import REMOTE_REPO_DIR, REMOTE_USER
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SSH_DIR = REPO_ROOT / "ssh"
-_REMOTE_CONTAINER_DEV = PurePosixPath(REMOTE_CONTAINER_DEV_DIR.removeprefix("~/"))
+_REMOTE_REPO = PurePosixPath(REMOTE_REPO_DIR.removeprefix("~/"))
 GIT_PROXY_HINT = "若上方有 Ncat 或 HTTP CONNECT 代理报错，请尝试更换DEVTOOLS_HTTP_PROXY，端口有时候是8080，有时候是8888。域名有时候是proxysg.huawei.com，有时候是proxyjp.huawei.com"
 
 
@@ -26,12 +26,12 @@ def local_commit() -> str:
 
 
 def devtools_command(*args: str, host: Optional[str] = None) -> list[str]:
-    command = ["python3", str(CONTAINER_DEV_DIR), *args]
+    command = ["python3", str(REPO_ROOT), *args]
     return [*command, "--host", host] if host else command
 
 
 def update_command(host: str) -> str:
-    return shlex.join(devtools_command("git-repo", "update", host=host))
+    return shlex.join(devtools_command("repo", "infra", host=host))
 
 
 def checked_command(host: str, command: str) -> str:
@@ -120,14 +120,14 @@ def devtools_ssh_arguments(host, script, args=(), *, tty=None):
     host_alias(host)
     path = PurePosixPath(script)
     if path.is_absolute() or ".." in path.parts:
-        raise ValueError("远程脚本必须位于仓库的 ssh/container-dev/ 下")
+        raise ValueError("远程脚本必须位于仓库根目录下")
     interpreter = "bash" if path.suffix == ".sh" else "python3"
-    repo_path = _REMOTE_CONTAINER_DEV / path
+    repo_path = _REMOTE_REPO / path
     command = f'{interpreter} "$HOME"/{shlex.join([str(repo_path), *args])}'
     return ssh_arguments(host, checked_command(host, command), tty=tty)
 
 
 def run_remote(host, script, args=(), *, tty=None):
     transport = devtools_ssh_arguments(host, script, args, tty=tty)
-    print(f"run repository script on {REMOTE_USER}@{host}: {_REMOTE_CONTAINER_DEV / script}", flush=True)
+    print(f"run repository script on {REMOTE_USER}@{host}: {_REMOTE_REPO / script}", flush=True)
     return subprocess.run(transport, check=False).returncode

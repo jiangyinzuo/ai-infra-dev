@@ -92,17 +92,17 @@ _container_dev_complete() {
         if [[ -z $group ]]; then group=$word; else action=$word; break; fi
     done
     if [[ -z $group ]]; then
-        _complete_values -h --help --no-hints git-repo binaries containers images models sync-all checkhealth
+        _complete_values -h --help --no-hints repo binaries containers images models sync-all checkhealth
         return
     fi
     case $group in
-        binaries|containers|images|git-repo|models)
+        binaries|containers|images|repo|models)
             if [[ -z $action ]]; then
                 case $group in
                     binaries) _complete_values -h --help download install-bindfs install-socat ;;
                     containers) _complete_values -h --help create exec recover-and-start delete ls ;;
                     images) _complete_values -h --help download upload ls nightly ;;
-                    git-repo) _complete_values -h --help update ;;
+                    repo) _complete_values -h --help infra ;;
                     models) _complete_values -h --help discovery fetch upload ;;
                 esac
                 return
@@ -115,7 +115,7 @@ _container_dev_complete() {
         options+=(--host)
     fi
     case $group:$action in
-        git-repo:update) options+=(--debug --pull-from-github --with-vllm-ascend --ai-infra-dev-only) ;;
+        repo:infra) options+=(--debug --pull-from-github --with-vllm-ascend --ai-infra-dev-only) ;;
         sync-all:) options+=(--pull-from-github) ;;
         containers:create) options+=(--image --no-bindfs --share --test-home --npu-platform) ;;
         containers:exec) options+=(--name) ;;
@@ -141,7 +141,7 @@ _container_dev_complete() {
         --archive)
             [[ $group:$action == images:upload ]] || return
             local archive candidate value
-            for archive in "$_ssh_completion_dir"/container-dev/devtools/containers/{vllm-ascend*,nightly-*,v[0-9]*,qwen*}; do
+            for archive in "$_repo_completion_dir"/devtools/containers/{vllm-ascend*,nightly-*,v[0-9]*,qwen*}; do
                 [[ -f $archive ]] || continue
                 candidate=${archive##*/}
                 if [[ $candidate == "$current"* || $archive == "$current"* ]]; then
@@ -409,7 +409,7 @@ _cli_complete() {
     esac
     [[ $directory != . ]] || directory=$PWD
     case ${command##*/}:${directory##*/} in
-        __main__.py:container-dev) _container_dev_complete ;;
+        __main__.py:ai-infra-dev) _container_dev_complete ;;
         cli.py:createuser) _profile_cli_complete createuser ;;
         cli.py:npu-top|__main__.py:npu-top) _npu_top_complete ;;
         *) COMPREPLY=() ;;
@@ -421,10 +421,10 @@ _cli_python_complete() {
     _cli_completion_command=${_cli_completion_command%/}
     local directory=${_cli_completion_command%/*}
     [[ $_cli_completion_command == */* && $directory != . ]] || directory=$PWD
-    local container_dev_directory=$_cli_completion_command
-    [[ ${_cli_completion_command##*/} != __main__.py ]] || container_dev_directory=$directory
-    [[ $container_dev_directory != . ]] || container_dev_directory=$PWD
-    if ((COMP_CWORD > 1)) && [[ ${container_dev_directory##*/} == container-dev || $container_dev_directory -ef "$_ssh_completion_dir/container-dev" ]]; then
+    local root_cli_directory=$_cli_completion_command
+    [[ ${_cli_completion_command##*/} != __main__.py ]] || root_cli_directory=$directory
+    [[ $root_cli_directory != . ]] || root_cli_directory=$PWD
+    if ((COMP_CWORD > 1)) && [[ ${root_cli_directory##*/} == ai-infra-dev || $root_cli_directory -ef "$_repo_completion_dir" ]]; then
         _container_dev_complete; return
     fi
     if ((COMP_CWORD > 1)) && { [[ ${_cli_completion_command##*/} == dev ]] || [[ $_cli_completion_command == */dev/__main__.py ]]; }; then
@@ -451,7 +451,7 @@ _cli_python_complete() {
 }
 
 complete -F _cli_complete cli.py
-complete -F _container_dev_complete ./ssh/container-dev/__main__.py ssh/container-dev/__main__.py "$_ssh_completion_dir/container-dev/__main__.py"
+complete -F _container_dev_complete ./__main__.py "$_repo_completion_dir/__main__.py"
 complete -p __main__.py >/dev/null 2>&1 || complete -o default -F _cli_complete __main__.py
 complete -F _build_complete "${_ssh_completion_dir%/ssh}/code/dev/__main__.py"
 complete -F _npu_top_complete ./ssh/npu-top/__main__.py ssh/npu-top/__main__.py "$_ssh_completion_dir/npu-top/__main__.py"

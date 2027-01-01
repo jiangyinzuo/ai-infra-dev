@@ -12,9 +12,7 @@ import tempfile
 from typing import NoReturn, Optional
 from urllib.parse import unquote, urlsplit
 
-_SYNCED_SOCAT = (
-    "ai-infra-dev/ssh/container-dev/devtools/openeuler24.03-lts-aarch64/socat"
-)
+_SYNCED_SOCAT = "ai-infra-dev/devtools/openeuler24.03-lts-aarch64/socat"
 
 
 def _address_host(host: str) -> str:

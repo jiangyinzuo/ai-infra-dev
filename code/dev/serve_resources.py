@@ -34,12 +34,7 @@ def load_npu_summary():
 
 
 def _discover_models() -> list[str]:
-    # models imports ai_infra_dev.common; use the repository root and container-dev paths.
-    for path in (ROOT, ROOT / "ssh/container-dev"):
-        value = str(path)
-        if value not in sys.path:
-            sys.path.insert(0, value)
-    from models import discover_models
+    from ai_infra_dev.host.models import discover_models
 
     return discover_models()
 

@@ -9,7 +9,7 @@ import shlex
 import socket
 from typing import Dict, Optional, Sequence
 
-from .config import REMOTE_CONTAINER_DEV_DIR, REMOTE_USER
+from .config import REMOTE_REPO_DIR, REMOTE_USER
 from .images import HARBOR_IMAGE, SWR_IMAGE
 from .remote import devtools_command
 
@@ -162,7 +162,7 @@ def container_delete_command(
     options = ["containers", "delete"]
     if host:
         # 远端报错显示在控制端，使用控制端的 HOME 展开入口路径。
-        prefix = f'python3 "$HOME/{REMOTE_CONTAINER_DEV_DIR.removeprefix("~/")}"'
+        prefix = f'python3 "$HOME/{REMOTE_REPO_DIR.removeprefix("~/")}"'
         options += ["--host", host]
     else:
         prefix = shlex.join(devtools_command())

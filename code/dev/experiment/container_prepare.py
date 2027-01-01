@@ -70,18 +70,19 @@ class HostBindfsRequired(RuntimeError):
 
 def _use_host_devtools() -> None:
     # 宿主机操作使用登录用户的工具仓库，不依赖容器 HOME。
-    cli = Path.home() / "ai-infra-dev/ssh/container-dev"
-    entrypoint = cli / "__main__.py"
+    repo = Path.home() / "ai-infra-dev"
+    entrypoint = repo / "__main__.py"
     print(f"检查宿主机容器管理入口 {entrypoint}", flush=True)
     if not entrypoint.is_file():
         raise HostRepoSyncRequired(f"宿主机缺少容器管理入口 {entrypoint}")
-    sys.path[:0] = [str(cli), str(cli.parents[1])]
+    if str(repo) not in sys.path:
+        sys.path.insert(0, str(repo))
 
 
 def _load_host_create():
     _use_host_devtools()
     try:
-        from containers.commands import create as create_module
+        from ai_infra_dev.host.containers.commands import create as create_module
         create_on_host = create_module.create_on_host
     except (ImportError, AttributeError) as error:
         raise HostRepoSyncRequired(f"无法加载 containers create：{error}") from error
@@ -127,7 +128,7 @@ def _check_mnt_nfs(node: dict, *, in_container: bool) -> None:
 def _recover_stopped(node: dict, container_id: str, *, check_only: bool) -> None:
     _use_host_devtools()
     try:
-        from containers.commands import recovery_and_start as recovery
+        from ai_infra_dev.host.containers.commands import recovery_and_start as recovery
         recover_and_start = recovery.recover_and_start
         rebuild_required = recovery.ContainerRebuildRequired
         bindfs_required = getattr(recovery, "BindfsRequired", ())

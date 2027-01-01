@@ -3,3 +3,4 @@ __pycache__/
 .jupyter_ystore.db
 .ipynb_checkpoints/
 .mindie-local/
+/devtools/

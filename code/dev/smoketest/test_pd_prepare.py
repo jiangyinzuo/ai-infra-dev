@@ -277,12 +277,12 @@ esac
     docker.chmod(0o755)
     monkeypatch.setenv("PATH", str(tmp_path), prepend=":")
     if old_checkout:
-        cli = tmp_path / "ai-infra-dev/ssh/container-dev"
-        commands = cli / "containers/commands"
+        repo = tmp_path / "ai-infra-dev"
+        commands = repo / "ai_infra_dev/host/containers/commands"
         commands.mkdir(parents=True)
-        (cli / "__main__.py").touch()
-        (commands.parent / "__init__.py").touch()
-        (commands / "__init__.py").touch()
+        (repo / "__main__.py").touch()
+        for pkg in (repo / "ai_infra_dev", repo / "ai_infra_dev/host", commands.parent, commands):
+            (pkg / "__init__.py").touch()
         (commands / "create.py").write_text("def execute(args): pass\n")
     result = subprocess.run([sys.executable, "-I", str(EXPERIMENT / "container_prepare.py"), json.dumps(node), "--check"],
                             text=True, capture_output=True, check=True)
@@ -580,11 +580,13 @@ esac
     if mode in {"missing-bindfs", "repair-bindfs"}:
         (tmp_path / "bindfs-missing-on-decode").touch()
     monkeypatch.setenv("ANSIBLE_LOCAL_TEMP", str(tmp_path / "ansible-tmp"))
-    cli = tmp_path / "ai-infra-dev/ssh/container-dev/__main__.py"
-    cli.parent.mkdir(parents=True)
-    cli.touch()
-    recovery = cli.parent / "containers/commands/recovery_and_start.py"
+    repo = tmp_path / "ai-infra-dev"
+    repo.mkdir(parents=True)
+    (repo / "__main__.py").touch()
+    recovery = repo / "ai_infra_dev/host/containers/commands/recovery_and_start.py"
     recovery.parent.mkdir(parents=True)
+    for pkg in (repo / "ai_infra_dev", repo / "ai_infra_dev/host", recovery.parents[1], recovery.parent):
+        (pkg / "__init__.py").touch()
     (recovery.parent / "create.py").write_text('''\
 from pathlib import Path
 
@@ -638,7 +640,7 @@ def recover_and_start(name, *, expected_stopped_id, check_only):
 test "$1" = --no-hints
 test ! -f pulled && test ! -f created && test ! -f started || exit 42
 case "$*" in
-  '--no-hints git-repo update --ai-infra-dev-only --host pd-decode')
+  '--no-hints repo infra --ai-infra-dev-only --host pd-decode')
     if test "$MODE" = repo-sync-failure; then echo 'remote checkout has local changes' >&2; exit 2; fi
     mv original-recovery "$RECOVERY" ;;
   '--no-hints binaries install-bindfs --host pd-decode') rm bindfs-missing-on-decode ;;
@@ -688,7 +690,7 @@ echo native-stderr >&2
     expected = ("无法加载 recover-and-start" if mode in {"repair-repo", "repo-read-only", "repo-sync-failure"}
                 else "宿主机缺少 bindfs" if mode == "repair-bindfs" else blocked.get(mode, "plan recover pd-d"))
     assert expected.encode() in host_log
-    command = (b'python3 "$HOME/ai-infra-dev/ssh/container-dev" '
+    command = (b'python3 "$HOME/ai-infra-dev" '
                b'containers delete --host pd-decode --name jiangyinzuo-pd-d --keep-bindfs')
     assert (command in {line.strip() for line in host_log.splitlines()}) == (mode in replacements or mode == "repair-bindfs")
     assert b"containers delete --host pd-prefill" not in host_log

@@ -24,9 +24,8 @@ def is_internet_access_host(host):
 REMOTE_USER = "jiangyinzuo"
 USER_IN_CONTAINER = "root"
 REPO_ROOT = Path(__file__).resolve().parents[2]
-CONTAINER_DEV_DIR = REPO_ROOT / "ssh/container-dev"
-REMOTE_CONTAINER_DEV_DIR = "~/ai-infra-dev/ssh/container-dev"
-REMOTE_DEVTOOLS_DATA_DIR = f"{REMOTE_CONTAINER_DEV_DIR}/devtools"
+REMOTE_REPO_DIR = "~/ai-infra-dev"
+REMOTE_DEVTOOLS_DATA_DIR = f"{REMOTE_REPO_DIR}/devtools"
 PROXY_ENV_KEYS = (
     "http_proxy",
     "https_proxy",
@@ -77,7 +76,7 @@ NPU_PLATFORMS = ("a2", "a3", "a5")
 def devtools_data_root() -> Path:
     override = os.environ.get("DEVTOOLS_DATA_DIR")
     if not override:
-        return CONTAINER_DEV_DIR / "devtools"
+        return REPO_ROOT / "devtools"
     data_root = Path(override).expanduser()
     if not data_root.is_absolute():
         raise ValueError("DEVTOOLS_DATA_DIR 必须是绝对路径")
