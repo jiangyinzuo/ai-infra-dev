@@ -6,7 +6,7 @@ modelPath = "/mnt/share/weight/GLM-5.3-w4a4c8-mxfp4"
 //
 // URMA 全称是 Unified Remote Memory Access（统一远程内存访问），是华为 UB（UnifiedBus，灵衢）
 // 互联架构上的远程内存访问协议与编程抽象，可以理解为 UB 体系里的“RDMA 替代/演进版”（对应传统 RoCE / InfiniBand 的 RDMA）。
-`mmc-local.conf`: Mapping<String, String> = new {
+`mmc.conf`: Mapping<String, String> = new {
   ["ock.mmc.local_service.protocol"] = "device_urma"
 }
 

@@ -23,7 +23,7 @@ prefill { ...site.prefill }
 decode { ...site.decode }
 proxy { port = site.proxyPort }
 memcache_meta_service = (memcache.pool) {
-  `mmc-local.conf` { ...site.`mmc-local.conf` }
+  `mmc.conf` { ...site.`mmc.conf` }
 }
 
 // 优先跑实验组与同传输模式对照（DCP=4/1/2 + Push DCP），再跑 Pull 基线（dcp-2 / dcp-4）。

@@ -10,7 +10,7 @@ from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any
 
 from ai_infra_dev.common.vllm_config import scenario_file
 
@@ -19,19 +19,16 @@ from .topology import backend_roles
 if TYPE_CHECKING:
     from .remote_process import ActiveProcess
 
-META_CONFIG_NAME = "mmc-meta.conf"
-LOCAL_CONFIG_NAME = "mmc-local.conf"
-META_CONFIG_REL = Path("generated-memcache") / META_CONFIG_NAME
-LOCAL_CONFIG_REL = Path("generated-memcache") / LOCAL_CONFIG_NAME
+MMC_CONFIG_NAME = "mmc.conf"
+MMC_CONFIG_REL = Path("generated-memcache") / MMC_CONFIG_NAME
 _ADDRESS_PLACEHOLDER = "{address}"
 
 
 @dataclass(frozen=True)
 class MemcacheConfigFile:
-    """One rendered MemCache .conf file targeted at a specific role container."""
+    """One rendered unified MemCache 1.5+ mmc.conf targeted at a specific role container."""
 
     role: str
-    kind: Literal["meta", "local"]
     relative_path: Path
     remote_path: Path
     content: str
@@ -119,7 +116,7 @@ def memcache_ports_tuple(ports: Mapping[str, int]) -> tuple[int, ...]:
 
 
 def _is_generated_mode(service: Mapping[str, Any]) -> bool:
-    return service.get(LOCAL_CONFIG_NAME) is not None
+    return service.get(MMC_CONFIG_NAME) is not None
 
 
 def validate_memcache_meta_service(config: Mapping[str, Any], directory: Path) -> None:
@@ -153,14 +150,6 @@ def render_mmc_conf(entries: Mapping[str, Any], *, address: str | None = None) -
     return "\n".join(lines) + "\n"
 
 
-def memcache_config_files(service: Mapping[str, Any], address: str) -> dict[Path, str]:
-    """Render mmc-meta.conf and mmc-local.conf directly from the manifest's declarative mappings."""
-    return {
-        META_CONFIG_REL: render_mmc_conf(service[META_CONFIG_NAME], address=address),
-        LOCAL_CONFIG_REL: render_mmc_conf(service[LOCAL_CONFIG_NAME], address=address),
-    }
-
-
 def build_memcache_plan(
     config: dict[str, Any],
     groups: Sequence[str],
@@ -169,7 +158,7 @@ def build_memcache_plan(
     *,
     preview: bool,
 ) -> MemcachePlan | None:
-    """Resolve managed MemCache endpoints and rendered files without mutating config."""
+    """Resolve managed MemCache endpoints and rendered unified mmc.conf without mutating config."""
     service = config.get("memcache_meta_service")
     if service is None or not _is_generated_mode(service):
         return None
@@ -184,16 +173,14 @@ def build_memcache_plan(
 
         address = service_network(config, owner, preview=preview).address
     ports = memcache_ports_tuple(service["ports"])
-    rendered = memcache_config_files(service, address)
-    meta_remote = roots[owner] / META_CONFIG_REL
-    files: list[MemcacheConfigFile] = [
-        MemcacheConfigFile(owner, "meta", META_CONFIG_REL, meta_remote, rendered[META_CONFIG_REL]),
-    ]
-    client_paths: dict[str, str] = {}
-    for role in clients:
-        remote = roots[role] / LOCAL_CONFIG_REL
-        client_paths[role] = str(remote)
-        files.append(MemcacheConfigFile(role, "local", LOCAL_CONFIG_REL, remote, rendered[LOCAL_CONFIG_REL]))
+    content = render_mmc_conf(service[MMC_CONFIG_NAME], address=address)
+    target_roles = tuple(dict.fromkeys((owner, *clients)))
+    files = tuple(
+        MemcacheConfigFile(role, MMC_CONFIG_REL, roots[role] / MMC_CONFIG_REL, content)
+        for role in target_roles
+    )
+    meta_remote = roots[owner] / MMC_CONFIG_REL
+    client_paths = {role: str(roots[role] / MMC_CONFIG_REL) for role in clients}
     return MemcachePlan(
         owner_role=owner,
         client_roles=clients,
@@ -201,7 +188,7 @@ def build_memcache_plan(
         ports=ports,
         meta_config_path=str(meta_remote),
         client_config_paths=client_paths,
-        files=tuple(files),
+        files=files,
         startup_timeout_seconds=service["startup_timeout_seconds"],
     )
 

@@ -37,7 +37,7 @@ decode {
 proxy { port = site.proxyPort }
 
 memcache_meta_service = (memcache.pool) {
-  `mmc-local.conf` { ...site.`mmc-local.conf` }
+  `mmc.conf` { ...site.`mmc.conf` }
 }
 
 local function qwenBase(): Dynamic = (modelLoader.nfsModelLoader) {

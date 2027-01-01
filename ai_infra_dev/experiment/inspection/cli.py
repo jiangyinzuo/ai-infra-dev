@@ -271,10 +271,10 @@ def _summarize_memcache(config: dict[str, Any], groups: tuple[str, ...], manifes
     ports = service.get("ports") or {}
     port_text = "/".join(f":{p}" for p in ports.values()) if ports else ""
     parts = [f"meta@{owner}" + (f" ({port_text})" if port_text else "")]
-    local = service.get("mmc-local.conf") or {}
-    if dram := local.get("ock.mmc.local_service.dram.size"):
+    conf = service.get("mmc.conf") or {}
+    if dram := conf.get("ock.mmc.local_service.dram.size"):
         parts.append(f"DRAM={dram}")
-    if proto := local.get("ock.mmc.local_service.protocol"):
+    if proto := conf.get("ock.mmc.local_service.protocol"):
         parts.append(str(proto))
     return "  ".join(parts)
 

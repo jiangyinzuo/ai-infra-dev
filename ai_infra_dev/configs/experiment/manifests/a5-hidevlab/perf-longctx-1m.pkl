@@ -25,8 +25,8 @@ prefill { ...site.prefill }
 decode { ...site.decode }
 proxy { port = site.proxyPort }
 memcache_meta_service = (memcache.pool) {
-  `mmc-local.conf` {
-    ...site.`mmc-local.conf`
+  `mmc.conf` {
+    ...site.`mmc.conf`
     ["ock.mmc.local_service.dram.size"] = "23GB"
     ["ock.mmc.local_service.max.dram.size"] = "23GB"
   }

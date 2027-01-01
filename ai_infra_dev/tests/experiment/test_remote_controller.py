@@ -126,7 +126,7 @@ def test_stage_remote_runtime_normalizes_manifest_and_reuse_yaml_to_json(tmp_pat
 
     local_runtime = tmp_path / "local-run"
     (local_runtime / "generated-memcache").mkdir(parents=True)
-    (local_runtime / "generated-memcache" / "mmc-meta.conf").write_text("k = v\n")
+    (local_runtime / "generated-memcache" / "mmc.conf").write_text("k = v\n")
     reuse_group = tmp_path / "old-run" / "pcp2-dcp4-kvoffload"
     reuse_group.mkdir(parents=True)
     (reuse_group / "prefill.yaml").write_text("tensor-parallel-size: 2\nenforce-eager: true\n")
@@ -157,7 +157,7 @@ def test_stage_remote_runtime_normalizes_manifest_and_reuse_yaml_to_json(tmp_pat
         names = set(archive.getnames())
         assert "deployment.yaml" in names
         assert "runtime.json" in names
-        assert "generated-memcache/mmc-meta.conf" in names
+        assert "generated-memcache/mmc.conf" in names
         assert ".reuse/pcp2-dcp4-kvoffload/aisbench-results.tar.gz" in names
 
         staged_manifest = json.loads(archive.extractfile("deployment.yaml").read())

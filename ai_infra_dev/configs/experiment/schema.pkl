@@ -72,8 +72,7 @@ groups: Mapping<Name, Group>(!isEmpty) = new {
 }
 benchmark: Benchmark
 memcache_meta_service: memcache.MemcacheMetaService(
-  (config != null) != (`mmc-local.conf` != null),
-  config == null || `mmc-meta.conf` == null
+  (config != null) != (`mmc.conf` != null)
 )?
 served_model: Text
 // Optional dummy-weight preset JSON, resolved relative to the deployment manifest.

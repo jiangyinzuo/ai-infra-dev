@@ -102,14 +102,10 @@ def _generated_config(tmp_path: Path, *, clients: tuple[str, ...]) -> dict:
         "setup": _DEFAULT_SETUP,
         "command": list(_DEFAULT_COMMAND),
         "env": dict(_DEFAULT_ENV),
-        "mmc-meta.conf": {
+        "mmc.conf": {
             "ock.mmc.meta_service_url": "tcp://{address}:19500",
             "ock.mmc.meta_service.config_store_url": "tcp://{address}:19501",
             "ock.mmc.meta_service.metrics_url": "http://{address}:19502",
-            "ock.mmc.log_level": "debug",
-        },
-        "mmc-local.conf": {
-            "ock.mmc.meta_service_url": "tcp://{address}:19500",
             "ock.mmc.local_service.config_store_url": "tcp://{address}:19501",
             "ock.mmc.local_service.world_size": 32,
             "ock.mmc.local_service.protocol": "device_uboe",
@@ -118,7 +114,7 @@ def _generated_config(tmp_path: Path, *, clients: tuple[str, ...]) -> dict:
             "ock.mmc.local_service.hbm.size": "0GB",
             "ock.mmc.local_service.max.hbm.size": "0GB",
             "ock.mmc.local_service.storage.enabled": False,
-            "ock.mmc.log_level": "info",
+            "ock.mmc.log_level": "debug",
         },
         "startup_timeout_seconds": 30,
     }
@@ -145,14 +141,10 @@ def test_perf_manifest_declares_all_memcache_configs_in_pkl(monkeypatch):
         "setup": _DEFAULT_SETUP,
         "command": _DEFAULT_COMMAND,
         "env": _DEFAULT_ENV,
-        "mmc-meta.conf": {
+        "mmc.conf": {
             "ock.mmc.meta_service_url": "tcp://{address}:18650",
             "ock.mmc.meta_service.config_store_url": "tcp://{address}:18651",
             "ock.mmc.meta_service.metrics_url": "http://{address}:18652",
-            "ock.mmc.log_level": "info",
-        },
-        "mmc-local.conf": {
-            "ock.mmc.meta_service_url": "tcp://{address}:18650",
             "ock.mmc.local_service.config_store_url": "tcp://{address}:18651",
             "ock.mmc.local_service.world_size": 256,
             "ock.mmc.local_service.hbm.size": "0GB",
@@ -170,12 +162,12 @@ def test_perf_manifest_declares_all_memcache_configs_in_pkl(monkeypatch):
 
 
 @pytest.mark.parametrize(("name", "snippet"), [
-    ("missing-required-local-key", '`mmc-local.conf` = new { ["ock.mmc.log_level"] = "info" }'),
-    ("mixed-config-and-local-conf", 'config = "/etc/mmc-meta.conf"'),
+    ("missing-required-local-key", '`mmc.conf` = new { ["ock.mmc.log_level"] = "info" }'),
+    ("mixed-config-and-mmc-conf", 'config = "/etc/mmc.conf"'),
     ("duplicate-ports", "ports { meta = 18650; config_store = 18650; metrics = 18652 }"),
     ("port-below-1025", "ports { meta = 80; config_store = 18651; metrics = 18652 }"),
     ("duplicate-meta-env", 'env { ["MMC_META_CONFIG_PATH"] = "/dup" }'),
-    ("newline-in-conf-value", '`mmc-meta.conf` { ["ock.mmc.log_level"] = "info\\nbad = 1" }'),
+    ("newline-in-conf-value", '`mmc.conf` { ["ock.mmc.log_level"] = "info\\nbad = 1" }'),
 ])
 def test_pkl_schema_enforces_memcache_constraints(monkeypatch, tmp_path, name, snippet):
     monkeypatch.syspath_prepend(str(DEV))
@@ -218,12 +210,16 @@ def test_build_plan_is_pure_and_publish_writes_selected_clients(monkeypatch, tmp
         assert plan.address == address
         assert plan.ports == (19500, 19501, 19502)
         assert plan.client_roles == clients
+        # Owner + client in the same container shares one unified mmc.conf write.
+        assert [item.role for item in plan.files] == list(dict.fromkeys(("prefill", *clients)))
 
+    writes: list[Path] = []
     monkeypatch.setattr(remote_process, "in_container", lambda _host, _container, *args, **_kwargs:
                         ["fake-container-write", args[-1]])
 
     def write_remote(command, *, input, **_kwargs):
         target = Path(command[-1])
+        writes.append(target)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(input)
         return subprocess.CompletedProcess(command, 0)
@@ -234,27 +230,35 @@ def test_build_plan_is_pure_and_publish_writes_selected_clients(monkeypatch, tmp
     service = config["memcache_meta_service"]
     if address is None:
         assert service["config"] is None
+        assert writes == []
         return
+    assert len(writes) == len(dict.fromkeys(("prefill", *clients)))
     meta = Path(service["config"])
-    assert meta.is_relative_to(roots["prefill"])
-    assert meta.read_text().splitlines() == [
+    assert meta == roots["prefill"] / "generated-memcache" / "mmc.conf"
+    expected_lines = [
         f"ock.mmc.meta_service_url = tcp://{address}:19500",
         f"ock.mmc.meta_service.config_store_url = tcp://{address}:19501",
         f"ock.mmc.meta_service.metrics_url = http://{address}:19502",
+        f"ock.mmc.local_service.config_store_url = tcp://{address}:19501",
+        "ock.mmc.local_service.world_size = 32",
+        "ock.mmc.local_service.protocol = device_uboe",
+        "ock.mmc.local_service.dram.size = 4GB",
+        "ock.mmc.local_service.max.dram.size = 4GB",
+        "ock.mmc.local_service.hbm.size = 0GB",
+        "ock.mmc.local_service.max.hbm.size = 0GB",
+        "ock.mmc.local_service.storage.enabled = false",
         "ock.mmc.log_level = debug",
     ]
+    assert meta.read_text().splitlines() == expected_lines
+    assert (runtime / "generated-memcache" / "mmc.conf").read_text().splitlines() == expected_lines
     assert service["address"] == address
     for role, root in roots.items():
         path = config[role]["env"].get("MMC_LOCAL_CONFIG_PATH")
         if role in clients:
-            assert Path(path).is_relative_to(root)
-            lines = Path(path).read_text().splitlines()
-            assert f"ock.mmc.meta_service_url = tcp://{address}:19500" in lines
-            assert f"ock.mmc.local_service.config_store_url = tcp://{address}:19501" in lines
-            assert "ock.mmc.local_service.protocol = device_uboe" in lines
-            assert "ock.mmc.local_service.dram.size = 4GB" in lines
-            assert "ock.mmc.local_service.world_size = 32" in lines
-            assert "ock.mmc.local_service.storage.enabled = false" in lines
+            assert Path(path) == root / "generated-memcache" / "mmc.conf"
+            assert Path(path).read_text().splitlines() == expected_lines
+            if role == "prefill":
+                assert path == service["config"]
         else:
             assert path is None
 

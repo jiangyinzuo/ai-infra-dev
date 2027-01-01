@@ -35,7 +35,7 @@ server {
 
 memcache_meta_service = (memcache.pool) {
   role = "server"
-  `mmc-local.conf` { ...site.`mmc-local.conf` }
+  `mmc.conf` { ...site.`mmc.conf` }
 }
 
 local function glmStandalone(tp: Int, dp: Int, pcp: Int, dcp: Int): Dynamic = (profiles.prefillBase(profiles.a5)) {

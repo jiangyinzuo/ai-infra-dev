@@ -261,7 +261,7 @@ def test_longctx_perf_manifests_fair_budgets_and_ablation_groups(monkeypatch):
         groups = config["groups"]
         assert list(groups) == expected_groups
         assert config["env"]["VLLM_MOONCAKE_ABORT_REQUEST_TIMEOUT"] == "3600"
-        assert config["memcache_meta_service"]["mmc-local.conf"]["ock.mmc.local_service.dram.size"] == "23GB"
+        assert config["memcache_meta_service"]["mmc.conf"]["ock.mmc.local_service.dram.size"] == "23GB"
 
         for name, group in groups.items():
             assert group["vllm_worktree"] == "vllm-cd32c411e0"
