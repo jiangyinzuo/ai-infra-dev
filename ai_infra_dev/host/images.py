@@ -19,9 +19,14 @@ from ai_infra_dev.common.remote import (
     ssh_arguments,
 )
 from ai_infra_dev.common.images import query_images
-from ai_infra_dev.common.transfer import rsync_command
-from . import nightly_images
 from ai_infra_dev.common.machine_probe import npu_platform
+from ai_infra_dev.common.nightly_images import (
+    DEFAULT_BRANCH,
+    NIGHTLY_VARIANTS,
+    image_for_host,
+    latest_nightly_builds,
+)
+from ai_infra_dev.common.transfer import rsync_command
 
 
 def _remote_path(path: str) -> str:
@@ -62,7 +67,7 @@ def register(subparsers):
         action="store_true",
         help="以 JSON 格式输出镜像地址、摘要及对应的 vllm-ascend 源码 commit",
     )
-    nightly.set_defaults(handler=nightly_images.print_commands, no_hints=True)
+    nightly.set_defaults(handler=print_nightly_commands, no_hints=True)
 
 
 def detect_platform(host=None):
@@ -103,13 +108,13 @@ def execute(args):
     platform = detect_platform(args.host)
     print(f"检测到 NPU 平台：{platform}", flush=True)
     variant = (platform, "openeuler")
-    build = nightly_images.latest_builds((variant,))[variant]
+    build = latest_nightly_builds((variant,))[variant]
     if build.source_commits is not None:
         print(
             f"vllm-ascend commit：{build.source_commits.format_summary()}",
             flush=True,
         )
-    source = nightly_images.image_for_host(build.swr_image, args.host or "localhost")
+    source = image_for_host(build.swr_image, args.host or "localhost")
     pull = ["docker", "pull", source]
     command = shlex.join(pull)
     print(command, flush=True)
@@ -214,3 +219,52 @@ def list_images(args):
     if is_wsl() and not is_remote_host(args.host):
         raise ValueError("WSL 请通过 --host 指定服务器")
     return query_images(args.host, check=False).returncode
+
+
+def format_commit_summary(builds):
+    """汇总各变体镜像内 vllm-ascend 源码的 Git Commit。"""
+    unique_commits = {
+        build.source_commits.unique_commit if build.source_commits is not None else None
+        for build in builds
+    }
+    if len(unique_commits) == 1:
+        only_commit = next(iter(unique_commits))
+        if only_commit is not None:
+            return [f"vllm-ascend commit: {only_commit}"]
+
+    lines = ["vllm-ascend commits:"]
+    for build in builds:
+        summary = (
+            build.source_commits.format_summary()
+            if build.source_commits is not None
+            else "unknown (missing base build-info)"
+        )
+        lines.append(f"  {build.chip}/{build.os_name}: {summary}")
+    return lines
+
+
+def print_nightly_commands(args) -> int:
+    builds_by_variant = latest_nightly_builds()
+    builds = [builds_by_variant[variant] for variant in NIGHTLY_VARIANTS]
+    if getattr(args, "json", False):
+        print(
+            json.dumps(
+                {
+                    "branch": DEFAULT_BRANCH,
+                    "images": [build.to_dict() for build in builds],
+                },
+                indent=2,
+                ensure_ascii=False,
+            )
+        )
+        return 0
+
+    for line in format_commit_summary(builds):
+        print(line)
+    print()
+    for build in builds:
+        print(f"docker pull {build.swr_image}")
+    print()
+    for build in builds:
+        print(f"docker pull {build.harbor_image}")
+    return 0

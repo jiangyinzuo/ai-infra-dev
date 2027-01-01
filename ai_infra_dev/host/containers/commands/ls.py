@@ -11,9 +11,8 @@ import sys
 from ai_infra_dev.common.terminal import color, run, title
 
 from ..core.mappings import MappingStore, mount_table
-from ..core.process import containers
 from ..core.residuals import scan
-from ..core.presentation import print_mappings
+from ..core.runtime import containers, print_mappings
 
 
 def _image_tags(image_ids: set[str]) -> dict[str, list[str]]:

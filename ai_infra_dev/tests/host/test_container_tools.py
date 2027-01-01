@@ -8,7 +8,7 @@ import sys
 import pytest
 
 from ai_infra_dev.cli import build_parser, main
-from ai_infra_dev.host.containers import interface
+from ai_infra_dev.host.containers import cli as interface
 from ai_infra_dev.host.containers.commands import create
 from ai_infra_dev.host.containers.core import remote as common
 from ai_infra_dev.common import container as shared_container

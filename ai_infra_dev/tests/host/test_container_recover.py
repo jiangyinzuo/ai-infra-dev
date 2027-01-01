@@ -39,7 +39,7 @@ def host(tmp_path, monkeypatch):
                     self.mounts if text is None else mappings.mount_identities(text)
                 ),
             )
-            monkeypatch.setattr("ai_infra_dev.host.containers.interface.is_wsl", lambda: False)
+            monkeypatch.setattr("ai_infra_dev.host.containers.cli.is_wsl", lambda: False)
             monkeypatch.setattr(recovery_and_start, "containers", lambda: self.containers)
 
             views = []

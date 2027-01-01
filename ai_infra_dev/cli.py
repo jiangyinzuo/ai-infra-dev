@@ -7,7 +7,7 @@ import sys
 from . import hints
 from .common.command_errors import run_with_errors
 from .host import binaries, checkhealth, images, models, sync_all
-from .host.containers import interface as containers
+from .host.containers import cli as containers
 from .ops import bmc, proxy_test
 from .ops.createuser import cli as createuser
 from .ops.machine_info import cli as machine_info

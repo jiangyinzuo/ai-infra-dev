@@ -7,7 +7,7 @@ import pytest
 from ai_infra_dev import hints
 from ai_infra_dev.cli import build_parser
 from ai_infra_dev.common.config import SESSION_PROXY_ENV_KEYS
-from ai_infra_dev.host.containers import interface
+from ai_infra_dev.host.containers import cli as interface
 from ai_infra_dev.host.containers.commands import exec as container_exec
 from ai_infra_dev.host.containers.commands.exec import ContainerSummary
 

@@ -22,10 +22,9 @@ from ai_infra_dev.common.container import (
 )
 from ..core.mappings import MappingStore
 from ai_infra_dev.common.npu_devices import discover_devices
-from ..core.process import run
+from ..core.runtime import require_host, run
 from ai_infra_dev.common.remote import devtools_command
 from ai_infra_dev.common.terminal import green, yellow
-from ..core.host import require_host
 from ..core.remote import detect_local_platform
 from ai_infra_dev.common.images import select_image
 

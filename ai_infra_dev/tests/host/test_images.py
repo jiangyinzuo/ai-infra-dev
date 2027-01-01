@@ -13,7 +13,7 @@ from urllib.error import HTTPError, URLError
 import pytest
 
 from ai_infra_dev.cli import build_parser
-from ai_infra_dev.host import images, nightly_images
+from ai_infra_dev.host import images
 from ai_infra_dev.common import nightly_images as shared_nightly_images
 from ai_infra_dev.common import remote
 
