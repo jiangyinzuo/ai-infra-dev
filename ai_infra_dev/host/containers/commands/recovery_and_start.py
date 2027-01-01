@@ -9,7 +9,7 @@ import tempfile
 from typing import Optional
 
 from ai_infra_dev.common.container import container_rebuild_hint, managed
-from ..core.mappings import MappingStore, is_legacy_mapping, mount_identities, referencing_containers
+from ..core.mappings import MappingStore, mount_identities, referencing_containers
 from ..core.runtime import containers, run
 
 
@@ -88,8 +88,6 @@ def _recover(name: str, store: MappingStore, *, expected_stopped_id: Optional[st
         if target not in mounts:
             source = store.source_for(target)
             if source is None:
-                if is_legacy_mapping(target):
-                    raise ContainerRebuildRequired(f"容器 {name} 使用旧版 bindfs 映射，无法自动恢复：{target}")
                 direct_sources.add(target)
                 continue
             mounts[target] = (source, [])

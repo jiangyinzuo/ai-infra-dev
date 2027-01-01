@@ -2,10 +2,8 @@
 
 from ai_infra_dev.common.config import REMOTE_USER
 from ai_infra_dev.common.container import managed
-from ai_infra_dev.common.remote import devtools_command
 import argparse
 import os
-import shlex
 from typing import Optional
 
 from ..core.mappings import MappingStore
@@ -95,8 +93,4 @@ def execute(args: argparse.Namespace) -> None:
         run("docker", "rm", "-v", selected["Id"])
         if remove:
             store.remove_unused(sources, containers())
-            for source in sources:
-                if "root-mapped-" in source:
-                    command = shlex.join(devtools_command("containers", "delete", "--cleanup-bindfs"))
-                    print(f"旧版映射请使用 {command} 检查清理：{source}")
         print("完成：" + name)

@@ -3,8 +3,6 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 
-import pytest
-
 from ai_infra_dev.host.containers.core import mappings, residuals
 
 
@@ -59,63 +57,6 @@ def test_reference_overlap_names_are_sorted_and_unique():
         {"Name": "/volume", "Mounts": [{"Type": "volume", "Source": str(target)}]},
     ]
     assert residuals.references(target, snapshot) == ["a", "parent", "z"]
-
-
-@pytest.mark.parametrize(
-    "has_process,kind,allowed",
-    [
-        (True, "legacy", True),
-        (False, "unverified-legacy", False),
-    ],
-)
-def test_legacy_discovery_is_preserved(
-    tmp_path, monkeypatch, has_process, kind, allowed
-):
-    parent = Path("/var/tmp/root-mapped-regression")
-    target = parent / "123"
-    original_stat = Path.stat
-    original_exists = Path.exists
-    monkeypatch.setattr(
-        Path,
-        "exists",
-        lambda path, **kwargs: path == parent or original_exists(path, **kwargs),
-    )
-    monkeypatch.setattr(
-        Path,
-        "stat",
-        lambda path, **kwargs: (
-            SimpleNamespace(st_uid=os.getuid())
-            if path == parent
-            else original_stat(path, **kwargs)
-        ),
-    )
-    original_is_symlink = Path.is_symlink
-    monkeypatch.setattr(
-        Path,
-        "is_symlink",
-        lambda path: False if path == parent else original_is_symlink(path),
-    )
-    monkeypatch.setattr(
-        residuals,
-        "mount_table",
-        lambda: {
-            str(target): ("fuse.bindfs", "/missing"),
-        },
-    )
-    monkeypatch.setattr(
-        residuals,
-        "bindfs_processes",
-        lambda: (
-            {
-                str(target): "/missing",
-            }
-            if has_process
-            else {}
-        ),
-    )
-    row = residuals.scan(SimpleNamespace(root=tmp_path), [])[0]
-    assert row["kind"] == kind
-    assert row["cleanup_allowed"] is allowed
 
 
 def test_cleanup_rechecks_mount_identity(tmp_path, monkeypatch):

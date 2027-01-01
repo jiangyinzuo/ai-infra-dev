@@ -65,8 +65,7 @@ def _print_bind_mounts(mounts: list, views: dict, table: dict, nfs_mounts: dict,
             mapping = views.get(path)
             if mapping is not None:
                 origin = Path(mapping["source"]) / source.relative_to(path)
-                kind = "待核实的旧映射" if mapping["kind"] == "unverified-legacy" else "bindfs"
-                print(f"    {kind}: {origin} -> {source} -> {destination}", end="")
+                print(f"    bindfs: {origin} -> {source} -> {destination}", end="")
                 break
         else:
             origin = source

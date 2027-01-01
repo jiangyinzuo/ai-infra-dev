@@ -6,7 +6,6 @@ from pathlib import Path
 
 from .runtime import containers
 from .mappings import (
-    is_legacy_mapping,
     mount_table,
     bindfs_processes,
     referencing_containers,
@@ -30,18 +29,9 @@ def scan(store, snapshot: list, mounts=None) -> list:
         record = json.loads(metadata.read_text())
         if record.get("uid") == os.getuid() and record.get("gid") == os.getgid():
             target = metadata.parent / "view"
-            candidates[str(target)] = (record["source"], "managed")
-    for target, source in processes.items():
-        p = Path(target)
-        if is_legacy_mapping(p) and not p.parent.is_symlink() and p.parent.stat().st_uid == os.getuid():
-            candidates[target] = (source, "legacy")
-    for target, (fstype, source) in mounts.items():
-        p = Path(target)
-        if (is_legacy_mapping(p) and fstype.startswith("fuse")
-                and p.parent.exists() and p.parent.stat().st_uid == os.getuid()):
-            candidates.setdefault(target, (source, "unverified-legacy"))
+            candidates[str(target)] = record["source"]
     rows = []
-    for target, (source, kind) in sorted(candidates.items()):
+    for target, source in sorted(candidates.items()):
         mount = mounts.get(target)
         users = references(Path(target), snapshot)
         verified = mount is None or is_bindfs_mount(
@@ -51,11 +41,11 @@ def scan(store, snapshot: list, mounts=None) -> list:
             dict(
                 target=target,
                 source=source,
-                kind=kind,
+                kind="managed",
                 mounted=mount is not None,
                 source_exists=Path(source).exists(),
                 containers=users,
-                cleanup_allowed=verified and not users and kind != "unverified-legacy",
+                cleanup_allowed=verified and not users,
             )
         )
     return rows
@@ -69,4 +59,4 @@ def cleanup(store, rows: list) -> None:
             print("保留（仍有引用或无法验证）：" + old["target"])
             continue
         target = Path(current["target"])
-        remove_mapping_entry(target, current["mounted"], current["kind"] == "managed")
+        remove_mapping_entry(target, current["mounted"])

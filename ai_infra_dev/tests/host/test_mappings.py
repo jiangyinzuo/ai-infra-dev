@@ -139,7 +139,7 @@ def test_entry_removal_preserves_unrelated_files(tmp_path, monkeypatch):
             Path(args[-1]).unlink()
 
     monkeypatch.setattr(mappings, "run", run)
-    mappings.remove_mapping_entry(target, True, managed=True)
+    mappings.remove_mapping_entry(target, True)
     assert calls == [
         ("sudo", "-n", "umount", str(target)),
         ("rmdir", str(target)),

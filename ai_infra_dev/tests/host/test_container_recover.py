@@ -233,12 +233,3 @@ def test_recovery_explains_how_to_replace_a_container_when_bindfs_is_missing(hos
     name = host.container["Name"].lstrip("/")
     assert f"containers delete --name {name} --keep-bindfs" in str(error.value)
     assert host.actions == []
-
-
-def test_recovery_does_not_treat_legacy_bindfs_as_a_direct_mount(host):
-    host.container["State"]["Status"] = "exited"
-    host.container["Mounts"][0]["Source"] = "/var/tmp/root-mapped-smoke/1"
-    with pytest.raises(ValueError, match="使用旧版 bindfs 映射") as error:
-        host.recover()
-    assert "containers delete --name" in str(error.value)
-    assert host.actions == []

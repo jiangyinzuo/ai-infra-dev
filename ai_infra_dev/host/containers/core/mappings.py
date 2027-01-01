@@ -153,7 +153,7 @@ class MappingStore:
             if referencing_containers(target, containers()):
                 print("keep bindfs (referenced by another container): " + str(target))
                 continue
-            remove_mapping_entry(target, mounted, managed=True)
+            remove_mapping_entry(target, mounted)
 
 
 def referencing_containers(target: Path, snapshot: list) -> list:
@@ -172,14 +172,6 @@ def paths_overlap(left: Path, right: Path) -> bool:
     return left == right or left in right.parents or right in left.parents
 
 
-def is_legacy_mapping(target: Path) -> bool:
-    return (
-        target.parent.parent == Path("/var/tmp")
-        and target.parent.name.startswith("root-mapped-")
-        and target.name.isdigit()
-    )
-
-
 def is_bindfs_mount(target: Path, source: Path, mount: tuple, processes: dict) -> bool:
     """Generic FUSE mounts need a matching, owned bindfs process as evidence."""
     fstype, mounted_source = mount
@@ -189,14 +181,13 @@ def is_bindfs_mount(target: Path, source: Path, mount: tuple, processes: dict) -
     )
 
 
-def remove_mapping_entry(target: Path, mounted: bool, managed: bool) -> None:
+def remove_mapping_entry(target: Path, mounted: bool) -> None:
     """Remove an already verified entry without recursively deleting any contents."""
     if mounted:
         run("sudo", "-n", "umount", str(target))
     if target.exists():
         run("rmdir", str(target))
-    if managed:
-        run("rm", "--", str(target.parent / "mapping.json"))
+    run("rm", "--", str(target.parent / "mapping.json"))
     if not any(target.parent.iterdir()):
         run("rmdir", str(target.parent))
 
