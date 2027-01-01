@@ -6,7 +6,7 @@ description: 用远程 NPU Docker 容器同步 worktree、确认/安装 vllm-asc
 远程服务器为公共机器，Docker 容器为私有环境；远程登录和命令执行统一使用 `ssh2`（封装了目标路由和环境变量，用户固定为 `jiangyinzuo`）。
 
 顶层统一 CLI `python3 ~/ai-infra-dev` 覆盖全部同步与容器管理操作，必要时可加 `--help` 查看子命令：
-- `repo`（仓库同步与 worktree 离线同步）
+- `repo-update`（仓库同步与 worktree 离线同步）
 - `containers` / `images`（容器与镜像管理）
 - `vllm-ascend` / `vllm-dev`（安装与单机服务）
 
@@ -16,24 +16,24 @@ description: 用远程 NPU Docker 容器同步 worktree、确认/安装 vllm-asc
 
 远程命令会校验本机与远端 `ai-infra-dev` 是否处于同一 commit；若提示 commit 不一致，先将 `ai-infra-dev` 推到 `origin`，再执行：
 ```bash
-python3 ~/ai-infra-dev repo infra --host <hostname>
+python3 ~/ai-infra-dev repo-update dev-env --host <hostname>
 ```
 
 ### 2. 同步 worktree 到远端服务器
 `--worktree` 只填 `code/vllm-ascend-workspace/` 下的**目录名**（如 `vllm-ascend-p-dcp-d-hisparse-v2`）：
 - **远端尚无该 worktree**（首次同步）：
 ```bash
-python3 ~/ai-infra-dev repo worktree --host <hostname> --worktree <worktree_name>
+python3 ~/ai-infra-dev repo-update vllm-ascend-worktree --host <hostname> --worktree <worktree_name>
 ```
 - **远端已存在该 worktree**：
 - 交互式终端（会展示最近 5 条 commit 并等待 `[y/N]` 确认，备份旧 HEAD 后覆盖）：
 ```bash
-python3 ~/ai-infra-dev repo worktree --host <hostname> --worktree <worktree_name> --force
+python3 ~/ai-infra-dev repo-update vllm-ascend-worktree --host <hostname> --worktree <worktree_name> --force
 ```
 - 非交互式 / Agent 执行（`--force` 无 TTY 会自动取消，改用 `--replace-head`，传入远端与本机的 40 位完整 SHA）：
 ```bash
 ssh2 jiangyinzuo@<hostname> "git -C /home/jiangyinzuo/ai-infra-dev/code/vllm-ascend-workspace/<worktree_name> rev-parse HEAD"
-python3 ~/ai-infra-dev repo worktree \
+python3 ~/ai-infra-dev repo-update vllm-ascend-worktree \
   --host <hostname> --worktree <worktree_name> \
   --replace-head <REMOTE_SHA> <LOCAL_SHA>
 ```

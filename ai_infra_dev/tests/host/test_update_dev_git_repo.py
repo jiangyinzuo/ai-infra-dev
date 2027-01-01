@@ -90,7 +90,7 @@ def workspace(tmp_path):
 
 def run_script(env, *args):
     return subprocess.run(
-        [sys.executable, str(REPO_ROOT), "--no-hints", "repo", "infra", *args],
+        [sys.executable, str(REPO_ROOT), "--no-hints", "repo-update", "dev-env", *args],
         env=env,
         capture_output=True,
         text=True,

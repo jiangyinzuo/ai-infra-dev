@@ -31,7 +31,7 @@ def devtools_command(*args: str, host: Optional[str] = None) -> list[str]:
 
 
 def update_command(host: str) -> str:
-    return shlex.join(devtools_command("repo", "infra", host=host))
+    return shlex.join(devtools_command("repo-update", "dev-env", host=host))
 
 
 def checked_command(host: str, command: str) -> str:

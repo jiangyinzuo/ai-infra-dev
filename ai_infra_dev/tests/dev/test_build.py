@@ -76,7 +76,7 @@ def test_git_command_does_not_fold_path_after_separator(builder, monkeypatch, ca
         ("vllm", "serve", "远端额外依赖：ai-infra-dev（与本地同一提交）"),
         ("vllm-ascend", "install", "远端额外依赖：ai-infra-dev（与本地同一提交）"),
         ("vllm-ascend", "serve", "远端额外依赖：ai-infra-dev（与本地同一提交）"),
-        ("repo", "worktree", "远端额外依赖：vLLM-Ascend 主仓"),
+        ("repo-update", "vllm-ascend-worktree", "远端额外依赖：vLLM-Ascend 主仓"),
         ("vllm-dev", "install", "远端额外依赖：ai-infra-dev（与本地同一提交）、外网、pip 从外网下载第三方依赖"),
     ],
 )
@@ -621,7 +621,7 @@ def worktree_sync(builder, monkeypatch, tmp_path, workspace_git):
     monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "ssh")
     monkeypatch.setattr(remote, "SSH_DIR", tmp_path)
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
-    command = ["repo", "worktree", "--worktree", worktree.name]
+    command = ["repo-update", "vllm-ascend-worktree", "--worktree", worktree.name]
     return command, worktree, homes, relative
 
 
@@ -821,7 +821,7 @@ def test_worktree_force_preserves_changes_made_during_confirmation(
 )
 def test_worktree_sync_requires_remote_host_and_directory_name(builder, options, error_text, capsys):
     with pytest.raises(SystemExit) as error:
-        builder.main(["repo", "worktree", *options])
+        builder.main(["repo-update", "vllm-ascend-worktree", *options])
     assert error.value.code == 2
     assert error_text in capsys.readouterr().err
 
@@ -864,7 +864,7 @@ def test_repo_update_ascend_only_skips_vllm(
     git = workspace_git
     upstream = repo_upstream("vllm-ascend")
     (tmp_path / "vllm-workspace/vllm").mkdir(parents=True)  # Would fail preflight for all.
-    command = ["repo", "vllm-ascend"]
+    command = ["repo-update", "vllm-ascend"]
     assert builder.main(command) == 0
     checkout = tmp_path / "vllm-ascend-workspace/vllm-ascend"
     git(tmp_path, "config", "--global", "--add", f"url.{upstream.as_uri()}.insteadOf", origin_url)
@@ -900,7 +900,7 @@ def test_repo_update_all_aligns_vllm_worktree(
         return nightly_target[0]
 
     monkeypatch.setattr(repositories, "latest_nightly_commit", fake_nightly_commit)
-    command = ["repo", "all"]
+    command = ["repo-update", "vllm-all"]
     assert builder.main(command) == 0
     base = tmp_path / "vllm-workspace/vllm"
     ascend = tmp_path / "vllm-ascend-workspace/vllm-ascend"
@@ -942,7 +942,7 @@ def test_repo_update_all_rejects_checked_out_nightly_branch(
     git(ascend_origin, "commit", "-qm", "pin vllm")
     nightly_target = [nightly_first]
     monkeypatch.setattr(repositories, "latest_nightly_commit", lambda *a, **kw: nightly_target[0])
-    assert builder.main(["repo", "all"]) == 0
+    assert builder.main(["repo-update", "vllm-all"]) == 0
 
     ascend = tmp_path / "vllm-ascend-workspace/vllm-ascend"
     checked_out = tmp_path / "vllm-ascend-workspace/nightly-wt"
@@ -951,7 +951,7 @@ def test_repo_update_all_rejects_checked_out_nightly_branch(
     nightly_target[0] = git(ascend_origin, "rev-parse", "HEAD")
     before_main = git(ascend, "rev-parse", "HEAD")
     capfd.readouterr()
-    assert builder.main(["repo", "all"]) != 0
+    assert builder.main(["repo-update", "vllm-all"]) != 0
     assert "分支 nightly-image 正在被 worktree 检出" in capfd.readouterr().err
     assert git(ascend, "rev-parse", "HEAD") == before_main
     assert git(ascend, "rev-parse", "refs/heads/nightly-image") == nightly_first
@@ -991,14 +991,14 @@ def push_workspace(tmp_path, workspace_git, repo_upstream, remote_git_home):
     (source / "tracked").write_text("local feature\n")
     git(source, "commit", "-qam", "local only")
     destination = remote_git_home / "ai-infra-dev/code/vllm-ascend-workspace/vllm-ascend"
-    command = ["repo", "vllm-ascend", "--host", "suzhou-one"]
+    command = ["repo-update", "vllm-ascend", "--host", "suzhou-one"]
     return command, source, origin, remote_git_home, destination
 
 
 @pytest.mark.parametrize("target", [[], ["--host", "localhost"]])
 def test_repo_update_github_flag_requires_remote(builder, capsys, target):
     with pytest.raises(SystemExit) as error:
-        builder.main(["repo", "vllm-ascend", "--pull-from-github", *target])
+        builder.main(["repo-update", "vllm-ascend", "--pull-from-github", *target])
     assert error.value.code == 2
     assert "--pull-from-github 需要指定远程 --host" in capsys.readouterr().err
 
@@ -1088,11 +1088,11 @@ def test_repo_update_all_aligns_remote_worktree(
     monkeypatch.setattr(repositories, "latest_nightly_commit", lambda *a, **kw: nightly_commit)
     remote_root = remote_git_home / "ai-infra-dev"
     git(remote_git_home, "init", "-q", str(remote_root))
-    command = ["repo", "all", "--host", "suzhou-one"]
+    command = ["repo-update", "vllm-all", "--host", "suzhou-one"]
     if pull_from_github:
         command.append("--pull-from-github")
     else:
-        assert builder.main(["repo", "all"]) == 0
+        assert builder.main(["repo-update", "vllm-all"]) == 0
         monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "ssh")
 
     assert builder.main(command) == 0
@@ -1125,9 +1125,9 @@ def test_repo_update_all_push_requires_local_nightly_commit(
     git(ascend, "add", ".")
     git(ascend, "commit", "-qm", "pin vllm")
     monkeypatch.setattr(repositories, "latest_nightly_commit", lambda *a, **kw: nightly_commit)
-    assert builder.main(["repo", "all"]) == 0
+    assert builder.main(["repo-update", "vllm-all"]) == 0
 
     missing_commit = "a" * 40
     monkeypatch.setattr(repositories, "latest_nightly_commit", lambda *a, **kw: missing_commit)
     with pytest.raises(ValueError, match=f"本机 vLLM-Ascend 缺少 nightly 提交 {missing_commit}"):
-        builder.main(["repo", "all", "--host", "suzhou-one"])
+        builder.main(["repo-update", "vllm-all", "--host", "suzhou-one"])

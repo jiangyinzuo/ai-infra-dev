@@ -22,7 +22,7 @@ def execute(args):
     steps = [
         (
             "更新远程仓库",
-            repo.execute_infra,
+            repo.execute_dev_env,
             Namespace(
                 host=args.host,
                 debug=False,

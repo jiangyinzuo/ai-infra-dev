@@ -169,15 +169,15 @@ _ai_infra_dev_complete() {
     done
 
     if [[ -z $group ]]; then
-        _complete_values -h --help --no-hints repo binaries containers images models sync-all checkhealth experiment aisbench vllm vllm-ascend vllm-dev
+        _complete_values -h --help --no-hints repo-update binaries containers images models sync-all checkhealth experiment aisbench vllm vllm-ascend vllm-dev
         return
     fi
 
     case $group in
-        repo|binaries|containers|images|models|experiment|aisbench|vllm|vllm-ascend|vllm-dev)
+        repo-update|binaries|containers|images|models|experiment|aisbench|vllm|vllm-ascend|vllm-dev)
             if [[ -z $action ]]; then
                 case $group in
-                    repo) _complete_values -h --help infra all vllm-ascend worktree ;;
+                    repo-update) _complete_values -h --help dev-env vllm-all vllm-ascend vllm-ascend-worktree ;;
                     binaries) _complete_values -h --help download install-bindfs install-socat ;;
                     containers) _complete_values -h --help create exec recover-and-start delete ls ;;
                     images) _complete_values -h --help download upload ls nightly ;;
@@ -279,9 +279,9 @@ _ai_infra_dev_complete() {
         options+=(--host)
     fi
     case $group:$action in
-        repo:infra) options+=(--debug --pull-from-github --with-vllm-ascend --ai-infra-dev-only) ;;
-        repo:all|repo:vllm-ascend) options+=(--pull-from-github) ;;
-        repo:worktree) options+=(--worktree --force --replace-head --container --remote-home) ;;
+        repo-update:dev-env) options+=(--debug --pull-from-github --with-vllm-ascend --ai-infra-dev-only) ;;
+        repo-update:vllm-all|repo-update:vllm-ascend) options+=(--pull-from-github) ;;
+        repo-update:vllm-ascend-worktree) options+=(--worktree --force --replace-head --container --remote-home) ;;
         sync-all:) options+=(--pull-from-github) ;;
         containers:create) options+=(--image --no-bindfs --share --test-home --npu-platform) ;;
         containers:exec) options+=(--name) ;;
@@ -297,7 +297,7 @@ _ai_infra_dev_complete() {
     case $previous in
         --host)
             _ssh_host_complete
-            if [[ $group:$action != repo:worktree && $group != sync-all && $group:$action != binaries:install-bindfs && $group:$action != binaries:install-socat ]]; then
+            if [[ $group:$action != repo-update:vllm-ascend-worktree && $group != sync-all && $group:$action != binaries:install-bindfs && $group:$action != binaries:install-socat ]]; then
                 [[ localhost != "$current"* || " ${COMPREPLY[*]} " == *' localhost '* ]] || COMPREPLY+=(localhost)
             fi
             ;;

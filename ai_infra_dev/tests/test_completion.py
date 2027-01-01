@@ -52,13 +52,13 @@ def test_unified_cli_and_host_completion(tmp_path):
     assert complete(tmp_path, [*prefix, "images", "ls", "--host", "local"]) == [
         "localhost"
     ]
-    assert complete(tmp_path, [*prefix, "repo", ""]) == [
+    assert complete(tmp_path, [*prefix, "repo-update", ""]) == [
         "-h",
         "--help",
-        "infra",
-        "all",
+        "dev-env",
+        "vllm-all",
         "vllm-ascend",
-        "worktree",
+        "vllm-ascend-worktree",
     ]
     assert complete(tmp_path, [*prefix, "experiment", "att"]) == ["attach"]
     assert complete(
@@ -128,5 +128,5 @@ def test_config_tree_and_worktree_completion(tmp_path):
     )
     assert complete(tmp_path, [*run, "--worktree", "feat"]) == ["feat wt"]
     assert complete(
-        tmp_path, ["python3", str(repo), "repo", "worktree", "--worktree", "feat"]
+        tmp_path, ["python3", str(repo), "repo-update", "vllm-ascend-worktree", "--worktree", "feat"]
     ) == ["feat wt"]

@@ -23,20 +23,20 @@ from .dev.worktree_sync import worktree_name
 
 
 def register(subparsers):
-    group = subparsers.add_parser("repo", help="开发 Git 仓库同步与更新")
+    group = subparsers.add_parser("repo-update", help="开发 Git 仓库同步与更新")
     actions = group.add_subparsers(dest="repo_action", required=True)
 
-    infra = actions.add_parser(
-        "infra",
+    dev_env = actions.add_parser(
+        "dev-env",
         help="更新 ~/ai-infra-dev 和 ~/vimrc（可选一并更新 vLLM-Ascend）",
         description=(
             "更新 ~/ai-infra-dev 和 ~/vimrc。省略 --host 时在本机从 GitHub 拉取。"
             + "指定远端时默认推送本机缓存的 origin 主线。首次初始化 vimrc 后运行 install/setup.sh。"
         ),
     )
-    add_update_arguments(infra)
-    infra.add_argument("--debug", action="store_true", help="启用 Git/SSH 调试日志")
-    scope = infra.add_mutually_exclusive_group()
+    add_update_arguments(dev_env)
+    dev_env.add_argument("--debug", action="store_true", help="启用 Git/SSH 调试日志")
+    scope = dev_env.add_mutually_exclusive_group()
     scope.add_argument(
         "--with-vllm-ascend", action="store_true", help="一并更新 vLLM-Ascend 主线"
     )
@@ -45,10 +45,10 @@ def register(subparsers):
         action="store_true",
         help="仅同步 ai-infra-dev；经 SSH 推送本机已提交的 HEAD，不覆盖远端改动",
     )
-    infra.set_defaults(handler=execute_infra, command_parser=infra)
+    dev_env.set_defaults(handler=execute_dev_env, command_parser=dev_env)
 
     for name, summary in (
-        ("all", "更新 vLLM/Ascend 主线、对齐 Ascend 所需的 vLLM worktree 并更新 nightly-image 分支"),
+        ("vllm-all", "更新 vLLM/Ascend 主线、对齐 Ascend 所需的 vLLM worktree 并更新 nightly-image 分支"),
         ("vllm-ascend", "更新 vLLM-Ascend 主线"),
     ):
         target = actions.add_parser(name, help=summary, description=summary)
@@ -59,7 +59,7 @@ def register(subparsers):
 
     worktree = RemoteDependency.REMOTE_HAS_VLLM_ASCEND.add_parser(
         actions,
-        "worktree",
+        "vllm-ascend-worktree",
         summary="离线同步本地 vLLM-Ascend 工作树到远端同名目录",
         description="通过 SSH 同步工作树到远端同名目录。目标已存在时，默认拒绝覆盖。",
     )
@@ -92,7 +92,7 @@ def register(subparsers):
     worktree.set_defaults(handler=execute_worktree, command_parser=worktree)
 
 
-def execute_infra(args):
+def execute_dev_env(args):
     return update(
         update_host(args, args.command_parser),
         ai_infra_dev_only=getattr(args, "ai_infra_dev_only", False),

@@ -189,7 +189,7 @@ def _prepare_node(node, driver, selected, cores):
             message = f"{host}:{ascend.with_name(name)} 工作树同步失败（{status}）"
             if status == NON_FAST_FORWARD:
                 command = shlex.join([
-                    sys.executable, str(REPO_ROOT), "repo", "worktree",
+                    sys.executable, str(REPO_ROOT), "repo-update", "vllm-ascend-worktree",
                     "--host", host, "--container", node["container"], "--remote-home", str(root.parent),
                     "--worktree", name, "--replace-head", actual, selected[name],
                 ])

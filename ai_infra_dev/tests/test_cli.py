@@ -95,7 +95,7 @@ def test_python39_keeps_host_and_repo_working_while_guarding_dev(monkeypatch):
     monkeypatch.setattr(cli.sys, "version_info", (3, 9, 21))
     parser = cli.build_parser()
     assert parser.parse_args(["containers", "ls"]).command == "containers"
-    assert parser.parse_args(["repo", "infra"]).repo_action == "infra"
+    assert parser.parse_args(["repo-update", "dev-env"]).repo_action == "dev-env"
     args = parser.parse_args(["experiment", "status"])
     with pytest.raises(ValueError, match="Python >= 3.11"):
         args.handler(args)

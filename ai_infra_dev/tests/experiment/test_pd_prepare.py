@@ -640,7 +640,7 @@ def recover_and_start(name, *, expected_stopped_id, check_only):
 test "$1" = --no-hints
 test ! -f pulled && test ! -f created && test ! -f started || exit 42
 case "$*" in
-  '--no-hints repo infra --ai-infra-dev-only --host pd-decode')
+  '--no-hints repo-update dev-env --ai-infra-dev-only --host pd-decode')
     if test "$MODE" = repo-sync-failure; then echo 'remote checkout has local changes' >&2; exit 2; fi
     mv original-recovery "$RECOVERY" ;;
   '--no-hints binaries install-bindfs --host pd-decode') rm bindfs-missing-on-decode ;;

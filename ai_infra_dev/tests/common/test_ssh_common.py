@@ -118,7 +118,7 @@ def test_commit_guard_matches_mismatch_and_missing(tmp_path, monkeypatch):
         text=True,
     )
     assert result.returncode == 2 and not result.stdout
-    assert "repo infra --host suzhou-test" in result.stderr
+    assert "repo-update dev-env --host suzhou-test" in result.stderr
     env["HOME"] = str(tmp_path / "missing")
     result = subprocess.run(
         ["sh", "-c", command], env=env, capture_output=True, text=True

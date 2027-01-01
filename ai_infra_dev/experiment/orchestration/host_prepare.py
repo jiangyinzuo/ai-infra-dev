@@ -23,7 +23,7 @@ _NODE_KEYS = ("host", "container", "image", "image_pull_min_free_bytes", "bindfs
 
 def _repair_command(action: str, host: str) -> list[str]:
     if action == "sync-repo":
-        return devtools_command("--no-hints", "repo", "infra", "--ai-infra-dev-only", host=host)
+        return devtools_command("--no-hints", "repo-update", "dev-env", "--ai-infra-dev-only", host=host)
     return devtools_command("--no-hints", "binaries", "install-bindfs", host=host)
 
 

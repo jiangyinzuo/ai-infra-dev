@@ -35,12 +35,12 @@ SSH argv 统一由 `ai_infra_dev.common.remote.ssh_arguments()` 构造，rsync �
 
 ```bash
 python3 ~/ai-infra-dev sync-all --host HOST
-python3 ~/ai-infra-dev repo infra --host HOST
+python3 ~/ai-infra-dev repo-update dev-env --host HOST
 python3 ~/ai-infra-dev models discovery --host HOST --json
 python3 ~/ai-infra-dev containers ls --host HOST
 ```
 
-普通远程操作要求两端 `ai-infra-dev` 的 HEAD 一致，版本有差异时先运行 `repo infra --host HOST`，再重试。手动排查 NFS 挂载可参考 [nfs.md](nfs.md)。
+普通远程操作要求两端 `ai-infra-dev` 的 HEAD 一致，版本有差异时先运行 `repo-update dev-env --host HOST`，再重试。手动排查 NFS 挂载可参考 [nfs.md](nfs.md)。
 
 ## machine-info: 查看机器基本情况
 

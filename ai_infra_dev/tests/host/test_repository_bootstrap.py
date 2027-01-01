@@ -20,7 +20,7 @@ from ai_infra_dev.common import remote
 
 
 def run_update(host, *flags):
-    args = build_parser().parse_args(["repo", "infra", "--host", host, *flags])
+    args = build_parser().parse_args(["repo-update", "dev-env", "--host", host, *flags])
     return args.handler(args)
 
 

@@ -63,7 +63,7 @@ align_worktree() (
         fail "验证版本必须是完整的 40 位 Git SHA：$ascend/$pin_file"
     commit=${BASH_REMATCH[1],,}
     if ! git -C "$vllm" cat-file -e "$commit^{commit}" 2>/dev/null; then
-        [[ $repo_update_mode = pull ]] || fail "远程 vLLM 缺少验证提交 $commit，请重新运行 repo all"
+        [[ $repo_update_mode = pull ]] || fail "远程 vLLM 缺少验证提交 $commit，请重新运行 repo-update vllm-all"
         github_git -C "$vllm" fetch --no-tags origin "$commit"
     fi
     if [[ -e $worktree ]]; then
@@ -80,7 +80,7 @@ update_nightly_branch() (
     ascend=$1 branch=$2 commit=$3
     check_nightly_branch "$ascend" "$branch"
     if ! git -C "$ascend" cat-file -e "$commit^{commit}" 2>/dev/null; then
-        [[ $repo_update_mode = pull ]] || fail "远程 vLLM-Ascend 缺少 nightly 提交 $commit，请重新运行 repo all"
+        [[ $repo_update_mode = pull ]] || fail "远程 vLLM-Ascend 缺少 nightly 提交 $commit，请重新运行 repo-update vllm-all"
         github_git -C "$ascend" fetch --no-tags origin "$commit"
     fi
     run_git -C "$ascend" branch -f "$branch" "$commit"
@@ -98,7 +98,7 @@ def _pinned_vllm_refspec(vllm: Path, ascend: Path, ascend_tip: str) -> str:
         git_command(vllm, "cat-file", "-e", f"{pin}^{{commit}}"),
         stderr=subprocess.DEVNULL, check=False,
     ).returncode:
-        raise ValueError(f"本机 vLLM 缺少验证提交 {pin}。请先运行 repo all。")
+        raise ValueError(f"本机 vLLM 缺少验证提交 {pin}。请先运行 repo-update vllm-all。")
     return f"+{pin}:{PIN_REF}"
 
 
@@ -114,14 +114,14 @@ def _nightly_ascend_refspec(ascend: Path, commit: str) -> str:
         git_command(ascend, "cat-file", "-e", f"{commit}^{{commit}}"),
         stderr=subprocess.DEVNULL, check=False,
     ).returncode:
-        raise ValueError(f"本机 vLLM-Ascend 缺少 nightly 提交 {commit}。请先运行 repo all。")
+        raise ValueError(f"本机 vLLM-Ascend 缺少 nightly 提交 {commit}。请先运行 repo-update vllm-all。")
     return f"+{commit}:{NIGHTLY_REF}"
 
 
 def update(
-    code_dir: Path, target: Literal["all", "vllm-ascend"], host: Optional[str], pull_from_github: bool,
+    code_dir: Path, target: Literal["vllm-all", "vllm-ascend"], host: Optional[str], pull_from_github: bool,
 ) -> int:
-    repositories = (VLLM, ASCEND) if target == "all" else (ASCEND,)
+    repositories = (VLLM, ASCEND) if target == "vllm-all" else (ASCEND,)
     sources = {repo: code_dir / repo.path.relative_to(REMOTE_CODE) for repo in repositories}
     destinations = {repo: repo.path for repo in repositories} if host else sources
     ascend = shell_path(destinations[ASCEND])

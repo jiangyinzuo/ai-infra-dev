@@ -18,7 +18,7 @@ def groups(args) -> list:
     wsl = is_wsl()
     target = remote if remote or not wsl else ["--host", "<HOST>"]
     workflow = [
-        ("更新开发仓库", ["repo", "infra", *target]),
+        ("更新开发环境仓库", ["repo-update", "dev-env", *target]),
         ("下载本机运行期二进制", ["binaries", "download"]),
         ("安装远端 bindfs", ["binaries", "install-bindfs", *target]),
         ("安装远端 socat", ["binaries", "install-socat", *target]),
@@ -166,7 +166,7 @@ def show_dev(args, *, resource=None):
         )
         sync = shlex.join(
             devtools_command(
-                "repo", "worktree", "--host", target, "--worktree", "<NAME>"
+                "repo-update", "vllm-ascend-worktree", "--host", target, "--worktree", "<NAME>"
             )
         )
         print(

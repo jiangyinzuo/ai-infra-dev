@@ -6,7 +6,7 @@ vLLM-Ascend, vLLM等大模型推理引擎的个人开发环境。每个子文件
 ```bash
 python3 ~/ai-infra-dev -h
 ```
-- 宿主机与仓库同步命令（`repo` / `binaries` / `containers` / `images` / `models` / `sync-all` / `checkhealth`）兼容 Python 3.9+。
+- 宿主机与仓库同步命令（`repo-update` / `binaries` / `containers` / `images` / `models` / `sync-all` / `checkhealth`）兼容 Python 3.9+。
 - 开发服务与实验编排命令（`experiment` / `aisbench` / `vllm` / `vllm-ascend` / `vllm-dev`）要求 Python 3.11+。
 
 ## systemd 服务命名
