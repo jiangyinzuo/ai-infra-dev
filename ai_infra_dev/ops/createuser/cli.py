@@ -15,6 +15,7 @@ from ai_infra_dev.common.config import (
     INTERNET_ACCESS_GROUPS,
     devtools_data_root,
 )
+from ai_infra_dev.common.completers import host_groups, ssh_hosts
 from ai_infra_dev.common.remote import devtools_command
 from ai_infra_dev.common.ssh_hosts import build_inventory, load_targets
 
@@ -131,8 +132,8 @@ def register(subparsers) -> None:
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument("--group", action="append", required=True)
-    parser.add_argument("--host-glob", action="append")
+    parser.add_argument("--group", action="append", required=True).completer = host_groups
+    parser.add_argument("--host-glob", action="append").completer = ssh_hosts()
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--apply", action="store_true")
     mode.add_argument("--check", action="store_true")

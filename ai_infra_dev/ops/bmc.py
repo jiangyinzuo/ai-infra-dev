@@ -18,6 +18,7 @@ import sys
 import time
 from typing import Any, Dict, Optional
 
+from ai_infra_dev.common.completers import ssh_hosts
 from ai_infra_dev.common.remote import ssh_arguments
 from ai_infra_dev.common.ssh_config import parse_single_value, read_ssh_hosts
 
@@ -372,7 +373,7 @@ def register(subparsers) -> None:
     )
     parser.add_argument(
         "host", help="SSH Host with BMCHost, linked BMC alias, or BMC IP/hostname"
-    )
+    ).completer = ssh_hosts()
     parser.add_argument(
         "-u", "--user", help=f"BMC username (default: BMC Host User or {DEFAULT_USER})"
     )
@@ -430,7 +431,7 @@ def register(subparsers) -> None:
         const="",
         default=None,
         help="Wait for SSH after reset (defaults to the server alias that has BMCHost)",
-    )
+    ).completer = ssh_hosts()
     reset_p.add_argument(
         "--ssh-bin",
         default=None,

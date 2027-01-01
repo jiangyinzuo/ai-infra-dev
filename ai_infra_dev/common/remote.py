@@ -88,7 +88,7 @@ def add_host_argument(
     )
     if multiple:
         help_text += "；可重复指定"
-    parser.add_argument(
+    action = parser.add_argument(
         "--host",
         type=host_alias,
         metavar="HOST",
@@ -96,6 +96,9 @@ def add_host_argument(
         action="append" if multiple else "store",
         help=help_text,
     )
+    from .completers import ssh_hosts
+
+    action.completer = ssh_hosts(include_localhost=not required)
 
 
 def is_wsl():

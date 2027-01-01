@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 from typing import Optional
 
+from ..common.completers import ascend_worktrees
 from ..common.container_command import container_exec
 from ..common.dependency import DependencyWhenExecuteOnRemote as RemoteDependency
 from ..common.git_command import git
@@ -71,7 +72,7 @@ def register(subparsers):
         type=worktree_name,
         metavar="NAME",
         help="code/vllm-ascend-workspace/ 下的本地工作树目录名",
-    )
+    ).completer = ascend_worktrees
     overwrite = worktree.add_mutually_exclusive_group()
     overwrite.add_argument(
         "--replace-head",

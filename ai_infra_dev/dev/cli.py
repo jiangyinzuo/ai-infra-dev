@@ -11,6 +11,7 @@ import shlex
 import subprocess
 import sys
 
+from ..common.completers import config_tree, ssh_hosts
 from ..common.container import is_container
 from ..common.container_command import container_exec
 from ..common.dependency import DependencyWhenExecuteOnRemote as RemoteDependency
@@ -68,7 +69,7 @@ def register(commands) -> None:
         if install_dependencies.can_execute_on_remote:
             install.add_argument(
                 "--host", type=host_alias, help="WSL 远程服务器 SSH Host 别名"
-            )
+            ).completer = ssh_hosts()
             install.add_argument("--container", help="远程容器名称或 ID")
             install.add_argument(
                 "--no-hints",
@@ -102,7 +103,7 @@ def register(commands) -> None:
                 choices=["stop", "status", "show-log"],
                 help="show-log：tmux 多窗口跟随日志，每个窗口最多 2 个日志",
             )
-            serve.add_argument("--host", type=host_alias)
+            serve.add_argument("--host", type=host_alias).completer = ssh_hosts()
             serve.add_argument("--container")
             serve.add_argument(
                 "--model", help="本地模型目录；省略时使用配置默认模型或交互选择"
@@ -113,7 +114,7 @@ def register(commands) -> None:
                 type=Path,
                 metavar="FILE.pkl",
                 help="启动或管理服务的 Pkl 配方；runtime_dir 在配方中指定，发起端需要 Pkl CLI（https://pkl-lang.org/）",
-            )
+            ).completer = config_tree(f"ai_infra_dev/configs/{resource}")
             source.add_argument(
                 "--rendered-config", type=json.loads, help=argparse.SUPPRESS
             )

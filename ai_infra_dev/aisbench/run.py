@@ -9,6 +9,7 @@ import shlex
 import subprocess
 from pathlib import Path
 
+from ai_infra_dev.common.completers import config_tree
 from .plan import Stage, option_value, read_plan, stages
 from .summary import SUMMARY_NAME, write_summary
 
@@ -38,7 +39,7 @@ def build_command(
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--plan", type=Path, help="按顺序执行 Pkl 计划中的所有 AISBench 任务")
+    parser.add_argument("--plan", type=Path, help="按顺序执行 Pkl 计划中的所有 AISBench 任务").completer = config_tree("ai_infra_dev/configs/aisbench")
     parser.add_argument("--perf-config", help="AISBench 性能任务配置")
     parser.add_argument("--accuracy-config", help="AISBench 精度任务配置")
     parser.add_argument("--concurrency", nargs="+", type=int, help="逐档执行，每档请求数等于并发数")

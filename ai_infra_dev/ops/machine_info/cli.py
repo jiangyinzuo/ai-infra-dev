@@ -24,6 +24,7 @@ import subprocess
 import tempfile
 from typing import Optional
 
+from ai_infra_dev.common.completers import host_groups, ssh_hosts
 from ai_infra_dev.common.inventory import machines_output_dir
 from ai_infra_dev.common.ssh_hosts import build_inventory, load_targets
 
@@ -268,10 +269,10 @@ def register(subparsers) -> None:
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument("--group", action="append", help="选择组，可重复；默认全部")
+    parser.add_argument("--group", action="append", help="选择组，可重复；默认全部").completer = host_groups
     parser.add_argument(
         "--host-glob", action="append", help="按主机名通配符筛选，可重复"
-    )
+    ).completer = ssh_hosts()
     parser.add_argument(
         "--directory-glob", default="/data*", help="目录通配符，默认 /data*"
     )

@@ -9,6 +9,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+from ai_infra_dev.common.completers import host_groups, ssh_hosts
 from ai_infra_dev.common.ssh_hosts import build_inventory, load_targets
 
 from . import watch
@@ -65,10 +66,10 @@ def register(subparsers) -> None:
     )
     query_parser.add_argument(
         "--group", action="append", help="选择组，可重复，默认全部"
-    )
+    ).completer = host_groups
     query_parser.add_argument(
         "--host-glob", action="append", help="主机名通配符，可重复"
-    )
+    ).completer = ssh_hosts()
     query_parser.add_argument(
         "--containers", action="store_true", help="显示进程所属容器"
     )

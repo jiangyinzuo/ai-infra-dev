@@ -40,9 +40,7 @@ def test_unified_cli_and_host_completion(tmp_path):
         "--help",
         "--host",
     }
-    assert set(complete(tmp_path, [*prefix, "binaries", "download", "--"])) == {
-        "--help",
-    }
+    assert complete(tmp_path, [*prefix, "binaries", "download", "--"]) == ["--help "]
     assert complete(
         tmp_path, [*prefix, "binaries", "install-socat", "--host", "server-"]
     ) == [
@@ -50,7 +48,7 @@ def test_unified_cli_and_host_completion(tmp_path):
         "server-two",
     ]
     assert complete(tmp_path, [*prefix, "images", "ls", "--host", "local"]) == [
-        "localhost"
+        "localhost "
     ]
     assert complete(tmp_path, [*prefix, "repo-update", ""]) == [
         "-h",
@@ -60,17 +58,13 @@ def test_unified_cli_and_host_completion(tmp_path):
         "vllm-ascend",
         "vllm-ascend-worktree",
     ]
-    assert complete(tmp_path, [*prefix, "experiment", "att"]) == ["attach"]
+    assert complete(tmp_path, [*prefix, "experiment", "att"]) == ["attach "]
     assert complete(tmp_path, [*prefix, "bmc", "server-"]) == [
         "server-one",
         "server-two",
     ]
-    assert complete(tmp_path, [*prefix, "bmc", "server-one", ""]) == [
-        "status",
-        "sel",
-        "reset",
-        "screenshot",
-    ]
+    bmc_sub = complete(tmp_path, [*prefix, "bmc", "server-one", ""])
+    assert {"status", "sel", "reset", "screenshot"}.issubset(bmc_sub)
     assert complete(tmp_path, [*prefix, "npu-top", ""]) == [
         "-h",
         "--help",
@@ -82,10 +76,12 @@ def test_unified_cli_and_host_completion(tmp_path):
         "server-two",
     ]
     assert "--apply" in complete(tmp_path, [*prefix, "createuser", "--"])
+    assert complete(tmp_path, [*prefix, "createuser", "--group", "su"]) == ["suzhou "]
     assert "--directory-glob" in complete(tmp_path, [*prefix, "machine-info", "--"])
+    assert complete(tmp_path, ["ssh2", "server-"]) == ["server-one", "server-two"]
     assert complete(
         tmp_path, ["python3", "./__main__.py", "bin"], cwd=REPO_ROOT
-    ) == ["binaries"]
+    ) == ["binaries "]
 
 
 def test_preserves_existing_python_completion_and_spaces(tmp_path):
@@ -100,7 +96,7 @@ def test_preserves_existing_python_completion_and_spaces(tmp_path):
     assert complete(
         tmp_path,
         ["python3", str(REPO_ROOT), "containers", "create", "--share", "shared"],
-    ) == ["shared dir"]
+    ) == ["shared\\ dir/"]
 
 
 def test_config_tree_and_worktree_completion(tmp_path):
@@ -117,7 +113,9 @@ def test_config_tree_and_worktree_completion(tmp_path):
         str(manifests / "a5/accuracy.pkl"),
         str(manifests / "a5/tiny.pkl"),
     ]
-    assert complete(tmp_path, [*run, "--config", "./local"]) == ["./local plan.pkl"]
+    assert complete(tmp_path, [*run, "--config", "./local"]) == [
+        "./local\\ plan.pkl "
+    ]
     assert complete(
         tmp_path,
         ["python3", ".", "experiment", "run", "--config", "a5/"],
@@ -148,7 +146,8 @@ def test_config_tree_and_worktree_completion(tmp_path):
         ],
         check=True,
     )
-    assert complete(tmp_path, [*run, "--worktree", "feat"]) == ["feat wt"]
+    assert complete(tmp_path, [*run, "--worktree", "feat"]) == ["feat\\ wt "]
     assert complete(
-        tmp_path, ["python3", str(repo), "repo-update", "vllm-ascend-worktree", "--worktree", "feat"]
-    ) == ["feat wt"]
+        tmp_path,
+        ["python3", str(repo), "repo-update", "vllm-ascend-worktree", "--worktree", "feat"],
+    ) == ["feat\\ wt "]

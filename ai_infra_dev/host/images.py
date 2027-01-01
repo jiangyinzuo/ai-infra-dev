@@ -7,6 +7,7 @@ import re
 import json
 import shlex
 import shutil
+from ai_infra_dev.common.completers import image_archives
 from ai_infra_dev.common.config import NPU_PLATFORMS, REMOTE_DEVTOOLS_DATA_DIR, REMOTE_USER
 from ai_infra_dev.common.remote import (
     SCRIPTS_DIR,
@@ -49,7 +50,7 @@ def register(subparsers):
     add_host_argument(uploader, required=True)
     uploader.add_argument(
         "--archive", required=True, type=Path, help="WSL 本地归档路径"
-    )
+    ).completer = image_archives
     uploader.set_defaults(handler=upload)
     listing = actions.add_parser(
         "ls",

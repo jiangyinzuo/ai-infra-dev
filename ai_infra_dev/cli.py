@@ -43,7 +43,12 @@ class HelpOnEmptyParser(argparse.ArgumentParser):
         )
 
     def parse_known_args(self, args=None, namespace=None):
-        if args is not None and not args and self._requires_arguments():
+        if (
+            "_ARGCOMPLETE" not in os.environ
+            and args is not None
+            and not args
+            and self._requires_arguments()
+        ):
             self.print_help()
             self.exit()
         return super().parse_known_args(args, namespace)
@@ -95,6 +100,19 @@ def main(argv=None) -> int:
     if raw_argv[:2] == ["aisbench", "--"]:
         os.execvp("ais_bench", ["ais_bench", *raw_argv[2:]])
     parser = build_parser()
+    if "_ARGCOMPLETE" in os.environ:
+        try:
+            import argcomplete
+        except ImportError:
+            pass
+        else:
+            from .common.completers import validator
+
+            argcomplete.autocomplete(
+                parser,
+                always_complete_options=True,
+                validator=validator,
+            )
     args = parser.parse_args(raw_argv if argv is not None else None)
 
     def execute():
