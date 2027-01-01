@@ -30,6 +30,7 @@ from ai_infra_dev.aisbench.gpqa import progress as gpqa_progress
 from ai_infra_dev.aisbench.plan import perf_stage_parts, stage_kind, stages, tasks
 from ai_infra_dev.aisbench.summary import archive_rows as _archived_perf_rows
 from ai_infra_dev.aisbench.summary import stage_row as _live_perf_stage_row
+from ai_infra_dev.experiment.deployment import load_snapshot
 from ai_infra_dev.experiment.orchestration.run_registry import (
     active_group,
     historical_runs,
@@ -39,6 +40,7 @@ from ai_infra_dev.experiment.orchestration.run_registry import (
 from ai_infra_dev.experiment.orchestration.run_source import accuracy_input, gpqa_result
 from ai_infra_dev.experiment.records import launch_services, read_object
 from ai_infra_dev.experiment.remote_process import on_host
+from ai_infra_dev.experiment.topology import backend_roles, client_role
 from ai_infra_dev.common.yaml_compat import YAMLError
 
 
@@ -512,8 +514,6 @@ def _archived_accuracy_stages(group_dir: pathlib.Path) -> list[str]:
 def _register_run(routes, jobs, listener, output):
     summary = output / "aisbench-performance-summary.csv"
     current_group = active_group(output)
-    from experiment.deployment import load_snapshot
-    from experiment.topology import backend_roles, client_role
 
     config = load_snapshot(output / "deployment.yaml")
     archived_accuracy = {
