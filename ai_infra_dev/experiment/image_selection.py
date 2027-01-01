@@ -28,7 +28,7 @@ from ai_infra_dev.common.nightly_images import (
 )
 from ai_infra_dev.common.remote import GIT_PROXY_HINT, REPO_ROOT
 
-# 与 vllm-ascend/runtime_prepare.py 保持一致：这些 Python/Torch 绑定文件由顶层 CMake 重建，
+# 与 vllm_ascend/runtime_prepare.py 保持一致：这些 Python/Torch 绑定文件由顶层 CMake 重建，
 # 不属于镜像预编译的 ACLNN 算子源码集合。
 TORCH_BINDING_FILES = frozenset({
     "csrc/torch_binding.cpp",

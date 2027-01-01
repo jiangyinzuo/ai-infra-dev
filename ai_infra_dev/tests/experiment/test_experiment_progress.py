@@ -67,8 +67,7 @@ def test_containers_start_together_after_host_checks(parallel, monkeypatch, tmp_
 
 @pytest.mark.parametrize("prepare", [True, False])
 def test_runtime_waits_for_both_backends_before_coordinator(parallel, tmp_path, monkeypatch, prepare):
-    monkeypatch.syspath_prepend(str(DEV / "experiment/vllm-ascend"))
-    import deploy
+    from ai_infra_dev.experiment.vllm_ascend import deploy
 
     nodes = [deploy.Service(role, host, "c", "127.0.0.1", 1234, [], {}, tmp_path,
                             coordinator=name if role == "proxy" else None, preflight=(name,))

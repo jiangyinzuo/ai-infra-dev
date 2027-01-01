@@ -14,7 +14,7 @@ from conftest import load_manifest_offline
 
 DEV = Path(__file__).resolve().parents[2]
 EXPERIMENT = DEV / "experiment"
-INSTALLER = EXPERIMENT / "vllm-ascend/runtime_prepare.py"
+INSTALLER = EXPERIMENT / "vllm_ascend/runtime_prepare.py"
 MANIFESTS = DEV / "configs/experiment/manifests"
 MANIFEST = MANIFESTS / "a3/suzhou-hisparse-133-135.pkl"
 
@@ -509,8 +509,7 @@ def test_runtime_check_reuses_image_core_or_reports_missing_distribution(tmp_pat
 
 
 def test_prepare_shows_only_failed_diagnostics_and_keeps_each_log(tmp_path, monkeypatch, capfdbinary):
-    monkeypatch.syspath_prepend(str(EXPERIMENT / "vllm-ascend"))
-    import deploy
+    from ai_infra_dev.experiment.vllm_ascend import deploy
 
     config = load_manifest_offline(MANIFEST, monkeypatch)
     plan = deploy.services(config, "p-dcp16-d-hisparse", EXPERIMENT, dry_run=True)

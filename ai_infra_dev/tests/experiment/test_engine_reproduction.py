@@ -43,7 +43,7 @@ def test_archived_launch_drives_native_prep(tmp_path, capsys, with_snapshot):
     prepared = tmp_path / 'prepared'
     frozen = prepared / 'ai-infra-dev'
     if with_snapshot:
-        for script in ('vllm-ascend/runtime_prepare.py', 'vllm-ascend/runtime_check.py', 'orchestration/freeze_sources.py'):
+        for script in ('vllm_ascend/runtime_prepare.py', 'vllm_ascend/runtime_check.py', 'orchestration/freeze_sources.py'):
             path = frozen / 'ai_infra_dev/experiment' / script
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text('raise RuntimeError("historical scripts must never be imported")\n')
@@ -54,7 +54,7 @@ def test_archived_launch_drives_native_prep(tmp_path, capsys, with_snapshot):
     adapter.build(ctx, report)
     model, pin, copy, venv, vendor, native, install, check, service = report.commands
     implementation = (frozen if with_snapshot else ROOT) / 'ai_infra_dev/experiment'
-    assert model.reference.path == implementation / 'vllm-ascend/runtime_prepare.py'
+    assert model.reference.path == implementation / 'vllm_ascend/runtime_prepare.py'
     if not with_snapshot:
         assert '当前代码仓' in model.reference.source_note
     assert model.reference.arguments == ['--model-only', '--tiny-model', '/recorded model']
@@ -121,7 +121,7 @@ def test_compact_prep_preserves_recorded_cmake_and_core_inputs(tmp_path):
 def test_prepare_saves_model_config_paths_and_native_build_commands(tmp_path, monkeypatch):
     from ai_infra_dev.experiment.inspection import environment
 
-    writer = importlib.import_module('ai_infra_dev.experiment.vllm-ascend.environment')
+    from ai_infra_dev.experiment.vllm_ascend import environment as writer
     command = {'argv': ['nice', '-n', '10', 'cmake', '--build', '/native build'], 'cwd': '/src'}
     (tmp_path / 'server-prepare.log').write_text('configure complete\nVLLM_ASCEND_PREPARE_COMMAND '
                                                + json.dumps(command) + '\n')
@@ -184,7 +184,7 @@ def test_source_reference_rejects_snapshot_symlink_outside_root(tmp_path):
     from ai_infra_dev.experiment.inspection.report import Report
 
     frozen = tmp_path / 'frozen'
-    link = frozen / 'ai_infra_dev/experiment/vllm-ascend/runtime_prepare.py'
+    link = frozen / 'ai_infra_dev/experiment/vllm_ascend/runtime_prepare.py'
     link.parent.mkdir(parents=True)
     outside = tmp_path / 'untrusted.py'
     outside.write_text('raise RuntimeError("outside snapshot")\n')
@@ -195,5 +195,5 @@ def test_source_reference_rejects_snapshot_symlink_outside_root(tmp_path):
     report = Report()
     add_preparation(ctx, report, 'group', 'server', {'model': '/model'}, {}, None, None, None, None)
     model = report.commands[0]
-    assert model.reference.path == ROOT / 'ai_infra_dev/experiment/vllm-ascend/runtime_prepare.py'
+    assert model.reference.path == ROOT / 'ai_infra_dev/experiment/vllm_ascend/runtime_prepare.py'
     assert '当前代码仓' in model.reference.source_note

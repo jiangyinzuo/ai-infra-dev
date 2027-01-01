@@ -13,7 +13,7 @@ from ..context import Context
 from ..report import Command, Report, ScriptReference
 
 _EXPERIMENT = Path('ai_infra_dev/experiment')
-_RUNTIME = _EXPERIMENT / 'vllm-ascend/runtime_prepare.py'
+_RUNTIME = _EXPERIMENT / 'vllm_ascend/runtime_prepare.py'
 _CHECK = _RUNTIME.with_name('runtime_check.py')
 _FREEZE = _EXPERIMENT / 'orchestration/freeze_sources.py'
 _WORKTREE = '''src=$1; dst=$2; rev=$3

@@ -148,7 +148,7 @@ def _pd_config(
 def test_torch_binding_files_stay_in_sync_with_runtime_prepare():
     from ai_infra_dev.experiment import image_selection
 
-    runtime_prepare = runpy.run_path(str(EXPERIMENT / "vllm-ascend/runtime_prepare.py"))
+    runtime_prepare = runpy.run_path(str(EXPERIMENT / "vllm_ascend/runtime_prepare.py"))
     assert image_selection.TORCH_BINDING_FILES == runtime_prepare["_TORCH_BINDING_FILES"]
 
 

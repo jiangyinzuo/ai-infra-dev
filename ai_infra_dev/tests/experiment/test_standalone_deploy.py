@@ -9,13 +9,10 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-ASCEND = Path(__file__).resolve().parents[2] / "experiment" / "vllm-ascend"
-
-
 @pytest.fixture
-def deploy(monkeypatch):
-    monkeypatch.syspath_prepend(str(ASCEND))
-    import deploy
+def deploy():
+    from ai_infra_dev.experiment.vllm_ascend import deploy
+
     return deploy
 
 

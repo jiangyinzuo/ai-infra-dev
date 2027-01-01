@@ -1,9 +1,7 @@
-#!/usr/bin/env python3
 """从 WSL 启动已有容器中的 vLLM-Ascend 服务，Ctrl-C 停止本次部署。"""
 
 import argparse
 import hashlib
-import importlib
 import json
 import shlex
 import signal
@@ -788,7 +786,8 @@ def main() -> int:
         if args.preflight or args.prepare:
             _preflight(plan, logs, stop_at=args.stop_at, prepare=args.prepare)
             if args.prepare:
-                environment = importlib.import_module("ai_infra_dev.experiment.vllm-ascend.environment")
+                from ai_infra_dev.experiment.vllm_ascend import environment
+
                 environment.save_prepared_environment(config, plan, logs)
                 print(f"{args.group} runtime 检查通过，日志 {logs}", flush=True)
             return 0

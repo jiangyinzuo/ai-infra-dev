@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import importlib
 import json
 import shlex
 import signal
@@ -130,7 +129,7 @@ def _source_dirs(config: dict, run_id: str) -> dict[str, Path]:
 
 
 def _deploy_command(config: dict, manifest: Path, group: str, source: dict, *options: str | Path) -> list[str]:
-    command = _script("vllm-ascend/deploy.py", manifest, "--group", group, *options)
+    command = _script("vllm_ascend/deploy.py", manifest, "--group", group, *options)
     if source_manifest := source.get("source_manifest"):
         command.extend(["--config-dir", str(Path(source_manifest).expanduser().resolve().parent)])
     if source:
@@ -272,7 +271,8 @@ def _validate_reuse(config: dict, config_directory: Path, runtime: Path, plan: _
     roles = backend_roles(config)
     worktree = ascend_worktree(config, group)
     core = core_worktree(config, group)
-    deploy = importlib.import_module("ai_infra_dev.experiment.vllm-ascend.deploy")
+    from ..vllm_ascend import deploy
+
     services = deploy.services(
         config, group, config_directory, dry_run=True,
         source_dirs=[source_dirs[role] for role in roles],

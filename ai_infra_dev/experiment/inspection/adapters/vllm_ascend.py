@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -16,6 +15,7 @@ from ...orchestration.freeze_sources import WORKSPACE
 from ...records import launch_services, read_object, service_log_path
 from ...remote_process import expand_home
 from ...topology import backend_roles
+from ...vllm_ascend import deploy, environment
 from ..context import Context
 from ..report import Command, Report
 from .vllm_prepare import add_preparation
@@ -86,7 +86,6 @@ def _scenario(ctx: Context, directory: Path, archived: Path | None, ref: str | d
 def _service_plan(ctx: Context, group: str, roles: tuple[str, ...], directory: Path, root: Path | None,
                   revision: str | None, core_revision: str | None,
                   samples: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    deploy = importlib.import_module('ai_infra_dev.experiment.vllm-ascend.deploy')
     snapshot = ctx.source.get('script_snapshot') or {}
     remote = snapshot.get('remote', {})
     config_directory = ctx.source_manifest.parent if ctx.source_manifest is not None else directory
@@ -105,7 +104,6 @@ def _service_plan(ctx: Context, group: str, roles: tuple[str, ...], directory: P
     for service in services:
         plans[service.role] = {**vars(service), 'env': service.environment, 'cwd': service.worktree}
         if ctx.evidence_directory is None and service.role in ctx.live_containers:
-            environment = importlib.import_module('ai_infra_dev.experiment.vllm-ascend.environment')
             fallback = expand_home(config[service.role]['model'], ctx.home(service.role))
             samples[service.role] = environment.sample_environment(config, service, _input_model(service.command, fallback))
     return plans

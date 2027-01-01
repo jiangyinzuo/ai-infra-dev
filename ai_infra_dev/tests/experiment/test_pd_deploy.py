@@ -13,7 +13,7 @@ from conftest import load_manifest_offline
 
 DEV = Path(__file__).resolve().parents[2]
 EXPERIMENT = DEV / "experiment"
-ASCEND = EXPERIMENT / "vllm-ascend"
+ASCEND = EXPERIMENT / "vllm_ascend"
 A5_MANIFEST = DEV / "configs/experiment/manifests/a5-lianqiuhu/hisparse-128-129.pkl"
 PERF_MANIFEST = DEV / "configs/experiment/manifests/a5-lianqiuhu/perf-128-129.pkl"
 GPQA_SOURCE = Path("ais_bench/datasets/gpqa/gpqa_diamond.csv")
