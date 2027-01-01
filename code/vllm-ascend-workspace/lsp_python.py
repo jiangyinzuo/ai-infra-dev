@@ -4,8 +4,8 @@
 from pathlib import Path
 import sys
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
-WORKSPACE = REPO_ROOT / "code/vllm-ascend-workspace"
+WORKSPACE = Path(__file__).resolve().parent
+REPO_ROOT = WORKSPACE.parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 from ai_infra_dev.common.container import is_container
 from ai_infra_dev.common.remote import is_wsl

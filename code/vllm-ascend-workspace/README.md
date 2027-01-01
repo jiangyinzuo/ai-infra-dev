@@ -116,6 +116,6 @@ python3 ~/ai-infra-dev/code/dev vllm-dev install \
   --host suzhou-a3-130 --container jiangyinzuo-bindfs-dev1
 ```
 
-依赖统一维护在 `../../ai_infra_dev/dev/requirements-dev.txt`（相对本 workspace）。Neovim 和 code agent 均启动 `pyrefly lsp`；项目配置通过 `../../scripts/lsp_python.py` 在 WSL 选择 workspace `.venv/bin/python`，在容器选择全局 Python，不创建虚拟环境。开发工具安装到容器的全局 Python 环境，与 vLLM 共享依赖环境。启动 LSP 时勿携带其他已激活的 venv/Conda 环境，以免覆盖项目解释器选择。
+依赖统一维护在 `../../ai_infra_dev/dev/requirements-dev.txt`（相对本 workspace）。Neovim 和 code agent 均启动 `pyrefly lsp`；项目配置通过 `./lsp_python.py` 在 WSL 选择 workspace `.venv/bin/python`，在容器选择全局 Python，不创建虚拟环境。开发工具安装到容器的全局 Python 环境，与 vLLM 共享依赖环境。启动 LSP 时勿携带其他已激活的 venv/Conda 环境，以免覆盖项目解释器选择。
 
 执行 `source ~/ai-infra-dev/completion.bash` 启用 Bash 子命令、选项及 SSH Host 补全。workspace 的 Pyrefly 分析目标为 Python 3.11，不改变 `ssh/` 工具的 Python 3.9 兼容要求。
