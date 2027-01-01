@@ -1,12 +1,21 @@
-"""AI Infra 开发工具：仓库同步、容器/镜像/模型管理与实验运行（Python 3.9+ 宿主机命令）。"""
+"""AI Infra 统一开发 CLI：仓库同步、容器/镜像/模型管理、vLLM 服务与实验编排。"""
 
 import argparse
+import os
 import sys
 
 from . import hints, repo
 from .common.command_errors import run_with_errors
 from .host import binaries, checkhealth, images, models, sync_all
 from .host.containers import interface as containers
+
+_PY311_SUBCOMMANDS = (
+    ("experiment", "自动选镜像并准备运行实验；跑前检查与预览用 inspect --config（需要 Python >= 3.11）"),
+    ("aisbench", "在当前环境运行 AISBench 或处理测评结果（需要 Python >= 3.11）"),
+    ("vllm", "NVIDIA GPU vLLM 安装与单机服务（需要 Python >= 3.11）"),
+    ("vllm-ascend", "Ascend NPU vLLM-Ascend 安装与单机服务（需要 Python >= 3.11）"),
+    ("vllm-dev", "vLLM 开发检查工具安装（需要 Python >= 3.11）"),
+)
 
 
 class HelpOnEmptyParser(argparse.ArgumentParser):
@@ -29,8 +38,17 @@ class HelpOnEmptyParser(argparse.ArgumentParser):
         return super().parse_known_args(args, namespace)
 
 
+def _require_py311(args):
+    raise ValueError(f"{args.command} 要求 Python >= 3.11")
+
+
 def build_parser() -> argparse.ArgumentParser:
-    parser = HelpOnEmptyParser(prog="ai-infra-dev", description=__doc__)
+    parser = HelpOnEmptyParser(
+        prog="ai-infra-dev",
+        description=__doc__,
+        epilog="宿主机命令兼容 Python 3.9+；experiment/aisbench/vllm* 要求 Python >= 3.11。"
+        + "experiment 清单依赖 Pkl CLI (https://pkl-lang.org/)。",
+    )
     parser.add_argument("--no-hints", action="store_true", help="不显示后续操作提示")
     commands = parser.add_subparsers(dest="command", required=True)
     repo.register(commands)
@@ -40,12 +58,24 @@ def build_parser() -> argparse.ArgumentParser:
     models.register(commands)
     checkhealth.register(commands)
     images.register(commands)
+    if sys.version_info >= (3, 11):
+        from .dev import cli as dev_cli
+
+        dev_cli.register(commands)
+    else:
+        for name, help_text in _PY311_SUBCOMMANDS:
+            stub = commands.add_parser(name, help=help_text)
+            stub.add_argument("rest", nargs=argparse.REMAINDER, help=argparse.SUPPRESS)
+            stub.set_defaults(handler=_require_py311)
     return parser
 
 
 def main(argv=None) -> int:
+    raw_argv = sys.argv[1:] if argv is None else list(argv)
+    if raw_argv[:2] == ["aisbench", "--"]:
+        os.execvp("ais_bench", ["ais_bench", *raw_argv[2:]])
     parser = build_parser()
-    args = parser.parse_args(argv)
+    args = parser.parse_args(raw_argv if argv is not None else None)
 
     def execute():
         result = args.handler(args) or 0

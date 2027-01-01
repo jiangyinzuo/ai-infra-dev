@@ -91,14 +91,15 @@ def container_exec_proxy_hint(args) -> str:
 
 
 def show(args) -> None:
-    if getattr(args, "command", None) == "checkhealth":
+    command = getattr(args, "command", None)
+    if command in ("checkhealth", "experiment", "aisbench"):
         return
-    if (
-        getattr(args, "command", None) == "containers"
-        and getattr(args, "container_action", None) == "exec"
-    ):
+    if command == "containers" and getattr(args, "container_action", None) == "exec":
         return
     if getattr(args, "no_hints", False) or getattr(args, "json", False):
+        return
+    if command in ("vllm", "vllm-ascend", "vllm-dev"):
+        show_dev(args)
         return
     stream = sys.stderr
     print("\n" + color("接下来可以…", "1;35", stream), file=stream)
@@ -131,7 +132,7 @@ def show(args) -> None:
 def show_dev(args, *, resource=None):
     stream = sys.stderr
     host = getattr(args, "host", None)
-    dev = REPO_ROOT / "code/dev"
+    configs = REPO_ROOT / "ai_infra_dev/configs"
     selected_host = host[0] if isinstance(host, list) and host else host
     connection = []
     if is_wsl() or (selected_host and selected_host != "localhost"):
@@ -151,8 +152,8 @@ def show_dev(args, *, resource=None):
     resource = resource or getattr(args, "resource", None)
     resource = resource if resource in ("vllm", "vllm-ascend") else "vllm-ascend"
     default_recipe = {
-        "vllm": dev / "configs/vllm/single/deepseek-v3.2-hisparse.pkl",
-        "vllm-ascend": dev / "configs/vllm-ascend/single/glm53-w4a4c8-mxfp4-tp8.pkl",
+        "vllm": configs / "vllm/single/deepseek-v3.2-hisparse.pkl",
+        "vllm-ascend": configs / "vllm-ascend/single/glm53-w4a4c8-mxfp4-tp8.pkl",
     }[resource]
     launch_source = recipe or ["--config", str(default_recipe)]
     title = "vLLM GPU Dev" if resource == "vllm" else "vLLM Ascend Dev"
@@ -164,16 +165,9 @@ def show_dev(args, *, resource=None):
             else "<HOST>"
         )
         sync = shlex.join(
-            [
-                "python3",
-                str(dev),
-                "repo-update",
-                "vllm-ascend-worktree",
-                "--host",
-                target,
-                "--worktree",
-                "<NAME>",
-            ]
+            devtools_command(
+                "repo", "worktree", "--host", target, "--worktree", "<NAME>"
+            )
         )
         print(
             f"    {color('同步 vLLM-Ascend 工作树', '36', stream)}  {sync}", file=stream
@@ -193,5 +187,5 @@ def show_dev(args, *, resource=None):
         ("查看日志", [resource, "serve", "show-log", *recipe]),
         ("停止服务", [resource, "serve", "stop", *recipe]),
     ]:
-        line = shlex.join(["python3", str(dev), *arguments, *connection])
+        line = shlex.join(devtools_command(*arguments, *connection))
         print("    {}  {}".format(color(label, "36", stream), line), file=stream)

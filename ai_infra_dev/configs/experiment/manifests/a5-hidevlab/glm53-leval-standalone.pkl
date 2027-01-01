@@ -1,0 +1,88 @@
+amends "../../platforms/base.pkl"
+
+import "../../../memcache.pkl" as memcache
+import "../../sites/hidevlab.pkl" as site
+import "../../../vllm-ascend/pd-hisparse/profiles.pkl" as profiles
+import "../../../vllm-ascend/pd-hisparse/connectors.pkl" as connectors
+
+// HideVLab A5 GLM-5.3 单机 8 卡 + MemCache + LEval_coursera 通用模板（关闭本地 HBM 前缀缓存，强走外部池命中）。
+// 通过 --worktree / --group 指定源码分支与并行组；默认使用 hidevlab-3-51。
+local dsparkModel = "/mnt/share/weight/GLM-5.3-speculator.dspark"
+
+runtime_dir = "~/ai-infra-dev-runtime-data/glm53-leval-standalone-hidevlab"
+npu_platform = "a5"
+required_op_symbols {
+  "aclnnAddRmsNormBias"
+  "aclnnAddRmsNormBiasGetWorkspaceSize"
+}
+
+env {
+  ...site.env
+  ["HCCL_BUFFSIZE"] = "700"
+  ["ASCEND_LOCAL_COMM_RES"] = #"{"version":"1.3"}"#
+  ["PYTHONHASHSEED"] = "0"
+  ["VLLM_SERVER_DEV_MODE"] = "1"
+}
+
+server {
+  host = site.prefill.host
+  model = site.modelPath
+  devices { 0; 1; 2; 3; 4; 5; 6; 7 }
+  address = "127.0.0.1"
+  port = site.prefill.port
+  image_pull_min_free_bytes = 42000000000
+}
+
+memcache_meta_service = (memcache.pool) {
+  role = "server"
+  `mmc-local.conf` { ...site.`mmc-local.conf` }
+}
+
+local function glmStandalone(tp: Int, dp: Int, pcp: Int, dcp: Int): Dynamic = (profiles.prefillBase(profiles.a5)) {
+  `tensor-parallel-size` = tp
+  `data-parallel-size` = dp
+  `prefill-context-parallel-size` = pcp
+  `decode-context-parallel-size` = dcp
+  `kv-transfer-config` = (connectors.ascendStore(false)) {
+    kv_role = "kv_both"
+  }
+}
+
+local function glmDspark(tp: Int, dp: Int, pcp: Int, dcp: Int): Dynamic = (glmStandalone(tp, dp, pcp, dcp)) {
+  `trust-remote-code` = true
+  `max-model-len` = 32768
+  `max-num-seqs` = 8
+  `gpu-memory-utilization` = 0.80
+  `speculative-config` {
+    method = "dspark"
+    model = dsparkModel
+    num_speculative_tokens = 8
+    draft_tensor_parallel_size = tp
+    draft_decode_context_parallel_size = 1
+    draft_sample_method = "greedy"
+    kv_cache_dtype = "auto"
+    enforce_eager = true
+  }
+}
+
+groups {
+  // DCP = PCP x TP（TP=2, DP=2, PCP=2, DCP=4）
+  ["pcp2-dcp4-tp2"] { server = glmStandalone(2, 2, 2, 4) }
+  // DCP = PCP > TP（TP=2, DP=1, PCP=4, DCP=4, put_step=2）
+  ["pcp4-dcp4-tp2"] { server = glmStandalone(2, 1, 4, 4) }
+  // GLM-5.3 + DSpark 混合 KV 组（TP=1, DP=1, PCP=8, DCP=8；draft 组 dcp_sharded=False）
+  ["dspark-tp1-pcp8-dcp8"] { server = glmDspark(1, 1, 8, 8) }
+}
+
+benchmark {
+  dataset_source_dir = "~/ai-infra-dev-runtime-data/datasets/leval"
+  tasks = new {
+    new {
+      name = "leval-coursera"
+      config = "repo:ai_infra_dev/aisbench/leval_coursera/config.py"
+      preparer = "repo:ai_infra_dev/aisbench/leval_coursera/preparer.py"
+      source = "coursera.jsonl"
+      aisbench_args { "--mode"; "all"; "--dump-eval-details"; "--num-prompts"; "26" }
+    }
+  }
+}

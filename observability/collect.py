@@ -22,24 +22,24 @@ from ipaddress import IPv4Address
 from typing import Any
 
 _ROOT = pathlib.Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(_ROOT / "code/dev"))
-sys.path.insert(0, str(_ROOT / "ssh"))
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
 
-from aisbench import integrity
-from aisbench.gpqa import progress as gpqa_progress
-from aisbench.plan import perf_stage_parts, stage_kind, stages, tasks
-from aisbench.summary import archive_rows as _archived_perf_rows
-from aisbench.summary import stage_row as _live_perf_stage_row
-from experiment.orchestration.run_registry import (
+from ai_infra_dev.aisbench import integrity
+from ai_infra_dev.aisbench.gpqa import progress as gpqa_progress
+from ai_infra_dev.aisbench.plan import perf_stage_parts, stage_kind, stages, tasks
+from ai_infra_dev.aisbench.summary import archive_rows as _archived_perf_rows
+from ai_infra_dev.aisbench.summary import stage_row as _live_perf_stage_row
+from ai_infra_dev.experiment.orchestration.run_registry import (
     active_group,
     historical_runs,
     registered_runs,
     state_dir,
 )
-from experiment.orchestration.run_source import accuracy_input, gpqa_result
-from experiment.records import launch_services, read_object
-from experiment.remote_process import on_host
-from experiment.yaml_compat import YAMLError
+from ai_infra_dev.experiment.orchestration.run_source import accuracy_input, gpqa_result
+from ai_infra_dev.experiment.records import launch_services, read_object
+from ai_infra_dev.experiment.remote_process import on_host
+from ai_infra_dev.experiment.yaml_compat import YAMLError
 
 
 def _read(*command: str, timeout: int = 5) -> bytes:
@@ -66,7 +66,7 @@ def _remote_metrics(host: str, address: IPv4Address, port: int, *, timeout: int 
 
 
 def _status(group_dir: pathlib.Path, mode: str, *options: str) -> dict:
-    return json.loads(_read(sys.executable, "-B", str(_ROOT / "code/dev"), "experiment", "status",
+    return json.loads(_read(sys.executable, "-B", str(_ROOT), "experiment", "status",
                             str(group_dir), "--mode", mode, *options, timeout=35))
 
 

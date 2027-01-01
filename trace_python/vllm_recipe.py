@@ -10,17 +10,15 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from vllm.utils.argparse_utils import FlexibleArgumentParser
 
-DEV = Path(__file__).resolve().parents[1] / "code/dev"
-sys.path.insert(0, str(DEV))
-try:
-    from serve_config_v2 import RoleRecipe, read_recipe
-finally:
-    sys.path.pop(0)
+REPO = Path(__file__).resolve().parents[1]
+if str(REPO) not in sys.path:
+    sys.path.insert(0, str(REPO))
+from ai_infra_dev.dev.serve_config import RoleRecipe, read_recipe
 
 
 def single_recipe(filename: str = "deepseek-v3.2-hisparse.pkl") -> tuple[str, dict]:
     """Return the selected model and fresh options for trace-specific overrides."""
-    recipe = read_recipe(DEV / "serve_config_v2/vllm/single" / filename)
+    recipe = read_recipe(REPO / "ai_infra_dev/configs/vllm/single" / filename)
     if not isinstance(recipe, RoleRecipe):
         raise ValueError(f"Expected a single serve recipe: {filename}")
     return recipe.model, recipe.serve_options
@@ -28,7 +26,7 @@ def single_recipe(filename: str = "deepseek-v3.2-hisparse.pkl") -> tuple[str, di
 
 def recipe_argv(options: dict, parser: FlexibleArgumentParser | None = None) -> list[str]:
     """Expand native YAML with the target parser, including its negative boolean flags."""
-    from serve_config_v2.native import render_scenario
+    from ai_infra_dev.dev.serve_config.native import render_scenario
 
     if parser is None:
         from vllm.entrypoints.common.cli_args import make_arg_parser
