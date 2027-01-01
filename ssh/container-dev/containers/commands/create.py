@@ -12,8 +12,8 @@ import shutil
 import socket
 from typing import Dict, Iterable, Optional
 
-from ssh_common.config import CONTAINER_ENV_KEYS, HOST_ENV_DEFAULTS, REMOTE_USER
-from ssh_common.container import (
+from ai_infra_dev.common.config import CONTAINER_ENV_KEYS, HOST_ENV_DEFAULTS, REMOTE_USER
+from ai_infra_dev.common.container import (
     CONTAINER_SPEC_VERSION,
     container_delete_command,
     container_labels,
@@ -21,13 +21,13 @@ from ssh_common.container import (
     container_rebuild_hint,
 )
 from ..core.mappings import MappingStore
-from ssh_common.npu_devices import discover_devices
+from ai_infra_dev.common.npu_devices import discover_devices
 from ..core.process import run
-from ssh_common.remote import devtools_command
-from ssh_common.terminal import green, yellow
+from ai_infra_dev.common.remote import devtools_command
+from ai_infra_dev.common.terminal import green, yellow
 from ..core.host import require_host
 from ..core.remote import detect_local_platform
-from ssh_common.images import select_image
+from ai_infra_dev.common.images import select_image
 
 
 def _image_id(reference: str) -> str:
@@ -249,7 +249,7 @@ def print_instructions(
     print(green(f"容器 {name} 已启动，用户 root，HOME={home}"), flush=True)
     print(shlex.join(["docker", "exec", "-it", name, "bash"]))
     if connection_host:
-        from ssh_common.remote import host_alias
+        from ai_infra_dev.common.remote import host_alias
 
         host_alias(connection_host)
         print(yellow("从 WSL 直接进入容器："))

@@ -6,7 +6,7 @@ import subprocess
 import pytest
 
 from container_cli import build_parser
-from ssh_common import remote
+from ai_infra_dev.common import remote
 from workflow import binaries, sync_all
 
 

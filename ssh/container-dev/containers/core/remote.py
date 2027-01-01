@@ -1,10 +1,10 @@
 """容器平台选择与远程调度。"""
 
-from ssh_common.config import NPU_PLATFORMS
-from ssh_common.container import container_name
-from ssh_common.images import select_image
-from ssh_common.inventory import read_machines, machine_record
-from ssh_common.remote import (
+from ai_infra_dev.common.config import NPU_PLATFORMS
+from ai_infra_dev.common.container import container_name
+from ai_infra_dev.common.images import select_image
+from ai_infra_dev.common.inventory import read_machines, machine_record
+from ai_infra_dev.common.remote import (
     SSH_DIR,
     add_host_argument,
     host_alias,
@@ -22,7 +22,7 @@ def add_target_args(parser):
 
 
 def detect_local_platform():
-    from ssh_common.machine_probe import npu_platform
+    from ai_infra_dev.common.machine_probe import npu_platform
 
     result = npu_platform()
     if result["platform"] not in NPU_PLATFORMS:

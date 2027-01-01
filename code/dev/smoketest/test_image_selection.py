@@ -107,7 +107,7 @@ def _make_build(
     os_name: str = "openeuler",
     amd64_commit: str | None = None,
 ):
-    from ssh_common.nightly_images import ArchCommits, NightlyImageBuild
+    from ai_infra_dev.common.nightly_images import ArchCommits, NightlyImageBuild
 
     swr = f"{SWR}:{tag}"
     harbor = f"{HARBOR}:{tag}"
@@ -156,7 +156,7 @@ def test_torch_binding_files_stay_in_sync_with_runtime_prepare():
 
 def test_host_cache_priority_prefers_fewest_downloads_then_newest_and_stops_early(tmp_path):
     from experiment.image_selection import HostImageCache, resolve_deployment_images
-    from ssh_common.container import CONTAINER_SPEC_VERSION, container_name
+    from ai_infra_dev.common.container import CONTAINER_SPEC_VERSION, container_name
 
     _, workspace, main, c1 = _make_workspace(tmp_path)
     # c2 仅改 Python 与 ruff 配置，所有硬约束与 c1 完全一致；c3 升级 vLLM Core，不兼容 c1。

@@ -11,15 +11,15 @@ from pathlib import Path
 from typing import Optional
 
 SCRIPT_DIR = Path(__file__).resolve().parent
-sys.path.insert(0, str(SCRIPT_DIR.parent))
+sys.path[:0] = [str(SCRIPT_DIR.parent), str(SCRIPT_DIR.parents[1])]
 from ssh_hosts import build_inventory, load_targets
 from bootstrap import ensure_root_access
-from ssh_common.config import (
+from ai_infra_dev.common.config import (
     ARM64_TOOL_PLATFORM,
     INTERNET_ACCESS_GROUPS,
     devtools_data_root,
 )
-from ssh_common.remote import devtools_command
+from ai_infra_dev.common.remote import devtools_command
 
 
 def _managed_user(public_key: Path) -> dict:

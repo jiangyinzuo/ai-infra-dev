@@ -36,7 +36,8 @@ _ssh2_complete() {
 complete -F _ssh2_complete ssh2
 
 
-_ssh_completion_dir="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/ssh" && pwd)"
+_repo_completion_dir="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+_ssh_completion_dir="$_repo_completion_dir/ssh"
 
 # 候选值逐个匹配，保留路径中的空格。
 _complete_values() {
@@ -66,7 +67,7 @@ _profile_cli_complete() {
         --group)
             while IFS= read -r group; do
                 [[ $group != "$current"* ]] || COMPREPLY+=("$group")
-            done < <(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); from ssh_common.config import HOST_GROUPS; print("\n".join(HOST_GROUPS))' "$_ssh_completion_dir" 2>/dev/null)
+            done < <(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); from ai_infra_dev.common.config import HOST_GROUPS; print("\n".join(HOST_GROUPS))' "$_repo_completion_dir" 2>/dev/null)
             ;;
         --host-glob|--limit|-l) _ssh_host_complete ;;
         -i|--inventory)

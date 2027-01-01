@@ -8,8 +8,8 @@ import re
 import json
 import shlex
 import shutil
-from ssh_common.config import NPU_PLATFORMS, REMOTE_DEVTOOLS_DATA_DIR, REMOTE_USER
-from ssh_common.remote import (
+from ai_infra_dev.common.config import NPU_PLATFORMS, REMOTE_DEVTOOLS_DATA_DIR, REMOTE_USER
+from ai_infra_dev.common.remote import (
     SSH_DIR,
     add_host_argument,
     checked_command,
@@ -18,10 +18,10 @@ from ssh_common.remote import (
     is_remote_host,
     ssh_arguments,
 )
-from ssh_common.images import query_images
-from ssh_common.transfer import rsync_command
+from ai_infra_dev.common.images import query_images
+from ai_infra_dev.common.transfer import rsync_command
 from workflow import nightly_images
-from ssh_common.machine_probe import npu_platform
+from ai_infra_dev.common.machine_probe import npu_platform
 
 
 def _remote_path(path: str) -> str:
@@ -71,11 +71,11 @@ def detect_platform(host=None):
             [
                 "python3",
                 "-c",
-                "import json; from ssh_common.machine_probe import npu_platform; "
+                "import json; from ai_infra_dev.common.machine_probe import npu_platform; "
                 + "print(json.dumps(npu_platform()))",
             ]
         )
-        command = 'cd "$HOME/ai-infra-dev/ssh" && ' + probe
+        command = 'cd "$HOME/ai-infra-dev" && ' + probe
         result = subprocess.run(
             ssh_arguments(host, checked_command(host, command), tty=False),
             stdout=subprocess.PIPE,

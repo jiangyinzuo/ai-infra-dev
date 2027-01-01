@@ -1,14 +1,14 @@
 """Read-only inventory; listing never creates registry directories or locks."""
 
-from ssh_common.config import REMOTE_USER
-from ssh_common.container import managed
+from ai_infra_dev.common.config import REMOTE_USER
+from ai_infra_dev.common.container import managed
 import argparse
 from contextlib import redirect_stdout
 import json
 from pathlib import Path
 import subprocess
 import sys
-from ssh_common.terminal import color, run, title
+from ai_infra_dev.common.terminal import color, run, title
 
 from ..core.mappings import MappingStore, mount_table
 from ..core.process import containers

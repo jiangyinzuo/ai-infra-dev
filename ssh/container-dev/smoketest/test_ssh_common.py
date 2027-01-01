@@ -7,8 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from ssh_common import npu_devices, remote as remote_exec
-from ssh_common.inventory import machine_record, read_machines
+from ai_infra_dev.common import npu_devices, remote as remote_exec
+from ai_infra_dev.common.inventory import machine_record, read_machines
 
 CONTAINER_DEV = Path(__file__).resolve().parents[1]
 

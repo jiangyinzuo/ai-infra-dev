@@ -4,8 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from ssh_common import home_plan as MODULE
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from ai_infra_dev.common import home_plan as MODULE
 
 
 @pytest.fixture

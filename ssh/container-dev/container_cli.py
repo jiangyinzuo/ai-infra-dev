@@ -2,7 +2,7 @@
 
 import argparse
 import sys
-from ssh_common.command_errors import run_with_errors
+from ai_infra_dev.common.command_errors import run_with_errors
 from containers import interface as containers
 from workflow import hints
 import models

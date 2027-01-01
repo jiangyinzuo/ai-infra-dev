@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Container command registration for the devtools CLI."""
 
-from ssh_common.config import REMOTE_USER
+from ai_infra_dev.common.config import REMOTE_USER
 
 import argparse
 import os
@@ -9,7 +9,7 @@ import sys
 from contextlib import redirect_stdout
 from .commands import create, delete, exec as container_exec_cmd, ls, recovery_and_start
 from .core.remote import add_target_args
-from ssh_common.remote import add_host_argument, is_remote_host, is_wsl, run_remote_cli
+from ai_infra_dev.common.remote import add_host_argument, is_remote_host, is_wsl, run_remote_cli
 
 
 def register(subparsers) -> None:

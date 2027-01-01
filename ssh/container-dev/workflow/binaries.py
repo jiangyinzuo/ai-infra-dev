@@ -10,8 +10,8 @@ import subprocess
 import tempfile
 from typing import Optional
 
-from ssh_common.config import ARM64_TOOL_PLATFORM, devtools_data_root
-from ssh_common.remote import add_host_argument, is_remote_host, ssh_arguments
+from ai_infra_dev.common.config import ARM64_TOOL_PLATFORM, devtools_data_root
+from ai_infra_dev.common.remote import add_host_argument, is_remote_host, ssh_arguments
 
 PLATFORM_DIR = devtools_data_root() / ARM64_TOOL_PLATFORM
 

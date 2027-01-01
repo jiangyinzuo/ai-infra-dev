@@ -16,8 +16,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
-from ssh_common.config import REMOTE_USER
-from ssh_common.terminal import title
+from ai_infra_dev.common.config import REMOTE_USER
+from ai_infra_dev.common.terminal import title
 
 from ..directories import experiment_directory
 from ..records import read_object

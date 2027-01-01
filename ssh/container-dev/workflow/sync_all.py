@@ -1,9 +1,9 @@
 """WSL 上依次更新仓库并安装远端运行期二进制（bindfs、socat）。"""
 
 from argparse import Namespace
-from ssh_common.git_repositories import add_update_arguments
-from ssh_common.remote import is_remote_host, is_wsl
-from ssh_common.terminal import color
+from ai_infra_dev.common.git_repositories import add_update_arguments
+from ai_infra_dev.common.remote import is_remote_host, is_wsl
+from ai_infra_dev.common.terminal import color
 from . import binaries, update_git_repo
 
 

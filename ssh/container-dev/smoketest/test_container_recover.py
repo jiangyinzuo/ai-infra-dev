@@ -8,7 +8,7 @@ import pytest
 from container_cli import build_parser
 from containers.commands import recovery_and_start
 from containers.core import mappings
-from ssh_common.config import REMOTE_USER
+from ai_infra_dev.common.config import REMOTE_USER
 
 
 def mount_line(device, destination, fstype, source):

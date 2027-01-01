@@ -11,6 +11,7 @@ def watcher(monkeypatch):
     root = Path(__file__).resolve().parents[1]
     monkeypatch.syspath_prepend(str(root))
     monkeypatch.syspath_prepend(str(root.parent))
+    monkeypatch.syspath_prepend(str(root.parents[1]))
     spec = importlib.util.spec_from_file_location("npu_watch_test", root / "watch.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

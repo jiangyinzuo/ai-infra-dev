@@ -8,9 +8,9 @@ import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from ssh_common.config import REMOTE_USER
-from ssh_common.container import container_rebuild_hint
-from ssh_common.remote import SSH_DIR, devtools_command
+from ai_infra_dev.common.config import REMOTE_USER
+from ai_infra_dev.common.container import container_rebuild_hint
+from ai_infra_dev.common.remote import SSH_DIR, devtools_command
 
 from ..parallel import Command, run_commands
 from ..progress import show_failure

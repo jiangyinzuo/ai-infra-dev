@@ -15,7 +15,7 @@ def ncat_available(tmp_path, monkeypatch):
 
 
 from container_cli import build_parser
-from ssh_common import remote
+from ai_infra_dev.common import remote
 from workflow import update_git_repo
 
 

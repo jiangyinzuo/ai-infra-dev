@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from .. import remote_process
-from ssh_common import machine_probe
+from ai_infra_dev.common import machine_probe
 
 
 class ProbeTarget(Protocol):

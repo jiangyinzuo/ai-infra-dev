@@ -9,7 +9,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 from typing import Any
 
-from ssh_common.remote import REPO_ROOT
+from ai_infra_dev.common.remote import REPO_ROOT
 
 from ..cli import parse_groups
 from ..deployment import load_deployment, load_snapshot

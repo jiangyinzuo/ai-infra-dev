@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import subprocess
 
-from ssh_common.remote import REPO_ROOT
+from ai_infra_dev.common.remote import REPO_ROOT
 
 
 def controller_revision() -> dict[str, str | bool]:

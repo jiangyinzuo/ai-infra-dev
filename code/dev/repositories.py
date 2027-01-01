@@ -6,9 +6,9 @@ import shlex
 import subprocess
 from typing import Literal, Optional
 
-from ssh_common.git_command import git, git_command
-from ssh_common.git_repositories import AI_INFRA_DEV, ASCEND, Repository, shell_path, update_repositories
-from ssh_common.nightly_images import latest_nightly_commit
+from ai_infra_dev.common.git_command import git, git_command
+from ai_infra_dev.common.git_repositories import AI_INFRA_DEV, ASCEND, Repository, shell_path, update_repositories
+from ai_infra_dev.common.nightly_images import latest_nightly_commit
 
 
 REMOTE_CODE = AI_INFRA_DEV.path / "code"

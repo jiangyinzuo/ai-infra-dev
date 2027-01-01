@@ -9,10 +9,10 @@ import shlex
 import subprocess
 import shutil
 from typing import Iterable, Optional, Union
-from ssh_common.transfer import rsync_command
+from ai_infra_dev.common.transfer import rsync_command
 
-from ssh_common.config import REMOTE_USER
-from ssh_common.remote import (
+from ai_infra_dev.common.config import REMOTE_USER
+from ai_infra_dev.common.remote import (
     SSH_DIR,
     add_host_argument,
     devtools_ssh_arguments,

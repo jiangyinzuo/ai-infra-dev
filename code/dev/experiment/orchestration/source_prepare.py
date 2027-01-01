@@ -13,14 +13,14 @@ if __name__ == "__main__":
     root = Path(__file__).resolve().parents[4]
     sys.path[:0] = [str(root / "code/dev"), str(root / "ssh"), str(root)]
 
-from container_command import container_exec
+from ai_infra_dev.common.container_command import container_exec
 from repositories import VLLM
-from ssh_common.git_command import git
-from ssh_common.git_repositories import AI_INFRA_DEV, ASCEND, push_checkout
-from ssh_common.remote import REPO_ROOT
+from ai_infra_dev.common.git_command import git
+from ai_infra_dev.common.git_repositories import AI_INFRA_DEV, ASCEND, push_checkout
+from ai_infra_dev.common.remote import REPO_ROOT
 from worktree_sync import NON_FAST_FORWARD, sync_worktree
 
-from pyscript_common.dependency import DependencyWhenExecuteOnRemote
+from ai_infra_dev.common.dependency import DependencyWhenExecuteOnRemote
 
 from experiment.directories import experiment_directory
 from experiment.parallel import Command, parallel_map, run_commands

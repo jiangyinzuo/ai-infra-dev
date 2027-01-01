@@ -13,7 +13,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from ssh_common.terminal import color, title
+from ai_infra_dev.common.terminal import color, title
 
 from aisbench.plan import numbered_stages, stages
 from aisbench.summary import SUMMARY_NAME, write_summary

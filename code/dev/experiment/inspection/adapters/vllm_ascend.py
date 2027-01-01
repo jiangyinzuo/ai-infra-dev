@@ -9,7 +9,7 @@ from typing import Any
 
 import yaml
 from serve_config.native import render_scenario
-from ssh_common.remote import REPO_ROOT
+from ai_infra_dev.common.remote import REPO_ROOT
 
 from ...deployment import ascend_worktree, core_worktree
 from ...orchestration.freeze_sources import WORKSPACE

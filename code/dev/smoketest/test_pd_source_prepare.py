@@ -19,7 +19,7 @@ def test_prepare_stages_selected_commits_without_copying_weights(tmp_path, monke
     for path in (root, root / "ssh", root / "code/dev"):
         monkeypatch.syspath_prepend(str(path))
     from experiment.orchestration import source_prepare
-    from ssh_common import remote
+    from ai_infra_dev.common import remote
 
     def git(path, *args):
         return subprocess.check_output(["git", "-C", str(path), *args], text=True).strip()
@@ -63,11 +63,12 @@ def test_prepare_stages_selected_commits_without_copying_weights(tmp_path, monke
     git(main, "worktree", "add", "-qb", "unselected", str(main.with_name("unselected")))
     # The per-host workers run in their own Python processes. Give them a
     # self-contained controller with only the mock transport and real Git.
-    for subdir in ("pyscript_common", "ssh/ssh_common", "code/dev"):
+    for subdir in ("ai_infra_dev", "code/dev"):
         shutil.copytree(root / subdir, local / subdir, ignore=shutil.ignore_patterns(
             "__pycache__", ".pytest_cache", "smoketest", "*.pkl",
         ))
     bin_path = local / "ssh"
+    bin_path.mkdir(exist_ok=True)
     ssh = bin_path / "ssh2"
     ssh.write_text('#!/bin/bash\nexec bash -c "${!#}"\n')
     ssh.chmod(0o755)
@@ -75,7 +76,7 @@ def test_prepare_stages_selected_commits_without_copying_weights(tmp_path, monke
     docker = bin_path / "docker"
     docker.write_text('#!/bin/bash\n[[ $1 == exec && $2 == --user ]] || exit 81\nshift 3\n[[ $1 != -i ]] || shift\nshift\nexec "$@"\n')
     docker.chmod(0o755)
-    git(local, "add", "pyscript_common", "ssh", "code/dev")
+    git(local, "add", "ai_infra_dev", "ssh", "code/dev")
     git(local, "commit", "-qm", "add test controller and stand-in transports")
     driver = git(local, "rev-parse", "HEAD")
     monkeypatch.setenv("PATH", str(bin_path), prepend=":")

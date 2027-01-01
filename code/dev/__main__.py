@@ -15,13 +15,13 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "ssh"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from pyscript_common.dependency import DependencyWhenExecuteOnRemote as RemoteDependency
-from ssh_common.config import CONTAINER_DEV_DIR
-from ssh_common.git_repositories import ASCEND, add_update_arguments, update_host
-from ssh_common.remote import add_host_argument, checked_command, host_alias, is_remote_host, is_wsl, ssh_command
-from ssh_common.container import is_container
+from ai_infra_dev.common.dependency import DependencyWhenExecuteOnRemote as RemoteDependency
+from ai_infra_dev.common.config import CONTAINER_DEV_DIR
+from ai_infra_dev.common.git_repositories import ASCEND, add_update_arguments, update_host
+from ai_infra_dev.common.remote import add_host_argument, checked_command, host_alias, is_remote_host, is_wsl, ssh_command
+from ai_infra_dev.common.container import is_container
 from aisbench import prepare as aisbench_prepare, run as aisbench_run, summary as aisbench_summary
-from container_command import container_exec
+from ai_infra_dev.common.container_command import container_exec
 from experiment import cli as experiment_cli
 
 

@@ -5,7 +5,7 @@ import shlex
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from ssh_common.terminal import title
+from ai_infra_dev.common.terminal import title
 
 
 def _shell_word(value: str, preview: bool) -> str:

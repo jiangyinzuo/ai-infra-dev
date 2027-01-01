@@ -5,7 +5,7 @@ from pathlib import Path
 import shutil
 import subprocess
 
-from ssh_common.remote import add_host_argument, is_remote_host, is_wsl, run_remote_cli
+from ai_infra_dev.common.remote import add_host_argument, is_remote_host, is_wsl, run_remote_cli
 
 
 def register(subparsers):

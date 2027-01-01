@@ -11,22 +11,22 @@ import subprocess
 import tomllib
 from typing import Any
 
-# remote_process 将仓库的 ssh 目录加入 sys.path，兼容 deploy.py 等独立入口调用。
+# remote_process 将仓库根目录加入 sys.path，兼容 deploy.py 等独立入口调用。
 from .remote_process import on_host
 from .topology import backend_roles
 
-from ssh_common.config import is_internet_access_host
-from ssh_common.container import container_name
-from ssh_common.git_repositories import ASCEND
-from ssh_common.images import HARBOR_IMAGE, SWR_IMAGE
-from ssh_common.nightly_images import (
+from ai_infra_dev.common.config import is_internet_access_host
+from ai_infra_dev.common.container import container_name
+from ai_infra_dev.common.git_repositories import ASCEND
+from ai_infra_dev.common.images import HARBOR_IMAGE, SWR_IMAGE
+from ai_infra_dev.common.nightly_images import (
     DEFAULT_BRANCH,
     BuildInfoClient,
     NightlyImageBuild,
     iter_nightly_builds,
     normalize_arch,
 )
-from ssh_common.remote import GIT_PROXY_HINT, REPO_ROOT
+from ai_infra_dev.common.remote import GIT_PROXY_HINT, REPO_ROOT
 
 # 与 vllm-ascend/runtime_prepare.py 保持一致：这些 Python/Torch 绑定文件由顶层 CMake 重建，
 # 不属于镜像预编译的 ACLNN 算子源码集合。

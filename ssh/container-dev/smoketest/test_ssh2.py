@@ -9,7 +9,7 @@ import sys
 import pytest
 
 SSH = Path(__file__).resolve().parents[2]
-HTTP_PROXY_HELPER = SSH / "ssh_common/http_proxy.py"
+HTTP_PROXY_HELPER = SSH.parent / "ai_infra_dev/common/http_proxy.py"
 loader = importlib.machinery.SourceFileLoader("ssh2_test", str(SSH / "ssh2"))
 SPEC = importlib.util.spec_from_loader(loader.name, loader)
 MODULE = importlib.util.module_from_spec(SPEC)

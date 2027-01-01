@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Dict, List, Sequence, Tuple
 
-from ssh_common.nightly_images import (
+from ai_infra_dev.common.nightly_images import (
     DEFAULT_BRANCH,
     NIGHTLY_VARIANTS,
     NightlyImageBuild,

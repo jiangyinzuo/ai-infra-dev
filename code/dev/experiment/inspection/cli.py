@@ -6,8 +6,8 @@ import argparse
 import hashlib
 import sys
 
-from ssh_common.remote import REPO_ROOT
-from ssh_common.terminal import title
+from ai_infra_dev.common.remote import REPO_ROOT
+from ai_infra_dev.common.terminal import title
 
 from aisbench.plan import numbered_stages, stages
 

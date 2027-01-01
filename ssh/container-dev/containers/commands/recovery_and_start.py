@@ -8,7 +8,7 @@ import shutil
 import tempfile
 from typing import Optional
 
-from ssh_common.container import container_rebuild_hint, managed
+from ai_infra_dev.common.container import container_rebuild_hint, managed
 from ..core.mappings import MappingStore, is_legacy_mapping, mount_identities, referencing_containers
 from ..core.process import containers, run
 

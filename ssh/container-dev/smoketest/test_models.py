@@ -12,7 +12,7 @@ import pytest
 from container_cli import build_parser, main
 import model_paths
 import models
-from ssh_common import remote, transfer
+from ai_infra_dev.common import remote, transfer
 
 
 def run_discovery_cli(arguments):

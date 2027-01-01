@@ -23,8 +23,8 @@ def load_module(name, filename):
 
 
 CLI = load_module("machine_info", "machine-info.py")
-sys.path.insert(0, str(ROOT.parent))
-from ssh_common import machine_probe as PROBE
+sys.path[:0] = [str(ROOT.parent), str(ROOT.parents[1])]
+from ai_infra_dev.common import machine_probe as PROBE
 
 
 @pytest.mark.parametrize(

@@ -17,10 +17,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "ssh"))
-from container_command import container_exec
-from ssh_common.config import REMOTE_USER
-from ssh_common.remote import REPO_ROOT, ssh_arguments
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from ai_infra_dev.common.container_command import container_exec
+from ai_infra_dev.common.config import REMOTE_USER
+from ai_infra_dev.common.remote import REPO_ROOT, ssh_arguments
 
 CLEANUP_FAILED = 70
 CONTROLLER_HOST_ENV = "AI_INFRA_CONTROLLER_HOST"

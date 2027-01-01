@@ -23,7 +23,8 @@ def is_internet_access_host(host):
 # 宿主机 SSH 登录用户与容器内执行用户分别配置。
 REMOTE_USER = "jiangyinzuo"
 USER_IN_CONTAINER = "root"
-CONTAINER_DEV_DIR = Path(__file__).resolve().parents[1] / "container-dev"
+REPO_ROOT = Path(__file__).resolve().parents[2]
+CONTAINER_DEV_DIR = REPO_ROOT / "ssh/container-dev"
 REMOTE_CONTAINER_DEV_DIR = "~/ai-infra-dev/ssh/container-dev"
 REMOTE_DEVTOOLS_DATA_DIR = f"{REMOTE_CONTAINER_DEV_DIR}/devtools"
 PROXY_ENV_KEYS = (

@@ -10,13 +10,13 @@ import subprocess
 import sys
 from typing import Mapping, Optional, Sequence
 
-from ssh_common.config import (
+from ai_infra_dev.common.config import (
     NO_PROXY_ENV_KEYS,
     REMOTE_USER,
     SESSION_PROXY_ENV_KEYS,
     USER_IN_CONTAINER,
 )
-from ssh_common.container import is_container, managed
+from ai_infra_dev.common.container import is_container, managed
 
 
 @dataclass(frozen=True)

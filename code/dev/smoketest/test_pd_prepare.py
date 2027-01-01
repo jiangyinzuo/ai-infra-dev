@@ -46,7 +46,7 @@ def test_manifest_routes_swr_or_harbor_and_computes_deterministic_container_name
 def test_explicit_tag_overrides_route_mixed_hosts_without_remote_calls(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(DEV))
     from experiment.deployment import load_deployment
-    from ssh_common.container import container_name
+    from ai_infra_dev.common.container import container_name
 
     manifest = tmp_path / "mixed.pkl"
     manifest.write_text(f'''amends "{MANIFEST.as_uri()}"

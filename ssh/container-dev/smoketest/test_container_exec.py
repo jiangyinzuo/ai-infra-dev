@@ -8,7 +8,7 @@ from container_cli import build_parser
 from containers import interface
 from containers.commands import exec as container_exec
 from containers.commands.exec import ContainerSummary
-from ssh_common.config import SESSION_PROXY_ENV_KEYS
+from ai_infra_dev.common.config import SESSION_PROXY_ENV_KEYS
 from workflow import hints
 
 

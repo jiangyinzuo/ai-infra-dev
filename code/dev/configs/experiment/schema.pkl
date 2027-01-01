@@ -16,7 +16,7 @@ typealias ImageOs = "openeuler" | "ubuntu"
 
 class Node {
   host: Name
-  // 容器名不支持自定义，由 ssh_common.container.container_name 按配置自动计算：
+  // 容器名不支持自定义，由 ai_infra_dev.common.container.container_name 按配置自动计算：
   // jiangyinzuo-(no)bindfs-<镜像简写>-<6位hash>-v1（SWR/Harbor 归一化为同一镜像）。
   // 省略 image_url 时，按宿主机外网分组自动选择 SWR 或 Harbor。
   image_url: ImageUrl?

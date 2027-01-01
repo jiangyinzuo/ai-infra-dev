@@ -177,7 +177,7 @@ def test_ascend_serve_rejects_removed_flags(cli, capsys, flag):
 def test_role_config_reaches_vllm_and_survives_stop(service, cli, monkeypatch, tmp_path, capsys, resource, forwarded, in_container):
     import yaml
 
-    monkeypatch.setattr("ssh_common.container.is_container", lambda: in_container)
+    monkeypatch.setattr("ai_infra_dev.common.container.is_container", lambda: in_container)
 
     recipe = tmp_path / "single role's config.pkl"
     recipe.write_text('''runtime_dir = "~/runtime root"

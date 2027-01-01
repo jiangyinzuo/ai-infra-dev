@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 from pathlib import Path
+import sys
 
 DEV = Path(__file__).resolve().parents[1]
-SSH = DEV.parents[1] / "ssh"
+REPO = DEV.parents[1]
+for _path in (REPO, DEV):
+    if str(_path) not in sys.path:
+        sys.path.insert(0, str(_path))
 
 
 def load_manifest_offline(
@@ -17,9 +21,9 @@ def load_manifest_offline(
 ) -> dict:
     """Load a checked-in deployment .pkl without touching OBS or SSH."""
     monkeypatch.syspath_prepend(str(DEV))
-    monkeypatch.syspath_prepend(str(SSH))
+    monkeypatch.syspath_prepend(str(REPO))
     from experiment import deployment, image_selection
-    from ssh_common.container import container_name
+    from ai_infra_dev.common.container import container_name
 
     def stub_resolve(config, _path, **_kwargs):
         from experiment.topology import backend_roles

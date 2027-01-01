@@ -1,6 +1,6 @@
 """Build container commands without changing caller process or environment policy."""
 
-from ssh_common.config import (
+from .config import (
     NO_PROXY_ENV_KEYS,
     SESSION_PROXY_ENV_KEYS,
     USER_IN_CONTAINER,

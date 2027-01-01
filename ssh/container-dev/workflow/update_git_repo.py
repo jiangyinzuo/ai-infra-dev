@@ -4,11 +4,11 @@
 from pathlib import Path
 from typing import Optional
 
-from ssh_common.git_command import git
-from ssh_common.git_repositories import (
+from ai_infra_dev.common.git_command import git
+from ai_infra_dev.common.git_repositories import (
     AI_INFRA_DEV, ASCEND, VIMRC, add_update_arguments, push_checkout, shell_path, update_host, update_repositories,
 )
-from ssh_common.remote import REPO_ROOT, is_remote_host, is_wsl
+from ai_infra_dev.common.remote import REPO_ROOT, is_remote_host, is_wsl
 
 
 def register(subparsers):

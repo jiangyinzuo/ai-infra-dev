@@ -173,7 +173,7 @@ def add_memfabric_library_path(environment: dict[str, str]) -> None:
 
 
 def start_service(args, directory, recipe, launch):
-    from ssh_common.container import is_container
+    from ai_infra_dev.common.container import is_container
     from log_view import less_command
 
     state_file = directory / "service.json"

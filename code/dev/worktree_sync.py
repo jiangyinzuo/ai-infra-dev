@@ -15,11 +15,11 @@ from functools import partial
 from pathlib import Path
 from uuid import uuid4
 
-from ssh_common import remote
-from ssh_common.git_command import git, git_command
-from ssh_common.git_repositories import AI_INFRA_DEV, ASCEND
+from ai_infra_dev.common import remote
+from ai_infra_dev.common.git_command import git, git_command
+from ai_infra_dev.common.git_repositories import AI_INFRA_DEV, ASCEND
 
-from pyscript_common.dependency import DependencyWhenExecuteOnRemote
+from ai_infra_dev.common.dependency import DependencyWhenExecuteOnRemote
 
 # _UPDATE reserves this status for a confirmed non-fast-forward.
 NON_FAST_FORWARD = 23

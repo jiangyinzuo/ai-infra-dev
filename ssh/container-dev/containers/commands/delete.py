@@ -1,8 +1,8 @@
 """Interactive container deletion and explicit orphan cleanup."""
 
-from ssh_common.config import REMOTE_USER
-from ssh_common.container import managed
-from ssh_common.remote import devtools_command
+from ai_infra_dev.common.config import REMOTE_USER
+from ai_infra_dev.common.container import managed
+from ai_infra_dev.common.remote import devtools_command
 import argparse
 import os
 import shlex

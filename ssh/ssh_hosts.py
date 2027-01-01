@@ -9,8 +9,8 @@ import shlex
 import sys
 
 SSH_DIR = Path(__file__).resolve().parent
-sys.path.insert(0, str(SSH_DIR))
-from ssh_common.config import HOST_GROUPS
+sys.path[:0] = [str(SSH_DIR), str(SSH_DIR.parent)]
+from ai_infra_dev.common.config import HOST_GROUPS
 from ssh_config import host_passwords
 
 

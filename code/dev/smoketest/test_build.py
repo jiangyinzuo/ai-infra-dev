@@ -30,7 +30,7 @@ def builder(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("verbose", [False, True])
 def test_git_push_receiver_logging(builder, monkeypatch, capsys, verbose):
-    from ssh_common.git_command import git_command
+    from ai_infra_dev.common.git_command import git_command
 
     monkeypatch.delenv("AI_INFRA_GIT_VERBOSE", raising=False)
     if verbose:
@@ -53,7 +53,7 @@ def test_git_push_receiver_logging(builder, monkeypatch, capsys, verbose):
 
 
 def test_git_command_does_not_fold_path_after_separator(builder, monkeypatch, capsys):
-    from ssh_common.git_command import git_command
+    from ai_infra_dev.common.git_command import git_command
 
     monkeypatch.delenv("AI_INFRA_GIT_VERBOSE", raising=False)
     git_command(None, "status", "--", "--receive-pack=literal path")
@@ -348,8 +348,8 @@ def test_unsupported_python_rejected(builder, monkeypatch):
 def test_interactive_remote_uses_managed_user(
     builder, monkeypatch, tmp_path, operation, resource
 ):
-    from ssh_common import remote
-    from ssh_common.config import NO_PROXY_ENV_KEYS, SESSION_PROXY_ENV_KEYS
+    from ai_infra_dev.common import remote
+    from ai_infra_dev.common.config import NO_PROXY_ENV_KEYS, SESSION_PROXY_ENV_KEYS
 
     expected_prefix = "docker exec --user root"
     if operation[0] == "install":
@@ -378,7 +378,7 @@ def test_interactive_remote_uses_managed_user(
 
 def test_remote_vllm_dev_install_forwards_proxy_env_by_name(builder, monkeypatch):
     import shlex
-    from ssh_common.config import NO_PROXY_ENV_KEYS, SESSION_PROXY_ENV_KEYS
+    from ai_infra_dev.common.config import NO_PROXY_ENV_KEYS, SESSION_PROXY_ENV_KEYS
 
     monkeypatch.setattr(builder, "is_wsl", lambda: True)
     monkeypatch.setattr(builder, "checked_command", lambda host, command: command)
@@ -414,7 +414,7 @@ def test_remote_vllm_dev_install_forwards_proxy_env_by_name(builder, monkeypatch
     "command", [["vllm", "serve", "status"], ["vllm-ascend", "install"], ["vllm-dev", "install"]]
 )
 def test_remote_requires_matching_repository(builder, monkeypatch, tmp_path, capfd, command):
-    from ssh_common import remote
+    from ai_infra_dev.common import remote
 
     ssh = tmp_path / "ssh2"
     ssh.write_text('#!/bin/bash\nexec bash -c "docker() { return 81; }; ${!#}"\n')
@@ -570,7 +570,7 @@ def workspace_git(monkeypatch, tmp_path):
 
 @pytest.fixture
 def worktree_sync(builder, monkeypatch, tmp_path, workspace_git):
-    from ssh_common import remote
+    from ai_infra_dev.common import remote
 
     git = workspace_git
     local = tmp_path / "local home"
@@ -950,7 +950,7 @@ def test_repo_update_all_rejects_checked_out_nightly_branch(
 
 @pytest.fixture
 def remote_git_home(tmp_path, monkeypatch):
-    from ssh_common import remote
+    from ai_infra_dev.common import remote
 
     ssh = tmp_path / "ssh2"
     ssh.write_text(

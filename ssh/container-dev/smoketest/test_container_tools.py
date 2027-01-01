@@ -11,10 +11,10 @@ from container_cli import build_parser, main
 from containers import interface
 from containers.commands import create
 from containers.core import remote as common
-from ssh_common import container as shared_container
-from ssh_common import remote as shared_remote
-from ssh_common.config import SESSION_PROXY_ENV_KEYS
-from ssh_common.images import select_image
+from ai_infra_dev.common import container as shared_container
+from ai_infra_dev.common import remote as shared_remote
+from ai_infra_dev.common.config import SESSION_PROXY_ENV_KEYS
+from ai_infra_dev.common.images import select_image
 
 
 def load(name):

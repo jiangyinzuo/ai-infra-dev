@@ -14,8 +14,8 @@ import pytest
 
 from container_cli import build_parser
 from workflow import images, nightly_images
-from ssh_common import nightly_images as shared_nightly_images
-from ssh_common import remote
+from ai_infra_dev.common import nightly_images as shared_nightly_images
+from ai_infra_dev.common import remote
 
 
 @pytest.mark.parametrize("home_relative", [False, True])
@@ -44,7 +44,7 @@ def test_upload_real_rsync(monkeypatch, tmp_path, home_relative):
         else str(destination),
     )
     monkeypatch.setattr(images, "checked_command", lambda host, command: command)
-    from ssh_common import transfer
+    from ai_infra_dev.common import transfer
 
     monkeypatch.setattr(transfer, "checked_command", lambda host, command: command)
     monkeypatch.setattr(images, "is_wsl", lambda: True)
@@ -334,7 +334,7 @@ def test_download_pulls_published_openeuler_image(monkeypatch, ci_images, platfo
         if remote_host:
             assert command[2].endswith("@" + host)
             shell_command = command[-1].rsplit("; fi; ", 1)[1]
-            if shell_command.startswith('cd "$HOME/ai-infra-dev/ssh" && python3 -c '):
+            if shell_command.startswith('cd "$HOME/ai-infra-dev" && python3 -c '):
                 probed.append(host)
                 return subprocess.CompletedProcess(command, 0, json.dumps({"platform": platform}))
             command = shlex.split(shell_command)

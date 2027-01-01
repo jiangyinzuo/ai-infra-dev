@@ -10,7 +10,7 @@ import subprocess
 import time
 
 from npu_smi_summary import parse_report
-from ssh_common.remote import add_host_argument, ssh_arguments
+from ai_infra_dev.common.remote import add_host_argument, ssh_arguments
 
 _QUERY_TIMEOUT = 15
 _NOTICE = "NPU_LOW_UTILIZATION"

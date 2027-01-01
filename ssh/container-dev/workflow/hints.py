@@ -3,8 +3,8 @@
 from pathlib import Path
 import shlex
 import sys
-from ssh_common.remote import REPO_ROOT, devtools_command, is_wsl
-from ssh_common.terminal import color
+from ai_infra_dev.common.remote import REPO_ROOT, devtools_command, is_wsl
+from ai_infra_dev.common.terminal import color
 
 
 def groups(args) -> list:

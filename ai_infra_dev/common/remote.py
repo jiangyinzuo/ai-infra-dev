@@ -13,8 +13,8 @@ from typing import Optional
 
 from .config import CONTAINER_DEV_DIR, REMOTE_CONTAINER_DEV_DIR, REMOTE_USER
 
-SSH_DIR = Path(__file__).resolve().parents[1]
-REPO_ROOT = SSH_DIR.parent
+REPO_ROOT = Path(__file__).resolve().parents[2]
+SSH_DIR = REPO_ROOT / "ssh"
 _REMOTE_CONTAINER_DEV = PurePosixPath(REMOTE_CONTAINER_DEV_DIR.removeprefix("~/"))
 GIT_PROXY_HINT = "若上方有 Ncat 或 HTTP CONNECT 代理报错，请尝试更换DEVTOOLS_HTTP_PROXY，端口有时候是8080，有时候是8888。域名有时候是proxysg.huawei.com，有时候是proxyjp.huawei.com"
 
@@ -43,14 +43,14 @@ def checked_command(host: str, command: str) -> str:
     # Check and execute in one SSH session; preserve stdin for interactive commands.
     return (
         'repo="$HOME/ai-infra-dev"; '
-        'actual=$(git -C "$repo" rev-parse HEAD 2>/dev/null) || actual=missing; '
-        f'if [ "$actual" != {shlex.quote(expected)} ]; then '
-        "warning_start=; warning_end=; "
-        f'if {{ [ -t 2 ] || [ {color_warning} = 1 ]; }} && [ "${{NO_COLOR+x}}" != x ]; then '
-        "warning_start=$(printf '\\033[33m'); warning_end=$(printf '\\033[0m'); fi; "
-        'printf "%s" "$warning_start" >&2; '
-        f'printf "远程仓库 commit 不一致：local=%s remote=%s\\n" {shlex.quote(expected)} "$actual" >&2; '
-        f'printf "%s\\n" {shlex.quote(hint)} >&2; printf "%s" "$warning_end" >&2; exit 2; fi; '
+        + 'actual=$(git -C "$repo" rev-parse HEAD 2>/dev/null) || actual=missing; '
+        + f'if [ "$actual" != {shlex.quote(expected)} ]; then '
+        + "warning_start=; warning_end=; "
+        + f'if {{ [ -t 2 ] || [ {color_warning} = 1 ]; }} && [ "${{NO_COLOR+x}}" != x ]; then '
+        + "warning_start=$(printf '\\033[33m'); warning_end=$(printf '\\033[0m'); fi; "
+        + 'printf "%s" "$warning_start" >&2; '
+        + f'printf "远程仓库 commit 不一致：local=%s remote=%s\\n" {shlex.quote(expected)} "$actual" >&2; '
+        + f'printf "%s\\n" {shlex.quote(hint)} >&2; printf "%s" "$warning_end" >&2; exit 2; fi; '
         + command
     )
 

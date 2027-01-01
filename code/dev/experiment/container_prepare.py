@@ -75,7 +75,7 @@ def _use_host_devtools() -> None:
     print(f"检查宿主机容器管理入口 {entrypoint}", flush=True)
     if not entrypoint.is_file():
         raise HostRepoSyncRequired(f"宿主机缺少容器管理入口 {entrypoint}")
-    sys.path[:0] = [str(cli), str(cli.parent)]
+    sys.path[:0] = [str(cli), str(cli.parents[1])]
 
 
 def _load_host_create():

@@ -8,8 +8,8 @@ import subprocess
 import sys
 import time
 
-from ssh_common.remote import SSH_DIR, checked_command, ssh_arguments
-from container_command import container_exec
+from ai_infra_dev.common.remote import SSH_DIR, checked_command, ssh_arguments
+from ai_infra_dev.common.container_command import container_exec
 
 
 def ssh_args(host, command):

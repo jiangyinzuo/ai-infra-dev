@@ -1,6 +1,6 @@
 """Persistent bindfs mappings shared by container commands."""
 
-from ssh_common.config import REMOTE_USER
+from ai_infra_dev.common.config import REMOTE_USER
 from contextlib import contextmanager
 import fcntl
 import hashlib

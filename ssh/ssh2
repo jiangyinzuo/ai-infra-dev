@@ -7,8 +7,8 @@ import shlex
 import sys
 
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from ssh_common.config import (
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from ai_infra_dev.common.config import (
     HOST_ENV_DEFAULTS,
     HOST_ENV_KEYS,
     HOST_GROUPS,

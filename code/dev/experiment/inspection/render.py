@@ -4,7 +4,7 @@ import hashlib
 from pathlib import Path
 
 import yaml
-from ssh_common.terminal import title
+from ai_infra_dev.common.terminal import title
 
 from ..command_display import format_invocation, show_command
 from .report import PHASE_LABELS, Command, Report, ScriptReference

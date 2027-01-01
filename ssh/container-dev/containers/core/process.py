@@ -1,7 +1,7 @@
 """Printed process execution and Docker inventory."""
 
 import json
-from ssh_common.terminal import run
+from ai_infra_dev.common.terminal import run
 
 
 def containers() -> list:

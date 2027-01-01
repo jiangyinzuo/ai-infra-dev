@@ -1,7 +1,7 @@
 """创建容器前的宿主机检查。"""
 
-from ssh_common.remote import is_wsl
-from ssh_common.container import is_container
+from ai_infra_dev.common.remote import is_wsl
+from ai_infra_dev.common.container import is_container
 
 
 def require_host() -> None:

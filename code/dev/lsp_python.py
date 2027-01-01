@@ -5,9 +5,9 @@ from pathlib import Path
 import sys
 
 WORKSPACE = Path(__file__).resolve().parents[1] / "vllm-ascend-workspace"
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "ssh"))
-from ssh_common.container import is_container
-from ssh_common.remote import is_wsl
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from ai_infra_dev.common.container import is_container
+from ai_infra_dev.common.remote import is_wsl
 
 
 def interpreter():

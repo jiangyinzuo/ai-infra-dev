@@ -1,6 +1,6 @@
 """供列表与清理流程共用的映射展示。"""
 
-from ssh_common.terminal import title
+from ai_infra_dev.common.terminal import title
 
 
 def print_mappings(rows: list) -> None:
