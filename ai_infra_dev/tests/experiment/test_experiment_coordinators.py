@@ -17,7 +17,7 @@ GROUP = "p-dcp-d"
 
 @pytest.fixture
 def deploy(monkeypatch):
-    for path in (DEV, DEV.parents[1], DEV.parents[1] / "ssh"):
+    for path in (DEV, DEV.parents[1]):
         monkeypatch.syspath_prepend(str(path))
     return importlib.import_module("ai_infra_dev.experiment.vllm-ascend.deploy")
 

@@ -5,7 +5,7 @@ import base64
 import pytest
 
 from ai_infra_dev.cli import build_parser, main as cli_main
-from ai_infra_dev.common.remote import SSH_DIR
+from ai_infra_dev.common.remote import SCRIPTS_DIR
 from ai_infra_dev.ops import bmc, proxy_test
 
 
@@ -50,7 +50,7 @@ def test_bmc_resolve_target_and_ssh_probe(tmp_path, monkeypatch):
         bmc.resolve_target("plain-1", None, "pw", config)
 
     default_cmd = bmc._ssh_probe_command("srv-1", "uptime", None)
-    assert default_cmd[0] == str(SSH_DIR / "ssh2")
+    assert default_cmd[0] == str(SCRIPTS_DIR / "ssh2")
     assert default_cmd[-1] == "uptime"
     assert bmc._ssh_probe_command("srv-1", "uptime", "/usr/bin/ssh") == [
         "/usr/bin/ssh",

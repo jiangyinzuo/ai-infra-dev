@@ -13,7 +13,7 @@ import pytest
 
 from ai_infra_dev.common import machine_probe as PROBE
 from ai_infra_dev.common import ssh_hosts
-from ai_infra_dev.common.remote import SSH_DIR
+from ai_infra_dev.common.remote import SCRIPTS_DIR
 from ai_infra_dev.ops.machine_info import cli as CLI
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
@@ -221,7 +221,7 @@ def test_npu_inventory_uses_wsl_ssh_config(tmp_path, monkeypatch):
     hosts = json.loads(resolved.stdout)["_meta"]["hostvars"]
     assert set(hosts) == {"lianqiuhu-one", "suzhou-two"}
     for host in hosts:
-        assert hosts[host]["ansible_ssh_executable"] == str(SSH_DIR / "ssh2")
+        assert hosts[host]["ansible_ssh_executable"] == str(SCRIPTS_DIR / "ssh2")
         assert shlex.split(hosts[host]["ansible_ssh_args"])[1] == str(config)
 
 

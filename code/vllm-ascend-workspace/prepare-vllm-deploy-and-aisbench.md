@@ -45,7 +45,7 @@ python3 code/dev/ repo-update vllm-ascend-worktree --host lianqiuhu-a5-129 --wor
 `experiment run` 会检查所选 AISBench 配置和数据；配置声明了 tokenizer 准备器时，会在需要时生成缺失的输入。需要外部 GPQA 源文件时，先在 D 容器中显式生成 CSV：
 
 ```bash
-./ssh/ssh2 -T jiangyinzuo@lianqiuhu-a5-129 'docker exec -i jiangyinzuo-glm53-a5-r223 bash -s' <<'REMOTE'
+./scripts/ssh2 -T jiangyinzuo@lianqiuhu-a5-129 'docker exec -i jiangyinzuo-glm53-a5-r223 bash -s' <<'REMOTE'
 set -e
 dataset_cache="$HOME/ai-infra-dev-runtime-data/glm53-hisparse-pd/aisbench-inputs"
 mkdir -p "$dataset_cache/ais_bench/datasets/gpqa"

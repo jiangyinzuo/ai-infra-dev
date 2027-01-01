@@ -38,7 +38,6 @@ print(role + " private stderr", file=sys.stderr)
 def test_containers_start_together_after_host_checks(parallel, monkeypatch, tmp_path, capsys):
     import json
 
-    monkeypatch.syspath_prepend(str(DEV.parents[1] / "ssh"))
     from ai_infra_dev.experiment.orchestration import host_prepare
 
     config = {role: dict(host=role, container="box", image="test:image") for role in ("prefill", "decode")}

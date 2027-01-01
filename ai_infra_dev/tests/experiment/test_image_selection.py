@@ -10,7 +10,6 @@ import subprocess
 import pytest
 
 DEV = Path(__file__).resolve().parents[2]
-SSH = DEV.parent / "ssh"
 EXPERIMENT = DEV / "experiment"
 SWR = "swr.cn-north-12.myhuaweicloud.com/atlas_inference/vllm-ascend"
 HARBOR = "harbor.computing.lab.rnd.huawei.com/hisecr/vllm-ascend"
@@ -19,7 +18,6 @@ HARBOR = "harbor.computing.lab.rnd.huawei.com/hisecr/vllm-ascend"
 @pytest.fixture(autouse=True)
 def imports(monkeypatch):
     monkeypatch.syspath_prepend(str(DEV))
-    monkeypatch.syspath_prepend(str(SSH))
 
 
 def _git(repo: Path, *args: str) -> str:

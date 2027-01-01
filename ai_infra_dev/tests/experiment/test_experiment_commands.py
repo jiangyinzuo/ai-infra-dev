@@ -17,7 +17,6 @@ DEV = Path(__file__).resolve().parents[2]
 @pytest.fixture
 def display(monkeypatch):
     monkeypatch.syspath_prepend(str(DEV))
-    monkeypatch.syspath_prepend(str(DEV.parents[1] / "ssh"))
     from ai_infra_dev.experiment.command_display import show_command
     return show_command
 

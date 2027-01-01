@@ -62,7 +62,7 @@ python3 code/dev experiment run --config "$config" --worktree "$tree" --coordina
 启动后从 D 机向调度器发送一次短请求。下面使用该清单的示例地址，实际地址以本次 `deployment.yaml` 中的 `decode.address` 和 `proxy.port` 为准。
 
 ```bash
-python3 scripts/test-llm-api.py --ssh 'ssh/ssh2 -T jiangyinzuo@hidevlab-4-52' \
+python3 scripts/test-llm-api.py --ssh 'scripts/ssh2 -T jiangyinzuo@hidevlab-4-52' \
   --base-url http://172.27.5.152:18300 --model tiny-glm-5.3
 ```
 

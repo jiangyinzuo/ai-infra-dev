@@ -14,7 +14,6 @@ import pytest
 
 DEV = Path(__file__).resolve().parents[2]
 REPO = DEV.parent
-SSH = REPO / "ssh"
 
 
 class _FakeFollowProcess:
@@ -55,7 +54,7 @@ class BlockYaml(importlib.abc.MetaPathFinder):
         return None
 
 sys.meta_path.insert(0, BlockYaml())
-sys.path[:0] = [{str(DEV)!r}, {str(SSH)!r}, {str(REPO)!r}]
+sys.path[:0] = [{str(DEV)!r}, {str(REPO)!r}]
 
 from ai_infra_dev.experiment.deployment import load_snapshot
 from ai_infra_dev.experiment.orchestration import benchmark, deadline, remote_controller, remote_state_probe, results, run, run_source, status
@@ -332,7 +331,6 @@ def test_return_time_and_controller_state_forward_for_remote_run(tmp_path, monke
 
 def test_recover_archive_pulls_missing_archive_with_host_fallback_and_plan_accepts_it(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(REPO))
-    monkeypatch.syspath_prepend(str(SSH))
     monkeypatch.syspath_prepend(str(DEV))
     from ai_infra_dev.experiment.orchestration import benchmark, run
 
@@ -396,7 +394,6 @@ def test_experiment_attach_cli_reattaches_with_tail_lines_and_rejects_local_dir(
     import runpy
 
     monkeypatch.syspath_prepend(str(REPO))
-    monkeypatch.syspath_prepend(str(SSH))
     monkeypatch.syspath_prepend(str(DEV))
     from ai_infra_dev.experiment import cli as experiment_cli
     from ai_infra_dev.experiment.orchestration import remote_controller

@@ -14,7 +14,7 @@ from typing import Optional
 from .config import REMOTE_REPO_DIR, REMOTE_USER
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-SSH_DIR = REPO_ROOT / "ssh"
+SCRIPTS_DIR = REPO_ROOT / "scripts"
 _REMOTE_REPO = PurePosixPath(REMOTE_REPO_DIR.removeprefix("~/"))
 GIT_PROXY_HINT = "若上方有 Ncat 或 HTTP CONNECT 代理报错，请尝试更换DEVTOOLS_HTTP_PROXY，端口有时候是8080，有时候是8888。域名有时候是proxysg.huawei.com，有时候是proxyjp.huawei.com"
 
@@ -55,11 +55,11 @@ def checked_command(host: str, command: str) -> str:
     )
 
 
-def ssh_arguments(host: str, command: str, *, tty=None, ssh_dir=None) -> list:
+def ssh_arguments(host: str, command: str, *, tty=None, scripts_dir=None) -> list:
     host_alias(host)
     options = [] if tty is None else (["-t"] if tty else ["-T"])
     return [
-        str((SSH_DIR if ssh_dir is None else ssh_dir) / "ssh2"),
+        str((SCRIPTS_DIR if scripts_dir is None else scripts_dir) / "ssh2"),
         *options,
         f"{REMOTE_USER}@{host}",
         command,

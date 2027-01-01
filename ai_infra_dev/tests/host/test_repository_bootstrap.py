@@ -53,7 +53,7 @@ def test_updates_three_remote_checkouts(tmp_path, monkeypatch, from_github, setu
         + 'exec bash -c "${!#}"\n'
     )
     ssh.chmod(0o755)
-    monkeypatch.setattr(remote, "SSH_DIR", tmp_path)
+    monkeypatch.setattr(remote, "SCRIPTS_DIR", tmp_path)
     monkeypatch.setattr(update_git_repo, "REPO_ROOT", local / "ai-infra-dev")
     repo_paths = {
         "ai-infra-dev": "ai-infra-dev",
@@ -130,7 +130,7 @@ def test_ai_infra_dev_only_push_preserves_untracked_remote_files(tmp_path, monke
     ssh = tmp_path / "ssh2"
     ssh.write_text('#!/bin/bash\nexport HOME="$TEST_REPO_UPDATE_HOME"\nexec bash -c "${!#}"\n')
     ssh.chmod(0o755)
-    monkeypatch.setattr(remote, "SSH_DIR", tmp_path)
+    monkeypatch.setattr(remote, "SCRIPTS_DIR", tmp_path)
     monkeypatch.setattr(update_git_repo, "REPO_ROOT", source)
     git(source, "init", "-q", "-b", "main")
     (source / "tracked").write_text("first\n")

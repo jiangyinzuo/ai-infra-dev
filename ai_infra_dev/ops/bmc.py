@@ -471,7 +471,7 @@ def register(subparsers) -> None:
     reset_p.add_argument(
         "--ssh-bin",
         default=None,
-        help="Override SSH command for --wait-ssh (default: repo ssh/ssh2)",
+        help="Override SSH command for --wait-ssh (default: repo scripts/ssh2)",
     )
     reset_p.add_argument(
         "--wait-timeout",

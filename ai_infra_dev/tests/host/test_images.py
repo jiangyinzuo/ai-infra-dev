@@ -35,7 +35,7 @@ def test_upload_real_rsync(monkeypatch, tmp_path, home_relative):
         '#!/bin/sh\nif [ "$1" = -l ]; then shift 2; fi\nshift\nexec sh -c "$*"\n'
     )
     ssh.chmod(0o755)
-    monkeypatch.setattr(images, "SSH_DIR", tmp_path)
+    monkeypatch.setattr(images, "SCRIPTS_DIR", tmp_path)
     monkeypatch.setattr(
         images,
         "REMOTE_DEVTOOLS_DATA_DIR",

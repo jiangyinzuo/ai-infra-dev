@@ -30,7 +30,7 @@ ip -4 route get 172.27.5.151
 | D · `hidevlab-4-52` | `172.27.5.152` | `18302` vLLM，供 P 反向检查 |
 
 ```bash
-# P 宿主机，在仓库根目录用 ssh/ssh2 jiangyinzuo@hidevlab-3-51 登录
+# P 宿主机，在仓库根目录用 scripts/ssh2 jiangyinzuo@hidevlab-3-51 登录
 local_ip=172.27.5.151
 peer_ip=172.27.5.152
 local_api=18301
@@ -39,7 +39,7 @@ ports=(18301 36001 9024)
 ```
 
 ```bash
-# D 宿主机，在仓库根目录用 ssh/ssh2 jiangyinzuo@hidevlab-4-52 登录
+# D 宿主机，在仓库根目录用 scripts/ssh2 jiangyinzuo@hidevlab-4-52 登录
 local_ip=172.27.5.152
 peer_ip=172.27.5.151
 local_api=18302

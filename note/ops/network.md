@@ -46,7 +46,7 @@ Host hidevlab-xx
 
 ## `ssh2` 会话环境与代理
 
-`ssh2` 固定调用 `/usr/bin/ssh`，按 `ai_infra_dev/common/config.py` 中的 `HOST_GROUPS` 与 `INTERNET_ACCESS_GROUPS` 决定代理策略：
+[scripts/ssh2](../../scripts/ssh2)（可把 `~/ai-infra-dev/scripts` 加入 `PATH` 直接敲 `ssh2`）固定调用 `/usr/bin/ssh`，按 `ai_infra_dev/common/config.py` 中的 `HOST_GROUPS` 与 `INTERNET_ACCESS_GROUPS` 决定代理策略：
 
 - `suzhou*`、`lianqiuhu*`、`xiaoqiaoling*`：透传 WSL 中的 `DEVTOOLS_HTTP_PROXY`，非空时统一覆盖远端六个大小写 HTTP/HTTPS/ALL 代理变量；未设置时透传已有代理变量。
 - `hidevlab*`：直连外网，自动屏蔽会话代理环境变量。

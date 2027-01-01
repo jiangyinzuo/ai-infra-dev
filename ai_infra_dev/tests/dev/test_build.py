@@ -374,7 +374,7 @@ def test_interactive_remote_uses_managed_user(
         f'case "$3" in *"{expected_prefix}"*) exit 0;; *) exit 83;; esac\n'
     )
     ssh.chmod(0o755)
-    monkeypatch.setattr(remote, "SSH_DIR", tmp_path)
+    monkeypatch.setattr(remote, "SCRIPTS_DIR", tmp_path)
     monkeypatch.setattr(builder, "is_wsl", lambda: True)
     monkeypatch.setattr(builder, "checked_command", lambda host, command: command)
     assert (
@@ -429,7 +429,7 @@ def test_remote_requires_matching_repository(builder, monkeypatch, tmp_path, cap
     ssh.write_text('#!/bin/bash\nexec bash -c "docker() { return 81; }; ${!#}"\n')
     ssh.chmod(0o755)
     monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setattr(remote, "SSH_DIR", tmp_path)
+    monkeypatch.setattr(remote, "SCRIPTS_DIR", tmp_path)
     monkeypatch.setattr(remote, "local_commit", lambda: "0" * 40)
     monkeypatch.setattr(builder, "is_wsl", lambda: True)
 
@@ -619,7 +619,7 @@ def worktree_sync(builder, monkeypatch, tmp_path, workspace_git):
     ssh.chmod(0o755)
     monkeypatch.setenv("TEST_HOMES", str(homes))
     monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "ssh")
-    monkeypatch.setattr(remote, "SSH_DIR", tmp_path)
+    monkeypatch.setattr(remote, "SCRIPTS_DIR", tmp_path)
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
     command = ["repo-update", "vllm-ascend-worktree", "--worktree", worktree.name]
     return command, worktree, homes, relative
@@ -973,7 +973,7 @@ def remote_git_home(tmp_path, monkeypatch):
     home.mkdir()
     monkeypatch.setenv("SHELL", "/bin/bash")
     monkeypatch.setenv("TEST_GIT_REMOTE_HOME", str(home))
-    monkeypatch.setattr(remote, "SSH_DIR", tmp_path)
+    monkeypatch.setattr(remote, "SCRIPTS_DIR", tmp_path)
     return home
 
 

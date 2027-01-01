@@ -66,7 +66,7 @@ def test_prepare_stages_selected_commits_without_copying_weights(tmp_path, monke
     shutil.copytree(root / "ai_infra_dev", local / "ai_infra_dev", ignore=shutil.ignore_patterns(
         "__pycache__", ".pytest_cache", "tests", "*.pkl",
     ))
-    bin_path = local / "ssh"
+    bin_path = local / "scripts"
     bin_path.mkdir(exist_ok=True)
     ssh = bin_path / "ssh2"
     ssh.write_text('#!/bin/bash\nexec bash -c "${!#}"\n')
@@ -75,11 +75,11 @@ def test_prepare_stages_selected_commits_without_copying_weights(tmp_path, monke
     docker = bin_path / "docker"
     docker.write_text('#!/bin/bash\n[[ $1 == exec && $2 == --user ]] || exit 81\nshift 3\n[[ $1 != -i ]] || shift\nshift\nexec "$@"\n')
     docker.chmod(0o755)
-    git(local, "add", "__main__.py", "ai_infra_dev", "ssh")
+    git(local, "add", "__main__.py", "ai_infra_dev", "scripts")
     git(local, "commit", "-qm", "add test controller and stand-in transports")
     driver = git(local, "rev-parse", "HEAD")
     monkeypatch.setenv("PATH", str(bin_path), prepend=":")
-    monkeypatch.setattr(remote, "SSH_DIR", bin_path)
+    monkeypatch.setattr(remote, "SCRIPTS_DIR", bin_path)
     monkeypatch.setattr(source_prepare, "REPO_ROOT", local)
     roles = ("server",) if mode == "standalone" else ("prefill", "decode")
     homes = {f"pd-{role}": tmp_path / f"{role} home" for role in roles}

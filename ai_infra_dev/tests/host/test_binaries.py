@@ -72,7 +72,7 @@ def _setup_fake_remote(tmp_path, monkeypatch, name, payload, *, truncated=False)
         + 'bash -c "${!#}"\n'
     )
     ssh.chmod(0o755)
-    monkeypatch.setattr(remote, "SSH_DIR", tools)
+    monkeypatch.setattr(remote, "SCRIPTS_DIR", tools)
 
 
 @pytest.mark.parametrize("existing", ["absent", "same", "different", "truncated"])

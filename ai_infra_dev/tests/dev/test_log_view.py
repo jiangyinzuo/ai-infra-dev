@@ -46,7 +46,7 @@ else:
         'IFS= read -r line\nprintf "%s" "$line" > "$PAGER_CAPTURE"\n'
     )
     pager.chmod(0o755)
-    monkeypatch.setattr(log_view, "SSH_DIR", tmp_path)
+    monkeypatch.setattr(log_view, "SCRIPTS_DIR", tmp_path)
     monkeypatch.setattr(log_view, "checked_command", lambda host, command: command)
     monkeypatch.setattr(log_view.sys, "stdin", SimpleNamespace(isatty=lambda: True))
     output = []

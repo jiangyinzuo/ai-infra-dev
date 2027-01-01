@@ -13,7 +13,7 @@ from ai_infra_dev.common.transfer import rsync_command
 
 from ai_infra_dev.common.config import REMOTE_USER
 from ai_infra_dev.common.remote import (
-    SSH_DIR,
+    SCRIPTS_DIR,
     add_host_argument,
     devtools_ssh_arguments,
     host_alias,
@@ -193,7 +193,7 @@ def fetch_model(args) -> int:
     return subprocess.run(
         rsync_command(
             args.host,
-            SSH_DIR / "ssh2",
+            SCRIPTS_DIR / "ssh2",
             "exec rsync",
             [
                 "-aL",
@@ -270,7 +270,7 @@ def upload_model(args) -> int:
     result = subprocess.run(
         rsync_command(
             args.host,
-            SSH_DIR / "ssh2",
+            SCRIPTS_DIR / "ssh2",
             remote,
             [
                 "-rLt",

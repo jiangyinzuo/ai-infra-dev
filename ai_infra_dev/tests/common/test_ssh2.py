@@ -8,10 +8,10 @@ import sys
 
 import pytest
 
-SSH = Path(__file__).resolve().parents[3] / "ssh"
+SCRIPTS = Path(__file__).resolve().parents[3] / "scripts"
 HTTP_PROXY_HELPER = Path(__file__).resolve().parents[2] / "common/http_proxy.py"
 SESSION_PROXY = Path(__file__).resolve().parents[2] / "ops/createuser/session-proxy.bash"
-loader = importlib.machinery.SourceFileLoader("ssh2_test", str(SSH / "ssh2"))
+loader = importlib.machinery.SourceFileLoader("ssh2_test", str(SCRIPTS / "ssh2"))
 SPEC = importlib.util.spec_from_loader(loader.name, loader)
 MODULE = importlib.util.module_from_spec(SPEC)
 loader.exec_module(MODULE)

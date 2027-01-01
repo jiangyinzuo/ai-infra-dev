@@ -74,7 +74,7 @@ def test_remote_discovery_preserves_quoted_roots_and_revision_check(
     ssh = tmp_path / "ssh2"
     ssh.write_text('#!/bin/sh\n[ "$1" = -T ] || exit 1\nexec sh -c "$3"\n')
     ssh.chmod(0o755)
-    monkeypatch.setattr(remote, "SSH_DIR", tmp_path)
+    monkeypatch.setattr(remote, "SCRIPTS_DIR", tmp_path)
     monkeypatch.setattr(remote, "local_commit", lambda: revision)
     monkeypatch.setenv("HOME", str(tmp_path))
     (tmp_path / "sitecustomize.py").write_text(
@@ -225,7 +225,7 @@ def test_fetch_selected_model_with_real_rsync(monkeypatch, tmp_path):
     ssh = tmp_path / "ssh2"
     ssh.write_text('#!/bin/sh\nif [ "$1" = -l ]; then shift 2; fi\nshift\nexec "$@"\n')
     ssh.chmod(0o755)
-    monkeypatch.setattr(models, "SSH_DIR", tmp_path)
+    monkeypatch.setattr(models, "SCRIPTS_DIR", tmp_path)
     monkeypatch.setattr(transfer, "checked_command", lambda host, command: "rsync")
     monkeypatch.setattr(models, "is_wsl", lambda: True)
     monkeypatch.setattr(
@@ -301,9 +301,9 @@ def test_upload_real_rsync_public_permissions(monkeypatch, tmp_path):
         '#!/bin/sh\ncase "$1" in -T) shift ;; -l) shift 2 ;; esac\nshift\nexec sh -c "$*"\n'
     )
     ssh.chmod(0o755)
-    monkeypatch.setattr(models, "SSH_DIR", tmp_path)
+    monkeypatch.setattr(models, "SCRIPTS_DIR", tmp_path)
     monkeypatch.setattr(models, "is_wsl", lambda: True)
-    monkeypatch.setattr(remote, "SSH_DIR", tmp_path)
+    monkeypatch.setattr(remote, "SCRIPTS_DIR", tmp_path)
     monkeypatch.setattr(transfer, "checked_command", lambda host, command: command)
     monkeypatch.setenv("HOME", str(tmp_path))
     tools = tmp_path / "ai-infra-dev/ai_infra_dev/host"

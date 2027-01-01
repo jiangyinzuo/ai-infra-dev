@@ -8,12 +8,12 @@ import subprocess
 import sys
 import time
 
-from ai_infra_dev.common.remote import SSH_DIR, checked_command, ssh_arguments
+from ai_infra_dev.common.remote import SCRIPTS_DIR, checked_command, ssh_arguments
 from ai_infra_dev.common.container_command import container_exec
 
 
 def ssh_args(host, command):
-    return ssh_arguments(host, command, tty=False, ssh_dir=SSH_DIR)
+    return ssh_arguments(host, command, tty=False, scripts_dir=SCRIPTS_DIR)
 
 
 def less_command(resource, path=None):

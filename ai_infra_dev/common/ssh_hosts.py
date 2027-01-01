@@ -7,7 +7,7 @@ from pathlib import Path
 import shlex
 
 from .config import HOST_GROUPS
-from .remote import SSH_DIR
+from .remote import SCRIPTS_DIR
 from .ssh_config import host_passwords
 
 
@@ -57,7 +57,7 @@ def load_targets(args):
     ssh_home = Path.home() / ".ssh"
     config = ssh_home / "config"
     public_key = str(ssh_home / "id_ed25519.pub")
-    ssh_executable = str(SSH_DIR / "ssh2")
+    ssh_executable = str(SCRIPTS_DIR / "ssh2")
     all_hosts = host_passwords(config)
 
     targets = []

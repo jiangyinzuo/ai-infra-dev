@@ -10,7 +10,7 @@ import shlex
 import shutil
 from ai_infra_dev.common.config import NPU_PLATFORMS, REMOTE_DEVTOOLS_DATA_DIR, REMOTE_USER
 from ai_infra_dev.common.remote import (
-    SSH_DIR,
+    SCRIPTS_DIR,
     add_host_argument,
     checked_command,
     devtools_ssh_arguments,
@@ -185,7 +185,7 @@ def upload(args):
     result = subprocess.run(
         rsync_command(
             args.host,
-            SSH_DIR / "ssh2",
+            SCRIPTS_DIR / "ssh2",
             remote,
             [
                 "-rt",

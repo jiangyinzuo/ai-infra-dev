@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 
 from ai_infra_dev.common.config import REMOTE_USER
 from ai_infra_dev.common.container import container_rebuild_hint
-from ai_infra_dev.common.remote import SSH_DIR, devtools_command
+from ai_infra_dev.common.remote import SCRIPTS_DIR, devtools_command
 
 from ..parallel import Command, run_commands
 from ..progress import show_failure
@@ -48,7 +48,7 @@ def _node_options(node: dict, role: str) -> dict:
         "sync-repo_hint": f"\n同步宿主机的 ai-infra-dev：\n{shlex.join(_repair_command('sync-repo', host))}\n"
                           f"如需完整同步开发环境，从 WSL 执行：\n{sync_all}",
         "install-bindfs_hint": f"\n从控制端同步 bindfs：\n{shlex.join(_repair_command('install-bindfs', host))}",
-        "ssh_prefix": [str(SSH_DIR / "ssh2"), "-T", f"{REMOTE_USER}@{host}"],
+        "ssh_prefix": [str(SCRIPTS_DIR / "ssh2"), "-T", f"{REMOTE_USER}@{host}"],
     }
 
 
@@ -61,7 +61,7 @@ def _inventory(config: dict) -> dict:
         "vars": {
             "ansible_connection": "ssh",
             "ansible_user": REMOTE_USER,
-            "ansible_ssh_executable": str(SSH_DIR / "ssh2"),
+            "ansible_ssh_executable": str(SCRIPTS_DIR / "ssh2"),
             "ansible_ssh_args": "-oBatchMode=yes -oControlMaster=no -oServerAliveInterval=15 -oServerAliveCountMax=3",
         },
     }}

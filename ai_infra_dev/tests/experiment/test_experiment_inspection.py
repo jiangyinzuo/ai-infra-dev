@@ -12,7 +12,6 @@ import yaml
 from conftest import load_manifest_offline
 
 DEV = Path(__file__).resolve().parents[2]
-SSH = DEV.parent / "ssh"
 
 
 def _base_deployment():
@@ -37,7 +36,6 @@ def _cli(*args):
 
 def test_perf_plan_renders_proxy_steps_and_handles_absent_containers(monkeypatch, capsys):
     monkeypatch.syspath_prepend(str(DEV))
-    monkeypatch.syspath_prepend(str(SSH))
     from ai_infra_dev.experiment.inspection import cli, context
     from ai_infra_dev.experiment.orchestration import host_prepare
 
@@ -208,7 +206,6 @@ def test_run_inspection_uses_saved_native_commands_and_configs(tmp_path):
 
 def test_inspect_config_checks_hosts_and_samples_live_containers_by_default(tmp_path, monkeypatch, capsys):
     monkeypatch.syspath_prepend(str(DEV))
-    monkeypatch.syspath_prepend(str(SSH))
     from ai_infra_dev.experiment.inspection import cli, context, environment
     from ai_infra_dev.experiment.orchestration import host_prepare
 
@@ -249,7 +246,6 @@ def test_inspect_config_checks_hosts_and_samples_live_containers_by_default(tmp_
 
 def test_inspect_config_falls_back_when_hosts_unreachable_during_image_selection(tmp_path, monkeypatch, capsys):
     monkeypatch.syspath_prepend(str(DEV))
-    monkeypatch.syspath_prepend(str(SSH))
     from ai_infra_dev.experiment import deployment, image_selection
     from ai_infra_dev.experiment.inspection import cli, context
     from ai_infra_dev.experiment.orchestration import host_prepare
@@ -325,7 +321,6 @@ def test_inspect_config_falls_back_when_hosts_unreachable_during_image_selection
 
 def test_inspect_config_falls_back_when_host_prepare_reports_unreachable(tmp_path, monkeypatch, capsys):
     monkeypatch.syspath_prepend(str(DEV))
-    monkeypatch.syspath_prepend(str(SSH))
     from ai_infra_dev.experiment.inspection import cli, context
     from ai_infra_dev.experiment.orchestration import host_prepare
 

@@ -503,7 +503,6 @@ def test_show_log_leaves_lifecycle_lock_and_service_untouched(
     """长时间查看日志不能阻塞 stop，也不能改状态或发健康检查请求。"""
     import fcntl
 
-    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[3] / "ssh"))
     import ai_infra_dev.dev.log_view as log_view
 
     assert service.execute(options()) == 0

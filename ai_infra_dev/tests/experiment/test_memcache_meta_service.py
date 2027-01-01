@@ -519,7 +519,6 @@ def test_active_process_exit_message_uses_label_and_log(monkeypatch, tmp_path):
 
 def test_execute_groups_monitors_memcache_during_deploy_startup(monkeypatch, tmp_path):
     monkeypatch.syspath_prepend(str(DEV))
-    monkeypatch.syspath_prepend(str(DEV.parents[1] / "ssh"))
     monkeypatch.syspath_prepend(str(DEV.parents[1]))
     from ai_infra_dev.experiment.orchestration import run
     from ai_infra_dev.experiment.remote_process import ActiveProcess
