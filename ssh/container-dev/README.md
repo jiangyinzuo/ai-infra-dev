@@ -8,7 +8,7 @@
 
 各操作均支持 `--host HOST`；服务器本地执行时省略。WSL 更新仓库或解压时必须指定远程主机。使用 `--help` 查看选项，入口处加 `--no-hints` 可关闭后续步骤提示。
 
-`python3 ssh/container-dev checkhealth --host HOST` 快速只读检查两个 Git 仓库和 bindfs/nvim/fzf 版本，不联网、不 sudo；WARN 时退出 1。
+`python3 ssh/container-dev checkhealth --host HOST` 快速只读检查两个 Git 仓库、bindfs 版本及 GitHub 代理辅助工具（`ncat` 或 `~/.ssh/socat`），不联网、不 sudo；WARN 时退出 1。
 
 ## 发现模型
 
@@ -43,20 +43,7 @@ python3 ssh/container-dev models upload \
 
 ## `python3 ssh/container-dev sync-all`
 
-从仓库根目录先运行 `./ssh/machine-info/machine-info.py` 更新机器信息。先运行 `git-repo update`，再同步资源；同步只传资源，不传管理脚本，目标为远端仓库的 `ssh/container-dev/devtools/`。
-
-运行 `python3 ssh/container-dev sync-all --host suzhou-a3-130`，依次更新 `ai-infra-dev`、`vimrc` 和 vLLM-Ascend 主线，再下载、同步和远程解压工具。任一步失败即停止。加 `--pull-from-github` 可让目标机从 GitHub 更新仓库。
-
-`bindfs` 使用 release `0.0.1` 中固定 SHA-256 的 ARM64 二进制。下载阶段复用本机资源目录中校验通过的 `openeuler24.03-lts-aarch64/bindfs`，同步阶段上传该文件，远程解压阶段安装到 `~/.local/bin/bindfs`，跳过旧源码归档。目标机需提供 `libfuse.so.2` 和 glibc 2.34 或更高版本。
-
-默认只预览，`--apply` 才执行；多个目标重复指定 `--host`：
-
-```bash
-python3 ssh/container-dev git-repo update --host suzhou-a3-130
-python3 ssh/container-dev binaries sync --host suzhou-a3-130
-python3 ssh/container-dev git-repo update --host suzhou-a3-131
-python3 ssh/container-dev binaries sync --host suzhou-a3-130 --host suzhou-a3-131 --apply
-```
+运行 `python3 ssh/container-dev sync-all --host suzhou-a3-130`，依次更新 `ai-infra-dev`、`vimrc` 和 vLLM-Ascend 主线，并在远端安装运行期二进制 `bindfs`（`~/.local/bin/bindfs`）和 `socat`（`~/.ssh/socat`）。任一步失败即停止。加 `--pull-from-github` 可让目标机从 GitHub 更新仓库。
 
 ## 更新开发 Git 仓库
 
@@ -65,7 +52,6 @@ python3 ssh/container-dev binaries sync --host suzhou-a3-130 --host suzhou-a3-13
 ```bash
 # 推送本机缓存的 origin 主线到目标机
 python3 ssh/container-dev git-repo update --host suzhou-a3-130
-python3 ssh/container-dev binaries sync --host suzhou-a3-130 --apply
 # 让目标机从 GitHub 更新，包括 vLLM-Ascend
 python3 ssh/container-dev git-repo update --host suzhou-a3-130 --pull-from-github --with-vllm-ascend
 # 从 GitHub 更新本机
@@ -74,18 +60,19 @@ python3 ~/ai-infra-dev/ssh/container-dev git-repo update
 
 远程 CLI 在执行普通操作前会比较两端 `ai-infra-dev` 的 HEAD。若版本不一致，先把所需提交同步到本机的 `origin` 主线，再运行 `python3 ssh/container-dev git-repo update --host HOST`，然后重试原命令。
 
-## 更新命令行工具
+## 运行期二进制（`bindfs` 与 `socat`）
 
-`binaries download` 下载平台工具归档并在成功后自动清理本地被替代的旧版本归档；`binaries sync` 默认只同步当前版本工具归档，并在远端预览或（`--apply` 时）清理旧版本归档；`binaries extract` 在远端解压。Neovim nightly 二进制和插件已迁至 `~/vimrc/root/scripts/`（`sync-nvim-binary.py` / `sync-nvim-plugins.py`），不再由本工具管理。WSL 执行：
+本工具仅负责与 vLLM-Ascend 容器和内网代理强相关的两个固定 SHA-256 的 ARM64 二进制：
+- `bindfs`（release `0.0.1`，目标机需提供 `libfuse.so.2` 和 glibc 2.34+）：安装到远端 `~/.local/bin/bindfs`，不覆盖已存在的不同文件；
+- `socat`（静态 ARM64 二进制，供 `createuser` 和 `github-proxy.py` 使用）：安装到远端 `~/.ssh/socat`。
 
 ```bash
-python3 ssh/container-dev binaries download --jobs 8
-python3 ssh/container-dev git-repo update --host suzhou-a3-130
-python3 ssh/container-dev binaries sync --host suzhou-a3-130 --apply
-python3 ssh/container-dev binaries extract --host suzhou-a3-130
+python3 ssh/container-dev binaries download
+python3 ssh/container-dev binaries install-bindfs --host suzhou-a3-130
+python3 ssh/container-dev binaries install-socat --host suzhou-a3-130
 ```
 
-Tree-sitter CLI 固定使用官方 Linux ARM64 v0.25.10，以兼容服务器的 glibc 2.38。解压时会安装缺失的 bindfs。首次解压后在服务器运行 `source ~/.bashrc`，再执行 `tree-sitter --version`。
+交互式命令行工具与 agent harness（`nvim` nightly、`rg`、`fd`、`delta`、`fzf`、`tmux`、`tree-sitter`、`gh`、`node`、`codex`、`omp`）以及 Neovim 插件已迁至 `~/vimrc/root/scripts/`（`sync-cli-tools.py` / `sync-nvim-plugins.py`），不再由本工具管理。
 
 ## 容器
 

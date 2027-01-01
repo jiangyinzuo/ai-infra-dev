@@ -17,23 +17,14 @@ def groups(args) -> list:
     remote = ["--host", hosts[0]] if hosts else []
     wsl = is_wsl()
     target = remote if remote or not wsl else ["--host", "<HOST>"]
-    sync_hosts = hosts or ["<HOST>"]
     workflow = [
         ("更新开发仓库", ["git-repo", "update", *target]),
-        ("下载至本地 WSL" if wsl else "本地下载", ["binaries", "download"]),
-        (
-            "同步资源",
-            [
-                "binaries",
-                "sync",
-                *[word for h in sync_hosts for word in ("--host", h)],
-                "--apply",
-            ],
-        ),
-        ("解压安装", ["binaries", "extract", *target]),
+        ("下载本机运行期二进制", ["binaries", "download"]),
+        ("安装远端 bindfs", ["binaries", "install-bindfs", *target]),
+        ("安装远端 socat", ["binaries", "install-socat", *target]),
     ]
     if wsl:
-        workflow.append(("一键执行以上四步", ["sync-all", *target]))
+        workflow.append(("一键同步仓库与运行期二进制", ["sync-all", *target]))
     workflow.append(("检查开发环境", ["checkhealth", *target]))
     container = [
         ("创建容器", ["containers", "create", *target]),
@@ -145,8 +136,7 @@ def show_dev(args, *, resource=None):
     connection = []
     if is_wsl() or (selected_host and selected_host != "localhost"):
         name = (
-            getattr(args, "container", None)
-            or getattr(args, "created_container", None)
+            getattr(args, "container", None) or getattr(args, "created_container", None)
             if getattr(args, "container_action", "create") == "create"
             else None
         )
@@ -168,12 +158,26 @@ def show_dev(args, *, resource=None):
     title = "vLLM GPU Dev" if resource == "vllm" else "vLLM Ascend Dev"
     print("  " + color(title, "1;35", stream), file=stream)
     if getattr(args, "command", None) == "containers":
-        target = selected_host if selected_host and selected_host != "localhost" else "<HOST>"
-        sync = shlex.join([
-            "python3", str(dev), "repo-update", "vllm-ascend-worktree",
-            "--host", target, "--worktree", "<NAME>",
-        ])
-        print(f"    {color('同步 vLLM-Ascend 工作树', '36', stream)}  {sync}", file=stream)
+        target = (
+            selected_host
+            if selected_host and selected_host != "localhost"
+            else "<HOST>"
+        )
+        sync = shlex.join(
+            [
+                "python3",
+                str(dev),
+                "repo-update",
+                "vllm-ascend-worktree",
+                "--host",
+                target,
+                "--worktree",
+                "<NAME>",
+            ]
+        )
+        print(
+            f"    {color('同步 vLLM-Ascend 工作树', '36', stream)}  {sync}", file=stream
+        )
     install_commands = {
         "vllm": [("安装 vllm", ["vllm", "install"])],
         "vllm-ascend": [

@@ -21,8 +21,16 @@ from ssh_common.remote import (
 from ssh_common.images import query_images
 from ssh_common.transfer import rsync_command
 from workflow import nightly_images
-from workflow.sync import remote_path
 from ssh_common.machine_probe import npu_platform
+
+
+def _remote_path(path: str) -> str:
+    """只在远端展开开头的 ~，其他字符按字面引用。"""
+    if path == "~":
+        return '"$HOME"'
+    if path.startswith("~/"):
+        return '"$HOME"/' + shlex.quote(path[2:])
+    return shlex.quote(path)
 
 
 def register(subparsers):
@@ -173,7 +181,7 @@ def upload(args):
     transfer_destination = (
         destination[2:] if destination.startswith("~/") else destination
     )
-    remote = 'cd "$HOME" && mkdir -p -- ' + remote_path(destination) + " && exec rsync"
+    remote = 'cd "$HOME" && mkdir -p -- ' + _remote_path(destination) + " && exec rsync"
     result = subprocess.run(
         rsync_command(
             args.host,

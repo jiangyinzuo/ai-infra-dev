@@ -1,5 +1,6 @@
 """Quick read-only development environment summary; no network or deep scans."""
 
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -33,6 +34,15 @@ def repository(path):
     return head + (" 有已跟踪改动" if status else " 干净（不检查未跟踪文件）"), True
 
 
+def _proxy_helper(home: Path) -> tuple[str, bool]:
+    if shutil.which("ncat"):
+        return "ncat 可用", True
+    socat = home / ".ssh/socat"
+    if socat.is_file() and os.access(socat, os.X_OK):
+        return f"{socat} 可执行", True
+    return "缺少 ncat 和 ~/.ssh/socat", False
+
+
 def local_report(home):
     rows = []
     for name in ("ai-infra-dev", "vimrc"):
@@ -47,19 +57,8 @@ def local_report(home):
             bool(version),
         )
     )
-    nvim = shutil.which("nvim") or str(home / ".local/bin/nvim")
-    version = command([nvim, "--version"])
-    rows.append(
-        (
-            "nvim",
-            version.splitlines()[0] if version else "缺失或不可运行",
-            bool(version),
-        )
-    )
-    version = command([str(home / "plugged/fzf/bin/fzf"), "--version"])
-    rows.append(
-        ("fzf", version.splitlines()[0] if version else "缺失或不可运行", bool(version))
-    )
+    text, ok = _proxy_helper(home)
+    rows.append(("proxy", text, ok))
     return rows
 
 

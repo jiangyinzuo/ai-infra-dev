@@ -1,67 +1,55 @@
-import argparse
+from dataclasses import replace
 import hashlib
-import json
-import sys
+from pathlib import Path
+import subprocess
 
 import pytest
 
 from container_cli import build_parser
-from workflow import binaries, binaries_download
-from workflow.binaries_download import Display, Downloader, download
+from ssh_common import remote
+from workflow import binaries, sync_all
 
 
-def test_tree_sitter_uses_glibc_238_compatible_release(tmp_path, monkeypatch):
-    downloader = Downloader(tmp_path, Display(["tree-sitter"]))
-    calls = []
-    monkeypatch.setattr(downloader, "github", lambda *args: calls.append(args))
-
-    downloader.tasks()["tree-sitter"]()
-
-    assert calls == [
-        (
-            "tree-sitter",
-            "tree-sitter/tree-sitter",
-            r"tree-sitter-linux-arm64\.gz",
-            "v0.25.10",
-            None,
-        )
-    ]
-
-
+@pytest.mark.parametrize("name", ["bindfs", "socat"])
 @pytest.mark.parametrize("cached", [False, True])
-def test_bindfs_download_reuses_verified_binary(tmp_path, monkeypatch, cached):
-    binary = tmp_path / "bindfs"
-    payload = b"release binary"
+def test_runtime_binary_download_verifies_and_caches(
+    tmp_path, monkeypatch, name, cached
+):
+    payload = f"{name} release binary".encode()
+    checksum = hashlib.sha256(payload).hexdigest()
+    binary = tmp_path / name
     if cached:
         binary.write_bytes(payload)
-    monkeypatch.setattr(
-        binaries_download, "_BINDFS_SHA256", hashlib.sha256(payload).hexdigest()
+    monkeypatch.setitem(
+        binaries.BINARIES,
+        name,
+        replace(
+            binaries.BINARIES[name],
+            url=f"https://example.invalid/{name}",
+            sha256=checksum,
+        ),
     )
+    calls = []
 
-    def transfer(name, url, output, size=None):
+    def fake_run(command, *, check):
         assert not cached
-        assert (
-            url
-            == "https://github.com/jiangyinzuo/ai-infra-dev/releases/download/0.0.1/bindfs"
-        )
+        calls.append(command)
+        output = Path(command[command.index("--output") + 1])
         output.write_bytes(payload)
+        return subprocess.CompletedProcess(command, 0)
 
-    downloader = Downloader(tmp_path, Display(["bindfs"]))
-    monkeypatch.setattr(downloader, "transfer", transfer)
-    downloader.tasks()["bindfs"]()
+    monkeypatch.setattr(binaries.shutil, "which", lambda _cmd: "/usr/bin/curl")
+    monkeypatch.setattr(binaries.subprocess, "run", fake_run)
 
+    path = binaries.download_binary(name, tmp_path)
+
+    assert path == binary
     assert binary.read_bytes() == payload
     assert binary.stat().st_mode & 0o777 == 0o755
+    assert len(calls) == int(not cached)
 
 
-@pytest.mark.parametrize("existing", ["absent", "same", "different", "truncated"])
-@pytest.mark.parametrize("via_cli", [False, True])
-def test_install_bindfs_validates_and_preserves_existing_files(
-    tmp_path, monkeypatch, existing, via_cli
-):
-    from ssh_common import remote
-    from workflow import bindfs
-
+def _setup_fake_remote(tmp_path, monkeypatch, name, payload, *, truncated=False):
     tools = tmp_path / "tools"
     tools.mkdir()
     uname = tools / "uname"
@@ -69,36 +57,42 @@ def test_install_bindfs_validates_and_preserves_existing_files(
     uname.chmod(0o755)
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("PATH", str(tools), prepend=":")
-    payload = b"verified release"
     cache = tmp_path / "cache"
     cache.mkdir()
-    (cache / "bindfs").write_bytes(payload)
+    (cache / name).write_bytes(payload)
     checksum = hashlib.sha256(payload).hexdigest()
-    monkeypatch.setattr(binaries_download, "_BINDFS_SHA256", checksum)
-    monkeypatch.setattr(bindfs, "_BINDFS_SHA256", checksum)
-    monkeypatch.setattr(bindfs, "PLATFORM_DIR", cache)
+    monkeypatch.setitem(
+        binaries.BINARIES, name, replace(binaries.BINARIES[name], sha256=checksum)
+    )
+    monkeypatch.setattr(binaries, "PLATFORM_DIR", cache)
     ssh = tools / "ssh2"
     ssh.write_text(
         "#!/bin/bash\n"
-        + ("head -c -1 | " if existing == "truncated" else "exec ")
+        + ("head -c -1 | " if truncated else "exec ")
         + 'bash -c "${!#}"\n'
     )
     ssh.chmod(0o755)
     monkeypatch.setattr(remote, "SSH_DIR", tools)
+
+
+@pytest.mark.parametrize("existing", ["absent", "same", "different", "truncated"])
+def test_install_bindfs_validates_and_preserves_existing_files(
+    tmp_path, monkeypatch, existing
+):
+    payload = b"verified release"
+    _setup_fake_remote(
+        tmp_path, monkeypatch, "bindfs", payload, truncated=existing == "truncated"
+    )
     target = tmp_path / ".local/bin/bindfs"
     if existing in {"same", "different"}:
         target.parent.mkdir(parents=True)
         target.write_bytes(payload if existing == "same" else b"keep custom bindfs")
         target.chmod(0o755)
-    if via_cli:
-        parser = argparse.ArgumentParser()
-        binaries.register(parser.add_subparsers(dest="command", required=True))
-        args = parser.parse_args(
-            ["binaries", "install-bindfs", "--host", "suzhou-test"]
-        )
-        status = args.handler(args)
-    else:
-        status = bindfs.install("suzhou-test")
+
+    args = build_parser().parse_args(
+        ["binaries", "install-bindfs", "--host", "suzhou-test"]
+    )
+    status = args.handler(args)
     if existing == "different":
         assert status and target.read_bytes() == b"keep custom bindfs"
     elif existing == "truncated":
@@ -109,129 +103,64 @@ def test_install_bindfs_validates_and_preserves_existing_files(
     assert not list(target.parent.glob(".bindfs.*"))
 
 
-@pytest.mark.parametrize("gh_mode", ["success", "missing", "failed", "invalid"])
-def test_github_release_uses_gh_then_curl_fallback(
-    tmp_path, monkeypatch, capsys, gh_mode
+@pytest.mark.parametrize("truncated", [False, True])
+def test_install_socat_streams_verified_binary_to_ssh_dir(
+    tmp_path, monkeypatch, truncated
 ):
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    monkeypatch.setenv("PATH", str(bin_dir))
-    release_url = "https://api.github.com/repos/example/tool/releases/latest"
-    asset_url = "https://github.com/example/tool/releases/download/v1/tool.tar.gz"
-    asset = b"verified asset"
-    metadata = json.dumps(
-        {
-            "assets": [
-                {
-                    "name": "tool.tar.gz",
-                    "browser_download_url": asset_url,
-                    "digest": "sha256:" + hashlib.sha256(asset).hexdigest(),
-                }
-            ]
-        }
+    payload = b"verified socat binary"
+    _setup_fake_remote(tmp_path, monkeypatch, "socat", payload, truncated=truncated)
+
+    args = build_parser().parse_args(
+        ["binaries", "install-socat", "--host", "suzhou-test"]
     )
-
-    curl_log = tmp_path / "curl.log"
-    curl = bin_dir / "curl"
-    curl.write_text(
-        f"#!{sys.executable}\n"
-        + "import sys\nfrom pathlib import Path\n"
-        + f"with open({str(curl_log)!r}, 'a') as log: print(sys.argv[-1], file=log)\n"
-        + f"responses = {{ {release_url!r}: {metadata.encode()!r}, {asset_url!r}: {asset!r} }}\n"
-        + "Path(sys.argv[sys.argv.index('--output') + 1]).write_bytes(responses[sys.argv[-1]])\n"
-    )
-    curl.chmod(0o755)
-
-    if gh_mode != "missing":
-        gh_log = tmp_path / "gh.log"
-        gh = bin_dir / "gh"
-        gh_output = metadata if gh_mode == "success" else "not JSON"
-        gh.write_text(
-            f"#!{sys.executable}\n"
-            + "import sys\nfrom pathlib import Path\n"
-            + f"Path({str(gh_log)!r}).write_text(' '.join(sys.argv[1:]))\n"
-            + f"print({gh_output!r})\n"
-            + "print('private gh diagnostic', file=sys.stderr)\n"
-            + f"sys.exit({int(gh_mode == 'failed')})\n"
-        )
-        gh.chmod(0o755)
-
-    monkeypatch.setattr(
-        Downloader,
-        "tasks",
-        lambda downloader: {
-            "tool": lambda: downloader.github("tool", "example/tool", r"tool\.tar\.gz")
-        },
-    )
-    output = tmp_path / "download"
-    assert download(output, jobs=1) == (0, ["tool.tar.gz"])
-    assert (output / "tool.tar.gz").read_bytes() == asset
-    requests = curl_log.read_text().splitlines()
-    assert requests == (
-        [asset_url] if gh_mode == "success" else [release_url, asset_url]
-    )
-    if gh_mode != "missing":
-        assert (
-            gh_log.read_text()
-            == "api --hostname github.com repos/example/tool/releases/latest"
-        )
-    errors = capsys.readouterr().err
-    assert errors.count("WARNING:") == int(gh_mode != "success")
-    assert ("回退到 curl" in errors) == (gh_mode != "success")
-    assert "private gh diagnostic" not in errors
+    status = args.handler(args)
+    target = tmp_path / ".ssh/socat"
+    if truncated:
+        assert status != 0 and not target.exists()
+    else:
+        assert status == 0
+        assert target.read_bytes() == payload
+        assert target.stat().st_mode & 0o777 == 0o700
 
 
-@pytest.mark.parametrize(
-    "argv,expected",
-    [
-        (
-            ["binaries", "download", "--host", "suzhou-one", "--jobs", "2"],
-            ["binaries", "download", "--jobs", "2"],
-        ),
-        (["binaries", "extract", "--host", "suzhou-one"], ["binaries", "extract"]),
-    ],
-)
-def test_binaries_remote_forwards_action(monkeypatch, argv, expected):
+@pytest.mark.parametrize("flags", [[], ["--pull-from-github"]])
+@pytest.mark.parametrize("fail", [None, 0, 1, 2])
+def test_sync_all_order_and_stop_on_failure(monkeypatch, fail, flags):
+    monkeypatch.setattr(sync_all, "is_wsl", lambda: True)
     calls = []
+
+    def step(index, payload):
+        calls.append((index, payload))
+        return 23 if index == fail else 0
+
+    def update(checkouts, host, *, pull_from_github, **_):
+        assert host == "suzhou-one"
+        assert pull_from_github == ("--pull-from-github" in flags)
+        return step(0, [repo.path.as_posix() for repo in checkouts])
+
+    monkeypatch.setattr(sync_all.update_git_repo, "update_repositories", update)
     monkeypatch.setattr(
         binaries,
-        "run_remote_cli",
-        lambda host, args: calls.append((host, args)) or 7,
+        "install",
+        lambda host, name: step(1 if name == "bindfs" else 2, (host, name)),
     )
-    args = build_parser().parse_args(argv)
-    assert args.handler(args) == 7
-    assert calls == [("suzhou-one", expected)]
+
+    args = build_parser().parse_args(["sync-all", "--host", "suzhou-one", *flags])
+    assert sync_all.execute(args) == (0 if fail is None else 23)
+    assert [i for i, _ in calls] == list(range(3 if fail is None else fail + 1))
+    assert calls[0][1] == [
+        "ai-infra-dev",
+        "vimrc",
+        "ai-infra-dev/code/vllm-ascend-workspace/vllm-ascend",
+    ]
+    if len(calls) > 1:
+        assert calls[1][1] == ("suzhou-one", "bindfs")
+    if len(calls) > 2:
+        assert calls[2][1] == ("suzhou-one", "socat")
 
 
-@pytest.mark.parametrize("failed", [False, True])
-def test_download_prunes_only_after_success(monkeypatch, tmp_path, failed):
-    old = tmp_path / "fd-v10.5.2-aarch64-unknown-linux-musl.tar.gz"
-    selected = tmp_path / "fd-v10.5.0-aarch64-unknown-linux-musl.tar.gz"
-    custom = tmp_path / "fd-custom-aarch64-unknown-linux-musl.tar.gz"
-    for path in (old, selected, custom):
-        path.write_bytes(b"archive")
-    digest = "invalid" if failed else hashlib.sha256(b"archive").hexdigest()
-
-    def tasks(downloader):
-        return {
-            "fd": lambda: downloader.download(
-                "fd", selected.name, "https://example.invalid", digest
-            )
-        }
-
-    monkeypatch.setattr(binaries, "PLATFORM_DIR", tmp_path)
-    monkeypatch.setattr(binaries.binaries_download.Downloader, "tasks", tasks)
-    args = build_parser().parse_args(["binaries", "download"])
-    if failed:
-        with pytest.raises(OSError, match="failed"):
-            args.handler(args)
-    else:
-        assert args.handler(args) == 0
-    assert old.exists() is failed
-    assert selected.read_bytes() == custom.read_bytes() == b"archive"
-
-
-def test_binaries_download_propagates_cancellation(monkeypatch):
-    monkeypatch.setattr(binaries.binaries_download, "download", lambda *args: (130, []))
-    args = build_parser().parse_args(["binaries", "download"])
-    assert args.handler(args) == 130
+def test_sync_all_rejects_server_before_actions(monkeypatch):
+    monkeypatch.setattr(sync_all, "is_wsl", lambda: False)
+    args = build_parser().parse_args(["sync-all", "--host", "suzhou-one"])
+    with pytest.raises(ValueError, match="WSL"):
+        sync_all.execute(args)

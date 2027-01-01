@@ -98,7 +98,7 @@ _container_dev_complete() {
         binaries|containers|images|git-repo|models)
             if [[ -z $action ]]; then
                 case $group in
-                    binaries) _complete_values -h --help download extract sync install-bindfs ;;
+                    binaries) _complete_values -h --help download install-bindfs install-socat ;;
                     containers) _complete_values -h --help create exec recover-and-start delete ls ;;
                     images) _complete_values -h --help download upload ls nightly ;;
                     git-repo) _complete_values -h --help update ;;
@@ -106,19 +106,16 @@ _container_dev_complete() {
                 esac
                 return
             fi ;;
-        sync-all) options+=(--jobs) ;;
+        sync-all) ;;
         checkhealth) ;;
         *) return ;;
     esac
-    if [[ $group:$action != images:nightly ]]; then
+    if [[ $group:$action != images:nightly && $group:$action != binaries:download ]]; then
         options+=(--host)
     fi
     case $group:$action in
         git-repo:update) options+=(--debug --pull-from-github --with-vllm-ascend --ai-infra-dev-only) ;;
         sync-all:) options+=(--pull-from-github) ;;
-        binaries:download) options+=(--jobs) ;;
-        binaries:extract) ;;
-        binaries:sync) options+=(--apply --dry-run) ;;
         containers:create) options+=(--image --no-bindfs --share --test-home --npu-platform) ;;
         containers:exec) options+=(--name) ;;
         containers:recover-and-start) options+=(--name) ;;

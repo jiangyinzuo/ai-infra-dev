@@ -55,12 +55,12 @@ def _parse_proxy(value: str) -> tuple[str, int, Optional[str]]:
 
 def _exec_socat(address: str, credentials: Optional[str]) -> NoReturn:
     home = Path.home()
-    for socat in (home / _SYNCED_SOCAT, home / ".ssh/socat"):
+    for socat in (home / ".ssh/socat", home / _SYNCED_SOCAT):
         if socat.is_file() and os.access(socat, os.X_OK):
             break
     else:
         raise ValueError(
-            "缺少 ncat 或可执行的 socat，请先运行 createuser --apply 或 binaries sync --apply"
+            "缺少 ncat 或可执行的 socat，请先运行 createuser --apply 或 binaries install-socat --host HOST"
         )
     args = [str(socat), "STDIO", address]
     if credentials is None:

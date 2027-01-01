@@ -56,7 +56,7 @@ Host hidevlab-xx
 
 ## 远端 GitHub SSH 代理与排查
 
-对非直连主机，`createuser` 会在远端 `~/.ssh/config` 部署 `github.com -> ssh.github.com:443`，通过 `~/.ssh/github-proxy.py` 读取 `DEVTOOLS_HTTP_PROXY` 走 HTTP CONNECT（优先 `ncat`，无 `ncat` 时回退到随 `createuser` / `binaries sync` 部署的静态 `socat`）。支持 URL 编码的用户名和密码；认证信息可能出现在进程参数中，请勿分享调试输出。
+对非直连主机，`createuser` 会在远端 `~/.ssh/config` 部署 `github.com -> ssh.github.com:443`，通过 `~/.ssh/github-proxy.py` 读取 `DEVTOOLS_HTTP_PROXY` 走 HTTP CONNECT（优先 `ncat`，无 `ncat` 时回退到随 `createuser` / `binaries install-socat` 部署的静态 `~/.ssh/socat`）。支持 URL 编码的用户名和密码；认证信息可能出现在进程参数中，请勿分享调试输出。
 
 在远端服务器排查代理连通性：
 

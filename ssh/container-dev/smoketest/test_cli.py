@@ -33,7 +33,7 @@ def test_subprocess_failure_reports_diagnostic_not_shell_payload(
 
 
 def test_help_on_empty_parser_behavior(capsys):
-    for command in ([], ["binaries", "sync"]):
+    for command in ([], ["binaries", "install-bindfs"]):
         with pytest.raises(SystemExit) as error:
             cli.build_parser().parse_args(command)
         assert error.value.code == 0
@@ -46,11 +46,13 @@ def test_help_on_empty_parser_behavior(capsys):
 
 def test_host_reused_in_valid_followup_commands(monkeypatch):
     monkeypatch.setattr(hints, "is_wsl", lambda: True)
-    args = cli.build_parser().parse_args(["binaries", "sync", "--host", "suzhou-one"])
+    args = cli.build_parser().parse_args(
+        ["binaries", "install-bindfs", "--host", "suzhou-one"]
+    )
     for _, command in hints.suggestions(args):
         parsed = cli.build_parser().parse_args(command)
         if command[:2] == ["binaries", "download"]:
-            assert parsed.host is None
+            assert not hasattr(parsed, "host")
         else:
             assert parsed.host in ("suzhou-one", ["suzhou-one"])
 

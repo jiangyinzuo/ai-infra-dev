@@ -100,4 +100,4 @@ Host bmc-lianqiuhu-a5-xx
 
 ## container-dev: 初始化容器开发环境
 
-运行 `python3 ./container-dev git-repo update --host HOST`，先从本机缓存的 `origin` 主线推送开发仓库，再同步资源。加 `--pull-from-github` 时由目标机从 GitHub 拉取。省略 `--host` 时更新本机。两端资源均默认保存在仓库的 `container-dev/devtools/` 目录。普通远程操作要求两端 `ai-infra-dev` 的 HEAD 一致，版本有差异时先更新，再重试。参见[开发环境说明](container-dev/README.md)。
+运行 `python3 ./container-dev sync-all --host HOST` 一键更新开发仓库并安装远端运行期二进制（`bindfs`、`socat`），或单独运行 `git-repo update` / `binaries install-bindfs`。加 `--pull-from-github` 时由目标机从 GitHub 拉取；省略 `--host` 时更新本机。普通远程操作要求两端 `ai-infra-dev` 的 HEAD 一致，版本有差异时先更新，再重试。参见[开发环境说明](container-dev/README.md)。

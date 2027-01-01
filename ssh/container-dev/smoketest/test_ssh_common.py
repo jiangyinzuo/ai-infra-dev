@@ -1,8 +1,6 @@
-import argparse
 import os
 from pathlib import Path
 import shlex
-import shutil
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -10,7 +8,6 @@ from types import SimpleNamespace
 import pytest
 
 from ssh_common import npu_devices, remote as remote_exec
-from ssh_common.arguments import add_jobs_argument
 from ssh_common.inventory import machine_record, read_machines
 
 CONTAINER_DEV = Path(__file__).resolve().parents[1]
@@ -80,58 +77,6 @@ def test_wsl_detection(monkeypatch, release, expected):
     assert remote_exec.is_wsl() is expected
 
 
-def test_extract_dispatches_once_as_fixed_user(tmp_path):
-    tools = tmp_path / "ssh/container-dev"
-    shutil.copytree(
-        CONTAINER_DEV,
-        tools,
-        ignore=shutil.ignore_patterns("__pycache__", "devtools", "smoketest"),
-    )
-    shutil.copytree(CONTAINER_DEV.parent / "ssh_common", tools.parent / "ssh_common")
-    for arguments in (
-        ["init"],
-        [
-            "-c",
-            "user.name=Smoke",
-            "-c",
-            "user.email=smoke@example.invalid",
-            "commit",
-            "--allow-empty",
-            "-m",
-            "fixture",
-        ],
-    ):
-        subprocess.run(
-            ["git", "-C", str(tmp_path), *arguments], check=True, capture_output=True
-        )
-    ssh = tools.parent / "ssh2"
-    ssh.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
-    ssh.chmod(0o755)
-    result = subprocess.run(
-        [
-            sys.executable,
-            str(tools),
-            "--no-hints",
-            "binaries",
-            "extract",
-            "--host",
-            "suzhou-one",
-        ],
-        capture_output=True,
-        text=True,
-        timeout=20,
-    )
-    assert result.returncode == 0, result.stderr
-    assert "jiangyinzuo@suzhou-one" in result.stdout
-    remote_command = (
-        'python3 "$HOME"/ai-infra-dev/ssh/container-dev --no-hints '
-        + "binaries extract"
-    )
-    assert remote_command in result.stdout
-    assert result.stdout.count(remote_command) == 1
-    assert "No supported archives" not in result.stdout
-
-
 def test_commit_guard_matches_mismatch_and_missing(tmp_path, monkeypatch):
     repo = tmp_path / "ai-infra-dev"
     env = dict(
@@ -179,14 +124,6 @@ def test_commit_guard_matches_mismatch_and_missing(tmp_path, monkeypatch):
         ["sh", "-c", command], env=env, capture_output=True, text=True
     )
     assert result.returncode == 2 and "remote=missing" in result.stderr
-
-
-@pytest.mark.parametrize("value", ["0", "-1", "abc"])
-def test_invalid_concurrency_rejected(value):
-    parser = argparse.ArgumentParser()
-    add_jobs_argument(parser)
-    with pytest.raises(SystemExit):
-        parser.parse_args(["--jobs", value])
 
 
 def test_inventory_required_columns_and_missing_host(tmp_path):

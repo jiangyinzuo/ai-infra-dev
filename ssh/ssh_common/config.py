@@ -70,10 +70,6 @@ CONTAINER_ENV_KEYS = (
     "SOC_VERSION",
 )
 ARM64_TOOL_PLATFORM = "openeuler24.03-lts-aarch64"
-TOOL_PLATFORMS = {
-    ("openeuler", "aarch64"): ARM64_TOOL_PLATFORM,
-    ("openeuler", "arm64"): ARM64_TOOL_PLATFORM,
-}
 NPU_PLATFORMS = ("a2", "a3", "a5")
 
 

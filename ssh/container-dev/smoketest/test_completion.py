@@ -37,18 +37,16 @@ printf '%s\\n' "${{COMPREPLY[@]}}"
 
 def test_container_dev_and_host_completion(tmp_path):
     prefix = ["python3", str(CONTAINER_DEV)]
-    assert set(complete(tmp_path, [*prefix, "binaries", "sync", "--"])) == {
+    assert set(complete(tmp_path, [*prefix, "binaries", "install-bindfs", "--"])) == {
         "--help",
         "--host",
-        "--apply",
-        "--dry-run",
     }
     assert set(complete(tmp_path, [*prefix, "binaries", "download", "--"])) == {
         "--help",
-        "--host",
-        "--jobs",
     }
-    assert complete(tmp_path, [*prefix, "binaries", "sync", "--host", "server-"]) == [
+    assert complete(
+        tmp_path, [*prefix, "binaries", "install-socat", "--host", "server-"]
+    ) == [
         "server-one",
         "server-two",
     ]
