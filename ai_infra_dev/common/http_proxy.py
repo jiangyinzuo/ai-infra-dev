@@ -15,14 +15,20 @@ from urllib.parse import unquote, urlsplit
 _SYNCED_SOCAT = "ai-infra-dev/devtools/openeuler24.03-lts-aarch64/socat"
 
 
-def _address_host(host: str) -> str:
+def _validate_host(host: str) -> str:
     host = host.removeprefix("[").removesuffix("]")
     if not re.fullmatch(r"[A-Za-z0-9._:%-]+", host):
         raise ValueError("代理或 SSH 目标主机名无效")
-    return f"[{host}]" if ":" in host else host
+    return host
 
 
-def _parse_proxy(value: str) -> tuple[str, int, Optional[str]]:
+def _address_host(host: str) -> str:
+    validated = _validate_host(host)
+    return f"[{validated}]" if ":" in validated else validated
+
+
+def parse_proxy(value: str) -> tuple[str, int, Optional[str]]:
+    """解析 HTTP CONNECT 代理 URL，返回 (hostname, port, 'user:pass' | None)。"""
     try:
         parsed = urlsplit(value)
         if (
@@ -33,9 +39,9 @@ def _parse_proxy(value: str) -> tuple[str, int, Optional[str]]:
             or parsed.fragment
         ):
             raise ValueError
-        proxy_host = _address_host(parsed.hostname)
+        proxy_host = _validate_host(parsed.hostname)
         proxy_port = 80 if parsed.port is None else parsed.port
-        if proxy_port == 0:
+        if not 1 <= proxy_port <= 65535:
             raise ValueError
         credentials = None
         if parsed.username is not None:
@@ -45,7 +51,7 @@ def _parse_proxy(value: str) -> tuple[str, int, Optional[str]]:
                 raise ValueError
             credentials = f"{username}:{password}"
         return proxy_host, proxy_port, credentials
-    except ValueError:
+    except (TypeError, ValueError):
         raise ValueError(
             "DEVTOOLS_HTTP_PROXY 必须是有效的 HTTP CONNECT 代理 URL"
         ) from None
@@ -81,9 +87,10 @@ def main() -> int:
         print("usage: github-proxy.py HOST PORT", file=sys.stderr)
         return 2
     try:
-        proxy_host, proxy_port, credentials = _parse_proxy(
+        raw_proxy_host, proxy_port, credentials = parse_proxy(
             os.environ.get("DEVTOOLS_HTTP_PROXY", "")
         )
+        proxy_host = _address_host(raw_proxy_host)
         host = sys.argv[1]
         target_host = _address_host(host)
         port = int(sys.argv[2])

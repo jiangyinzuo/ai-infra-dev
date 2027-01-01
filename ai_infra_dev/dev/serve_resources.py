@@ -13,7 +13,6 @@ Unknown devices and incomplete telemetry are errors; the CLI resource selects th
 """
 
 import csv
-import importlib.util
 import os
 from pathlib import Path
 import re
@@ -22,15 +21,7 @@ import sys
 from collections.abc import Callable
 from typing import NamedTuple, TextIO
 
-ROOT = Path(__file__).resolve().parents[2]
-
-
-def load_npu_summary():
-    path = ROOT / "ssh/npu-top/npu_smi_summary.py"
-    spec = importlib.util.spec_from_file_location("serve_npu_summary", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+from ai_infra_dev.common import npu_smi_summary
 
 
 def _discover_models() -> list[str]:
@@ -153,7 +144,7 @@ def choose_npu_devices(
     By default a busy sibling chip makes the entire card ineligible. When
     sharing is allowed, only query the ID mapping, without collecting metrics.
     """
-    summary = load_npu_summary()
+    summary = npu_smi_summary
     if skip_npu_util_check:
         mapping = summary.parse_mapping(query("-m"))
         reported = None
@@ -277,7 +268,7 @@ def _gpu_metrics() -> tuple[list[_Gpu], set[str]]:
         if len(row) != 1 or row[0].strip() not in uuids:
             raise RuntimeError(
                 "Unknown GPU or unavailable nvidia-smi compute-process telemetry "
-                "(MIG unsupported)"
+                + "(MIG unsupported)"
             )
         busy.add(row[0].strip())
     return gpus, busy
@@ -315,7 +306,7 @@ def _gpu_visibility(mask: str | None, gpus: list[_Gpu]) -> list[str]:
         if os.environ.get("CUDA_DEVICE_ORDER") != "PCI_BUS_ID":
             raise ValueError(
                 "Numeric CUDA_VISIBLE_DEVICES requires CUDA_DEVICE_ORDER=PCI_BUS_ID; "
-                "use GPU UUIDs to avoid ambiguous CUDA ordinals"
+                + "use GPU UUIDs to avoid ambiguous CUDA ordinals"
             )
         ordered = sorted(gpus, key=lambda gpu: gpu.bus)
         if len({gpu.bus for gpu in gpus}) != len(gpus):
@@ -341,7 +332,7 @@ def _choose_gpu_devices(devices: str | None, count: int | None) -> str:
     }
     print(
         "GPU idle = no compute processes and 0% utilization; residual display/driver "
-        "memory remains occupied. This snapshot does not reserve devices.",
+        + "memory remains occupied. This snapshot does not reserve devices.",
         file=sys.stderr,
     )
     for uuid in visible:
@@ -349,8 +340,8 @@ def _choose_gpu_devices(devices: str | None, count: int | None) -> str:
         state = "idle/selectable" if uuid in available else "busy/unavailable"
         description = (
             f"{uuid}: index={gpu.index} {gpu.name} "
-            f"memory={gpu.used}/{gpu.total} MiB "
-            f"utilization={gpu.utilization}% [{state}]"
+            + f"memory={gpu.used}/{gpu.total} MiB "
+            + f"utilization={gpu.utilization}% [{state}]"
         )
         print(description, file=sys.stderr)
     if devices is None or devices == "auto":

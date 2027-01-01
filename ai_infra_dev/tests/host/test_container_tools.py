@@ -261,11 +261,11 @@ def test_direct_create_without_bindfs_sudo_or_package_setup(
 
 @pytest.fixture
 def setup(tmp_path, monkeypatch):
-    ssh_dir = tmp_path / "ssh"
-    ssh_dir.mkdir()
-    monkeypatch.setattr(common, "SSH_DIR", ssh_dir)
+    data_dir = tmp_path / "devtools"
+    data_dir.mkdir()
+    monkeypatch.setenv("DEVTOOLS_DATA_DIR", str(data_dir))
     monkeypatch.setattr(interface, "is_wsl", lambda: True)
-    return ssh_dir
+    return data_dir
 
 
 def args(host=None, npu=None):
@@ -288,7 +288,7 @@ def test_server_local_platform_uses_real_machine_probe(monkeypatch, tmp_path):
     sudo = tmp_path / "sudo"
     sudo.write_text('#!/bin/sh\n[ "$1" = -n ] || exit 2\nshift\nexec "$@"\n')
     sudo.chmod(0o755)
-    fixture = Path(__file__).resolve().parents[3] / "ssh/machine-info/smoketest/fixtures/npu-board-a3.txt"
+    fixture = Path(__file__).resolve().parents[1] / "fixtures/npu-board-a3.txt"
     import shlex
 
     binary.write_text(

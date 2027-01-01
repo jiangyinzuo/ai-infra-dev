@@ -3,9 +3,12 @@
 from ai_infra_dev.common.config import NPU_PLATFORMS
 from ai_infra_dev.common.container import container_name
 from ai_infra_dev.common.images import select_image
-from ai_infra_dev.common.inventory import read_machines, machine_record
+from ai_infra_dev.common.inventory import (
+    machine_record,
+    machines_csv_path,
+    read_machines,
+)
 from ai_infra_dev.common.remote import (
-    SSH_DIR,
     add_host_argument,
     host_alias,
     run_remote_cli,
@@ -35,7 +38,7 @@ def detect_local_platform():
 
 def dispatch_create(args, options):
     host_alias(args.host)
-    path = SSH_DIR / "machine-info/machines-output.csv"
+    path = machines_csv_path()
     row = machine_record(read_machines(path, ("NPUPlatform",)), args.host, path)
     npu = row.get("NPUPlatform", "").lower()
     if npu not in NPU_PLATFORMS:

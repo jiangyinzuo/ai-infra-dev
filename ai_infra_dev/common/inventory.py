@@ -4,6 +4,16 @@ import csv
 from pathlib import Path
 from typing import Iterable
 
+from .config import devtools_data_root
+
+
+def machines_output_dir() -> Path:
+    return devtools_data_root() / "machine-info"
+
+
+def machines_csv_path() -> Path:
+    return machines_output_dir() / "machines-output.csv"
+
 
 def read_machines(path: Path, required: Iterable[str]) -> dict:
     fields = tuple(dict.fromkeys(("Host", *required)))
