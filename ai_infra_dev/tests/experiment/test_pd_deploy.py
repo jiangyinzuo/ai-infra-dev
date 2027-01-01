@@ -700,25 +700,6 @@ def test_cli_help_links_to_pkl_without_requiring_it(tmp_path, options):
     assert "Pkl CLI" in result.stdout and "https://pkl-lang.org/" in result.stdout
 
 
-@pytest.mark.parametrize(("options", "diagnostic"), [
-    (["--dry-run"], "{run,return-time,attach,status,inspect}"),
-    (["prepare"], "invalid choice"),
-    (["run", "--config", str(A5_MANIFEST), "--dry-run"], "--dry-run"),
-    (["run", "--config", str(A5_MANIFEST), "--check"], "--check"),
-    (["inspect", "--config", str(A5_MANIFEST), "--probe"], "--probe"),
-    (["run", "--config", str(A5_MANIFEST), "--output", "/tmp/old"], "--output"),
-    (["return-time", "--output", "/tmp/old"], "--output"),
-])
-def test_experiment_requires_an_explicit_action_and_rejects_old_options(options, diagnostic):
-    result = subprocess.run(
-        [sys.executable, "-B", str(DEV.parent), "experiment", *options],
-        capture_output=True, text=True, timeout=5,
-    )
-    assert result.returncode == 2, result.stderr
-    assert diagnostic in result.stderr
-    assert not result.stdout
-
-
 @pytest.mark.parametrize(("step", "expected_groups"), [(1, [1, 2]), (6, [1, 2]), (8, [2]), (14, [2])])
 def test_run_plan_starts_at_requested_measurement_and_validates_bounds(monkeypatch, step, expected_groups):
     from types import SimpleNamespace

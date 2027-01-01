@@ -16,8 +16,7 @@ import pytest
 ])
 def test_prepare_stages_selected_commits_without_copying_weights(tmp_path, monkeypatch, mode):
     root = Path(__file__).resolve().parents[3]
-    for path in (root, root / "ssh", root / "code/dev"):
-        monkeypatch.syspath_prepend(str(path))
+    monkeypatch.syspath_prepend(str(root))
     from ai_infra_dev.experiment.orchestration import source_prepare
     from ai_infra_dev.common import remote
 

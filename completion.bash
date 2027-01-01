@@ -1,4 +1,4 @@
-# 在 ~/.bashrc 中 source；读取 ~/.ssh/config，供 ssh2 和相关工具补全。
+# 在 ~/.bashrc 中 source；读取 ~/.ssh/config，供 ssh2、ai-infra-dev 及 ssh 独立工具补全。
 _ssh_host_complete() {
     local current=${COMP_WORDS[COMP_CWORD]} prefix= host line alias
     local config=${1:-"$HOME/.ssh/config"} words=()
@@ -25,6 +25,7 @@ _ssh_host_complete() {
     done < "$config"
     return 0
 }
+
 _ssh2_complete() {
     _ssh_host_complete
     local current=${COMP_WORDS[COMP_CWORD]}
@@ -34,7 +35,6 @@ _ssh2_complete() {
     fi
 }
 complete -F _ssh2_complete ssh2
-
 
 _repo_completion_dir="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 _ssh_completion_dir="$_repo_completion_dir/ssh"
@@ -51,6 +51,11 @@ _complete_values() {
 _complete_directories() {
     mapfile -t COMPREPLY < <(compgen -d -- "${COMP_WORDS[COMP_CWORD]}")
     compopt -o filenames +o default +o bashdefault 2>/dev/null || true
+}
+
+_complete_files() {
+    mapfile -t COMPREPLY < <(compgen -f -- "${COMP_WORDS[COMP_CWORD]}")
+    compopt -o filenames 2>/dev/null || true
 }
 
 _profile_cli_complete() {
@@ -70,89 +75,8 @@ _profile_cli_complete() {
             done < <(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); from ai_infra_dev.common.config import HOST_GROUPS; print("\n".join(HOST_GROUPS))' "$_repo_completion_dir" 2>/dev/null)
             ;;
         --host-glob|--limit|-l) _ssh_host_complete ;;
-        -i|--inventory)
-            mapfile -t COMPREPLY < <(compgen -f -- "$current")
-            compopt -o filenames
-            ;;
+        -i|--inventory) _complete_files ;;
         --workers|-f|--forks|-e|--extra-vars) return ;;
-        *) _complete_values "${options[@]}" ;;
-    esac
-}
-_container_dev_complete() {
-    local current=${COMP_WORDS[COMP_CWORD]} previous=${COMP_WORDS[COMP_CWORD-1]}
-    local start=${_cli_completion_start:-1} group= action= word i
-    local -a options=(-h --help)
-    COMPREPLY=()
-    for ((i=start; i<COMP_CWORD; i++)); do
-        word=${COMP_WORDS[i]}
-        case $word in
-            --no-hints|-h|--help) continue ;;
-            -*) break ;;
-        esac
-        if [[ -z $group ]]; then group=$word; else action=$word; break; fi
-    done
-    if [[ -z $group ]]; then
-        _complete_values -h --help --no-hints repo binaries containers images models sync-all checkhealth
-        return
-    fi
-    case $group in
-        binaries|containers|images|repo|models)
-            if [[ -z $action ]]; then
-                case $group in
-                    binaries) _complete_values -h --help download install-bindfs install-socat ;;
-                    containers) _complete_values -h --help create exec recover-and-start delete ls ;;
-                    images) _complete_values -h --help download upload ls nightly ;;
-                    repo) _complete_values -h --help infra ;;
-                    models) _complete_values -h --help discovery fetch upload ;;
-                esac
-                return
-            fi ;;
-        sync-all) ;;
-        checkhealth) ;;
-        *) return ;;
-    esac
-    if [[ $group:$action != images:nightly && $group:$action != binaries:download ]]; then
-        options+=(--host)
-    fi
-    case $group:$action in
-        repo:infra) options+=(--debug --pull-from-github --with-vllm-ascend --ai-infra-dev-only) ;;
-        sync-all:) options+=(--pull-from-github) ;;
-        containers:create) options+=(--image --no-bindfs --share --test-home --npu-platform) ;;
-        containers:exec) options+=(--name) ;;
-        containers:recover-and-start) options+=(--name) ;;
-        containers:delete) options+=(--name --keep-bindfs --cleanup-bindfs --yes) ;;
-        images:upload) options+=(--archive) ;;
-        images:nightly) options+=(--json) ;;
-        containers:ls) options+=(--json) ;;
-        models:discovery) options+=(--root --json --timeout) ;;
-        models:fetch) options+=(--root --model --output --timeout) ;;
-        models:upload) options+=(--root --model --timeout) ;;
-    esac
-    case $previous in
-        --host)
-            _ssh_host_complete
-            [[ localhost != "$current"* || " ${COMPREPLY[*]} " == *' localhost '* ]] || COMPREPLY+=(localhost)
-            ;;
-        --npu-platform) _complete_values a2 a3 a5 ;;
-        --share|--test-home|--root)
-            mapfile -t COMPREPLY < <(compgen -f -- "$current")
-            compopt -o filenames 2>/dev/null || true
-            ;;
-        --archive)
-            [[ $group:$action == images:upload ]] || return
-            local archive candidate value
-            for archive in "$_repo_completion_dir"/devtools/containers/{vllm-ascend*,nightly-*,v[0-9]*,qwen*}; do
-                [[ -f $archive ]] || continue
-                candidate=${archive##*/}
-                if [[ $candidate == "$current"* || $archive == "$current"* ]]; then
-                    value=$archive
-                    # Insert shell quoting ourselves; escape embedded single quotes.
-                    value=${value//\'/\'\\\'\'}
-                    COMPREPLY+=("'$value'")
-                fi
-            done
-            compopt -o noquote +o filenames 2>/dev/null || true ;;
-        --jobs|--image|--name|--timeout|--model) return ;;
         *) _complete_values "${options[@]}" ;;
     esac
 }
@@ -163,7 +87,7 @@ _complete_ascend_worktrees() {
     base=${base%/}
     [[ $base != '~/'* ]] || base=$HOME/${base:2}
     base=${base%/__main__.py}
-    workspace=$(CDPATH= cd -- "$base/../vllm-ascend-workspace" 2>/dev/null && pwd -P) || return
+    workspace=$(CDPATH= cd -- "$base/code/vllm-ascend-workspace" 2>/dev/null && pwd -P) || return
     while IFS= read -r -d '' entry; do
         [[ $entry == "worktree $workspace/"* ]] || continue
         name=${entry#"worktree $workspace/"}
@@ -225,110 +149,179 @@ _complete_config_tree() {
     fi
 }
 
-_build_complete() {
-    local start=${_cli_completion_start:-1} current=${COMP_WORDS[COMP_CWORD]}
-    local resource=${COMP_WORDS[start]:-} previous=${COMP_WORDS[COMP_CWORD-1]}
+_ai_infra_dev_complete() {
+    local current=${COMP_WORDS[COMP_CWORD]} previous=${COMP_WORDS[COMP_CWORD-1]}
+    local start=${_cli_completion_start:-1} group= action= word i
+    local -a options=(-h --help)
     COMPREPLY=()
-    if ((COMP_CWORD == start)); then
-        _complete_values -h --help vllm vllm-ascend vllm-dev repo-update experiment aisbench
-    elif [[ $resource == repo-update ]]; then
-        local target=${COMP_WORDS[start+1]:-}
-        if ((COMP_CWORD == start + 1)); then
-            _complete_values -h --help all vllm-ascend vllm-ascend-worktree
-        elif [[ $previous == --host ]]; then
-            _ssh_host_complete
-            [[ $target == vllm-ascend-worktree || localhost != "$current"* ]] || COMPREPLY+=(localhost)
-        elif [[ $target == vllm-ascend-worktree ]]; then
-            if [[ $previous == --worktree ]]; then
-                _complete_ascend_worktrees
-            elif [[ $previous == --remote-home || $previous == --container || $previous == --replace-head ]]; then
-                return
-            else
-                _complete_values -h --help --host --worktree --force --replace-head --container --remote-home
-            fi
+    for ((i=start; i<COMP_CWORD; i++)); do
+        word=${COMP_WORDS[i]}
+        case $word in
+            --no-hints|-h|--help) continue ;;
+            -*) break ;;
+        esac
+        if [[ -z $group ]]; then
+            group=$word
         else
-            _complete_values -h --help --host --pull-from-github
+            action=$word
+            break
         fi
-    elif [[ $resource == aisbench ]]; then
-        local action=${COMP_WORDS[start+1]:-}
-        if ((COMP_CWORD == start + 1)); then
-            _complete_values -h --help -- prepare run summary
-        elif [[ $previous == --plan ]]; then
-            _complete_config_tree configs/aisbench
-        elif [[ $action == -- || $previous == --output || $previous == --dataset-cache || $previous == --path || $previous == --source || $previous == --model || $previous == --*-config || ( $previous == "$action" && $action != run && $current != -* ) ]]; then
-            mapfile -t COMPREPLY < <(compgen -f -- "$current")
-            compopt -o filenames 2>/dev/null || true
-        elif [[ $previous != --host-ip && $previous != --host-port && $previous != --model-name && $previous != --group ]]; then
-            case $action in
-                prepare) _complete_values -h --help --output --source --model --dry-run ;;
-                run) _complete_values -h --help --plan --perf-config --accuracy-config --concurrency --host-ip --host-port --model-name --path --dataset-cache --output --group --dry-run ;;
-                summary) _complete_values -h --help --output --recover ;;
-            esac
-        fi
-    elif [[ $resource == experiment ]]; then
-        local action=${COMP_WORDS[start+1]:-}
-        if ((COMP_CWORD == start + 1)); then
-            _complete_values -h --help run return-time status inspect
-            return
-        fi
-        if [[ $action == status ]]; then
-            case $previous in
-                --mode) _complete_values auto accuracy perf serve ;;
-                --unit|--stage|--total|--target-correct|--start|--at|--previous-at) return ;;
-                *)
-                    if [[ $previous == --previous || $current != -* ]]; then
-                        mapfile -t COMPREPLY < <(compgen -f -- "$current")
-                        compopt -o filenames 2>/dev/null || true
-                    else
-                        _complete_values -h --help -a --all --mode --stage --unit --system --total --target-correct --start --at --previous --previous-at
-                    fi ;;
-            esac
-            return
-        fi
-        case $previous in
-            --config) _complete_config_tree configs/experiment/manifests ;;
-            --worktree) _complete_ascend_worktrees ;;
-            --coordinator) _complete_values example-proxy mindie-motor-coord ;;
-            --evidence|--runtime-dir|--reuse) _complete_directories ;;
-            --step|--group|--stage|--at|--return-at) return ;;
-            *)
-                case $action in
-                    run) _complete_values -h --help --config --worktree --coordinator --npu-not-ready --runtime-dir --step --group --stage --reuse --serve-only --startup-only --allow-low-activity-processes --return-at ;;
-                    inspect) _complete_values -h --help --config --worktree --coordinator --evidence --group ;;
-                    return-time)
-                        if [[ $previous == return-time && $current != -* ]]; then
-                            _complete_directories
-                        else
-                            _complete_values -h --help --at
-                        fi ;;
-                esac
-                ;;
-        esac
-    elif ((COMP_CWORD == start + 1)); then
-        case $resource in
-            vllm) _complete_values -h --help install serve ;;
-            vllm-ascend) _complete_values -h --help install serve ;;
-            vllm-dev) _complete_values -h --help install ;;
-        esac
-    elif [[ ( $resource == vllm || $resource == vllm-ascend ) && ${COMP_WORDS[start+1]:-} == serve && $previous == --config ]]; then
-        _complete_config_tree "configs/$resource"
-    else
-        case $previous in
-            --host) _ssh_host_complete ;;
-            --container|--devices) return ;;
-            --model|--worktree) mapfile -t COMPREPLY < <(compgen -d -- "$current"); compopt -o filenames 2>/dev/null || true ;;
-            *)
-                if [[ ( $resource == vllm || $resource == vllm-ascend ) && ${COMP_WORDS[start+1]:-} == serve ]]; then
-                    _complete_values -h --help stop status show-log --host --container --model --devices --config
-                elif [[ $resource == vllm && ${COMP_WORDS[start+1]:-} == install ]]; then
-                    _complete_values -h --help --worktree
-                elif [[ $resource == vllm-ascend && ${COMP_WORDS[start+1]:-} == install ]]; then
-                    _complete_values -h --help --host --container --compile-ops --remove-csrc-build --worktree
-                elif [[ $resource == vllm-dev && ${COMP_WORDS[start+1]:-} == install ]]; then
-                    _complete_values -h --help --host --container
-                fi ;;
-        esac
+    done
+
+    if [[ -z $group ]]; then
+        _complete_values -h --help --no-hints repo binaries containers images models sync-all checkhealth experiment aisbench vllm vllm-ascend vllm-dev
+        return
     fi
+
+    case $group in
+        repo|binaries|containers|images|models|experiment|aisbench|vllm|vllm-ascend|vllm-dev)
+            if [[ -z $action ]]; then
+                case $group in
+                    repo) _complete_values -h --help infra all vllm-ascend worktree ;;
+                    binaries) _complete_values -h --help download install-bindfs install-socat ;;
+                    containers) _complete_values -h --help create exec recover-and-start delete ls ;;
+                    images) _complete_values -h --help download upload ls nightly ;;
+                    models) _complete_values -h --help discovery fetch upload ;;
+                    experiment) _complete_values -h --help run return-time attach status inspect ;;
+                    aisbench) _complete_values -h --help -- prepare run summary ;;
+                    vllm|vllm-ascend) _complete_values -h --help install serve ;;
+                    vllm-dev) _complete_values -h --help install ;;
+                esac
+                return
+            fi
+            ;;
+        sync-all|checkhealth) ;;
+        *) return ;;
+    esac
+
+    case $group in
+        experiment)
+            if [[ $action == status ]]; then
+                case $previous in
+                    --mode) _complete_values auto accuracy perf serve ;;
+                    --unit|--stage|--total|--target-correct|--start|--at|--previous-at) return ;;
+                    *)
+                        if [[ $previous == --previous || $current != -* ]]; then
+                            _complete_files
+                        else
+                            _complete_values -h --help -a --all --mode --stage --unit --system --total --target-correct --start --at --previous --previous-at
+                        fi
+                        ;;
+                esac
+                return
+            fi
+            case $previous in
+                --config) _complete_config_tree ai_infra_dev/configs/experiment/manifests ;;
+                --worktree) _complete_ascend_worktrees ;;
+                --coordinator) _complete_values example-proxy mindie-motor-coord ;;
+                --evidence|--runtime-dir|--reuse) _complete_directories ;;
+                --step|--group|--stage|--at|--return-at|-n|--lines) return ;;
+                *)
+                    case $action in
+                        run) _complete_values -h --help --config --worktree --coordinator --npu-not-ready --runtime-dir --step --group --stage --reuse --serve-only --startup-only --allow-low-activity-processes --return-at ;;
+                        inspect) _complete_values -h --help --config --worktree --coordinator --evidence --group ;;
+                        return-time)
+                            if [[ $previous == return-time && $current != -* ]]; then
+                                _complete_directories
+                            else
+                                _complete_values -h --help --at
+                            fi
+                            ;;
+                        attach)
+                            if [[ $previous == attach && $current != -* ]]; then
+                                _complete_directories
+                            else
+                                _complete_values -h --help -n --lines
+                            fi
+                            ;;
+                    esac
+                    ;;
+            esac
+            return
+            ;;
+        aisbench)
+            if [[ $previous == --plan ]]; then
+                _complete_config_tree ai_infra_dev/configs/aisbench
+            elif [[ $action == -- || $previous == --output || $previous == --dataset-cache || $previous == --path || $previous == --source || $previous == --model || $previous == --*-config || $previous == --preparer || ( $previous == "$action" && $action != run && $current != -* ) ]]; then
+                _complete_files
+            elif [[ $previous != --host-ip && $previous != --host-port && $previous != --model-name && $previous != --group ]]; then
+                case $action in
+                    prepare) _complete_values -h --help --preparer --output --source --model --dry-run ;;
+                    run) _complete_values -h --help --plan --perf-config --accuracy-config --concurrency --host-ip --host-port --model-name --path --dataset-cache --output --group --dry-run ;;
+                    summary) _complete_values -h --help --output --recover ;;
+                esac
+            fi
+            return
+            ;;
+        vllm|vllm-ascend|vllm-dev)
+            if [[ $action == serve && $previous == --config ]]; then
+                _complete_config_tree "ai_infra_dev/configs/$group"
+                return
+            fi
+            case $previous in
+                --host) _ssh_host_complete ;;
+                --container|--devices) return ;;
+                --model|--worktree) _complete_directories ;;
+                *)
+                    case $group:$action in
+                        vllm:serve|vllm-ascend:serve) _complete_values -h --help stop status show-log --host --container --model --devices --config ;;
+                        vllm:install) _complete_values -h --help --worktree ;;
+                        vllm-ascend:install) _complete_values -h --help --host --container --compile-ops --remove-csrc-build --worktree ;;
+                        vllm-dev:install) _complete_values -h --help --host --container ;;
+                    esac
+                    ;;
+            esac
+            return
+            ;;
+    esac
+
+    if [[ $group:$action != images:nightly && $group:$action != binaries:download ]]; then
+        options+=(--host)
+    fi
+    case $group:$action in
+        repo:infra) options+=(--debug --pull-from-github --with-vllm-ascend --ai-infra-dev-only) ;;
+        repo:all|repo:vllm-ascend) options+=(--pull-from-github) ;;
+        repo:worktree) options+=(--worktree --force --replace-head --container --remote-home) ;;
+        sync-all:) options+=(--pull-from-github) ;;
+        containers:create) options+=(--image --no-bindfs --share --test-home --npu-platform) ;;
+        containers:exec) options+=(--name) ;;
+        containers:recover-and-start) options+=(--name) ;;
+        containers:delete) options+=(--name --keep-bindfs --cleanup-bindfs --yes) ;;
+        containers:ls) options+=(--json) ;;
+        images:upload) options+=(--archive) ;;
+        images:nightly) options+=(--json) ;;
+        models:discovery) options+=(--root --json --timeout) ;;
+        models:fetch) options+=(--root --model --output --timeout) ;;
+        models:upload) options+=(--root --model --timeout) ;;
+    esac
+    case $previous in
+        --host)
+            _ssh_host_complete
+            if [[ $group:$action != repo:worktree && $group != sync-all && $group:$action != binaries:install-bindfs && $group:$action != binaries:install-socat ]]; then
+                [[ localhost != "$current"* || " ${COMPREPLY[*]} " == *' localhost '* ]] || COMPREPLY+=(localhost)
+            fi
+            ;;
+        --worktree) _complete_ascend_worktrees ;;
+        --npu-platform) _complete_values a2 a3 a5 ;;
+        --share|--test-home|--root|--output) _complete_files ;;
+        --archive)
+            [[ $group:$action == images:upload ]] || return
+            local archive candidate value
+            for archive in "$_repo_completion_dir"/devtools/containers/{vllm-ascend*,nightly-*,v[0-9]*,qwen*}; do
+                [[ -f $archive ]] || continue
+                candidate=${archive##*/}
+                if [[ $candidate == "$current"* || $archive == "$current"* ]]; then
+                    value=$archive
+                    # Insert shell quoting ourselves; escape embedded single quotes.
+                    value=${value//\'/\'\\\'\'}
+                    COMPREPLY+=("'$value'")
+                fi
+            done
+            compopt -o noquote +o filenames 2>/dev/null || true
+            ;;
+        --image|--name|--timeout|--model|--remote-home|--container|--replace-head) return ;;
+        *) _complete_values "${options[@]}" ;;
+    esac
 }
 
 _npu_top_complete() {
@@ -356,8 +349,7 @@ _bmc_complete() {
             return
             ;;
         --ssh-config|-o|--output)
-            mapfile -t COMPREPLY < <(compgen -f -- "$current")
-            compopt -o filenames 2>/dev/null || true
+            _complete_files
             return
             ;;
         --type)
@@ -409,7 +401,7 @@ _cli_complete() {
     esac
     [[ $directory != . ]] || directory=$PWD
     case ${command##*/}:${directory##*/} in
-        __main__.py:ai-infra-dev) _container_dev_complete ;;
+        __main__.py:ai-infra-dev) _ai_infra_dev_complete ;;
         cli.py:createuser) _profile_cli_complete createuser ;;
         cli.py:npu-top|__main__.py:npu-top) _npu_top_complete ;;
         *) COMPREPLY=() ;;
@@ -424,11 +416,10 @@ _cli_python_complete() {
     local root_cli_directory=$_cli_completion_command
     [[ ${_cli_completion_command##*/} != __main__.py ]] || root_cli_directory=$directory
     [[ $root_cli_directory != . ]] || root_cli_directory=$PWD
-    if ((COMP_CWORD > 1)) && [[ ${root_cli_directory##*/} == ai-infra-dev || $root_cli_directory -ef "$_repo_completion_dir" ]]; then
-        _container_dev_complete; return
-    fi
-    if ((COMP_CWORD > 1)) && { [[ ${_cli_completion_command##*/} == dev ]] || [[ $_cli_completion_command == */dev/__main__.py ]]; }; then
-        _build_complete; return
+    local expanded_root=$root_cli_directory
+    [[ $expanded_root != '~/'* ]] || expanded_root=$HOME/${expanded_root:2}
+    if ((COMP_CWORD > 1)) && [[ ${expanded_root##*/} == ai-infra-dev || $expanded_root -ef "$_repo_completion_dir" || -f "$expanded_root/ai_infra_dev/cli.py" ]]; then
+        _ai_infra_dev_complete; return
     fi
     if ((COMP_CWORD > 1)) && { [[ ${_cli_completion_command##*/} == npu-top ]] || [[ $_cli_completion_command == */npu-top/__main__.py ]] ||
         [[ ${_cli_completion_command##*/} == __main__.py && ${directory##*/} == npu-top ]]; }; then
@@ -445,18 +436,17 @@ _cli_python_complete() {
     elif ((${#_cli_python_original_args[@]})); then
         mapfile -t COMPREPLY < <(compgen "${_cli_python_original_args[@]}" -- "${COMP_WORDS[COMP_CWORD]}")
     else
-        mapfile -t COMPREPLY < <(compgen -f -- "${COMP_WORDS[COMP_CWORD]}")
-        compopt -o filenames 2>/dev/null || true
+        _complete_files
     fi
 }
 
 complete -F _cli_complete cli.py
-complete -F _container_dev_complete ./__main__.py "$_repo_completion_dir/__main__.py"
+complete -F _ai_infra_dev_complete ./__main__.py "$_repo_completion_dir/__main__.py"
 complete -p __main__.py >/dev/null 2>&1 || complete -o default -F _cli_complete __main__.py
-complete -F _build_complete "${_ssh_completion_dir%/ssh}/code/dev/__main__.py"
 complete -F _npu_top_complete ./ssh/npu-top/__main__.py ssh/npu-top/__main__.py "$_ssh_completion_dir/npu-top/__main__.py"
 complete -F _bmc_complete ./ssh/bmc.py ssh/bmc.py ./bmc.py bmc.py "$_ssh_completion_dir/bmc.py"
 complete -F _cli_complete ./createuser/cli.py createuser/cli.py "$_ssh_completion_dir/createuser/cli.py"
+
 # 保留已加载的 Python 补全函数及其选项；其他脚本仍交给原补全处理。
 _cli_python_spec=$(complete -p python3 2>/dev/null) || _cli_python_spec=
 if [[ $_cli_python_spec != *' -F _cli_python_complete '* ]]; then
@@ -476,4 +466,3 @@ if [[ $_cli_python_spec != *' -F _cli_python_complete '* ]]; then
         complete -o default -F _cli_python_complete python3
     fi
 fi
-unset _cli_python_spec

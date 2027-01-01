@@ -1,6 +1,21 @@
-ai-infra-dev自身代码行数统计：scc --no-ignore .
+# AI Infra Dev
 
-本仓库命令行工具的bash completion:
+统一 CLI 入口（宿主机命令兼容 Python 3.9+，实验/服务命令需 Python 3.11+）：
+
+```bash
+python3 ~/ai-infra-dev -h
+```
+
+本仓库命令行工具的 bash completion：
+
 ```bash
 source ~/ai-infra-dev/completion.bash
 ```
+
+运行单元测试：
+
+```bash
+uv run --with pytest --with pyyaml --with sshconf python -m pytest ai_infra_dev/tests -q
+```
+
+ai-infra-dev 自身代码行数统计：`scc --no-ignore .`

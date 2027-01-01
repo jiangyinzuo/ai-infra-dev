@@ -34,7 +34,7 @@ printf '%s\\n' "${{COMPREPLY[@]}}"
     return result.stdout.splitlines()
 
 
-def test_container_dev_and_host_completion(tmp_path):
+def test_unified_cli_and_host_completion(tmp_path):
     prefix = ["python3", str(REPO_ROOT)]
     assert set(complete(tmp_path, [*prefix, "binaries", "install-bindfs", "--"])) == {
         "--help",
@@ -52,6 +52,15 @@ def test_container_dev_and_host_completion(tmp_path):
     assert complete(tmp_path, [*prefix, "images", "ls", "--host", "local"]) == [
         "localhost"
     ]
+    assert complete(tmp_path, [*prefix, "repo", ""]) == [
+        "-h",
+        "--help",
+        "infra",
+        "all",
+        "vllm-ascend",
+        "worktree",
+    ]
+    assert complete(tmp_path, [*prefix, "experiment", "att"]) == ["attach"]
     assert complete(
         tmp_path, ["python3", "./__main__.py", "bin"], cwd=REPO_ROOT
     ) == ["binaries"]
@@ -73,15 +82,15 @@ def test_preserves_existing_python_completion_and_spaces(tmp_path):
 
 
 def test_config_tree_and_worktree_completion(tmp_path):
-    dev = tmp_path / "code/dev"
-    manifests = dev / "configs/experiment/manifests"
+    repo = tmp_path / "ai-infra-dev"
+    manifests = repo / "ai_infra_dev/configs/experiment/manifests"
     for rel in ("a5/accuracy.pkl", "a5/tiny.pkl", "a3/perf.pkl"):
         path = manifests / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.touch()
     (tmp_path / "local plan.pkl").touch()
 
-    run = ["python3", str(dev), "experiment", "run"]
+    run = ["python3", str(repo), "experiment", "run"]
     assert complete(tmp_path, [*run, "--config", "a5/"]) == [
         str(manifests / "a5/accuracy.pkl"),
         str(manifests / "a5/tiny.pkl"),
@@ -89,14 +98,14 @@ def test_config_tree_and_worktree_completion(tmp_path):
     assert complete(tmp_path, [*run, "--config", "./local"]) == ["./local plan.pkl"]
     assert complete(
         tmp_path,
-        ["python3", "code/dev", "experiment", "run", "--config", "a5/"],
-        cwd=tmp_path,
+        ["python3", ".", "experiment", "run", "--config", "a5/"],
+        cwd=repo,
     ) == [
-        "code/dev/configs/experiment/manifests/a5/accuracy.pkl",
-        "code/dev/configs/experiment/manifests/a5/tiny.pkl",
+        "ai_infra_dev/configs/experiment/manifests/a5/accuracy.pkl",
+        "ai_infra_dev/configs/experiment/manifests/a5/tiny.pkl",
     ]
 
-    workspace = dev.with_name("vllm-ascend-workspace")
+    workspace = repo / "code/vllm-ascend-workspace"
     main = workspace / "vllm-ascend"
     main.mkdir(parents=True)
     git = ["git", "-c", "user.name=Smoke", "-c", "user.email=smoke@example.test"]
@@ -118,3 +127,6 @@ def test_config_tree_and_worktree_completion(tmp_path):
         check=True,
     )
     assert complete(tmp_path, [*run, "--worktree", "feat"]) == ["feat wt"]
+    assert complete(
+        tmp_path, ["python3", str(repo), "repo", "worktree", "--worktree", "feat"]
+    ) == ["feat wt"]

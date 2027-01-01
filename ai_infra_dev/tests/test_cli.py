@@ -89,3 +89,13 @@ def test_git_tracked_changes_are_reported(tmp_path):
     subprocess.run(["git", "-C", str(tmp_path), "add", "tracked"], check=True)
     text, ok = checkhealth.repository(tmp_path)
     assert ok and "有已跟踪改动" in text
+
+
+def test_python39_keeps_host_and_repo_working_while_guarding_dev(monkeypatch):
+    monkeypatch.setattr(cli.sys, "version_info", (3, 9, 21))
+    parser = cli.build_parser()
+    assert parser.parse_args(["containers", "ls"]).command == "containers"
+    assert parser.parse_args(["repo", "infra"]).repo_action == "infra"
+    args = parser.parse_args(["experiment", "status"])
+    with pytest.raises(ValueError, match="Python >= 3.11"):
+        args.handler(args)

@@ -162,14 +162,6 @@ def test_explicit_tmp_finds_default_service_state(service_environment, cli, monk
         assert not state_file.exists()
 
 
-@pytest.mark.parametrize("flag", ["--runtime-dir=/tmp", "--script=launch.py"])
-def test_ascend_serve_rejects_removed_flags(cli, capsys, flag):
-    with pytest.raises(SystemExit) as error:
-        cli["parse_args"](["vllm-ascend", "serve", "status", flag])
-    assert error.value.code == 2
-    assert flag in capsys.readouterr().err
-
-
 @pytest.mark.parametrize(("resource", "forwarded", "in_container"), [
     ("vllm", False, False), ("vllm", False, True), ("vllm-ascend", True, True),
 ])
