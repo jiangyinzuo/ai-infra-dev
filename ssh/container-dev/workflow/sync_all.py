@@ -12,9 +12,6 @@ def register(actions):
     parser = actions.add_parser("sync-all", help="WSL 一键更新仓库、下载、同步、解压")
     add_update_arguments(parser, required_host=True)
     add_jobs_argument(parser)
-    parser.add_argument(
-        "--prune", action="store_true", help="清理本地和远端的旧工具归档"
-    )
     parser.set_defaults(handler=execute, command_parser=parser)
 
 
@@ -43,14 +40,13 @@ def execute(args):
                 lock=None,
                 repos=None,
                 output=None,
-                prune=args.prune,
                 command_parser=args.command_parser,
             ),
         ),
         (
             f"同步资源（依赖 {machine_info_path}）",
             sync.execute,
-            Namespace(host=[args.host], apply=True, prune=args.prune),
+            Namespace(host=[args.host], apply=True),
         ),
         (
             "远程解压",

@@ -76,7 +76,7 @@ python3 ~/ai-infra-dev/ssh/container-dev git-repo update
 
 ## 更新命令行工具和 Neovim 插件
 
-`binaries download` 一并下载工具和插件归档，插件默认读取 `~/.config/nvim/lazy-lock.json`；`binaries extract` 一并解压。WSL 执行：
+`binaries download` 一并下载工具和插件归档，插件默认读取 `~/.config/nvim/lazy-lock.json`，全部下载成功后自动清理本地被替代的旧版本工具归档；`binaries sync` 默认只同步当前版本工具归档，并在远端预览或（`--apply` 时）清理旧版本归档；`binaries extract` 一并解压。WSL 执行：
 
 ```bash
 python3 ssh/container-dev binaries download --jobs 8

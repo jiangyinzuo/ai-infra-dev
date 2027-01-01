@@ -118,7 +118,7 @@ _container_dev_complete() {
                 esac
                 return
             fi ;;
-        sync-all) options+=(--jobs --prune) ;;
+        sync-all) options+=(--jobs) ;;
         checkhealth) ;;
         *) return ;;
     esac
@@ -128,9 +128,9 @@ _container_dev_complete() {
     case $group:$action in
         git-repo:update) options+=(--debug --pull-from-github --with-vllm-ascend --ai-infra-dev-only) ;;
         sync-all:) options+=(--pull-from-github) ;;
-        binaries:download) options+=(--lock --output --repos --jobs --prune) ;;
+        binaries:download) options+=(--lock --output --repos --jobs) ;;
         binaries:extract) options+=(--output --jobs) ;;
-        binaries:sync) options+=(--apply --dry-run --prune) ;;
+        binaries:sync) options+=(--apply --dry-run) ;;
         containers:create) options+=(--image --no-bindfs --share --test-home --npu-platform) ;;
         containers:exec) options+=(--name) ;;
         containers:recover-and-start) options+=(--name) ;;

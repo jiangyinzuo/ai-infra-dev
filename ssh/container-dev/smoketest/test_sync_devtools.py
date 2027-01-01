@@ -214,7 +214,7 @@ def test_prune_syncs_one_version_and_limits_remote_deletions(
     )
     monkeypatch.setattr(sync, "run", transfer)
     monkeypatch.setattr(sync, "run_remote", prune_remote)
-    args = Namespace(apply=mode != "preview", prune=True)
+    args = Namespace(apply=mode != "preview")
     status = sync.synchronize([("suzhou-one", source, "unused")], args)
     assert status == (23 if mode == "failed transfer" else 0)
     output = capfd.readouterr().out
@@ -277,3 +277,74 @@ def test_default_resources_do_not_depend_on_cwd(workspace, tmp_path, cwd_kind, k
     assert str(source) in command
     assert str(container / "devtools/nvim-plugins") in command
     assert not (home / "devtools").exists()
+
+
+@pytest.mark.parametrize("relative", [True, False])
+def test_remote_mkdir_preserves_spaces_quotes_and_metacharacters(tmp_path, relative):
+    from workflow import sync
+
+    destination = tmp_path / "tools ' quoted; $literal"
+    path = "~/" + destination.name if relative else str(destination)
+    command = "mkdir -p -- " + sync.remote_path(path)
+    subprocess.run(
+        ["sh", "-c", command],
+        env={**os.environ, "HOME": str(tmp_path)},
+        check=True,
+        timeout=10,
+    )
+    assert destination.is_dir()
+
+
+@pytest.mark.parametrize("flags", [[], ["--pull-from-github"]])
+@pytest.mark.parametrize("fail", [None, 0, 1, 2, 3])
+def test_sync_all_order_local_download_and_stop_on_failure(monkeypatch, fail, flags):
+    from container_cli import build_parser
+    from workflow import binaries, sync_all
+
+    monkeypatch.setattr(sync_all, "is_wsl", lambda: True)
+    calls = []
+
+    def step(index):
+        def execute(args):
+            calls.append((index, args))
+            return 23 if index == fail else 0
+
+        return execute
+
+    def update(checkouts, host, *, pull_from_github, **_):
+        assert host == "suzhou-one"
+        assert pull_from_github == ("--pull-from-github" in flags)
+        return step(0)(checkouts)
+
+    monkeypatch.setattr(sync_all.update_git_repo, "update_repositories", update)
+    monkeypatch.setattr(
+        binaries,
+        "execute",
+        lambda args: step(1 if args.binaries_action == "download" else 3)(args),
+    )
+    monkeypatch.setattr(sync_all.sync, "execute", step(2))
+    args = build_parser().parse_args(
+        ["sync-all", "--host", "suzhou-one", "--jobs", "3", *flags]
+    )
+    assert sync_all.execute(args) == (0 if fail is None else 23)
+    assert [i for i, _ in calls] == list(range(4 if fail is None else fail + 1))
+    assert [repo.path.as_posix() for repo in calls[0][1]] == [
+        "ai-infra-dev",
+        "vimrc",
+        "ai-infra-dev/code/vllm-ascend-workspace/vllm-ascend",
+    ]
+    if len(calls) > 1:
+        assert calls[1][1].host is None
+        assert calls[1][1].jobs == 3
+    if len(calls) > 2:
+        assert calls[2][1].apply and calls[2][1].host == ["suzhou-one"]
+
+
+def test_sync_all_rejects_server_before_actions(monkeypatch):
+    from container_cli import build_parser
+    from workflow import sync_all
+
+    monkeypatch.setattr(sync_all, "is_wsl", lambda: False)
+    args = build_parser().parse_args(["sync-all", "--host", "suzhou-one"])
+    with pytest.raises(ValueError, match="WSL"):
+        sync_all.execute(args)

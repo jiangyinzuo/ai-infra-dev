@@ -27,9 +27,6 @@ def register(subparsers):
             command.add_argument(
                 "--repos", type=Path, help="JSON plugin repository overrides"
             )
-            command.add_argument(
-                "--prune", action="store_true", help="下载成功后清理本地旧版本归档"
-            )
         command.add_argument(
             "--output",
             type=Path,
@@ -68,8 +65,6 @@ def execute(args):
             value = getattr(args, option, None)
             if value is not None:
                 remote_args.extend(["--" + option, str(value)])
-        if args.binaries_action == "download" and args.prune:
-            remote_args.append("--prune")
         return run_remote_cli(args.host, remote_args)
     if args.binaries_action == "download":
         args.lock = args.lock or DATA_ROOT / "nvim-plugins/lazy-lock.json"
@@ -106,6 +101,6 @@ def execute(args):
         failures.append(f"Neovim plugins: {error}")
     if failures:
         raise OSError("\n".join(failures))
-    if args.binaries_action == "download" and args.prune:
+    if args.binaries_action == "download":
         prune_archives(PLATFORM_DIR, archives, apply=True)
     return 0

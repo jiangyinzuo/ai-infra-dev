@@ -1,10 +1,13 @@
 import json
-from pathlib import Path
 import os
+from pathlib import Path
+import subprocess
+import sys
 
 import pytest
 
-from containers.core import mappings
+from containers.core import bindfs_limits, mappings
+from containers.core.bindfs_processes import scan_bindfs
 
 
 def test_reuse_restore_and_referenced_mapping(tmp_path, monkeypatch):
@@ -233,3 +236,78 @@ def test_two_containers_share_mapping_until_last_deletion(
     assert sum(c[:3] == ("sudo", "-n", "prlimit") for c in calls) == 1
     assert sum(c[:3] == ("sudo", "-n", "umount") for c in calls) == int(remove_last)
     assert (source / "keep").read_text() == "user data"
+
+
+def test_raise_limit_preserves_higher_limits_and_is_idempotent():
+    core = Path(__file__).resolve().parents[1] / "containers/core"
+    code = """import resource,sys
+sys.path.insert(0,sys.argv[1])
+import bindfs_limits
+bindfs_limits.NOFILE=2048
+soft,hard=resource.getrlimit(resource.RLIMIT_NOFILE)
+resource.setrlimit(resource.RLIMIT_NOFILE,(1024,hard))
+bindfs_limits.raise_limit(0)
+assert resource.getrlimit(resource.RLIMIT_NOFILE)==(2048,hard)
+bindfs_limits.raise_limit(0)
+assert resource.getrlimit(resource.RLIMIT_NOFILE)==(2048,hard)
+resource.setrlimit(resource.RLIMIT_NOFILE,(4096,hard))
+bindfs_limits.raise_limit(0)
+assert resource.getrlimit(resource.RLIMIT_NOFILE)==(4096,hard)
+print("limits raised and preserved")
+"""
+    subprocess.run([sys.executable, "-c", code, str(core)], check=True)
+
+
+def test_scanner_filters_identity_and_strict_decode_errors(tmp_path):
+    for pid, args in [
+        (
+            10,
+            [
+                "bindfs",
+                "--create-for-user=1000",
+                "--create-for-group=1001",
+                "/src",
+                "/view",
+            ],
+        ),
+        (
+            11,
+            [
+                "bindfs",
+                "--create-for-user=999",
+                "--create-for-group=1001",
+                "/src",
+                "/view",
+            ],
+        ),
+    ]:
+        directory = tmp_path / str(pid)
+        directory.mkdir()
+        (directory / "cmdline").write_bytes("\0".join(args).encode() + b"\0")
+    assert list(scan_bindfs(1000, 1001, proc=tmp_path)) == [
+        {"pid": 10, "source": "/src", "target": "/view"}
+    ]
+    broken = tmp_path / "12"
+    broken.mkdir()
+    (broken / "cmdline").write_bytes(b"\xff")
+    assert len(list(scan_bindfs(1000, 1001, proc=tmp_path))) == 1
+    with pytest.raises(UnicodeError):
+        list(scan_bindfs(1000, 1001, strict=True, proc=tmp_path))
+
+
+def test_repair_requires_exact_source_and_target(monkeypatch):
+    monkeypatch.setattr(
+        bindfs_limits,
+        "scan_bindfs",
+        lambda uid, gid, strict: iter(
+            [
+                {"pid": 10, "source": "/other", "target": "/view"},
+                {"pid": 11, "source": "/src", "target": "/other"},
+                {"pid": 12, "source": "/src", "target": "/view"},
+            ]
+        ),
+    )
+    changed = []
+    monkeypatch.setattr(bindfs_limits, "raise_limit", changed.append)
+    bindfs_limits.repair("/view", "/src", "1000", "1001")
+    assert changed == [12]

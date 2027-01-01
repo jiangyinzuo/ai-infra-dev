@@ -28,9 +28,6 @@ def register(subparsers):
     parser.add_argument(
         "--dry-run", dest="apply", action="store_false", help="仅预览（默认）"
     )
-    parser.add_argument(
-        "--prune", action="store_true", help="只同步当前版本并清理远端旧版本归档"
-    )
     parser.set_defaults(apply=False, handler=execute)
 
 
@@ -69,7 +66,7 @@ def synchronize(plans, args):
     plugins.mkdir(parents=True, exist_ok=True)
     destination = REMOTE_DEVTOOLS_DATA_DIR
     for host, source, ssh in plans:
-        active, older = select_archives(source) if args.prune else ([], [])
+        active, older = select_archives(source)
         support = next(
             (fzf_support(name) for name in active if name.startswith("fzf-")),
             "fzf-*-support",
