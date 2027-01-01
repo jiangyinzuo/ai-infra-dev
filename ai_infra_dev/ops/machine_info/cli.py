@@ -1,18 +1,18 @@
-#!/usr/bin/env python3
 """通过 Ansible 只读采集系统、NPU 平台、Kubernetes 状态及 /data* 文件系统容量。
 
-在 ssh/ 目录执行：
-  ./machine-info/machine-info.py --group suzhou --host-glob '*-130'
-  ./machine-info/machine-info.py --group suzhou
-
-输出到脚本目录。machines-output.md 保存本次报告，machines-output.csv 按 Host 更新 OS、Arch、NPUPlatform、HDKVersion。
-sudo -n npu-smi info -t board -i 0 查询第 0 张 NPU。NPUPlatform 根据 PCI Device ID 或 Device ID 判断，D803=a3、D802=a2、D80A=a5。
+输出到 devtools/machine-info/（受 DEVTOOLS_DATA_DIR 覆盖）：
+  machines-output.md 保存本次报告，
+  machines-output.csv 按 Host 更新 OS、Arch、NPUPlatform、HDKVersion。
+sudo -n npu-smi info -t board -i 0 查询第 0 张 NPU。
+NPUPlatform 根据 PCI Device ID 或 Device ID 判断，D803=a3、D802=a2、D80A=a5。
 HDKVersion 取同次查询的 Software Version。版本不可用时保留已有值，无历史值则留空。
 旧三列或四列 CSV 自动升级。未查询或采集失败的数据保留，缺少 npu-smi 不算采集错误。
 容量是文件系统用量，不是目录大小。
 远端需 Python 3、GNU df 和 SSH 密钥登录。
 退出码：0 表示采集完整，1 表示有错误（保留已采集结果）。
 """
+
+from __future__ import annotations
 
 import argparse
 import csv
@@ -21,12 +21,13 @@ import json
 import os
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
+from typing import Optional
 
-SCRIPT_DIR = Path(__file__).resolve().parent
-sys.path.insert(0, str(SCRIPT_DIR.parent))
-from ssh_hosts import build_inventory, load_targets
+from ai_infra_dev.common.inventory import machines_output_dir
+from ai_infra_dev.common.ssh_hosts import build_inventory, load_targets
+
+ASSETS_DIR = Path(__file__).resolve().parent
 
 
 def parse_result(target, result):
@@ -77,7 +78,7 @@ def collect_all(targets, args):
                 "ansible-playbook",
                 "-i",
                 str(inventory),
-                str(SCRIPT_DIR / "machine-info.yml"),
+                str(ASSETS_DIR / "machine-info.yml"),
                 "--forks",
                 str(args.workers),
                 "--timeout",
@@ -216,11 +217,13 @@ def markdown(report):
     return "\n".join(lines) + "\n"
 
 
-def write_reports(report):
-    """写入脚本目录：覆盖 Markdown，按 Host 合并 CSV。"""
+def write_reports(report, output_dir: Optional[Path] = None):
+    """写入报告目录：覆盖 Markdown，按 Host 合并 CSV。"""
     columns = ["Host", "OS", "Arch", "NPUPlatform", "HDKVersion"]
-    path = SCRIPT_DIR / "machines-output.csv"
-    markdown_path = SCRIPT_DIR / "machines-output.md"
+    directory = machines_output_dir() if output_dir is None else output_dir
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / "machines-output.csv"
+    markdown_path = directory / "machines-output.md"
     hosts = {}
     if path.exists():
         with path.open(newline="", encoding="utf-8") as stream:
@@ -258,14 +261,13 @@ def write_reports(report):
     return markdown_path, path
 
 
-def main():
-    parser = argparse.ArgumentParser(
+def register(subparsers) -> None:
+    parser = subparsers.add_parser(
+        "machine-info",
+        help="通过 Ansible 采集服务器系统、NPU 平台、K8s 与存储信息",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        add_help=False,
     )
-    parser._optionals.title = "参数"
-    parser.add_argument("-h", "--help", action="help", help="显示帮助并退出")
     parser.add_argument("--group", action="append", help="选择组，可重复；默认全部")
     parser.add_argument(
         "--host-glob", action="append", help="按主机名通配符筛选，可重复"
@@ -277,33 +279,28 @@ def main():
     parser.add_argument(
         "--timeout", type=float, default=120, help="单机采集超时秒数，默认 120"
     )
-    args = parser.parse_args()
+    parser.set_defaults(handler=execute)
+
+
+def execute(args: argparse.Namespace) -> int:
     if args.workers < 1 or args.timeout <= 0:
-        parser.error("并发数和超时必须大于 0")
-    try:
-        targets = load_targets(args)
-        machines = collect_all(targets, args)
-        report = {
-            "collected_at": datetime.now(timezone.utc).isoformat(),
-            "directory_glob": args.directory_glob,
-            "machines": machines,
-        }
-        markdown_path, csv_path = write_reports(report)
-        print(f"已保存到 {markdown_path} 和 {csv_path}", flush=True)
-        return int(
-            any(
-                "error" in r
-                or any(
-                    r.get(section, {}).get("errors", [])
-                    for section in ("os", "npu", "kubernetes", "storage")
-                )
-                for r in machines
+        raise ValueError("并发数和超时必须大于 0")
+    targets = load_targets(args)
+    machines = collect_all(targets, args)
+    report = {
+        "collected_at": datetime.now(timezone.utc).isoformat(),
+        "directory_glob": args.directory_glob,
+        "machines": machines,
+    }
+    markdown_path, csv_path = write_reports(report)
+    print(f"已保存到 {markdown_path} 和 {csv_path}", flush=True)
+    return int(
+        any(
+            "error" in r
+            or any(
+                r.get(section, {}).get("errors", [])
+                for section in ("os", "npu", "kubernetes", "storage")
             )
+            for r in machines
         )
-    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
-        print("Error: " + str(exc), file=sys.stderr)
-        return 1
-
-
-if __name__ == "__main__":
-    sys.exit(main())
+    )

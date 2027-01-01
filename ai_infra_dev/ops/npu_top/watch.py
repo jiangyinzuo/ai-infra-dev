@@ -8,19 +8,28 @@ from datetime import datetime
 import math
 import subprocess
 import time
+from typing import Optional
 
-from npu_smi_summary import parse_report
+from ai_infra_dev.common.npu_smi_summary import parse_report
 from ai_infra_dev.common.remote import add_host_argument, ssh_arguments
 
 _QUERY_TIMEOUT = 15
 _NOTICE = "NPU_LOW_UTILIZATION"
 
 
-def _sample(host: str, expected_cards: int | None) -> tuple[set[tuple[int, int | None]], int, float]:
+def _sample(
+    host: str, expected_cards: Optional[int]
+) -> tuple[set[tuple[int, Optional[int]]], int, float]:
     command = ssh_arguments(host, "npu-smi info", tty=False)
     command[1:1] = ["-oBatchMode=yes", "-oConnectTimeout=5"]
-    result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True,
-                            text=True, timeout=_QUERY_TIMEOUT, check=True)
+    result = subprocess.run(
+        command,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=_QUERY_TIMEOUT,
+        check=True,
+    )
     rows, critical_cards = parse_report(result.stdout)
     devices = {(row["npu"], row["chip"]) for row in rows}
     if len(devices) != len(rows):
@@ -38,8 +47,13 @@ def _sample(host: str, expected_cards: int | None) -> tuple[set[tuple[int, int |
     return devices, len(cards), peak
 
 
-def watch(hosts: list[str], threshold: float, duration: float, interval: float,
-          expected_cards: int | None) -> None:
+def watch(
+    hosts: list[str],
+    threshold: float,
+    duration: float,
+    interval: float,
+    expected_cards: Optional[int],
+) -> None:
     since = previous = None
     inventory = None
     with ThreadPoolExecutor(max_workers=len(hosts)) as pool:
@@ -57,16 +71,25 @@ def watch(hosts: list[str], threshold: float, duration: float, interval: float,
                     reports.append(f"{host}: {cards} 张，最高 {peak:g}%")
             now = time.monotonic()
             current = tuple(devices for devices, _ in samples)
-            if len(samples) != len(hosts) or any(peak >= threshold for _, peak in samples):
+            if len(samples) != len(hosts) or any(
+                peak >= threshold for _, peak in samples
+            ):
                 since = None
-            elif (since is None or current != inventory or previous is None
-                  or now - previous > interval + _QUERY_TIMEOUT + 1):
+            elif (
+                since is None
+                or current != inventory
+                or previous is None
+                or now - previous > interval + _QUERY_TIMEOUT + 1
+            ):
                 # 查询失败或采样间隔太长时，不能把未观测时段算入连续达标时间。
                 since = now
             inventory, previous = current, now
             elapsed = 0 if since is None else now - since
             stamp = datetime.now().astimezone().isoformat(timespec="seconds")
-            print(f"{stamp} {'; '.join(reports)}；低于 {threshold:g}% 已 {elapsed / 60:.1f} 分钟", flush=True)
+            print(
+                f"{stamp} {'; '.join(reports)}；低于 {threshold:g}% 已 {elapsed / 60:.1f} 分钟",
+                flush=True,
+            )
             if since is not None and elapsed > duration:
                 duration_text = f"{', '.join(hosts)} 全部 NPU 低于 {threshold:g}% 已超过 {duration / 60:g} 分钟"
                 print(f"{_NOTICE}: {duration_text}。仅通知，未启动任务。", flush=True)
@@ -76,23 +99,40 @@ def watch(hosts: list[str], threshold: float, duration: float, interval: float,
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     add_host_argument(parser, required=True, multiple=True)
-    parser.add_argument("--below", type=float, required=True, metavar="PERCENT", help="严格低于此利用率（%%）")
-    parser.add_argument("--minutes", type=float, required=True, help="连续达标时间，单位分钟")
-    parser.add_argument("--interval", type=float, default=30, help="采样间隔秒数（默认 30）")
-    parser.add_argument("--cards-per-host", type=int, help="每台主机应报告的卡数，少卡时不计时")
+    parser.add_argument(
+        "--below",
+        type=float,
+        required=True,
+        metavar="PERCENT",
+        help="严格低于此利用率（%%）",
+    )
+    parser.add_argument(
+        "--minutes", type=float, required=True, help="连续达标时间，单位分钟"
+    )
+    parser.add_argument(
+        "--interval", type=float, default=30, help="采样间隔秒数（默认 30）"
+    )
+    parser.add_argument(
+        "--cards-per-host", type=int, help="每台主机应报告的卡数，少卡时不计时"
+    )
 
 
-def run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+def execute(args: argparse.Namespace) -> int:
     if len(set(args.host)) != len(args.host):
-        parser.error("--host 不能重复")
+        raise ValueError("--host 不能重复")
     if not 0 < args.below <= 100:
-        parser.error("--below 必须大于 0 且不超过 100")
-    if not all(math.isfinite(value) and value > 0 for value in (args.minutes * 60, args.interval)):
-        parser.error("--minutes 和 --interval 必须是有限的正数")
+        raise ValueError("--below 必须大于 0 且不超过 100")
+    if not all(
+        math.isfinite(value) and value > 0 for value in (args.minutes * 60, args.interval)
+    ):
+        raise ValueError("--minutes 和 --interval 必须是有限的正数")
     if args.cards_per_host is not None and args.cards_per_host < 1:
-        parser.error("--cards-per-host 必须是正整数")
-    try:
-        watch(args.host, args.below, args.minutes * 60, args.interval, args.cards_per_host)
-    except KeyboardInterrupt:
-        return 130
+        raise ValueError("--cards-per-host 必须是正整数")
+    watch(
+        args.host,
+        args.below,
+        args.minutes * 60,
+        args.interval,
+        args.cards_per_host,
+    )
     return 0

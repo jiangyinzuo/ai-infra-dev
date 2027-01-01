@@ -10,6 +10,7 @@ import pytest
 
 SSH = Path(__file__).resolve().parents[3] / "ssh"
 HTTP_PROXY_HELPER = Path(__file__).resolve().parents[2] / "common/http_proxy.py"
+SESSION_PROXY = Path(__file__).resolve().parents[2] / "ops/createuser/session-proxy.bash"
 loader = importlib.machinery.SourceFileLoader("ssh2_test", str(SSH / "ssh2"))
 SPEC = importlib.util.spec_from_loader(loader.name, loader)
 MODULE = importlib.util.module_from_spec(SPEC)
@@ -188,7 +189,7 @@ def test_session_proxy_survives_system_override(monkeypatch, host):
             + '; export http_proxy=http://system:8080 all_proxy=http://system:8080 ALL_PROXY=http://system:8080; source "$1"; '
             + 'printf "%s\\n" "$http_proxy" "$https_proxy" "$HTTP_PROXY" "$HTTPS_PROXY" "$all_proxy" "$ALL_PROXY"',
             "bash",
-            str(SSH / "createuser/session-proxy.bash"),
+            str(SESSION_PROXY),
         ],
         env={},
         capture_output=True,
@@ -207,7 +208,7 @@ def test_missing_session_proxy_preserves_system_configuration():
             "-c",
             'source "$1"; printf "%s" "$http_proxy"',
             "bash",
-            str(SSH / "createuser/session-proxy.bash"),
+            str(SESSION_PROXY),
         ],
         env=environment,
         capture_output=True,

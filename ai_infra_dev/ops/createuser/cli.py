@@ -1,25 +1,26 @@
-#!/usr/bin/env python3
 """通过 Ansible 批量管理 Linux 用户及 SSH 密钥；默认仅输出 plan，不连接远端。"""
+
+from __future__ import annotations
 
 import argparse
 import json
+from pathlib import Path
 import shlex
 import subprocess
-import sys
 import tempfile
-from pathlib import Path
 from typing import Optional
 
-SCRIPT_DIR = Path(__file__).resolve().parent
-sys.path[:0] = [str(SCRIPT_DIR.parent), str(SCRIPT_DIR.parents[1])]
-from ssh_hosts import build_inventory, load_targets
-from bootstrap import ensure_root_access
 from ai_infra_dev.common.config import (
     ARM64_TOOL_PLATFORM,
     INTERNET_ACCESS_GROUPS,
     devtools_data_root,
 )
 from ai_infra_dev.common.remote import devtools_command
+from ai_infra_dev.common.ssh_hosts import build_inventory, load_targets
+
+from .bootstrap import ensure_root_access
+
+ASSETS_DIR = Path(__file__).resolve().parent
 
 
 def _managed_user(public_key: Path) -> dict:
@@ -78,22 +79,6 @@ def describe_plan(plan, mode):
     }
 
 
-def parse_args():
-    parser = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
-    parser.add_argument("--group", action="append", required=True)
-    parser.add_argument("--host-glob", action="append")
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--apply", action="store_true")
-    mode.add_argument("--check", action="store_true")
-    parser.add_argument("--workers", type=int, default=5)
-    args = parser.parse_args()
-    if args.workers < 1:
-        parser.error("workers must be positive")
-    return args
-
-
 def host_variables(target):
     private_key = str(Path(target["public_key"]).with_suffix(""))
     return {
@@ -130,7 +115,7 @@ def run_playbook(plan, args, *, socat_source: Optional[Path]):
             "ansible-playbook",
             "-i",
             str(inventory),
-            str(SCRIPT_DIR / "createuser.yml"),
+            str(ASSETS_DIR / "createuser.yml"),
             "--forks",
             str(args.workers),
         ]
@@ -139,25 +124,34 @@ def run_playbook(plan, args, *, socat_source: Optional[Path]):
         return subprocess.run(command, check=False).returncode
 
 
-def main():
-    args = parse_args()
-    try:
-        plan = build_plan(load_targets(args))
-        mode = "apply" if args.apply else "check" if args.check else "plan"
-        print(
-            json.dumps(describe_plan(plan, mode), ensure_ascii=False, indent=2),
-            flush=True,
-        )
-        if not args.apply and not args.check:
-            return 0
-        socat_source = _local_socat_source(plan)
-        for target in plan:
-            ensure_root_access(target, check=args.check)
-        return run_playbook(plan, args, socat_source=socat_source)
-    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
-        print("Error: " + str(exc), file=sys.stderr)
-        return 1
+def register(subparsers) -> None:
+    parser = subparsers.add_parser(
+        "createuser",
+        help="通过 Ansible 批量管理服务器账号、SSH 密钥与代理配置",
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument("--group", action="append", required=True)
+    parser.add_argument("--host-glob", action="append")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--apply", action="store_true")
+    mode.add_argument("--check", action="store_true")
+    parser.add_argument("--workers", type=int, default=5)
+    parser.set_defaults(handler=execute)
 
 
-if __name__ == "__main__":
-    sys.exit(main())
+def execute(args: argparse.Namespace) -> int:
+    if args.workers < 1:
+        raise ValueError("workers must be positive")
+    plan = build_plan(load_targets(args))
+    mode = "apply" if args.apply else "check" if args.check else "plan"
+    print(
+        json.dumps(describe_plan(plan, mode), ensure_ascii=False, indent=2),
+        flush=True,
+    )
+    if not args.apply and not args.check:
+        return 0
+    socat_source = _local_socat_source(plan)
+    for target in plan:
+        ensure_root_access(target, check=args.check)
+    return run_playbook(plan, args, socat_source=socat_source)

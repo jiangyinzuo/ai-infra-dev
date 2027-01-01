@@ -4,8 +4,9 @@ import getpass
 from pathlib import Path
 import subprocess
 
-from ssh_auth import copy_key, ssh_environment
-from ssh_config import host_passwords
+from ai_infra_dev.common.ssh_config import host_passwords
+
+from .ssh_auth import copy_key, ssh_environment
 
 
 def ensure_root_access(target, check=False):

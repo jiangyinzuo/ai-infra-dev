@@ -1,14 +1,110 @@
+"""Tests for remote createuser helper payloads (home_plan and ssh_selinux)."""
+
 import errno
 from pathlib import Path
 import re
 import subprocess
-import sys
 from types import SimpleNamespace
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import ssh_selinux
+from ai_infra_dev.common import home_plan
+from ai_infra_dev.ops.createuser import ssh_selinux
+
+
+@pytest.fixture
+def disks(tmp_path, monkeypatch):
+    paths = [tmp_path / name for name in ("home", "data", "data3")]
+    for path in paths:
+        path.mkdir()
+    monkeypatch.setattr(home_plan, "CANDIDATES", tuple(map(str, paths)))
+    monkeypatch.setattr(
+        home_plan.pwd, "getpwnam", lambda name: (_ for _ in ()).throw(KeyError(name))
+    )
+    free = {
+        path: (index + 1) * home_plan.HOME_MIN_FREE for index, path in enumerate(paths)
+    }
+    monkeypatch.setattr(home_plan, "available", lambda path: free[path])
+    return paths, free
+
+
+def test_new_user_selects_largest_existing_directory(disks):
+    paths, _ = disks
+    assert home_plan.plan_home("jiangyinzuo") == {
+        "home": str(paths[2] / "jiangyinzuo"),
+        "move": False,
+    }
+
+
+def test_low_space_and_existing_destination_rejected(disks):
+    paths, free = disks
+    (paths[2] / "jiangyinzuo").mkdir()
+    with pytest.raises(ValueError, match="已存在"):
+        home_plan.plan_home("jiangyinzuo")
+    for path in paths:
+        free[path] = home_plan.HOME_MIN_FREE - 1
+    with pytest.raises(ValueError, match="不足 40 GiB"):
+        home_plan.plan_home("jiangyinzuo")
+
+
+def test_existing_home_with_space_stays_put(disks, monkeypatch):
+    paths, free = disks
+    current = paths[0] / "jiangyinzuo"
+    current.mkdir()
+    free[current] = home_plan.HOME_MIN_FREE
+    monkeypatch.setattr(
+        home_plan.pwd, "getpwnam", lambda name: SimpleNamespace(pw_dir=str(current))
+    )
+    assert home_plan.plan_home("jiangyinzuo") == {"home": str(current), "move": False}
+
+
+def test_same_filesystem_cannot_resolve_low_space(disks, monkeypatch):
+    paths, free = disks
+    current = paths[0] / "jiangyinzuo"
+    current.mkdir()
+    free[current] = home_plan.HOME_MIN_FREE - 1
+    monkeypatch.setattr(
+        home_plan.pwd,
+        "getpwnam",
+        lambda name: SimpleNamespace(pw_dir=str(current), pw_uid=current.stat().st_uid),
+    )
+    with pytest.raises(ValueError, match="其他.*文件系统"):
+        home_plan.plan_home("jiangyinzuo")
+
+
+def test_cross_disk_migration_requires_room_for_home(disks, monkeypatch):
+    paths, free = disks
+    current = paths[0] / "jiangyinzuo"
+    current.mkdir()
+    free[current] = 1
+    monkeypatch.setattr(
+        home_plan.pwd,
+        "getpwnam",
+        lambda name: SimpleNamespace(pw_dir=str(current), pw_uid=999999),
+    )
+    original_stat = Path.stat
+
+    def stat(path, *args, **kwargs):
+        value = original_stat(path, *args, **kwargs)
+        return SimpleNamespace(st_uid=999999, st_dev=-1) if path == current else value
+
+    monkeypatch.setattr(Path, "stat", stat)
+    monkeypatch.setattr(Path, "is_dir", lambda path: True)
+    monkeypatch.setattr(Path, "is_symlink", lambda path: False)
+    monkeypatch.setattr(
+        home_plan.subprocess,
+        "check_output",
+        lambda *a, **k: str(home_plan.HOME_MIN_FREE),
+    )
+    assert home_plan.plan_home("jiangyinzuo") == {
+        "home": str(paths[2] / "jiangyinzuo"),
+        "move": True,
+    }
+    free[paths[2]] = home_plan.HOME_MIN_FREE
+    free[paths[1]] = home_plan.HOME_MIN_FREE
+    free[paths[0]] = home_plan.HOME_MIN_FREE
+    with pytest.raises(ValueError, match="保留 40 GiB"):
+        home_plan.plan_home("jiangyinzuo")
 
 
 @pytest.fixture
@@ -50,7 +146,11 @@ def selinux(tmp_path, monkeypatch):
         return subprocess.CompletedProcess(argv, 0, stdout)
 
     monkeypatch.setattr(ssh_selinux.os, "getxattr", getxattr)
-    monkeypatch.setattr(ssh_selinux.shutil, "which", lambda tool: None if tool in state.missing else tool)
+    monkeypatch.setattr(
+        ssh_selinux.shutil,
+        "which",
+        lambda tool: None if tool in state.missing else tool,
+    )
     monkeypatch.setattr(ssh_selinux.subprocess, "run", run)
     return state
 

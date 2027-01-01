@@ -1,6 +1,7 @@
 """SSH 公钥安装共用的密码认证和客户端适配。"""
 
 from __future__ import annotations
+
 from contextlib import contextmanager
 import os
 from pathlib import Path
@@ -8,6 +9,7 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+from typing import Optional
 
 
 @contextmanager
@@ -27,7 +29,7 @@ def ssh_environment(executable: str):
 
 
 @contextmanager
-def authentication_command(command: list[str], password: str | None):
+def authentication_command(command: list[str], password: Optional[str]):
     """预览和执行共用命令构造；密码只通过继承的文件描述符传递。"""
     if password is None:
         yield command, ()
@@ -43,7 +45,7 @@ def authentication_command(command: list[str], password: str | None):
 
 def copy_key(
     command: list[str],
-    password: str | None,
+    password: Optional[str],
     environment: dict[str, str],
     timeout: float,
 ) -> int:

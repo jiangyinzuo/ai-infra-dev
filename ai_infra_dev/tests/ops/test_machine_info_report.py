@@ -1,15 +1,11 @@
+"""Tests for machine-info CSV merge and Markdown report output."""
+
 import csv
-import importlib.util
-from pathlib import Path
-import sys
 
 import pytest
 
-SPEC = importlib.util.spec_from_file_location(
-    "machine_info_output", Path(__file__).resolve().parents[1] / "machine-info.py"
-)
-CLI = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(CLI)
+from ai_infra_dev.cli import main as cli_main
+from ai_infra_dev.ops.machine_info import cli as CLI
 
 
 def machine(host, os_name):
@@ -46,9 +42,8 @@ def report(machines):
 
 def test_partial_reports_upsert_hosts_and_preserve_previous_os(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    output_dir = tmp_path / "machine-info"
-    output_dir.mkdir()
-    monkeypatch.setattr(CLI, "SCRIPT_DIR", output_dir)
+    monkeypatch.setenv("DEVTOOLS_DATA_DIR", str(tmp_path / "devtools"))
+    output_dir = tmp_path / "devtools/machine-info"
     known = machine("two", "Keep OS")
     known["npu"].update(platform="a3", hdk_version="26.1.0", status="ok")
     CLI.write_reports(report([machine("one", "Old OS"), known]))
@@ -102,13 +97,15 @@ def test_partial_reports_upsert_hosts_and_preserve_previous_os(tmp_path, monkeyp
 def test_legacy_csv_upgrade_retains_unqueried_and_failed_rows(
     tmp_path, monkeypatch, platform
 ):
-    monkeypatch.setattr(CLI, "SCRIPT_DIR", tmp_path)
-    path = tmp_path / "machines-output.csv"
+    output_dir = tmp_path / "machine-info"
+    output_dir.mkdir()
+    monkeypatch.setenv("DEVTOOLS_DATA_DIR", str(tmp_path))
+    path = output_dir / "machines-output.csv"
     column = ",NPUPlatform" if platform else ""
     suffix = f",{platform}" if platform else ""
     path.write_text(
         f'Host,OS,Arch{column}\nold,"OS, legacy",x86_64{suffix}\n'
-        f"failed,Keep,aarch64{suffix}\n"
+        + f"failed,Keep,aarch64{suffix}\n"
     )
     CLI.write_reports(report([{"host": "failed", "group": "lab", "error": "offline"}]))
     with path.open(newline="") as stream:
@@ -135,7 +132,8 @@ def test_legacy_csv_upgrade_retains_unqueried_and_failed_rows(
 def test_npu_merge_preserves_known_on_failure_and_updates_supported_unknown(
     tmp_path, monkeypatch
 ):
-    monkeypatch.setattr(CLI, "SCRIPT_DIR", tmp_path)
+    monkeypatch.setenv("DEVTOOLS_DATA_DIR", str(tmp_path))
+    output_dir = tmp_path / "machine-info"
     record = machine("one", "Linux")
     record["npu"] = {
         "platform": "a3",
@@ -146,7 +144,7 @@ def test_npu_merge_preserves_known_on_failure_and_updates_supported_unknown(
         "errors": [],
     }
     CLI.write_reports(report([record]))
-    text = (tmp_path / "machines-output.md").read_text()
+    text = (output_dir / "machines-output.md").read_text()
     assert "| NPU platform | HDK version | NPU model / evidence |" in text
     assert "| a3 | 26.1.0 | Ascend 910C;" in text
     assert "\\| 0 Ascend 910C \\| OK \\|" in text
@@ -159,7 +157,7 @@ def test_npu_merge_preserves_known_on_failure_and_updates_supported_unknown(
         record["os"]["pretty_name"] = None
         record["arch"] = None
         CLI.write_reports(report([record]))
-        with (tmp_path / "machines-output.csv").open(newline="") as stream:
+        with (output_dir / "machines-output.csv").open(newline="") as stream:
             assert list(csv.DictReader(stream)) == [
                 {
                     "Host": "one",
@@ -171,24 +169,24 @@ def test_npu_merge_preserves_known_on_failure_and_updates_supported_unknown(
             ]
     record["npu"].update(platform="unknown", status="failed", hdk_version="26.3.0.B050")
     CLI.write_reports(report([record]))
-    with (tmp_path / "machines-output.csv").open(newline="") as stream:
+    with (output_dir / "machines-output.csv").open(newline="") as stream:
         row = next(csv.DictReader(stream))
         assert row["NPUPlatform"] == "a3"
         assert row["HDKVersion"] == "26.3.0.B050"
     record["npu"].update(platform="unknown", status="ok", models=["910B"])
     CLI.write_reports(report([record]))
-    with (tmp_path / "machines-output.csv").open(newline="") as stream:
+    with (output_dir / "machines-output.csv").open(newline="") as stream:
         assert next(csv.DictReader(stream))["NPUPlatform"] == "unknown"
 
 
-def test_main_prints_saved_report_paths(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(CLI, "SCRIPT_DIR", tmp_path)
+def test_cli_prints_saved_report_paths(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("DEVTOOLS_DATA_DIR", str(tmp_path))
     monkeypatch.setattr(CLI, "load_targets", lambda args: [])
     monkeypatch.setattr(CLI, "collect_all", lambda targets, args: [])
-    monkeypatch.setattr(sys, "argv", ["machine-info.py"])
 
-    assert CLI.main() == 0
+    assert cli_main(["machine-info"]) == 0
+    output_dir = tmp_path / "machine-info"
     assert capsys.readouterr().out == (
-        f"已保存到 {tmp_path / 'machines-output.md'} "
-        f"和 {tmp_path / 'machines-output.csv'}\n"
+        f"已保存到 {output_dir / 'machines-output.md'} "
+        + f"和 {output_dir / 'machines-output.csv'}\n"
     )

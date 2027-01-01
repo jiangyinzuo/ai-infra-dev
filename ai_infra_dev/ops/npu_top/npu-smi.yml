@@ -20,7 +20,7 @@
       ansible.builtin.command:
         argv:
           - "{{ ansible_playbook_python }}"
-          - "{{ playbook_dir }}/npu_smi_summary.py"
+          - "{{ playbook_dir }}/../../common/npu_smi_summary.py"
           - --json
         stdin: "{{ npu_smi_result.stdout }}"
       delegate_to: localhost
@@ -63,7 +63,7 @@
       ansible.builtin.command:
         argv:
           - "{{ ansible_playbook_python }}"
-          - "{{ playbook_dir }}/npu_smi_summary.py"
+          - "{{ playbook_dir }}/../../common/npu_smi_summary.py"
           - --rank
         stdin: >-
           {{ dict(ansible_play_hosts_all | zip(ansible_play_hosts_all | map('extract', hostvars, 'npu_summary'))) | to_json }}

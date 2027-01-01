@@ -1,30 +1,29 @@
-#!/usr/bin/env python3
 """Huawei iBMC Redfish CLI helper (proxy-free).
 
 Supports querying system power/health/POST state, reading recent SEL entries,
 triggering PowerCycle/ForcePowerCycle (optionally waiting for SSH recovery),
 and capturing a KVM screenshot.
-
-Never hardcode credentials here; use an SSH config entry, CLI flags, or
-enter the password interactively.
 """
+
+from __future__ import annotations
 
 import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor
-import http.client
 import getpass
+import http.client
 import json
 import os
 from pathlib import Path
 import ssl
-import re
-import shlex
 import subprocess
 import sys
-import time
 import threading
+import time
 from typing import Any, Dict, List, Optional
+
+from ai_infra_dev.common.remote import ssh_arguments
+from ai_infra_dev.common.ssh_config import parse_single_value, read_ssh_hosts
 
 DEFAULT_SSH_CONFIG = Path.home() / ".ssh" / "config"
 
@@ -70,10 +69,10 @@ def confirm_reset(reset_type: str, target: str, bmc_host: str) -> bool:
     title, risk = RESET_DESCRIPTIONS[reset_type]
     label = f"{target} (BMC: {bmc_host})" if target != bmc_host else bmc_host
     print(
-        f"即将执行 BMC 电源操作:\n"
-        f"  目标机器: {label}\n"
-        f"  操作类型: {reset_type} — {title}\n"
-        f"  风险提示: {risk}",
+        "即将执行 BMC 电源操作:\n"
+        + f"  目标机器: {label}\n"
+        + f"  操作类型: {reset_type} — {title}\n"
+        + f"  风险提示: {risk}",
         flush=True,
     )
     reply = input("确认执行该操作？请输入 y/yes 继续 [y/N]: ").strip()
@@ -278,47 +277,9 @@ class BMCClient:
         return len(data)
 
 
-def _parse_single_value(raw: str, field: str) -> str:
-    try:
-        values = shlex.split(raw, comments=True)
-    except ValueError as exc:
-        raise RuntimeError(f"Invalid quoting in {field}: {exc}") from exc
-    if len(values) != 1:
-        raise RuntimeError(f"{field} must be a single value (quote if needed)")
-    return values[0]
-
-
-def _read_ssh_hosts(config_path: Path) -> dict[str, dict[str, str]]:
-    """Read the first explicit Host block per alias without expanding patterns."""
-    hosts: dict[str, dict[str, str]] = {}
-    if not config_path.is_file():
-        return hosts
-    entry: Optional[dict[str, str]] = None
-    with config_path.open(encoding="utf-8-sig") as config:
-        for raw_line in config:
-            line = raw_line.strip()
-            if not line or line.startswith("#"):
-                continue
-            line = re.sub(r"^(\w+)\s*=\s*", r"\1 ", line)
-            parts = line.split(None, 1)
-            if len(parts) != 2:
-                continue
-            key, value = parts[0].lower(), parts[1]
-            if key == "host":
-                entry = {}
-                for alias in shlex.split(value, comments=True):
-                    if not any(char in alias for char in "*?!["):
-                        hosts.setdefault(alias, entry)
-            elif key == "match":
-                entry = None
-            elif entry is not None and key in {
-                "bmchost",
-                "hostname",
-                "user",
-                "password",
-            }:
-                entry.setdefault(key, value)
-    return hosts
+def _first_value(entry: dict[str, list[str]], field: str) -> Optional[str]:
+    values = entry.get(field)
+    return values[0] if values else None
 
 
 def resolve_target(
@@ -328,7 +289,11 @@ def resolve_target(
     ssh_config: Path,
 ) -> tuple[str, str, str, Optional[str]]:
     """Resolve the BMC endpoint, credentials, and optional SSH recovery alias."""
-    hosts = _read_ssh_hosts(ssh_config)
+    hosts = read_ssh_hosts(
+        ssh_config,
+        fields=("bmchost", "hostname", "user", "password"),
+        missing_ok=True,
+    )
     entry = hosts.get(target)
     if entry is None:
         user = DEFAULT_USER if arg_user is None else arg_user
@@ -336,33 +301,37 @@ def resolve_target(
 
     ssh_alias = None
     bmc_alias = target
-    if "bmchost" in entry:
+    raw_bmc = _first_value(entry, "bmchost")
+    if raw_bmc is not None:
         ssh_alias = target
-        bmc_alias = _parse_single_value(entry["bmchost"], "BMCHost")
+        bmc_alias = parse_single_value(raw_bmc, "BMCHost")
         entry = hosts.get(bmc_alias)
         if entry is None:
             raise RuntimeError(
                 f"BMCHost '{bmc_alias}' for '{target}' not found in {ssh_config}"
             )
     elif not any(
-        "bmchost" in host and _parse_single_value(host["bmchost"], "BMCHost") == target
+        _first_value(host, "bmchost") is not None
+        and parse_single_value(_first_value(host, "bmchost") or "", "BMCHost") == target
         for host in hosts.values()
     ):
         raise RuntimeError(f"Host '{target}' in {ssh_config} has no BMCHost configured")
 
-    if "hostname" not in entry:
+    raw_hostname = _first_value(entry, "hostname")
+    if raw_hostname is None:
         raise RuntimeError(
             f"BMC Host '{bmc_alias}' in {ssh_config} has no HostName configured"
         )
-    bmc_host = _parse_single_value(entry["hostname"], "HostName")
+    bmc_host = parse_single_value(raw_hostname, "HostName")
     user = arg_user
     if user is None:
+        raw_user = _first_value(entry, "user")
         user = (
-            _parse_single_value(entry["user"], "User")
-            if "user" in entry
+            parse_single_value(raw_user, "User")
+            if raw_user is not None
             else DEFAULT_USER
         )
-    password = resolve_password(arg_password, entry.get("password"))
+    password = resolve_password(arg_password, _first_value(entry, "password"))
     return bmc_host, user, password, ssh_alias
 
 
@@ -375,15 +344,23 @@ def resolve_password(
     if env_password is not None:
         return env_password
     if configured_password is not None:
-        return _parse_single_value(configured_password, "Password")
+        return parse_single_value(configured_password, "Password")
     if sys.stdin.isatty():
         return getpass.getpass("BMC password: ")
     raise RuntimeError("Missing password: pass --password or set BMC_PASSWORD")
 
 
+def _ssh_probe_command(
+    ssh_host: str, remote_command: str, ssh_bin: Optional[str]
+) -> list[str]:
+    if ssh_bin:
+        return [ssh_bin, ssh_host, remote_command]
+    return ssh_arguments(ssh_host, remote_command, tty=False)
+
+
 def wait_for_ssh(
     ssh_host: str,
-    ssh_bin: str,
+    ssh_bin: Optional[str],
     timeout: int,
     interval: int,
     initial_delay: int,
@@ -395,7 +372,7 @@ def wait_for_ssh(
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         probe = subprocess.run(
-            [ssh_bin, ssh_host, "uptime"],
+            _ssh_probe_command(ssh_host, "uptime", ssh_bin),
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             timeout=20,
@@ -404,22 +381,27 @@ def wait_for_ssh(
         if probe.returncode == 0:
             print(f"{ssh_host} is up at {time.strftime('%H:%M:%S')}", flush=True)
             if check_npu:
-                subprocess.run([ssh_bin, ssh_host, "uptime; npu-smi info"], check=False)
+                subprocess.run(
+                    _ssh_probe_command(ssh_host, "uptime; npu-smi info", ssh_bin),
+                    check=False,
+                )
             return 0
         time.sleep(interval)
     print(f"Timed out waiting for {ssh_host} after {timeout}s", file=sys.stderr)
     return 1
 
 
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+def register(subparsers) -> None:
+    parser = subparsers.add_parser(
+        "bmc",
+        help="华为 iBMC Redfish 管理（电源/状态/SEL/KVM 截图）",
         description=(
             "Huawei iBMC CLI based on the DMTF Redfish REST protocol "
             + "(/redfish/v1/* over HTTPS, bypassing HTTP proxies; "
             + "screenshot uses Huawei iBMC OEM extensions)."
         ),
         epilog=(
-            "Note: This script only wraps common BMC operations. For additional "
+            "Note: This command only wraps common BMC operations. For additional "
             + "capabilities, explore the self-describing Redfish tree starting at "
             + "https://<BMC_HOST>/redfish/v1/ (follow @odata.id, Actions, and Oem.Huawei) "
             + "or use iBMC SSH CLI (ipmcget/ipmcset)."
@@ -450,7 +432,7 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"SSH config path for BMCHost and BMC credentials (default: {DEFAULT_SSH_CONFIG})",
     )
 
-    sub = parser.add_subparsers(dest="command", required=True)
+    sub = parser.add_subparsers(dest="bmc_action", required=True)
 
     sub.add_parser(
         "status",
@@ -488,8 +470,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     reset_p.add_argument(
         "--ssh-bin",
-        default="ssh2",
-        help="SSH command for --wait-ssh (default: ssh2)",
+        default=None,
+        help="Override SSH command for --wait-ssh (default: repo ssh/ssh2)",
     )
     reset_p.add_argument(
         "--wait-timeout",
@@ -530,23 +512,19 @@ def build_parser() -> argparse.ArgumentParser:
         default=3.0,
         help="Seconds to wait after triggering capture (default: 3.0)",
     )
-    return parser
+    parser.set_defaults(handler=execute)
 
 
-def main(argv: Optional[List[str]] = None) -> int:
-    parser = build_parser()
-    args = parser.parse_args(argv)
-    client: Optional[BMCClient] = None
+def execute(args: argparse.Namespace) -> int:
+    bmc_host, user, password, ssh_alias = resolve_target(
+        args.host,
+        args.user,
+        args.password,
+        args.ssh_config,
+    )
+    client = BMCClient(bmc_host, user, password, timeout=args.timeout)
     try:
-        bmc_host, user, password, ssh_alias = resolve_target(
-            args.host,
-            args.user,
-            args.password,
-            args.ssh_config,
-        )
-        client = BMCClient(bmc_host, user, password, timeout=args.timeout)
-
-        if args.command == "status":
+        if args.bmc_action == "status":
             print(
                 json.dumps(client.system_summary(), indent=2, ensure_ascii=False),
                 flush=True,
@@ -555,17 +533,17 @@ def main(argv: Optional[List[str]] = None) -> int:
                 print(json.dumps(npu, ensure_ascii=False), flush=True)
             return 0
 
-        if args.command == "sel":
+        if args.bmc_action == "sel":
             for entry in client.iter_recent_sel(args.count):
                 print(json.dumps(entry, ensure_ascii=False), flush=True)
             return 0
 
-        if args.command == "screenshot":
+        if args.bmc_action == "screenshot":
             size = client.capture_screenshot(Path(args.output), wait_seconds=args.wait)
             print(f"Saved {size} bytes to {args.output}")
             return 0
 
-        if args.command == "reset":
+        if args.bmc_action == "reset":
             wait_target = None
             if args.wait_ssh is not None:
                 wait_target = args.wait_ssh or ssh_alias
@@ -588,14 +566,6 @@ def main(argv: Optional[List[str]] = None) -> int:
                     check_npu=not args.no_npu_check,
                 )
             return 0
-    except (RuntimeError, OSError, ValueError) as exc:
-        print(f"Error: {exc}", file=sys.stderr)
-        return 1
     finally:
-        if client is not None:
-            client.close()
+        client.close()
     return 1
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

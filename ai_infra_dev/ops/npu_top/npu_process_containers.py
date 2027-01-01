@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """将 npu-smi 可见宿主机 PID 关联到 Docker 容器；只读，不进入容器。
 
 只覆盖 npu-smi 报告的进程；无 cgroup 容器 ID 时显示未识别，不断言为宿主机进程。
@@ -103,7 +102,7 @@ def container_lines(text):
         chip = row["chip"] if row["chip"] is not None else "—"
         lines.append(
             f"{row['npu']} / {chip} / {row['pid']} / {row['name']} / "
-            f"{owners[row['pid']]} / {row['memory']}"
+            + f"{owners[row['pid']]} / {row['memory']}"
         )
     if not records:
         lines.append("npu-smi 未报告可见进程")

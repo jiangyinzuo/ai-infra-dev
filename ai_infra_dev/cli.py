@@ -8,6 +8,10 @@ from . import hints, repo
 from .common.command_errors import run_with_errors
 from .host import binaries, checkhealth, images, models, sync_all
 from .host.containers import interface as containers
+from .ops import bmc, proxy_test
+from .ops.createuser import cli as createuser
+from .ops.machine_info import cli as machine_info
+from .ops.npu_top import cli as npu_top
 
 _PY311_SUBCOMMANDS = (
     ("experiment", "自动选镜像并准备运行实验；跑前检查与预览用 inspect --config（需要 Python >= 3.11）"),
@@ -24,7 +28,13 @@ class HelpOnEmptyParser(argparse.ArgumentParser):
     def parse_args(self, args=None, namespace=None):
         if args is None:
             args = sys.argv[1:]
-        return super().parse_args(args, namespace)
+        parsed, extra = self.parse_known_args(args, namespace)
+        if extra:
+            if getattr(parsed, "accepts_extra_args", False):
+                parsed.extra_args = extra
+            else:
+                self.error("unrecognized arguments: " + " ".join(extra))
+        return parsed
 
     def _requires_arguments(self):
         return any(action.required for action in self._actions) or any(
@@ -58,6 +68,11 @@ def build_parser() -> argparse.ArgumentParser:
     models.register(commands)
     checkhealth.register(commands)
     images.register(commands)
+    proxy_test.register(commands)
+    bmc.register(commands)
+    npu_top.register(commands)
+    machine_info.register(commands)
+    createuser.register(commands)
     if sys.version_info >= (3, 11):
         from .dev import cli as dev_cli
 

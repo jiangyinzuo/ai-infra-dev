@@ -1,20 +1,26 @@
-#!/usr/bin/env python3
-"""Test an HTTP CONNECT proxy against GitHub endpoints."""
+"""测试 HTTP CONNECT 代理是否能访问 GitHub SSH/HTTPS 端点。"""
 
 from __future__ import annotations
 
 import argparse
 import base64
+from dataclasses import dataclass
+from html import unescape
 import http.client
 import os
 import re
 import socket
-import sys
-from dataclasses import dataclass
-from html import unescape
-from urllib.parse import unquote, urlsplit
+from typing import Optional
+
+from ai_infra_dev.common.http_proxy import parse_proxy as _parse_proxy_url
+from ai_infra_dev.common.remote import (
+    add_host_argument,
+    is_remote_host,
+    run_remote_cli,
+)
 
 DEFAULT_TARGETS = ("ssh.github.com:443", "github.com:443")
+DEFAULT_TIMEOUT = 5.0
 MAX_ERROR_BODY = 400
 CONNECT_HINTS = {
     400: "代理端口可达，但代理拒绝 CONNECT。优先核对代理主机、端口、协议和允许的目标。",
@@ -29,7 +35,7 @@ CONNECT_HINTS = {
 class Proxy:
     host: str
     port: int
-    authorization: str | None
+    authorization: Optional[str]
 
 
 @dataclass(frozen=True)
@@ -40,28 +46,16 @@ class Target:
 
 def parse_proxy(value: str) -> Proxy:
     try:
-        parsed = urlsplit(value)
-        if (
-            parsed.scheme != "http"
-            or not parsed.hostname
-            or parsed.path not in ("", "/")
-            or parsed.query
-            or parsed.fragment
-        ):
-            raise ValueError
-        port = parsed.port or 80
-        username = unquote(parsed.username or "")
-        password = unquote(parsed.password or "")
-        if ":" in username or any(char in username + password for char in "\r\n\0"):
-            raise ValueError
-        authorization = None
-        if parsed.username is not None:
-            credentials = f"{username}:{password}".encode("utf-8")
-            authorization = base64.b64encode(credentials).decode("ascii")
-        return Proxy(parsed.hostname, port, authorization)
-    except (TypeError, ValueError):
+        host, port, credentials = _parse_proxy_url(value)
+    except ValueError:
         example_url = "http://user:password@proxy.example:8080"
         raise ValueError(f"代理必须是有效的 HTTP URL，例如 {example_url}") from None
+    authorization = (
+        base64.b64encode(credentials.encode("utf-8")).decode("ascii")
+        if credentials is not None
+        else None
+    )
+    return Proxy(host, port, authorization)
 
 
 def parse_target(value: str) -> Target:
@@ -187,14 +181,17 @@ def check_connect(proxy: Proxy, target: Target, timeout: float) -> bool:
         connection.close()
 
 
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        description="测试 HTTP CONNECT 代理是否能访问 GitHub SSH/HTTPS 端点。"
+def register(subparsers) -> None:
+    parser = subparsers.add_parser(
+        "proxy-test",
+        help="测试 HTTP CONNECT 代理到 GitHub 端点的连通性",
+        description="测试 HTTP CONNECT 代理是否能访问 GitHub SSH/HTTPS 端点。",
     )
+    add_host_argument(parser)
     parser.add_argument(
         "--proxy",
-        default=os.environ.get("DEVTOOLS_HTTP_PROXY"),
-        help="HTTP 代理 URL，默认读取 DEVTOOLS_HTTP_PROXY",
+        default=None,
+        help="HTTP 代理 URL，默认读取执行主机上的 DEVTOOLS_HTTP_PROXY",
     )
     parser.add_argument(
         "--target",
@@ -205,28 +202,32 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--timeout",
         type=float,
-        default=5.0,
+        default=DEFAULT_TIMEOUT,
         help="每次连接和读取的超时时间，默认 5 秒",
     )
-    return parser
+    parser.set_defaults(handler=execute)
 
 
-def main() -> int:
-    parser = build_parser()
-    args = parser.parse_args()
-    if not args.proxy:
-        parser.error("未设置 DEVTOOLS_HTTP_PROXY，请使用 --proxy 或导出环境变量")
+def execute(args: argparse.Namespace) -> int:
     if args.timeout <= 0:
-        parser.error("--timeout 必须大于 0")
+        raise ValueError("--timeout 必须大于 0")
+    targets = [parse_target(value) for value in (args.target or DEFAULT_TARGETS)]
+    if is_remote_host(args.host):
+        forwarded = ["proxy-test"]
+        if args.proxy:
+            forwarded += ["--proxy", args.proxy]
+        for value in args.target or ():
+            forwarded += ["--target", value]
+        if args.timeout != DEFAULT_TIMEOUT:
+            forwarded += ["--timeout", str(args.timeout)]
+        return run_remote_cli(args.host, forwarded)
 
-    try:
-        proxy = parse_proxy(args.proxy)
-        targets = [parse_target(value) for value in (args.target or DEFAULT_TARGETS)]
-    except ValueError as error:
-        parser.error(str(error))
+    raw_proxy = args.proxy or os.environ.get("DEVTOOLS_HTTP_PROXY")
+    if not raw_proxy:
+        raise ValueError("未设置 DEVTOOLS_HTTP_PROXY，请使用 --proxy 或导出环境变量")
+    proxy = parse_proxy(raw_proxy)
 
     auth = "yes" if proxy.authorization is not None else "no"
-    print("(请在远程服务器执行)")
     print("定位思路：")
     print("  1. 先测代理 TCP，区分代理地址不可达和 HTTP 请求被拒绝。")
     print("  2. 再测 CONNECT，确认代理是否允许访问目标端口。")
@@ -246,7 +247,3 @@ def main() -> int:
 
     print(f"结果：{'通过' if passed else '失败'}")
     return 0 if passed else 1
-
-
-if __name__ == "__main__":
-    sys.exit(main())

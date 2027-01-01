@@ -1,30 +1,22 @@
-"""Offline smoke tests: python3 -m pytest -q ssh/machine-info/smoketest"""
+"""Offline tests for machine_probe, ssh_hosts inventory, and machine-info collection."""
 
 import argparse
-import importlib.util
 import json
 from pathlib import Path
-import subprocess
+import shlex
 import shutil
+import subprocess
 import sys
 from unittest.mock import patch
 
 import pytest
 
-
-ROOT = Path(__file__).resolve().parents[1]
-
-
-def load_module(name, filename):
-    spec = importlib.util.spec_from_file_location(name, ROOT / filename)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-CLI = load_module("machine_info", "machine-info.py")
-sys.path[:0] = [str(ROOT.parent), str(ROOT.parents[1])]
 from ai_infra_dev.common import machine_probe as PROBE
+from ai_infra_dev.common import ssh_hosts
+from ai_infra_dev.common.remote import SSH_DIR
+from ai_infra_dev.ops.machine_info import cli as CLI
+
+FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 
 
 @pytest.mark.parametrize(
@@ -32,11 +24,7 @@ from ai_infra_dev.common import machine_probe as PROBE
     [("0xD803", "a3"), ("0xD802", "a2"), ("0xD80A", "a5"), ("0xFFFF", "unknown")],
 )
 def test_npu_platform_from_board_pci_device_id(device, expected):
-    text = (
-        (ROOT / "smoketest/fixtures/npu-board-a3.txt")
-        .read_text()
-        .replace("0xD803", device)
-    )
+    text = (FIXTURES / "npu-board-a3.txt").read_text().replace("0xD803", device)
     with (
         patch.object(PROBE.shutil, "which", return_value="/bin/npu-smi"),
         patch.object(
@@ -59,7 +47,7 @@ def test_npu_platform_from_board_pci_device_id(device, expected):
 )
 def test_npu_platform_accepts_device_id_field(version, expected):
     text = (
-        (ROOT / "smoketest/fixtures/npu-board-a3.txt")
+        (FIXTURES / "npu-board-a3.txt")
         .read_text()
         .replace("PCI Device ID", "Device ID")
         .replace("0xD803", "0xD80A")
@@ -192,8 +180,6 @@ def test_inventory_filters_concrete_hosts_and_rejects_empty_selection(
     config.write_text(
         "Host lab-b lab-a\n User root\n# Host lab-disabled\nHost lab-*\n User root\nHost elsewhere\n User root\n"
     )
-    import ssh_hosts
-
     monkeypatch.setattr(ssh_hosts, "HOST_GROUPS", ("lab", "lianqiuhu"))
     args = argparse.Namespace(group=["lab"], host_glob=["*-a"])
     assert [target["host"] for target in CLI.load_targets(args)] == ["lab-a"]
@@ -208,14 +194,14 @@ def test_inventory_filters_concrete_hosts_and_rejects_empty_selection(
         CLI.load_targets(args)
 
 
-def test_npu_inventory_cli_uses_wsl_ssh_config(tmp_path, monkeypatch):
+def test_npu_inventory_uses_wsl_ssh_config(tmp_path, monkeypatch):
+    if shutil.which("ansible-inventory") is None:
+        pytest.skip("ansible-inventory is required")
     monkeypatch.setenv("HOME", str(tmp_path))
     ssh_dir = tmp_path / ".ssh"
     ssh_dir.mkdir()
     config = ssh_dir / "config"
     config.write_text("Host lianqiuhu-one suzhou-two\n User root\n")
-    import shlex
-    import ssh_hosts
 
     targets = ssh_hosts.load_targets(
         argparse.Namespace(group=["lianqiuhu", "suzhou"], host_glob=None)
@@ -235,7 +221,7 @@ def test_npu_inventory_cli_uses_wsl_ssh_config(tmp_path, monkeypatch):
     hosts = json.loads(resolved.stdout)["_meta"]["hostvars"]
     assert set(hosts) == {"lianqiuhu-one", "suzhou-two"}
     for host in hosts:
-        assert hosts[host]["ansible_ssh_executable"] == str(ROOT.parent / "ssh2")
+        assert hosts[host]["ansible_ssh_executable"] == str(SSH_DIR / "ssh2")
         assert shlex.split(hosts[host]["ansible_ssh_args"])[1] == str(config)
 
 
@@ -384,7 +370,7 @@ def test_playbook_collects_local_capacity_without_ssh(tmp_path):
             "ansible-playbook",
             "-i",
             str(inventory),
-            str(ROOT / "machine-info.yml"),
+            str(CLI.ASSETS_DIR / "machine-info.yml"),
             "-e",
             "@" + str(variables),
         ],

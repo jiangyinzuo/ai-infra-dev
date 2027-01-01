@@ -92,7 +92,16 @@ def container_exec_proxy_hint(args) -> str:
 
 def show(args) -> None:
     command = getattr(args, "command", None)
-    if command in ("checkhealth", "experiment", "aisbench"):
+    if command in (
+        "checkhealth",
+        "experiment",
+        "aisbench",
+        "proxy-test",
+        "bmc",
+        "npu-top",
+        "machine-info",
+        "createuser",
+    ):
         return
     if command == "containers" and getattr(args, "container_action", None) == "exec":
         return

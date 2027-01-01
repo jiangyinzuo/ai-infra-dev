@@ -26,7 +26,7 @@
         argv:
           - "{{ ansible_python_interpreter }}"
           - -c
-          - "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../../ai_infra_dev/common/npu_devices.py') }}"
+          - "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../../common/npu_devices.py') }}"
       register: npu_device_groups
       changed_when: false
       check_mode: false
@@ -45,7 +45,7 @@
         argv:
           - "{{ ansible_python_interpreter }}"
           - -c
-          - "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../../ai_infra_dev/common/home_plan.py') }}"
+          - "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../../common/home_plan.py') }}"
           - "{{ item.name }}"
       loop: "{{ managed_users }}"
       loop_control:
@@ -202,7 +202,7 @@
 
     - name: 配置 GitHub HTTP CONNECT 代理解析器
       ansible.builtin.copy:
-        src: ../../ai_infra_dev/common/http_proxy.py
+        src: ../../common/http_proxy.py
         dest: "{{ ansible_facts.getent_passwd[item.name][4] }}/.ssh/github-proxy.py"
         owner: "{{ item.name }}"
         group: "{{ ansible_facts.getent_passwd[item.name][2] }}"
@@ -238,7 +238,7 @@
     # 直连模式只使用 ssh.github.com:443。ssh2 不生成或透传 GIT_SSH_COMMAND，
     # 新容器也不由工具注入它，避免维护两套代理路径。
     # 已有会话/容器中的旧变量不会自动清除，需自行 unset 或重建；不修改用户原有变量。
-    # git-repo update --debug 的临时 Git SSH 调试设置保持不变。
+    # repo-update dev-env --debug 的临时 Git SSH 调试设置保持不变。
     - name: 配置 GitHub SSH Host，保留其他配置
       ansible.builtin.blockinfile:
         path: "{{ ansible_facts.getent_passwd[item.name][4] }}/.ssh/config"
