@@ -4,7 +4,6 @@ _devtools_dir=${DEVTOOLS_DATA_DIR:-$_devtools_dir}/openeuler24.03-lts-aarch64
 _devtools_path=$_devtools_dir
 for _devtools_bin in \
     "$_devtools_dir/bin" \
-    "$_devtools_dir/nvim-linux-arm64/bin" \
     "$_devtools_dir"/node-v*-linux-arm64/bin \
     "$_devtools_dir"/ripgrep-*-aarch64-unknown-linux-musl \
     "$_devtools_dir"/fd-v*-aarch64-unknown-linux-musl \

@@ -18,7 +18,9 @@ import time
 
 # Newer ARM64 releases require GLIBC_2.39; the target servers provide GLIBC_2.38.
 TREE_SITTER_TAG = "v0.25.10"
-_BINDFS_URL = "https://github.com/jiangyinzuo/ai-infra-dev/releases/download/0.0.1/bindfs"
+_BINDFS_URL = (
+    "https://github.com/jiangyinzuo/ai-infra-dev/releases/download/0.0.1/bindfs"
+)
 _BINDFS_SHA256 = "f74c4127450ab32629759cf56d61cddd900795032f73b951b7db59aa24e49f9c"
 _GITHUB_API = "https://api.github.com/"
 _METADATA_TIMEOUT = 60
@@ -335,7 +337,6 @@ class Downloader:
 
     def tasks(self):
         specs = [
-            ("neovim", "neovim/neovim", r"nvim-linux-arm64\.tar\.gz", "nightly", None),
             ("omp", "can1357/oh-my-pi", "omp-linux-arm64", "latest", "omp"),
             (
                 "gh",

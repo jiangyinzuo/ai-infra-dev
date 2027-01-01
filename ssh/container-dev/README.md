@@ -8,7 +8,7 @@
 
 各操作均支持 `--host HOST`；服务器本地执行时省略。WSL 更新仓库或解压时必须指定远程主机。使用 `--help` 查看选项，入口处加 `--no-hints` 可关闭后续步骤提示。
 
-`python3 ssh/container-dev checkhealth --host HOST` 快速只读检查两个 Git 仓库、bindfs/nvim/fzf 版本和插件目录数量，不输出插件清单、不联网、不 sudo；WARN 时退出 1。插件仅检查目录存在且非空，不代表版本或内容一致。
+`python3 ssh/container-dev checkhealth --host HOST` 快速只读检查两个 Git 仓库和 bindfs/nvim/fzf 版本，不联网、不 sudo；WARN 时退出 1。
 
 ## 发现模型
 
@@ -74,18 +74,16 @@ python3 ~/ai-infra-dev/ssh/container-dev git-repo update
 
 远程 CLI 在执行普通操作前会比较两端 `ai-infra-dev` 的 HEAD。若版本不一致，先把所需提交同步到本机的 `origin` 主线，再运行 `python3 ssh/container-dev git-repo update --host HOST`，然后重试原命令。
 
-## 更新命令行工具和 Neovim 插件
+## 更新命令行工具
 
-`binaries download` 一并下载工具和插件归档，插件默认读取 `~/.config/nvim/lazy-lock.json`，全部下载成功后自动清理本地被替代的旧版本工具归档；`binaries sync` 默认只同步当前版本工具归档，并在远端预览或（`--apply` 时）清理旧版本归档；`binaries extract` 一并解压。WSL 执行：
+`binaries download` 下载平台工具归档并在成功后自动清理本地被替代的旧版本归档；`binaries sync` 默认只同步当前版本工具归档，并在远端预览或（`--apply` 时）清理旧版本归档；`binaries extract` 在远端解压。Neovim nightly 二进制和插件已迁至 `~/vimrc/root/scripts/`（`sync-nvim-binary.py` / `sync-nvim-plugins.py`），不再由本工具管理。WSL 执行：
 
 ```bash
 python3 ssh/container-dev binaries download --jobs 8
 python3 ssh/container-dev git-repo update --host suzhou-a3-130
 python3 ssh/container-dev binaries sync --host suzhou-a3-130 --apply
-python3 ssh/container-dev binaries extract --host suzhou-a3-130 --jobs 8
+python3 ssh/container-dev binaries extract --host suzhou-a3-130
 ```
-
-插件下载在来源 URL 和归档哈希均匹配时跳过；解压在归档和目标状态均未变化时跳过，目标缺失或被修改时重新解压。
 
 Tree-sitter CLI 固定使用官方 Linux ARM64 v0.25.10，以兼容服务器的 glibc 2.38。解压时会安装缺失的 bindfs。首次解压后在服务器运行 `source ~/.bashrc`，再执行 `tree-sitter --version`。
 

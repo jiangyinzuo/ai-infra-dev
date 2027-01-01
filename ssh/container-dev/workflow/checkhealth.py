@@ -1,13 +1,10 @@
 """Quick read-only development environment summary; no network or deep scans."""
 
-import json
 from pathlib import Path
 import shutil
 import subprocess
 
-from .paths import DATA_ROOT
 from ssh_common.remote import add_host_argument, is_remote_host, is_wsl, run_remote_cli
-from ssh_common.config import NVIM_PLUGIN_EXCLUDES
 
 
 def register(subparsers):
@@ -36,33 +33,6 @@ def repository(path):
     return head + (" 有已跟踪改动" if status else " 干净（不检查未跟踪文件）"), True
 
 
-def plugins(home):
-    lock = home / ".config/nvim/lazy-lock.json"
-    try:
-        names = (set(json.loads(lock.read_text())) - NVIM_PLUGIN_EXCLUDES) | {
-            "lazy.nvim"
-        }
-    except (OSError, ValueError, TypeError):
-        return "锁文件缺失或无效", False
-    installed = 0
-    for name in names:
-        if not isinstance(name, str) or Path(name).name != name or name in (".", ".."):
-            return "锁文件包含无效插件名", False
-        path = home / (
-            ".local/share/nvim/lazy/lazy.nvim"
-            if name == "lazy.nvim"
-            else "plugged/" + name
-        )
-        try:
-            if path.is_dir() and next(path.iterdir(), None) is not None:
-                installed += 1
-        except OSError:
-            pass
-    return f"{installed}/{len(names)} 目录存在且非空（未校验内容）", installed == len(
-        names
-    )
-
-
 def local_report(home):
     rows = []
     for name in ("ai-infra-dev", "vimrc"):
@@ -77,11 +47,7 @@ def local_report(home):
             bool(version),
         )
     )
-    text, ok = plugins(home)
-    rows.append(("nvim-plugins", text, ok))
-    nvim = shutil.which("nvim") or str(
-        DATA_ROOT / "openeuler24.03-lts-aarch64/nvim-linux-arm64/bin/nvim"
-    )
+    nvim = shutil.which("nvim") or str(home / ".local/bin/nvim")
     version = command([nvim, "--version"])
     rows.append(
         (

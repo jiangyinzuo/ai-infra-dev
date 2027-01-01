@@ -23,8 +23,11 @@ def execute(args):
             "更新远程仓库",
             update_git_repo.execute,
             Namespace(
-                host=args.host, debug=False, pull_from_github=args.pull_from_github,
-                with_vllm_ascend=True, command_parser=args.command_parser,
+                host=args.host,
+                debug=False,
+                pull_from_github=args.pull_from_github,
+                with_vllm_ascend=True,
+                command_parser=args.command_parser,
             ),
         ),
     ]
@@ -37,9 +40,6 @@ def execute(args):
                 host=None,
                 binaries_action="download",
                 jobs=args.jobs,
-                lock=None,
-                repos=None,
-                output=None,
                 command_parser=args.command_parser,
             ),
         ),
@@ -54,8 +54,6 @@ def execute(args):
             Namespace(
                 host=args.host,
                 binaries_action="extract",
-                jobs=args.jobs,
-                output=None,
                 command_parser=args.command_parser,
             ),
         ),

@@ -84,7 +84,9 @@ def extract(workspace):
     )
 
 
-@pytest.mark.parametrize("supplied, existing", [(True, False), (True, True), (False, False)])
+@pytest.mark.parametrize(
+    "supplied, existing", [(True, False), (True, True), (False, False)]
+)
 def test_bindfs_installs_only_the_synced_binary(workspace, supplied, existing):
     home, tools, _ = workspace
     # 即使残留源码归档已损坏，也不应被当作安装输入。
@@ -268,7 +270,7 @@ def test_corrupt_archive_fails_before_bashrc_changes(workspace):
 
 def test_repository_path_template_uses_resource_directory(workspace):
     _, tools, env = workspace
-    (tools / "nvim-linux-arm64/bin").mkdir(parents=True)
+    (tools / "delta-1.0.0-aarch64-unknown-linux-gnu").mkdir(parents=True)
     template = CONTAINER_DEV / "devtools/openeuler24.03-lts-aarch64/bashrc"
     result = subprocess.run(
         ["bash", "-c", 'source "$1"; printf "%s" "$PATH"', "bash", str(template)],
@@ -277,150 +279,7 @@ def test_repository_path_template_uses_resource_directory(workspace):
         text=True,
         check=True,
     )
-    assert str(tools / "nvim-linux-arm64/bin") in result.stdout.split(":")
+    assert str(tools / "delta-1.0.0-aarch64-unknown-linux-gnu") in result.stdout.split(
+        ":"
+    )
     assert str(template.parent) not in result.stdout.split(":")
-
-
-def test_plugins_extract_from_data_not_code(workspace):
-    home, tools, env = workspace
-    plugins = tools.parent / "nvim-plugins"
-    plugins.mkdir()
-    with tarfile.open(plugins / "sample.tar.gz", "w:gz") as archive:
-        entry = tarfile.TarInfo("sample-commit/plugin.lua")
-        entry.size = len(b"return true")
-        archive.addfile(entry, io.BytesIO(b"return true"))
-    code_plugins = Path(env["TEST_CODE_DIR"]) / "devtools/nvim-plugins"
-    code_plugins.mkdir()
-    (code_plugins / "bad.tar.gz").write_bytes(b"not a plugin archive")
-    result = subprocess.run(
-        [
-            sys.executable,
-            env["TEST_CODE_DIR"],
-            "--no-hints",
-            "binaries",
-            "extract",
-            "--jobs",
-            "2",
-        ],
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
-    assert result.returncode == 0, result.stderr
-    assert (home / "plugged/sample/plugin.lua").read_bytes() == b"return true"
-    assert (plugins / "sample.tar.gz").is_file()
-    assert not (home / "plugged/bad").exists()
-
-
-def plugin_archive(workspace, name="sample", payload=b"return true"):
-    _, tools, _ = workspace
-    plugins = tools.parent / "nvim-plugins"
-    plugins.mkdir(exist_ok=True)
-    archive = plugins / f"{name}.tar.gz"
-    with tarfile.open(archive, "w:gz") as tar:
-        entry = tarfile.TarInfo(f"{name}-commit/plugin.lua")
-        entry.size = len(payload)
-        tar.addfile(entry, io.BytesIO(payload))
-    return archive
-
-
-def record_tar_calls(workspace, fail=False):
-    home, _, env = workspace
-    wrapper = Path(env["PATH"]) / "tar"
-    wrapper.unlink()
-    env["REAL_TAR"] = shutil.which("tar")
-    wrapper.write_text(
-        '#!/bin/sh\nprintf "called\\n" >> "$HOME/tar-calls"\n'
-        + ("exit 42\n" if fail else 'exec "$REAL_TAR" "$@"\n')
-    )
-    wrapper.chmod(0o755)
-    return home / "tar-calls"
-
-
-def test_plugin_cache_skips_unchanged_archive_and_preserves_build_files(workspace):
-    home, _, _ = workspace
-    plugin_archive(workspace)
-    calls = record_tar_calls(workspace)
-    result = extract(workspace)
-    assert result.returncode == 0, result.stderr
-    first_calls = calls.read_text()
-    assert first_calls
-    destination = home / "plugged/sample"
-    installed = destination / "plugin.lua"
-    initial_mtime = installed.stat().st_mtime_ns
-    (destination / "build-output").write_text("keep")
-
-    result = extract(workspace)
-    assert result.returncode == 0, result.stderr
-    assert calls.read_text() == first_calls
-    assert installed.stat().st_mtime_ns == initial_mtime
-    assert (destination / "build-output").read_text() == "keep"
-
-
-def test_plugin_cache_reextracts_changed_archive(workspace):
-    home, _, _ = workspace
-    plugin_archive(workspace)
-    calls = record_tar_calls(workspace)
-    result = extract(workspace)
-    assert result.returncode == 0, result.stderr
-    first_calls = calls.read_text()
-    plugin_archive(workspace, payload=b"return false")
-
-    result = extract(workspace)
-    assert result.returncode == 0, result.stderr
-    assert len(calls.read_text()) > len(first_calls)
-    assert (home / "plugged/sample/plugin.lua").read_bytes() == b"return false"
-
-
-@pytest.mark.parametrize("missing", ["directory", "file"])
-def test_plugin_cache_reextracts_missing_target(workspace, missing):
-    home, _, _ = workspace
-    plugin_archive(workspace)
-    calls = record_tar_calls(workspace)
-    result = extract(workspace)
-    assert result.returncode == 0, result.stderr
-    first_calls = calls.read_text()
-    destination = home / "plugged/sample"
-    if missing == "directory":
-        shutil.rmtree(destination)
-    else:
-        (destination / "plugin.lua").unlink()
-
-    result = extract(workspace)
-    assert result.returncode == 0, result.stderr
-    assert len(calls.read_text()) > len(first_calls)
-    assert (destination / "plugin.lua").read_bytes() == b"return true"
-
-
-def test_failed_plugin_tar_does_not_write_success_stamp(workspace):
-    home, _, env = workspace
-    plugin_archive(workspace)
-    calls = record_tar_calls(workspace, fail=True)
-    result = extract(workspace)
-    assert result.returncode != 0
-    assert calls.read_text()
-    assert not (home / "plugged/.sample.extract-stamp.json").exists()
-
-    wrapper = Path(env["PATH"]) / "tar"
-    wrapper.write_text('#!/bin/sh\nexec "$REAL_TAR" "$@"\n')
-    result = extract(workspace)
-    assert result.returncode == 0, result.stderr
-    assert (home / "plugged/sample/plugin.lua").read_bytes() == b"return true"
-    assert (home / "plugged/.sample.extract-stamp.json").is_file()
-
-
-def test_lazy_nvim_extracts_to_lazy_data_directory_and_uses_cache(workspace):
-    home, _, _ = workspace
-    plugin_archive(workspace, name="lazy.nvim")
-    calls = record_tar_calls(workspace)
-    result = extract(workspace)
-    assert result.returncode == 0, result.stderr
-    first_calls = calls.read_text()
-    destination = home / ".local/share/nvim/lazy/lazy.nvim"
-    assert (destination / "plugin.lua").read_bytes() == b"return true"
-    assert not (home / "plugged/lazy.nvim").exists()
-
-    result = extract(workspace)
-    assert result.returncode == 0, result.stderr
-    assert calls.read_text() == first_calls

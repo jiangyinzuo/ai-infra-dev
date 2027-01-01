@@ -26,16 +26,6 @@ USER_IN_CONTAINER = "root"
 CONTAINER_DEV_DIR = Path(__file__).resolve().parents[1] / "container-dev"
 REMOTE_CONTAINER_DEV_DIR = "~/ai-infra-dev/ssh/container-dev"
 REMOTE_DEVTOOLS_DATA_DIR = f"{REMOTE_CONTAINER_DEV_DIR}/devtools"
-NVIM_PLUGIN_EXCLUDES = frozenset(
-    {
-        "blackjack.nvim",
-        "fscreen.nvim",
-        "mo.nvim",
-        "snake.nvim",
-        "tetris.nvim",
-        "wezterm.nvim",
-    }
-)
 PROXY_ENV_KEYS = (
     "http_proxy",
     "https_proxy",

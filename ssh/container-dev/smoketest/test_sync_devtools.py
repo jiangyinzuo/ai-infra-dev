@@ -110,8 +110,6 @@ def test_host_selects_platform_from_csv(workspace, mode):
         assert str(container / "workflow") not in args
         assert str(container / "containers") not in args
         assert str(container / "__main__.py") not in args
-        assert str(data / "nvim-plugins") in args
-        assert "--include=/nvim-plugins/lazy-lock.json" in args
         assert "--include=/openeuler24.03-lts-aarch64/*.gz" in args
         assert "--include=/openeuler24.03-lts-aarch64/fzf-*-support/*.sh" in args
         assert "--include=/openeuler24.03-lts-aarch64/omp" in args
@@ -275,7 +273,6 @@ def test_default_resources_do_not_depend_on_cwd(workspace, tmp_path, cwd_kind, k
     assert result.returncode == 0, result.stderr
     command = json.loads(Path(env["SYNC_LOG"]).read_text().splitlines()[0])
     assert str(source) in command
-    assert str(container / "devtools/nvim-plugins") in command
     assert not (home / "devtools").exists()
 
 

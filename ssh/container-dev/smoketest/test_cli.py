@@ -1,5 +1,4 @@
 from argparse import Namespace
-import json
 import subprocess
 from types import SimpleNamespace
 
@@ -19,7 +18,9 @@ def test_subprocess_failure_reports_diagnostic_not_shell_payload(
         )
 
     monkeypatch.setattr(
-        cli, "build_parser", lambda: Namespace(parse_args=lambda: Namespace(handler=fail))
+        cli,
+        "build_parser",
+        lambda: Namespace(parse_args=lambda: Namespace(handler=fail)),
     )
     assert cli.main() == 2
     captured = capsys.readouterr()
@@ -58,21 +59,6 @@ def test_json_and_disabled_hints_emit_nothing(capsys):
     hints.show(SimpleNamespace(json=True))
     hints.show(SimpleNamespace(no_hints=True))
     assert capsys.readouterr() == ("", "")
-
-
-def test_plugin_summary_missing_and_empty_directories(tmp_path):
-    lock = tmp_path / ".config/nvim/lazy-lock.json"
-    lock.parent.mkdir(parents=True)
-    lock.write_text(json.dumps({"one": {}, "two": {}, "wezterm.nvim": {}}))
-    for name in [".local/share/nvim/lazy/lazy.nvim", "plugged/one"]:
-        path = tmp_path / name
-        path.mkdir(parents=True)
-        (path / "entry").touch()
-    (tmp_path / "plugged/two").mkdir()
-    text, ok = checkhealth.plugins(tmp_path)
-    assert not ok and text.startswith("2/3 ")
-    (tmp_path / "plugged/two/entry").touch()
-    assert checkhealth.plugins(tmp_path)[1]
 
 
 def test_git_tracked_changes_are_reported(tmp_path):

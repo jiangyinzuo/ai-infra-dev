@@ -46,9 +46,6 @@ def test_container_dev_and_host_completion(tmp_path):
     assert set(complete(tmp_path, [*prefix, "binaries", "download", "--"])) == {
         "--help",
         "--host",
-        "--lock",
-        "--output",
-        "--repos",
         "--jobs",
     }
     assert complete(tmp_path, [*prefix, "binaries", "sync", "--host", "server-"]) == [
@@ -58,9 +55,9 @@ def test_container_dev_and_host_completion(tmp_path):
     assert complete(tmp_path, [*prefix, "images", "ls", "--host", "local"]) == [
         "localhost"
     ]
-    assert complete(tmp_path, ["python3", "./__main__.py", "bin"], cwd=CONTAINER_DEV) == [
-        "binaries"
-    ]
+    assert complete(
+        tmp_path, ["python3", "./__main__.py", "bin"], cwd=CONTAINER_DEV
+    ) == ["binaries"]
 
 
 def test_preserves_existing_python_completion_and_spaces(tmp_path):
@@ -71,11 +68,11 @@ def test_preserves_existing_python_completion_and_spaces(tmp_path):
     assert complete(tmp_path, ["python3", "other.py", ""], setup=setup) == [
         "orig-result"
     ]
-    (tmp_path / "plugin lock.json").touch()
+    (tmp_path / "shared dir").mkdir()
     assert complete(
         tmp_path,
-        ["python3", str(CONTAINER_DEV), "binaries", "download", "--lock", "plugin"],
-    ) == ["plugin lock.json"]
+        ["python3", str(CONTAINER_DEV), "containers", "create", "--share", "shared"],
+    ) == ["shared dir"]
 
 
 def test_config_tree_and_worktree_completion(tmp_path):
@@ -107,9 +104,20 @@ def test_config_tree_and_worktree_completion(tmp_path):
     main.mkdir(parents=True)
     git = ["git", "-c", "user.name=Smoke", "-c", "user.email=smoke@example.test"]
     subprocess.run([*git, "init", "-q", str(main)], check=True)
-    subprocess.run([*git, "-C", str(main), "commit", "--allow-empty", "-qm", "init"], check=True)
     subprocess.run(
-        [*git, "-C", str(main), "worktree", "add", "-q", "--detach", str(workspace / "feat wt")],
+        [*git, "-C", str(main), "commit", "--allow-empty", "-qm", "init"], check=True
+    )
+    subprocess.run(
+        [
+            *git,
+            "-C",
+            str(main),
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            str(workspace / "feat wt"),
+        ],
         check=True,
     )
     assert complete(tmp_path, [*run, "--worktree", "feat"]) == ["feat wt"]

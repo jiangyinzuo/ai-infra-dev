@@ -1,4 +1,4 @@
-"""开发工具：仓库、Neovim 插件、工具同步与容器管理（Python 3.9+）。"""
+"""开发工具：仓库、命令行工具同步与容器管理（Python 3.9+）。"""
 
 import argparse
 import sys

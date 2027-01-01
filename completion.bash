@@ -116,8 +116,8 @@ _container_dev_complete() {
     case $group:$action in
         git-repo:update) options+=(--debug --pull-from-github --with-vllm-ascend --ai-infra-dev-only) ;;
         sync-all:) options+=(--pull-from-github) ;;
-        binaries:download) options+=(--lock --output --repos --jobs) ;;
-        binaries:extract) options+=(--output --jobs) ;;
+        binaries:download) options+=(--jobs) ;;
+        binaries:extract) ;;
         binaries:sync) options+=(--apply --dry-run) ;;
         containers:create) options+=(--image --no-bindfs --share --test-home --npu-platform) ;;
         containers:exec) options+=(--name) ;;
@@ -136,7 +136,7 @@ _container_dev_complete() {
             [[ localhost != "$current"* || " ${COMPREPLY[*]} " == *' localhost '* ]] || COMPREPLY+=(localhost)
             ;;
         --npu-platform) _complete_values a2 a3 a5 ;;
-        --lock|--output|--repos|--share|--test-home|--root)
+        --share|--test-home|--root)
             mapfile -t COMPREPLY < <(compgen -f -- "$current")
             compopt -o filenames 2>/dev/null || true
             ;;

@@ -11,7 +11,6 @@ from ssh_common.config import (
     REMOTE_USER,
     REMOTE_DEVTOOLS_DATA_DIR,
     TOOL_PLATFORMS,
-    NVIM_PLUGIN_EXCLUDES,
 )
 from ssh_common.remote import SSH_DIR, add_host_argument, run_remote
 from ssh_common.inventory import read_machines, machine_record
@@ -62,8 +61,6 @@ def remote_path(path):
 
 
 def synchronize(plans, args):
-    plugins = DATA_ROOT / "nvim-plugins"
-    plugins.mkdir(parents=True, exist_ok=True)
     destination = REMOTE_DEVTOOLS_DATA_DIR
     for host, source, ssh in plans:
         active, older = select_archives(source)
@@ -79,11 +76,7 @@ def synchronize(plans, args):
             command.append("--dry-run")
         command += [f"--exclude=/{source.name}/{name}" for name in older]
         command.append(f"--exclude=/{source.name}/bindfs-*.tar.gz")
-        command += [
-            f"--exclude=/nvim-plugins/{name}.tar.gz"
-            for name in sorted(NVIM_PLUGIN_EXCLUDES)
-        ]
-        # 仅传输工具、归档、插件元数据和 fzf 辅助脚本。
+        # 仅传输工具、归档和 fzf 辅助脚本。
         command += [
             f"--include=/{source.name}/",
             f"--include=/{source.name}/bindfs",
@@ -98,17 +91,13 @@ def synchronize(plans, args):
             for suffix in (".tar", ".gz", ".tgz", ".tar.xz", ".tar.bz2", ".tar.zst")
         ]
         command += [
-            "--include=/nvim-plugins/",
-            "--include=/nvim-plugins/*.tar.gz",
-            "--include=/nvim-plugins/lazy-lock.json",
             "--exclude=*",
             str(source),
-            str(plugins),
             f"{REMOTE_USER}@{host}:{destination}/",
         ]
         mode = "sync" if args.apply else "dry-run"
         print(
-            green(f"{mode} {source} + plugins -> {REMOTE_USER}@{host}:{destination}"),
+            green(f"{mode} {source} -> {REMOTE_USER}@{host}:{destination}"),
             flush=True,
         )
         result = run(*command, check=False)

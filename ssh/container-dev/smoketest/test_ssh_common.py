@@ -80,8 +80,7 @@ def test_wsl_detection(monkeypatch, release, expected):
     assert remote_exec.is_wsl() is expected
 
 
-@pytest.mark.parametrize("args", [[], ["--jobs", "2"]])
-def test_extract_dispatches_once_as_fixed_user(tmp_path, args):
+def test_extract_dispatches_once_as_fixed_user(tmp_path):
     tools = tmp_path / "ssh/container-dev"
     shutil.copytree(
         CONTAINER_DEV,
@@ -117,7 +116,6 @@ def test_extract_dispatches_once_as_fixed_user(tmp_path, args):
             "extract",
             "--host",
             "suzhou-one",
-            *args,
         ],
         capture_output=True,
         text=True,
@@ -131,10 +129,7 @@ def test_extract_dispatches_once_as_fixed_user(tmp_path, args):
     )
     assert remote_command in result.stdout
     assert result.stdout.count(remote_command) == 1
-    if args:
-        assert "--jobs 2" in result.stdout
     assert "No supported archives" not in result.stdout
-    assert "No plugin archives" not in result.stdout
 
 
 def test_commit_guard_matches_mismatch_and_missing(tmp_path, monkeypatch):
