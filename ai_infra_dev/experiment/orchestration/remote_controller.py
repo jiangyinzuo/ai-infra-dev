@@ -23,7 +23,7 @@ from ..directories import experiment_directory
 from ..records import read_object
 from ..remote_process import CONTROLLER_HOST_ENV, PEER_HOSTS_ENV, on_host
 from ..topology import backend_roles, client_role
-from ..yaml_compat import dump_json_yaml, safe_load
+from ai_infra_dev.common.yaml_compat import dump_json_yaml, safe_load
 
 REMOTE_CONTROLLER_FILE = "remote-controller.json"
 LOCAL_CONTROLLER_ENV = "AI_INFRA_LOCAL_CONTROLLER"

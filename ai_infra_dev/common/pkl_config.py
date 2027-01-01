@@ -1,5 +1,7 @@
 """Evaluate local Pkl configuration through a checked-in schema on the controller."""
 
+from __future__ import annotations
+
 import json
 import re
 import subprocess

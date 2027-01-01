@@ -376,7 +376,7 @@ def test_auto_fetches_missing_remote_commit_and_unshallows_if_needed(tmp_path):
 
 
 def test_all_checked_in_manifests_evaluate_cleanly_without_container_field():
-    from ai_infra_dev.dev.pkl_config import evaluate
+    from ai_infra_dev.common.pkl_config import evaluate
 
     schema = DEV / "configs/experiment/schema.pkl"
     manifests_root = DEV / "configs/experiment/manifests"

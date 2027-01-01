@@ -9,7 +9,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Protocol
 
-from ai_infra_dev.dev.pkl_config import evaluate
+from ai_infra_dev.common.pkl_config import evaluate
 
 EXAMPLE_PROXY = "example-proxy"
 MINDIE_MOTOR_COORD = "mindie-motor-coord"

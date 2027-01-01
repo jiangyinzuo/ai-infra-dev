@@ -3,7 +3,7 @@
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from ai_infra_dev.dev.pkl_config import evaluate
+from ai_infra_dev.common.pkl_config import evaluate
 from ai_infra_dev.dev.tiny_random import read_tiny_preset, validate_tiny_preset
 
 from .parallelism import device_count, parallelism

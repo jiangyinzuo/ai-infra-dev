@@ -70,11 +70,10 @@ def test_local_pd_process_lifecycle(tmp_path, monkeypatch, cuda, ending):
         launcher.write_bytes((DEV / "dev/local_pd.py").read_bytes())
         (tmp_path / "ai_infra_dev/__init__.py").touch()
         (tmp_path / "ai_infra_dev/dev/__init__.py").touch()
-        for helper in ("serve_config", "serve_resources.py", "tiny_random.py", "pkl_config.py"):
+        for helper in ("serve_config", "serve_resources.py", "tiny_random.py"):
             src = DEV / "dev" / helper
             dst = tmp_path / "ai_infra_dev/dev" / helper
             dst.symlink_to(src, target_is_directory=src.is_dir())
-        (tmp_path / "ai_infra_dev/experiment").symlink_to(DEV / "experiment", target_is_directory=True)
         (tmp_path / "ai_infra_dev/common").symlink_to(DEV / "common", target_is_directory=True)
         wrapper = tmp_path / "note/hisparse/trace/proxy_wrapper.py"
         wrapper.parent.mkdir(parents=True)

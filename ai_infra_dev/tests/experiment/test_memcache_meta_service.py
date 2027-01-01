@@ -179,7 +179,7 @@ def test_perf_manifest_declares_all_memcache_configs_in_pkl(monkeypatch):
 ])
 def test_pkl_schema_enforces_memcache_constraints(monkeypatch, tmp_path, name, snippet):
     monkeypatch.syspath_prepend(str(DEV))
-    from ai_infra_dev.dev.pkl_config import evaluate
+    from ai_infra_dev.common.pkl_config import evaluate
 
     manifest = tmp_path / f"{name}.pkl"
     manifest.write_text(

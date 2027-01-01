@@ -58,7 +58,7 @@ sys.path[:0] = [{str(DEV)!r}, {str(REPO)!r}]
 
 from ai_infra_dev.experiment.deployment import load_snapshot
 from ai_infra_dev.experiment.orchestration import benchmark, deadline, remote_controller, remote_state_probe, results, run, run_source, status
-from ai_infra_dev.experiment.yaml_compat import YAMLError, dump_json_yaml, safe_dump, safe_load
+from ai_infra_dev.common.yaml_compat import YAMLError, dump_json_yaml, safe_dump, safe_load
 from ai_infra_dev.dev.serve_config.native import render_scenario, scenario_file
 
 tmp = Path({str(tmp_path)!r})

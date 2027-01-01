@@ -138,7 +138,7 @@ def numbered_stages(plan: list[Stage], group_index: int, start: int, stage_id: s
 
 def read_plan(path: Path) -> dict:
     """Evaluate the same benchmark task list for standalone AISBench."""
-    from ai_infra_dev.dev.pkl_config import evaluate
+    from ai_infra_dev.common.pkl_config import evaluate
 
     if path.suffix != ".pkl":
         raise ValueError(f"测评计划须为 .pkl：{path}")

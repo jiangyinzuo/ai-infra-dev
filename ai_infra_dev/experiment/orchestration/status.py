@@ -327,7 +327,7 @@ def _history(mode: str) -> list[dict]:
     import sys
 
     from ..deployment import load_snapshot
-    from ..yaml_compat import YAMLError
+    from ai_infra_dev.common.yaml_compat import YAMLError
     from .deadline import controller_state
     from .history_results import group_results, summary_rows
     from .run_registry import historical_runs, registered_runs, state_dir

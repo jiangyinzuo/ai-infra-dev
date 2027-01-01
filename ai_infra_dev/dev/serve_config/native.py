@@ -3,7 +3,7 @@
 from copy import deepcopy
 from pathlib import Path
 
-from ai_infra_dev.experiment.yaml_compat import safe_dump, safe_load
+from ai_infra_dev.common.yaml_compat import safe_dump, safe_load
 
 
 def scenario_file(reference: dict | str, directory: Path) -> tuple[dict, Path | bytes]:

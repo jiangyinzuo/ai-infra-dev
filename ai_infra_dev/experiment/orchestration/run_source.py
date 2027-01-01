@@ -56,7 +56,7 @@ def gpqa_result(result: dict) -> bool:
 
 
 def _deployment(directory):
-    from ..yaml_compat import YAMLError, safe_load
+    from ai_infra_dev.common.yaml_compat import YAMLError, safe_load
 
     path = directory / "deployment.yaml"
     if path.is_file():

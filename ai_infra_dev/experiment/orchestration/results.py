@@ -14,7 +14,7 @@ from ai_infra_dev.aisbench import integrity
 from ai_infra_dev.aisbench.config_files import config_files
 from ai_infra_dev.aisbench.plan import Stage
 from ai_infra_dev.experiment.records import launch_services
-from ai_infra_dev.experiment.yaml_compat import safe_load
+from ai_infra_dev.common.yaml_compat import safe_load
 
 _ARCHIVE = "aisbench-results.tar.gz"
 _GPQA = "GPQA_diamond"

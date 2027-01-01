@@ -42,7 +42,7 @@ from ai_infra_dev.experiment.remote_process import (
     synced_path,
 )
 from ai_infra_dev.experiment.topology import backend_roles, client_role, endpoint_port
-from ai_infra_dev.experiment.yaml_compat import YAMLError
+from ai_infra_dev.common.yaml_compat import YAMLError
 
 
 def _reset_prefix_cache(config: dict) -> None:

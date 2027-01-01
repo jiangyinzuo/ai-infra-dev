@@ -5,14 +5,14 @@ from __future__ import annotations
 from pathlib import Path
 
 from ai_infra_dev.aisbench.plan import stages
-from ai_infra_dev.dev.pkl_config import evaluate
+from ai_infra_dev.common.pkl_config import evaluate
 from ai_infra_dev.dev.tiny_random import read_tiny_preset
 
 from .coordinators import DEFAULT_COORDINATOR, EXAMPLE_PROXY, coordinator_spec
 from .image_selection import BuildIterator, HostProber, resolve_deployment_images
 from .network import deployment_networks
 from .topology import backend_roles
-from .yaml_compat import safe_load
+from ai_infra_dev.common.yaml_compat import safe_load
 
 SCHEMA_PATH = Path(__file__).resolve().parents[1] / "configs/experiment/schema.pkl"
 _REPO_ROOT = Path(__file__).resolve().parents[2]

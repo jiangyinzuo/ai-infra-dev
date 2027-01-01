@@ -39,7 +39,7 @@ from ..remote_process import (
 )
 from ..topology import backend_roles, client_role
 from ..vllm_serve_config_validate import validate_vllm_serve_group
-from ..yaml_compat import safe_dump
+from ai_infra_dev.common.yaml_compat import safe_dump
 from . import benchmark, host_prepare, remote_controller, source_prepare
 from .deadline import ReturnDeadline, ReturnTimeReached
 from .run_registry import register

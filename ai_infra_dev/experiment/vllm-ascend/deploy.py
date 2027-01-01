@@ -20,7 +20,7 @@ from threading import Event
 _ROOT = str(Path(__file__).resolve().parents[3])
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
-from ai_infra_dev.experiment.yaml_compat import YAMLError
+from ai_infra_dev.common.yaml_compat import YAMLError
 from ai_infra_dev.experiment.cli import add_deployment_arguments, deployment_overrides
 from ai_infra_dev.experiment.coordinators import (
     CoordinatorContext,
