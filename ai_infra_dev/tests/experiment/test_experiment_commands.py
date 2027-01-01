@@ -95,7 +95,8 @@ def test_resumed_benchmark_displays_and_records_final_argv(display, tmp_path, mo
         "server": {"host": "bench-host", "container": "bench-box", "model": "/models/one", "port": 8111,
                    "home": str(tmp_path)},
         "groups": {"group1": {}}, "served_model": "test-model", "runtime_dir": str(tmp_path),
-        "benchmark": {"accuracy_config": task.name, "gpqa_dataset": "gpqa.jsonl"},
+        "benchmark": {"tasks": [{"name": "accuracy", "config": task.name, "gpqa_dataset": "gpqa.jsonl",
+                                  "aisbench_args": ["--mode", "all", "--dump-eval-details"]}]},
     }
     manifest = tmp_path / "deployment.yaml"
     manifest.write_text(yaml.safe_dump(config))

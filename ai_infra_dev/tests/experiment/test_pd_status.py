@@ -92,7 +92,13 @@ def test_explicit_historical_group_reads_live_and_archived_performance(tmp_path,
     command = ['ais_bench', '--mode', 'perf', '--batch-size=7', '--num-prompts', '113', '--work-dir', str(run.parent), 'other.py']
     (group / 'perf-c02.log').write_text('completed previous stage\n')
     (group / 'benchmark-exits.json').write_text('{"perf-c02":0}')
-    (group / 'perf-c07.log').write_text(f'{shlex.join(command)}\n[ais_bench] Current exp folder: {run}\n')
+    (group / 'perf-c07.log').write_text(f'{shlex.join(command)}\n')
+    meta_dir = group / '.stage-metadata'
+    meta_dir.mkdir()
+    (meta_dir / 'perf-c07.json').write_text(json.dumps({
+        'version': 1, 'stage': 'perf-c07', 'work_dir': str(run), 'args': command[1:],
+    }))
+    (group / '.active-stage').write_text('perf-c07\n')
     proxy = group / 'proxy.log'
     proxy.touch()
     expected_logs = {**backend_logs, 'proxy': str(proxy), 'aisbench': [str(group / 'perf-c07.log')]}
@@ -400,7 +406,8 @@ def test_accuracy_status_reports_inference_integrity_for_gpqa_and_generic(tmp_pa
     gpqa_group.mkdir(parents=True)
     (tmp_path / 'gpqa_resumed' / 'deployment.yaml').write_text(json.dumps({
         'groups': {'g': {}},
-        'benchmark': {'accuracy_config': 'gpqa.py'},
+        'benchmark': {'tasks': [{'name': 'accuracy', 'config': 'gpqa.py', 'gpqa_dataset': 'GPQA_diamond',
+                                 'aisbench_args': ['--mode', 'all']}]},
     }))
     (gpqa_group / 'gpqa-input.json').write_text(json.dumps({
         'expected': 3, 'reused': 2, 'reused_dropped_premature_ids': [2],

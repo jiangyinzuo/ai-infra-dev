@@ -33,8 +33,10 @@ def registered_runs(directory: Path) -> set[Path]:
 
 
 def historical_runs() -> set[Path]:
-    roots = (Path.home() / "ai-infra-dev-runtime-data", Path.home() / "trace-python-log")
-    return {marker.parent.resolve() for root in roots for marker in root.rglob("run-id")
+    root = Path.home() / "ai-infra-dev-runtime-data"
+    if not root.is_dir():
+        return set()
+    return {marker.parent.resolve() for marker in root.rglob("run-id")
             if marker.is_file() and (marker.parent / "deployment.yaml").is_file()}
 
 

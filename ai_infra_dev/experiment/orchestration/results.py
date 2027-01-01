@@ -5,7 +5,6 @@ import hashlib
 import io
 import json
 import math
-import shlex
 import tarfile
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -269,41 +268,26 @@ def native_config_digest(config_file: Path) -> str:
 
 
 def check_resume_config(previous: Path, stage: Stage, config_file: Path, scenarios: dict[str, Path | bytes],
-                        model: dict[str, str]) -> str | None:
+                        model: dict[str, str]) -> str:
     checkpoint = previous / stage.input_file
-    recorded = json.loads(checkpoint.read_bytes()) if checkpoint.is_file() else None
-    if recorded is not None and (old_config := recorded.get("native_config_sha256")) is not None:
-        if old_config != native_config_digest(config_file):
-            raise ValueError("续跑要求 AISBench 精度配置及其 _base_ 一致")
-    elif (previous / f"{stage.id}{config_file.suffix}").read_bytes() != config_file.read_bytes():
-        raise ValueError("续跑要求 AISBench 精度配置一致")
+    if not checkpoint.is_file():
+        raise ValueError(f"续跑要求归档包含 {stage.input_file}（不支持无元数据旧归档）")
+    recorded = json.loads(checkpoint.read_bytes())
+    if recorded.get("native_config_sha256") != native_config_digest(config_file):
+        raise ValueError("续跑要求 AISBench 精度配置及其 _base_ 一致")
     for role, scenario in scenarios.items():
         saved = (previous / f"{role}.yaml").read_bytes()
         current = scenario.read_bytes() if isinstance(scenario, Path) else scenario
         # 配置由 Pkl 生成后，格式和字段顺序可以不同，但值及其类型必须相同。
         if saved != current and json.dumps(safe_load(saved), sort_keys=True) != json.dumps(safe_load(current), sort_keys=True):
             raise ValueError(f"续跑要求部署配置一致：{role}.yaml")
-    previous_args = ()  # Legacy runs used the fixed --mode all --dump-eval-details command.
-    if recorded is not None:
-        previous_args = recorded.get("aisbench_args", ())
-        old_model, digest = recorded["model"], recorded["dataset_sha256"]
-    else:
-        # 旧归档从原始 AISBench 命令和服务启动参数恢复模型路径。
-        with (previous / f"{stage.id}.log").open(encoding="utf-8") as log:
-            command = shlex.split(log.readline())
-        old_model = {key: command[command.index(flag) + 1]
-                     for key, flag in (("served", "--model-name"), ("tokenizer", "--path"))}
-        launch = launch_services(previous)
-        for role in scenarios:
-            command = launch[role]["command"]
-            old_model[role] = command[command.index("serve") + 1]
-        digest = None
-    if _prediction_args(previous_args) != _prediction_args(stage.args):
+    if _prediction_args(recorded.get("aisbench_args", ())) != _prediction_args(stage.args):
         raise ValueError("续跑要求影响预测的 AISBench 命令行参数一致")
+    old_model = recorded["model"]
     for key, value in model.items():
         if value != old_model[key]:
             raise ValueError(f"续跑要求模型和 tokenizer 一致，{key}：归档 {old_model[key]}，当前 {value}")
-    return digest
+    return recorded["dataset_sha256"]
 
 
 def resume_predictions(previous: Path, stage: Stage, config_file: Path, scenarios: dict[str, Path | bytes], model: dict[str, str],

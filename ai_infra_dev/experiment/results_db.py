@@ -552,14 +552,13 @@ def _extract_group_accuracy(
     model: str | None,
     worktree: str | None,
     saved_results: Mapping[str, Any],
-    legacy_accuracy: bool = False,
 ) -> list[AccuracyRecord]:
     archive = group_dir / _ARCHIVE_NAME
     stages_found: dict[str, Mapping[str, Any]] = {
         stage: entry for stage, entry in saved_results.items()
         if stage_kind(stage) == "accuracy" and isinstance(entry, Mapping)
     }
-    if (group_dir / "gpqa-input.json").is_file() or (legacy_accuracy and archive.is_file()):
+    if (group_dir / "gpqa-input.json").is_file():
         stages_found.setdefault("accuracy", {})
     for input_path in sorted(group_dir.glob("accuracy-*-input.json")):
         stages_found.setdefault(input_path.name.removesuffix("-input.json"), {})
@@ -569,7 +568,7 @@ def _extract_group_accuracy(
     for stage in sorted(stages_found):
         entry = stages_found[stage]
         input_meta = read_object(accuracy_input(group_dir, stage))
-        is_gpqa = gpqa_result(dict(entry)) or bool(input_meta) or (legacy_accuracy and stage == "accuracy" and "scores" not in entry)
+        is_gpqa = gpqa_result(dict(entry)) or bool(input_meta)
         details_by_ds = _archive_accuracy_details(archive, stage, group_name, is_gpqa=is_gpqa) if archive.is_file() else {}
         if is_gpqa:
             info = details_by_ds.get("GPQA_diamond") or {}
@@ -638,7 +637,6 @@ def _parse_run(output: Path, status: str, fingerprint: str) -> ParsedRun:
 
     benchmark = config.get("benchmark") or {}
     has_perf_config = any(task["kind"] == "perf" for task in tasks(benchmark))
-    has_legacy_accuracy = bool(benchmark.get("accuracy_config"))
     declared_groups = config.get("groups") or {}
     group_names = list(dict.fromkeys([*declared_groups.keys(), *csv_by_group.keys()]))
 
@@ -693,7 +691,7 @@ def _parse_run(output: Path, status: str, fingerprint: str) -> ParsedRun:
         if group_exists:
             accuracy_records.extend(_extract_group_accuracy(
                 group_dir, output_dir=output_dir, run_id=run_id, group_name=group_name,
-                model=model, worktree=wt, saved_results=saved_results, legacy_accuracy=has_legacy_accuracy,
+                model=model, worktree=wt, saved_results=saved_results,
             ))
 
     run_record = RunRecord(

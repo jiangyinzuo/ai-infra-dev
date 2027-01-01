@@ -73,8 +73,21 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                 args.host_ip = "127.0.0.1"
             if bool(args.perf_config) != bool(args.concurrency):
                 parser.error("--perf-config 和 --concurrency 必须一起指定")
-            settings = {"perf_config": args.perf_config, "perf_concurrency": args.concurrency,
-                        "accuracy_config": args.accuracy_config}
+            task_list: list[dict] = []
+            if args.perf_config:
+                for n in args.concurrency:
+                    task_list.append({
+                        "name": "perf",
+                        "config": args.perf_config,
+                        "aisbench_args": ["--mode", "perf", "--batch-size", str(n), "--num-prompts", str(n)],
+                    })
+            if args.accuracy_config:
+                task_list.append({
+                    "name": "accuracy",
+                    "config": args.accuracy_config,
+                    "aisbench_args": ["--mode", "all", "--dump-eval-details"],
+                })
+            settings = {"tasks": task_list}
         jobs = stages(settings)
     except ValueError as error:
         parser.error(str(error))

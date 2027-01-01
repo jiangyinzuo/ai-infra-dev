@@ -56,32 +56,8 @@ def option_value(argv, *flags):
     return None
 
 
-def _legacy_tasks(settings: dict):
-    """Interpret frozen plans predating native argv and the standalone convenience flags."""
-    if (named := settings.get("tasks")) is None:
-        named = []
-        if perf := settings.get("perf_config"):
-            named.append({"name": "perf", "kind": "perf", "config": perf, "aisbench_args": [
-                {"batch_size": n, "num_prompts": n} for n in settings.get("perf_concurrency", [])
-            ]})
-        if accuracy := settings.get("accuracy_config"):
-            named.append({"name": "accuracy", "kind": "accuracy", "config": accuracy,
-                          "gpqa_dataset": settings.get("gpqa_dataset")})
-    for task in named:
-        if "kind" not in task:
-            yield task
-        elif task["kind"] == "perf":
-            if not task.get("aisbench_args"):
-                yield {**task, "aisbench_args": ["--mode", "perf"]}
-            for load in task["aisbench_args"]:
-                yield {**task, "aisbench_args": ["--mode", "perf", "--batch-size", str(load["batch_size"]),
-                                                "--num-prompts", str(load["num_prompts"])]}
-        else:
-            yield {**task, "aisbench_args": ["--mode", "all", "--dump-eval-details"]}
-
-
 def tasks(settings: dict):
-    for task in _legacy_tasks(settings):
+    for task in settings.get("tasks") or ():
         mode = option_value(task.get("aisbench_args", ()), "--mode", "-m")
         yield {**task, "kind": "perf" if mode in {"perf", "perf_viz", "pressure"} else "accuracy"}
 

@@ -10,16 +10,14 @@ from pathlib import Path
 from ai_infra_dev.aisbench import integrity
 from ai_infra_dev.aisbench.gpqa import progress as accuracy
 from ai_infra_dev.aisbench.perf import progress as perf
-from ai_infra_dev.aisbench.plan import stage_kind, tasks
+from ai_infra_dev.aisbench.plan import stage_kind
 
 from ..records import launch_services, read_object, service_log_path
-from ..topology import backend_roles
 from .run_source import (
     RunSource,
     accuracy_input,
     experiment_sources,
     native_source,
-    service_only,
     standalone_sources,
 )
 
@@ -30,7 +28,6 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--stage", help="查询指定测评阶段，如 perf-short-c08 或 accuracy-gpqa")
     parser.add_argument("--unit", help="查询该 systemd 用户服务最近一次登记的实验；默认列出所有正在运行的实验组")
     parser.add_argument("--system", action="store_true", help="仅查询登记在 systemd 系统服务下的实验")
-    parser.add_argument("-a", "--all", action="store_true", help="列出本地实验及各组已保存的测评结果")
 
 
 def _performance(source: RunSource) -> dict:
@@ -322,60 +319,7 @@ def _log_paths(source: RunSource) -> dict[str, str | list[str]]:
     return paths
 
 
-def _history(mode: str) -> list[dict]:
-    import sys
-
-    from ..deployment import load_snapshot
-    from ai_infra_dev.common.yaml_compat import YAMLError
-    from .deadline import controller_state
-    from .history_results import group_results, summary_rows
-    from .run_registry import historical_runs, registered_runs, state_dir
-
-    reports = []
-    for output in historical_runs() | registered_runs(state_dir()):
-        try:
-            _sync_remote_if_needed(output)
-            run_id = (output / "run-id").read_text().strip()
-            config = load_snapshot(output / "deployment.yaml")
-            status = controller_state(output)
-            hosts = {f"{role}_host": config[role]["host"] for role in backend_roles(config) if role in config}
-        except (OSError, ValueError, TypeError, KeyError, YAMLError) as error:
-            print(f"{output}: {error}", file=sys.stderr)
-            continue
-        benchmark = config.get("benchmark", {})
-        modes = {"serve"} if service_only(output, benchmark) else {task["kind"] for task in tasks(benchmark)}
-        if mode != "auto" and mode not in modes:
-            continue
-        groups = [name for name in config.get("groups", {}) if (output / name).is_dir()]
-        summaries = {}
-        if mode != "accuracy" and modes != {"serve"}:
-            try:
-                summaries = summary_rows(output)
-            except (OSError, ValueError, KeyError) as error:
-                print(f"{output}: {error}", file=sys.stderr)
-        reports.append({
-            "run_id": run_id,
-            "output": str(output),
-            "status": status,
-            **hosts,
-            "groups": groups,
-            "results_by_group": {
-                name: group_results(output / name, mode, benchmark, summaries.get(name, {})) if modes != {"serve"} else {}
-                for name in groups
-            },
-        })
-        paths = {name: str(output / name / "startup.json") for name in groups if (output / name / "startup.json").is_file()}
-        if paths:
-            reports[-1]["startup_by_group"] = paths
-    return sorted(reports, key=lambda report: (report["run_id"], report["output"]), reverse=True)
-
-
 def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
-    if args.all:
-        if args.source is not None or args.unit or args.system or args.stage:
-            parser.error("--all 仅支持与 --mode 一起使用")
-        print(json.dumps(_history(args.mode), ensure_ascii=False, indent=2))
-        return 0
     if args.source is not None and (args.unit or args.system):
         parser.error("有显式输入时无需指定 --unit 或 --system")
     if args.stage and (not stage_kind(args.stage) or args.mode not in {"auto", stage_kind(args.stage)}):

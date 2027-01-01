@@ -1,8 +1,6 @@
 """Resolve run directories, stages and log locations for experiment status."""
 
 import json
-import re
-import shlex
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -42,11 +40,6 @@ class RunSource:
         return value if value and not value.startswith("-") else None
 
 
-def experiment_directory(text: str) -> str | None:
-    entries = re.findall(r"Current exp folder: (.+)$", text, re.MULTILINE)
-    return entries[-1].strip() if entries else None
-
-
 def accuracy_input(directory: Path, stage: str) -> Path:
     return directory / ("gpqa-input.json" if stage == "accuracy" else f"{stage}-input.json")
 
@@ -65,17 +58,6 @@ def _deployment(directory):
         except YAMLError as error:
             raise ValueError(f"{path}: {error}") from error
     return {}
-
-
-def _log_location(log):
-    # Only the invocation and the experiment-directory marker locate the native run.
-    with log.open(encoding="utf-8", errors="replace") as stream:
-        first = stream.readline()
-        argv = shlex.split(first) if "ais_bench" in first else []
-        directory = experiment_directory(first) or next(
-            (location for line in stream if (location := experiment_directory(line))), None
-        )
-    return argv, Path(directory) if directory else None
 
 
 def _decode(group_dir, config):
@@ -138,15 +120,6 @@ def _group_source(directory, config, unit, mode, stage):
     log = directory / f"{stage}.log" if stage else None
     if log is not None and not log.is_file():
         log = None
-    # Only historical runs lacking stage metadata need the AISBench log to locate results.
-    if not records:
-        logs = [path for path in directory.glob("*.log") if stage_kind(path.stem)
-                and mode in {"auto", stage_kind(path.stem)} and (stage is None or stage == path.stem)]
-        completion_order = {label: index for index, label in enumerate(exits)}
-        log = max(logs, key=lambda path: (path.stem not in exits, path.stat().st_mtime_ns,
-                                          completion_order.get(path.stem, -1)), default=None)
-        if log:
-            stage = log.stem
     if not stage:
         stage = next((s for s in reversed(exits) if stage_kind(s) and mode in {"auto", stage_kind(s)}), None)
         if not stage:
@@ -173,10 +146,8 @@ def _group_source(directory, config, unit, mode, stage):
         selected = next((s for s in plan.values() if s.kind == "accuracy"), None)
     archive = directory / "aisbench-results.tar.gz"
     archive = archive if archive.is_file() else None
-    argv, native = _log_location(log) if log and not record else ([], None)
-    if record:
-        native = Path(record["work_dir"])
-    invocation = record["args"] if record else (argv or (selected.args if selected else ()))
+    native = Path(record["work_dir"]) if record else None
+    invocation = record["args"] if record else (selected.args if selected else ())
     batch_size = option_value(invocation, "--batch-size")
     load = perf_stage_parts(stage) if stage else None
     concurrency = int(batch_size) if batch_size else (load[1] if load else None)

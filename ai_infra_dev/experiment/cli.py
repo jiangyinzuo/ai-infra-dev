@@ -80,11 +80,11 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
                          help="允许目标卡可见进程合计≤4096 MiB且NPU利用率≤3%%；缺省拒绝任何占卡进程")
     run.set_defaults(command_parser=run)
     deadline = commands.add_parser("return-time", help="查询或在线调整正在运行的实验归还时间")
-    deadline.add_argument("run_dir", type=Path, metavar="RUN_DIR", help="实验目录（可通过 status -a 查询）")
+    deadline.add_argument("run_dir", type=Path, metavar="RUN_DIR", help="实验目录（可通过 experiment results 查询）")
     deadline.add_argument("--at", type=parse_return_at, metavar="TIME", help="新归还时间，省略则只查询")
     deadline.set_defaults(command_parser=deadline)
     attach = commands.add_parser("attach", help="重新只读跟随远端托管实验的实时日志（Ctrl-C 仅断开跟随）")
-    attach.add_argument("run_dir", type=Path, metavar="RUN_DIR", help="实验目录（可通过 status -a 查询）")
+    attach.add_argument("run_dir", type=Path, metavar="RUN_DIR", help="实验目录（可通过 experiment results 查询）")
     attach.add_argument("-n", "--lines", type=int, default=40,
                         help="重连时先显示最近 N 行历史日志（默认 40；0 表示从头完整输出）")
     attach.set_defaults(command_parser=attach)
