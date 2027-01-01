@@ -2,9 +2,9 @@
 
 独立使用：npu-smi info | python3 npu_smi_summary.py
 按表头区分芯片级 AICore 与设备级 NPU Util，不按工具版本或卡型号推断。
-ChipProcesses 是每个 (NPU, Chip) 的可见唯一 PID 数，不是 AI Core 数。
+ChipProcesses / Processes 显示每个 (NPU, Chip) 或设备的可见进程名（无进程为 -，缺表为 N/A）。
 设备级表输出 NPUUtil / Processes，不虚构 Chip 编号。
-npu-smi 的进程显示上限和容器可见范围可能使计数低于实际值。
+npu-smi 的进程显示上限和容器可见范围可能使可见进程不全。
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ class ChipUsage(TypedDict):
     memory: str
     hbm: str
     processes: int | None
+    process_names: list[str] | None
     health: str
 
 
@@ -50,6 +51,7 @@ def usage_row(npu: int, chip: int | None, metrics: str, health: str) -> ChipUsag
         "memory": re.sub(r"\s*/\s*", " / ", match["memory"]),
         "hbm": re.sub(r"\s*/\s*", " / ", match["hbm"]),
         "processes": None,
+        "process_names": None,
         "health": health,
     }
 
@@ -121,11 +123,14 @@ class _Report(NamedTuple):
     rows: list[ChipUsage]
     critical_cards: set[int]
     pids: dict[tuple[int, int | None], set[int]]
+    process_names: dict[tuple[int, int | None], dict[int, str]]
     process_memory_mb: dict[tuple[int, int | None], dict[int, int]]
     has_process_table: bool
     no_process_cards: set[int]
     card_health: dict[int, str]
     device_level: bool
+
+
 def _parse_report(text: str, *, include_usage: bool = True) -> _Report:
     parser: ChipTableParser | DeviceTableParser
     if "NPU Util(%)" in text:
@@ -136,6 +141,7 @@ def _parse_report(text: str, *, include_usage: bool = True) -> _Report:
         raise ValueError("未识别到 NPU 利用率表，请检查 npu-smi info 输出格式。")
     rows: list[ChipUsage] = []
     pids: dict[tuple[int, int | None], set[int]] = {}
+    process_names: dict[tuple[int, int | None], dict[int, str]] = {}
     process_memory_mb: dict[tuple[int, int | None], dict[int, int]] = {}
     in_processes = False
     no_process_cards: set[int] = set()
@@ -164,6 +170,7 @@ def _parse_report(text: str, *, include_usage: bool = True) -> _Report:
                 raise ValueError(f"NPU 进程信息不完整：{fields[0]}")
             pid = int(fields[1])
             pids.setdefault(key, set()).add(pid)
+            process_names.setdefault(key, {})[pid] = fields[2] or "unknown"
             if len(fields) >= 4 and fields[3].isdigit():
                 process_memory_mb.setdefault(key, {})[pid] = int(fields[3])
         elif len(fields) >= 2:
@@ -176,8 +183,10 @@ def _parse_report(text: str, *, include_usage: bool = True) -> _Report:
         key = (row["npu"], row["chip"])
         if in_processes or row["npu"] in no_process_cards:
             row["processes"] = len(pids.get(key, ()))
-    return _Report(rows, parser.critical_cards, pids, process_memory_mb, in_processes, no_process_cards,
-                   parser.card_health, isinstance(parser, DeviceTableParser))
+            row["process_names"] = list(dict.fromkeys(process_names.get(key, {}).values()))
+    return _Report(rows, parser.critical_cards, pids, process_names, process_memory_mb,
+                   in_processes, no_process_cards, parser.card_health,
+                   isinstance(parser, DeviceTableParser))
 
 
 def parse_report(text: str) -> tuple[list[ChipUsage], set[int]]:
@@ -190,7 +199,8 @@ def format_row(row: ChipUsage) -> str:
     usage = row["aicore"]
     if usage not in ("N/A", "NA"):
         usage += "%"
-    processes = row["processes"] if row["processes"] is not None else "N/A"
+    names = row["process_names"]
+    processes = "N/A" if names is None else (",".join(names) or "-")
     device = f"NPU={row['npu']}"
     metric = "NPUUtil" if row["chip"] is None else "AICore"
     process_label = "Processes" if row["chip"] is None else "ChipProcesses"

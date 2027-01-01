@@ -158,3 +158,41 @@ def test_ranking_reports_critical_cards_outside_top_ten():
         assert [line for line in lines if host in line] == [
             f"{host} NPU=3 Health=Critical"
         ]
+
+
+def test_format_row_displays_process_names_without_counts():
+    device_table = "\n".join(
+        (
+            "| NPU ID | Name | Health | NPU Util(%) |",
+            "| 0 | Ascend950PR | OK | - |",
+            "|   | NA | 0 | 0 | 0 / 0 8009 / 86016 |",
+            "| 1 | Ascend950PR | OK | - |",
+            "|   | NA | 0 | 12 | 0 / 0 41306 / 98304 |",
+            "| 2 | Ascend950PR | OK | - |",
+            "|   | NA | 0 | 0 | 0 / 0 0 / 98304 |",
+            "| NPU ID | Process id | Process name | Process memory(MB) | Process id in container |",
+            "| 0 | 818428 | MindIE-MotorL | 337 | NA |",
+            "| 0 | 1336744 | VLLMWorker_TP | 2904 | NA |",
+            "| 0 | 1336745 | MindIE-MotorL | 120 | NA |",
+            "| 1 | 830761 | VLLMWorker_TP | 37760 | NA |",
+        )
+    )
+    rows, _ = SUMMARY.parse_report(device_table)
+    assert [SUMMARY.format_row(row) for row in rows] == [
+        "NPU=0 NPUUtil=0% Memory=0 / 0 MB HBM=8009 / 86016 MB Processes=MindIE-MotorL,VLLMWorker_TP",
+        "NPU=1 NPUUtil=12% Memory=0 / 0 MB HBM=41306 / 98304 MB Processes=VLLMWorker_TP",
+        "NPU=2 NPUUtil=0% Memory=0 / 0 MB HBM=0 / 98304 MB Processes=-",
+    ]
+    assert [row["processes"] for row in rows] == [3, 1, 0]
+
+    no_process_table = "\n".join(
+        (
+            "| NPU Name | Health | AICore(%) |",
+            "| 8 Ascend910 | OK | - |",
+            "| 0 | 0000:01:00.0 | 0 0 / 1024 0 / 32768 |",
+        )
+    )
+    chip_rows, _ = SUMMARY.parse_report(no_process_table)
+    assert SUMMARY.format_row(chip_rows[0]) == (
+        "NPU=8 Chip=0 AICore=0% Memory=0 / 1024 MB HBM=0 / 32768 MB ChipProcesses=N/A"
+    )

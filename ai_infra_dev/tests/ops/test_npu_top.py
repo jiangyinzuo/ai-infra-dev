@@ -112,7 +112,8 @@ def test_success_output(hosts_file):
     )
     result = run_query(hosts_file, "-e", command)
     assert result.returncode == 0
-    assert "NPU=0 Chip=0 AICore=0%" in result.stdout
+    assert "NPU=0 Chip=0 AICore=0% Memory=0 / 1024 MB HBM=0 / 32768 MB ChipProcesses=-" in result.stdout
+    assert "NPU=9 Chip=1 AICore=0% Memory=0 / 1024 MB HBM=0 / 32768 MB ChipProcesses=Worker" in result.stdout
     assert "空闲卡最多的服务器 TOP10（无可见进程）" in result.stdout
     assert "smoke-local IdleCards=1/2 NPU=[0]" in result.stdout
     assert "excluded-local" not in result.stdout
