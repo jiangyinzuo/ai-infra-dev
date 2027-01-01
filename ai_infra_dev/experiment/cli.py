@@ -108,6 +108,20 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     inspect.set_defaults(command_parser=inspect)
 
 
+def register(commands) -> None:
+    experiment = commands.add_parser(
+        "experiment",
+        help="自动选镜像并准备运行实验；跑前检查与预览用 inspect --config",
+        description=(
+            "run 负责准备并执行实验（自动按 worktree 选镜像与计算容器名）；"
+            + "inspect --config 连远端只读预检并输出完整计划，inspect --evidence 离线查看归档证据。"
+            + "加载 .pkl 清单需要控制端 Pkl CLI（https://pkl-lang.org/）。"
+        ),
+    )
+    add_arguments(experiment)
+    experiment.set_defaults(handler=lambda args: execute(args, args.command_parser))
+
+
 def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     if args.experiment_action == "inspect":
         from .inspection.cli import inspect_experiment

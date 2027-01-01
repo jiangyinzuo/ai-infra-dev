@@ -75,8 +75,12 @@ def build_parser() -> argparse.ArgumentParser:
     machine_info.register(commands)
     createuser.register(commands)
     if sys.version_info >= (3, 11):
+        from .aisbench import cli as aisbench_cli
         from .dev import cli as dev_cli
+        from .experiment import cli as experiment_cli
 
+        experiment_cli.register(commands)
+        aisbench_cli.register(commands)
         dev_cli.register(commands)
     else:
         for name, help_text in _PY311_SUBCOMMANDS:

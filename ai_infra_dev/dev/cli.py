@@ -1,4 +1,4 @@
-"""Register Python 3.11+ development, experiment, and AISBench subcommands."""
+"""Register Python 3.11+ vLLM / vLLM-Ascend / vLLM-Dev subcommands."""
 
 from __future__ import annotations
 
@@ -11,14 +11,10 @@ import shlex
 import subprocess
 import sys
 
-from ..aisbench import prepare as aisbench_prepare
-from ..aisbench import run as aisbench_run
-from ..aisbench import summary as aisbench_summary
 from ..common.container import is_container
 from ..common.container_command import container_exec
 from ..common.dependency import DependencyWhenExecuteOnRemote as RemoteDependency
 from ..common.remote import REPO_ROOT, checked_command, host_alias, is_wsl, ssh_command
-from ..experiment import cli as experiment_cli
 
 INSTALL_REMOTE_DEPENDENCIES = {
     "vllm": RemoteDependency.CAN_NOT_EXECUTE_ON_REMOTE,
@@ -32,38 +28,6 @@ INSTALL_REMOTE_DEPENDENCIES = {
 
 
 def register(commands) -> None:
-    experiment = commands.add_parser(
-        "experiment",
-        help="自动选镜像并准备运行实验；跑前检查与预览用 inspect --config",
-        description=(
-            "run 负责准备并执行实验（自动按 worktree 选镜像与计算容器名）；"
-            + "inspect --config 连远端只读预检并输出完整计划，inspect --evidence 离线查看归档证据。"
-            + "加载 .pkl 清单需要控制端 Pkl CLI（https://pkl-lang.org/）。"
-        ),
-    )
-    experiment_cli.add_arguments(experiment)
-    experiment.set_defaults(handler=execute_experiment)
-
-    aisbench_parser = commands.add_parser(
-        "aisbench",
-        help="在当前环境运行 AISBench 或处理测评结果",
-        description="在当前环境运行 AISBench 或处理测评结果。run 和原生参数透传支持请求远程推理端点。",
-        epilog="原生参数直接透传给当前环境的 ais_bench：aisbench -- <AISBench 参数>，例如 aisbench -- --help",
-    )
-    actions = aisbench_parser.add_subparsers(dest="action", required=True)
-    for name, helper, help_text in (
-        ("prepare", aisbench_prepare, "在当前环境使用指定准备器生成 AISBench 数据"),
-        ("run", aisbench_run, "在当前环境启动 AISBench，测评现有推理端点并生成性能汇总"),
-        ("summary", aisbench_summary, "在当前环境从本地原始结果生成性能汇总"),
-    ):
-        action = actions.add_parser(name, help=help_text, description=help_text)
-        helper.add_arguments(action)
-        action.set_defaults(
-            command_parser=action,
-            aisbench_execute=helper.execute,
-            handler=execute_aisbench,
-        )
-
     for resource, summary in (
         ("vllm", "NVIDIA GPU vLLM 安装与单机服务"),
         ("vllm-ascend", "Ascend NPU vLLM-Ascend 安装与单机服务"),
@@ -172,14 +136,6 @@ def register(commands) -> None:
             serve.set_defaults(
                 resource=resource, handler=execute_dev, command_parser=serve
             )
-
-
-def execute_experiment(args: argparse.Namespace) -> int:
-    return experiment_cli.execute(args, args.command_parser)
-
-
-def execute_aisbench(args: argparse.Namespace) -> int:
-    return args.aisbench_execute(args, args.command_parser)
 
 
 def execute_dev(args: argparse.Namespace) -> int:
