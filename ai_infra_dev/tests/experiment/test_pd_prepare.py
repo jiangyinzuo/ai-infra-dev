@@ -153,12 +153,6 @@ def test_run_creates_one_runtime_and_resumes_without_a_repo_snapshot(tmp_path, m
     assert "环境就绪，等待 NPU" in output
     assert f"experiment run --runtime-dir {runtime}" in output
 
-    args = parser.parse_args(["inspect", "--evidence", str(runtime)])
-    from ai_infra_dev.experiment.inspection import cli as inspect_cli
-
-    assert inspect_cli.inspect_experiment(args) == 0
-    assert f"experiment run --runtime-dir {runtime}" in capsys.readouterr().out
-
 @pytest.mark.parametrize("check_only", [False, True])
 @pytest.mark.parametrize(("status", "cached", "enough", "explicit_budget"), [
     ("running", True, False, False),

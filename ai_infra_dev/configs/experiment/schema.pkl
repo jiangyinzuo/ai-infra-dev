@@ -57,17 +57,6 @@ class Benchmark {
   dataset_source_dir: Text?
 }
 
-// Ordered engine and benchmark adapters. Each adds native preparation/service/measurement steps;
-// the shared renderer sorts phases/groups and does not branch on engine or benchmark names.
-class Reproducibility {
-  adapters: Listing<Text> = new {
-    "ai_infra_dev.experiment.inspection.adapters.memcache:build"
-    "ai_infra_dev.experiment.inspection.adapters.vllm_ascend:build"
-    "ai_infra_dev.experiment.inspection.adapters.aisbench:build"
-  }
-}
-
-reproducibility: Reproducibility = new {}
 // A role stays absent until amended with `server { ... }` or its P/D equivalent.
 server: Node? = Null(new Node {})
 prefill: Node? = Null(new Node {})

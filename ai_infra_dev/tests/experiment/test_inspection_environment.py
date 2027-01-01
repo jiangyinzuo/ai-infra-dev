@@ -142,3 +142,26 @@ def test_host_failure_keeps_container_fallback_python_evidence(tmp_path, monkeyp
     assert report["container"]["fallback_python"]["available"] is True
     assert Path(report["container"]["facts"]["python"]).resolve() == Path(sys.executable).resolve()
     assert report["git"]["worktree"] is None
+
+
+def test_prepare_saves_model_config_paths_and_native_build_commands(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(DEV))
+    from ai_infra_dev.experiment.inspection import environment
+    from ai_infra_dev.experiment.vllm_ascend import environment as writer
+
+    command = {"argv": ["nice", "-n", "10", "cmake", "--build", "/native build"], "cwd": "/src"}
+    (tmp_path / "server-prepare.log").write_text(
+        "configure complete\nVLLM_ASCEND_PREPARE_COMMAND " + json.dumps(command) + "\n"
+    )
+    service = SimpleNamespace(
+        role="server",
+        environment={"MMC_LOCAL_CONFIG_PATH": "/meta"},
+        config_file=tmp_path / "config",
+        command=["vllm", "serve", "/mnt/my model", "--config", "/scenario.yaml"],
+    )
+    config = {"server": {"model": "/mnt/my model"}, "memcache_meta_service": {"role": "server", "config": "/meta"}}
+    monkeypatch.setattr(environment, "capture_environment", lambda service, model, paths: {"model": model, "paths": paths})
+    writer.save_prepared_environment(config, [service, SimpleNamespace(role="proxy")], tmp_path)
+    assert json.loads((tmp_path / "environment.json").read_bytes()) == {
+        "server": {"model": "/mnt/my model", "paths": ["/meta", "/scenario.yaml"], "native_build_commands": [command]},
+    }

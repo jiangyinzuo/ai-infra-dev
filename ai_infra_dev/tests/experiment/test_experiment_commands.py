@@ -85,39 +85,6 @@ def test_native_python_config_replay_resolves_only_preview_home(display, tmp_pat
     assert hashlib.sha256(task.read_bytes()).hexdigest() in output
 
 
-@pytest.mark.parametrize(("prepare", "service", "measurement", "orchestration"), [
-    ("preparation", "service", "measurement", "orchestration"),
-    ("准备", "服务", "测评", "编排入口"),
-    ("环境准备", "服务启动", "测评运行", "执行"),
-    ("preparation", "service", "measurement", "execution"),
-])
-def test_reproduction_orders_aliased_phases_within_each_group(display, capsys, prepare, service, measurement, orchestration):
-    from ai_infra_dev.experiment.inspection.render import render
-    from ai_infra_dev.experiment.inspection.report import Command, Report
-
-    report = Report(group_order=("first", "second"))
-    report.add_command(Command(orchestration, "experiment run", ["true"]))
-    report.add_command(Command(measurement, "benchmark", ["true"], group="first"))
-    report.add_command(Command("service", "engine", ["true"], group="second"))
-    report.add_command(Command(service, "engine", ["true"], group="first"))
-    report.add_command(Command(prepare, "runtime", ["true"]))
-
-    render(report)
-
-    headings = [line for line in capsys.readouterr().out.splitlines() if line.startswith("【")]
-    assert headings == [
-        "【准备 · runtime】", "【服务 · first · engine】", "【测评 · first · benchmark】",
-        "【服务 · second · engine】", "【编排入口 · experiment run】",
-    ]
-
-
-def test_reproduction_rejects_unknown_phase(display):
-    from ai_infra_dev.experiment.inspection.report import Command, Report
-
-    with pytest.raises(ValueError, match="engine.*unexpected-phase"):
-        Report().add_command(Command("unexpected-phase", "engine", ["true"]))
-
-
 def test_resumed_benchmark_displays_and_records_final_argv(display, tmp_path, monkeypatch, capsys):
     from ai_infra_dev.experiment import remote_process
     from ai_infra_dev.experiment.orchestration import benchmark

@@ -97,20 +97,16 @@ def test_run_overrides_all_worktrees_before_image_selection_and_pins_snapshot(
 
 def test_inspect_reproduces_worktree_override(deploy, manifest, monkeypatch, capsys):
     from ai_infra_dev.experiment import cli
-    from ai_infra_dev.experiment.inspection import context
+    from ai_infra_dev.experiment.inspection import cli as inspect_cli
 
-    monkeypatch.setattr(context.host_prepare, "prepare_hosts", lambda *args, **kwargs: {})
-    monkeypatch.setattr(context, "controller_revision", lambda: {})
+    monkeypatch.setattr(inspect_cli.host_prepare, "prepare_hosts", lambda *args, **kwargs: {})
     parser = argparse.ArgumentParser()
     cli.add_arguments(parser)
-    flags = ["--worktree", "preview-tree"]
-    args = parser.parse_args(["inspect", "--config", str(manifest), "--group", GROUP, *flags])
+    args = parser.parse_args(["inspect", "--config", str(manifest), "--group", GROUP, "--worktree", "preview-tree"])
     assert cli.execute(args, parser) == 0
     output = capsys.readouterr().out
     assert "--worktree preview-tree" in output
-    assert "python3 -m coord" in output
-    with pytest.raises(ValueError, match="--evidence"):
-        cli.execute(parser.parse_args(["inspect", "--evidence", str(manifest.parent), *flags]), parser)
+    assert "mindie-motor-coord" in output
 
 
 @pytest.mark.parametrize("flags", [
@@ -196,18 +192,12 @@ def test_status_finds_preparation_log_before_launch(deploy, tmp_path):
 
 
 @pytest.mark.parametrize("name", ["mindie-motor-coord", None])
-def test_inspect_and_status_keep_current_and_historical_logs(deploy, manifest, tmp_path, name):
-    from ai_infra_dev.experiment.inspection.context import Context
-    from ai_infra_dev.experiment.inspection.registry import build_plan
+def test_status_keeps_current_and_historical_logs(deploy, manifest, tmp_path, name):
     from ai_infra_dev.experiment.orchestration.run_source import RunSource
     from ai_infra_dev.experiment.orchestration.status import _log_paths
 
-    config = deploy.load_deployment(manifest, worktree="fixture-tree")
-    config["benchmark"]["tasks"] = []
     root = tmp_path / GROUP
     root.mkdir()
-    (tmp_path / "deployment.yaml").write_text(yaml.safe_dump(config))
-    (tmp_path / "run-source.json").write_text("{}")
     log = root / f"{name or 'proxy'}.log"
     log.touch()
     record = {"role": "proxy", "command": ["coordinator"], "host": "test", "container": "box"}
@@ -215,7 +205,4 @@ def test_inspect_and_status_keep_current_and_historical_logs(deploy, manifest, t
         record["coordinator"] = name
         (root / "proxy.log").touch()
     (root / "launch.json").write_text(json.dumps([record]))
-    ctx = Context.load(config=None, evidence=tmp_path, groups=[GROUP])
-    entry = next(step for step in build_plan(ctx).ordered_commands() if step.component == GROUP + "/proxy")
-    assert entry.log == log
     assert _log_paths(RunSource(None, None, group_dir=root))["proxy"] == str(log)

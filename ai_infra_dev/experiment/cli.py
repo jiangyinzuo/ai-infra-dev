@@ -91,16 +91,15 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     status.set_defaults(command_parser=status)
     inspect = commands.add_parser(
         "inspect",
-        help="跑前连远端只读预检并打印完整计划（--config），或离线查看复现报告（--evidence）",
+        help="跑前只读预检并输出实验摘要（镜像、目标容器、组配置差异、测评步骤）",
     )
-    inputs = inspect.add_mutually_exclusive_group(required=True)
-    inputs.add_argument(
+    inspect.add_argument(
         "--config",
+        required=True,
         type=Path,
         metavar="FILE.pkl",
-        help="连 SSH 只读预检并预览 Pkl 清单（内置入口见 ai_infra_dev/configs/experiment/manifests/，也支持自定义 .pkl；自动选镜像、算容器名、检查宿主机与运行中容器；远端不可达时自动回退离线预览；需要 Pkl CLI）",
+        help="Pkl 部署清单（内置入口见 ai_infra_dev/configs/experiment/manifests/；连 SSH 只读预检，不可达时自动回退离线预览）",
     ).completer = config_tree("ai_infra_dev/configs/experiment/manifests")
-    inputs.add_argument("--evidence", type=Path, metavar="DIR", help="离线读取实验目录的解析清单和证据，无需 SSH 或 Pkl CLI")
     add_deployment_arguments(inspect)
     inspect.add_argument("--group", action="append", help="筛选实验组，可重复或用逗号分隔")
     inspect.set_defaults(command_parser=inspect)
@@ -109,10 +108,10 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 def register(commands) -> None:
     experiment = commands.add_parser(
         "experiment",
-        help="自动选镜像并准备运行实验；跑前检查与预览用 inspect --config",
+        help="自动选镜像并准备运行实验；跑前核对摘要用 inspect --config",
         description=(
             "run 负责准备并执行实验（自动按 worktree 选镜像与计算容器名）；"
-            + "inspect --config 连远端只读预检并输出完整计划，inspect --evidence 离线查看归档证据。"
+            + "inspect --config 连远端只读预检并输出精简实验摘要。"
             + "加载 .pkl 清单需要控制端 Pkl CLI（https://pkl-lang.org/）。"
         ),
     )
