@@ -13,7 +13,7 @@
  *   cachePosition(6, 4, 4)          -> {stripe: 1, shard: 1, local: 2}
  *   headRange(8, 2, 1)              -> [4, 8]
  */
-import { corpusLength, minVocabSize, poemLength, type Corpus } from './tokens.ts'
+import { corpusLength, maxCorpusLength, minVocabSize, type Corpus } from './tokens.ts'
 
 export type Side = 'P' | 'D' | 'R'
 export type Model = 'mla' | 'mha' | 'gqa' | 'mqa'
@@ -43,6 +43,12 @@ export type Config = typeof defaultDims & {
   csaCompressRatio: number
   /** Global shared CSA Decode sparse Top-K compressed slots attended per query */
   csaTopK: number
+  /** Global shared CSA2 Stage-1 QLI coarse candidate block count (teaching grid) */
+  csaCandidateTopKBlocks: number
+  /** Global shared CSA2 Stage-1 QLI slots packed per coarse block (teaching grid) */
+  csaCandidateBlockSize: number
+  /** Global shared CSA2 near-end SWA sliding window length (teaching grid) */
+  csaSlidingWindow: number
   /** Global shared real-scale KV parameters (shared by Model Architecture & KV Cache Manager) */
   realContextLen: number
   realBlockSize: number
@@ -52,6 +58,8 @@ export type Config = typeof defaultDims & {
   realTpSize: number
   realAttnLayers: number
   realIndexerLayers: number
+  realCandidateTopKBlocks: number
+  realCandidateBlockSize: number
   realKdaLayers: number
   realKvDtype: 'bf16' | 'fp8'
   layers: number
@@ -102,9 +110,10 @@ const maxInput = 2147483647
 // 教学用小矩阵。上限只约束页面显示，和模型、硬件能支持的维度无关。
 export const defaultDims = { hidden: 8, qRank: 4, kvRank: 4, nope: 2, rope: 2, valueDim: 2, headDim: 4 }
 export const limits = { hidden:32, qRank:16, kvRank:16, nope:8, rope:8, valueDim:8, headDim:8,
-  tokens:poemLength, vocabSize:maxInput, qHeads:16, kvHeads:16, gqaKvHeads:16, csaCompressRatio:4, csaTopK:32,
+  tokens:maxCorpusLength, vocabSize:maxInput, qHeads:16, kvHeads:16, gqaKvHeads:16, csaCompressRatio:4, csaTopK:512,
+  csaCandidateTopKBlocks:256, csaCandidateBlockSize:32, csaSlidingWindow:256,
   realContextLen:2097152, realBlockSize:65536, realQHeads:256, realGqaKvHeads:64, realHeadDim:256, realTpSize:32,
-  realAttnLayers:128, realIndexerLayers:128, realKdaLayers:128,
+  realAttnLayers:128, realIndexerLayers:128, realCandidateTopKBlocks:65536, realCandidateBlockSize:64, realKdaLayers:128,
   dp:8, tp:16, pcp:8, dcp:16,
   hisparseLayers:30, hisparseGpuSpareBlocks:32, hisparseHostPrefixBlocks:32, hisparseTopK:8, hisparseHotCapacity:12 }
 

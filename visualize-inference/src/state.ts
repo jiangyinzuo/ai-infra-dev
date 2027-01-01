@@ -3,9 +3,10 @@ import { bound, pageSize } from './format.ts'
 import { corpusLength, defaultVocabSize, poemLength, sampleTokens, type TokenInput } from './core/tokens.ts'
 
 const initial: Config = {
-  ...defaultDims, model:'mla', corpus:'jiu', qHeads:8, kvHeads:1, gqaKvHeads:2, csaCompressRatio:2, csaTopK:4,
+  ...defaultDims, model:'mla', corpus:'yue', qHeads:8, kvHeads:1, gqaKvHeads:2,
+  csaCompressRatio:2, csaTopK:4, csaCandidateTopKBlocks:3, csaCandidateBlockSize:2, csaSlidingWindow:4,
   realContextLen:32768, realBlockSize:128, realQHeads:64, realGqaKvHeads:8, realHeadDim:128, realTpSize:8,
-  realAttnLayers:78, realIndexerLayers:21, realKdaLayers:34, realKvDtype:'bf16',
+  realAttnLayers:78, realIndexerLayers:21, realCandidateTopKBlocks:2048, realCandidateBlockSize:8, realKdaLayers:34, realKvDtype:'bf16',
   tokens:16, reqStartToken:0, reqEndToken:15, vocabSize:defaultVocabSize, split:true,
   kvPool:false, layerwise:false, hisparse:false, hisparseSharedHost:false, hisparseLayers:8, hisparseIndexGroupSize:4,
   hisparseGpuSpareBlocks:1, hisparseHostPrefixBlocks:0, hisparseTopK:3, hisparseHotCapacity:6,
@@ -27,7 +28,7 @@ export const examples: Record<string, Example> = {
     token:15,
     head:0,
   },
-  poem: { title:'《将进酒》全文 · MLA', config:{ corpus:'jiu',tokens:poemLength }, token:5 },
+  poem: { title:'《岳阳楼记》全文 · MLA', config:{ corpus:'yue',tokens:poemLength }, token:5 },
   sp: { title:'MLA · TP + SP + PCP', config:{ sp:true, decodeSP:true }, token:12, head:1 },
   pcp: { title:'MLA · 2× dcp_group (dcp_size=2)', config:{ dcp:2 } },
   grid: { title:'MLA · Decode 跨 tp_group / pcp_group', config:{ decodePCP:2, decodeDCP:4 } },

@@ -1,4 +1,4 @@
-import { defaultReqEndToken, stages, validate, type Config, type Side } from '../core/layout.ts'
+import { defaultReqEndToken, limits, stages, validate, type Config, type Side } from '../core/layout.ts'
 import { corpusLength, sampleTokens } from '../core/tokens.ts'
 import { bound, pageSize } from '../format.ts'
 import { defaultExample, examples, preset, type State } from '../state.ts'
@@ -11,7 +11,12 @@ const RANKS_UI_KEY = 'visualize-inference:ranks-ui:v1'
 const LEGACY_RANKS_UI_KEY = 'understand-cp-v2:ranks-ui:v1'
 const PAGE_KEY = 'visualize-inference:page:v1'
 
-export type AppPage = 'parallelism' | 'hisparse' | 'architecture' | 'kvcache-manager'
+export type AppPage =
+  | 'parallelism'
+  | 'hisparse'
+  | 'architecture-main'
+  | 'architecture-sparse'
+  | 'kvcache-manager'
 
 export interface SavedStatePayload {
   v: 1
@@ -87,7 +92,8 @@ export function deserializeState(raw: unknown): State {
 
   const config = merged as unknown as Config
   if (!['mla', 'mha', 'gqa', 'mqa'].includes(config.model)) return fallback
-  if (!['jiu', 'tao'].includes(config.corpus)) return fallback
+  if ((config.corpus as string) === 'jiu') config.corpus = 'yue'
+  if (!['yue', 'tao'].includes(config.corpus)) return fallback
   if (!['ignore', 'mla', 'linear'].includes(config.recompute)) return fallback
   config.layers = bound(Math.round(config.layers), 1, 3)
   config.hisparseLayers = bound(Math.round(config.hisparseLayers ?? 8), 1, 30)
@@ -99,8 +105,11 @@ export function deserializeState(raw: unknown): State {
     config.hisparseTopK,
     bound(Math.round(config.hisparseHotCapacity ?? 6), 2, 12),
   )
-  config.csaCompressRatio = bound(Math.round(config.csaCompressRatio ?? 2), 2, 4)
-  config.csaTopK = bound(Math.round(config.csaTopK ?? 4), 1, 32)
+  config.csaCompressRatio = bound(Math.round(config.csaCompressRatio ?? 2), 2, limits.csaCompressRatio)
+  config.csaTopK = bound(Math.round(config.csaTopK ?? 4), 1, limits.csaTopK)
+  config.csaCandidateTopKBlocks = bound(Math.round(config.csaCandidateTopKBlocks ?? 3), 1, limits.csaCandidateTopKBlocks)
+  config.csaCandidateBlockSize = bound(Math.round(config.csaCandidateBlockSize ?? 2), 1, limits.csaCandidateBlockSize)
+  config.csaSlidingWindow = bound(Math.round(config.csaSlidingWindow ?? 4), 0, limits.csaSlidingWindow)
   config.gqaKvHeads = bound(Math.round(config.gqaKvHeads ?? 2), 1, Math.max(1, config.qHeads))
   config.realContextLen = bound(Math.round(config.realContextLen ?? 32768), 64, 2097152)
   config.realBlockSize = bound(Math.round(config.realBlockSize ?? 128), 16, 65536)
@@ -110,6 +119,8 @@ export function deserializeState(raw: unknown): State {
   config.realTpSize = bound(Math.round(config.realTpSize ?? 8), 1, 32)
   config.realAttnLayers = bound(Math.round(config.realAttnLayers ?? 78), 1, 128)
   config.realIndexerLayers = bound(Math.round(config.realIndexerLayers ?? 21), 0, 128)
+  config.realCandidateTopKBlocks = bound(Math.round(config.realCandidateTopKBlocks ?? 2048), 1, 65536)
+  config.realCandidateBlockSize = bound(Math.round(config.realCandidateBlockSize ?? 8), 1, 64)
   config.realKdaLayers = bound(Math.round(config.realKdaLayers ?? 34), 0, 128)
   if (config.realKvDtype !== 'bf16' && config.realKvDtype !== 'fp8') config.realKvDtype = 'bf16'
   config.tokens = bound(Math.round(config.tokens), 1, corpusLength(config.corpus))
@@ -292,10 +303,31 @@ export function saveRanksUI(ui: SavedRanksUI): void {
   }
 }
 
+export function pageToHash(page: AppPage): string {
+  if (page === 'architecture-main') return '#/architecture/main-kv'
+  if (page === 'architecture-sparse') return '#/architecture/sparse'
+  return `#/${page}`
+}
+
 export function parsePageHash(hash: string): AppPage | null {
-  const clean = hash.replace(/^#\/?/, '').split('?')[0].toLowerCase()
+  const clean = hash.replace(/^#\/?/, '').split('?')[0].replace(/\/+$/, '').toLowerCase()
   if (clean === 'hisparse') return 'hisparse'
-  if (clean === 'architecture' || clean === 'model') return 'architecture'
+  if (
+    clean === 'architecture/sparse' ||
+    clean === 'architecture-sparse' ||
+    clean === 'sparse' ||
+    clean === 'sparse-attention'
+  ) {
+    return 'architecture-sparse'
+  }
+  if (
+    clean === 'architecture/main-kv' ||
+    clean === 'architecture-main' ||
+    clean === 'architecture' ||
+    clean === 'model'
+  ) {
+    return 'architecture-main'
+  }
   if (clean === 'kvcache-manager' || clean === 'kvmanager' || clean === 'kv-manager' || clean === 'kv') {
     return 'kvcache-manager'
   }
@@ -313,7 +345,14 @@ export function loadInitialPage(): AppPage {
   try {
     const saved = storage.getItem(PAGE_KEY)
     if (saved === 'kvmanager') return 'kvcache-manager'
-    if (saved === 'hisparse' || saved === 'parallelism' || saved === 'architecture' || saved === 'kvcache-manager') {
+    if (saved === 'architecture') return 'architecture-main'
+    if (
+      saved === 'hisparse' ||
+      saved === 'parallelism' ||
+      saved === 'architecture-main' ||
+      saved === 'architecture-sparse' ||
+      saved === 'kvcache-manager'
+    ) {
       return saved
     }
   } catch {
@@ -332,7 +371,7 @@ export function saveActivePage(page: AppPage): void {
     }
   }
   if (typeof window !== 'undefined') {
-    const targetHash = `#/${page}`
+    const targetHash = pageToHash(page)
     if (window.location.hash !== targetHash) {
       try {
         window.history.replaceState(null, '', targetHash)

@@ -786,7 +786,7 @@ export function ModelArchitecturePage({ state, dispatch }: { state: State; dispa
             <span>语料</span>
             <div className={styles.segSwitch} role="radiogroup" aria-label="全局语料">
               {([
-                ['jiu', '《将进酒》'],
+                ['yue', '《岳阳楼记》'],
                 ['tao', '《桃花源记》'],
               ] as [Corpus, string][]).map(([id, label]) => (
                 <label key={id}>
@@ -964,6 +964,9 @@ export function ModelArchitecturePage({ state, dispatch }: { state: State; dispa
         )}
 
         {/* Interactive Global Token Sequence Strip + Q Head Strip */}
+      </section>
+
+      <section className={styles.probeCard} aria-label="Token 序列与 Q 头追踪">
         <div className={styles.probeGrid}>
           <div className={styles.probeBlock}>
             <div className={styles.probeHeader}>

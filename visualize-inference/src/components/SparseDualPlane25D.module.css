@@ -1,0 +1,296 @@
+.wrap {
+  display: grid;
+  gap: 6px;
+  padding: 9px 10px;
+  border: 1px solid #d5dde6;
+  border-radius: 8px;
+  background: #ffffff;
+  min-width: 0;
+}
+
+.topBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+
+.layerControl {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: #0f172a;
+}
+
+.layerLabel {
+  font-weight: 700;
+  color: #334155;
+}
+
+.layerInput {
+  width: 48px;
+  height: 22px;
+  padding: 0 5px;
+  border: 1px solid #94a3b8;
+  border-radius: 4px;
+  font-family: ui-monospace, Consolas, 'Liberation Mono', monospace;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #0f172a;
+  background: #ffffff;
+  text-align: center;
+}
+
+.layerMax {
+  font-family: ui-monospace, Consolas, 'Liberation Mono', monospace;
+  font-size: 11px;
+  font-weight: 600;
+  color: #64748b;
+}
+
+.rolePill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 700;
+  border: 1px solid transparent;
+}
+
+.role_leader,
+.role_independent {
+  background: #ecfdf5;
+  color: #065f46;
+  border-color: #a7f3d0;
+}
+
+.role_follower {
+  background: #f1f5f9;
+  color: #475569;
+  border-color: #cbd5e1;
+}
+
+.role_swa_only {
+  background: #e0f2fe;
+  color: #0369a1;
+  border-color: #7dd3fc;
+}
+
+.role_kda_linear {
+  background: #f1f5f9;
+  color: #475569;
+  border-color: #cbd5e1;
+}
+
+.role_c128_dense {
+  background: #fffbeb;
+  color: #b45309;
+  border-color: #fcd34d;
+}
+
+.role_qli_source {
+  background: #eff6ff;
+  color: #1d4ed8;
+  border-color: #bfdbfe;
+}
+
+.role_candidate_source {
+  background: #fffbeb;
+  color: #b45309;
+  border-color: #fcd34d;
+}
+
+.role_qsli_refine {
+  background: #f3e8ff;
+  color: #6d28d9;
+  border-color: #c4b5fd;
+}
+
+.localControls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+
+.minimap {
+  display: flex;
+  align-items: stretch;
+  gap: 1px;
+  height: 11px;
+  padding: 1px;
+  border: 1px solid #dce5ef;
+  border-radius: 4px;
+  background: #f8fafc;
+  cursor: ew-resize;
+  user-select: none;
+}
+
+.minimapCell {
+  flex: 1 1 0;
+  border-radius: 1px;
+  opacity: 0.72;
+}
+
+.minimapCellActive {
+  opacity: 1;
+  outline: 2px solid #0f172a;
+  outline-offset: -1px;
+  z-index: 2;
+}
+
+.scroller {
+  overflow-x: hidden;
+  overflow-y: auto;
+  max-height: 680px;
+  padding-bottom: 2px;
+}
+
+.svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  user-select: none;
+}
+
+.colTitle {
+  font-size: 10.5px;
+  font-weight: 700;
+  fill: #0f172a;
+}
+
+.colTitleCyan {
+  font-size: 10.5px;
+  font-weight: 700;
+  fill: #0369a1;
+}
+
+.colSub {
+  font-size: 9px;
+  font-weight: 600;
+  fill: #64748b;
+  font-family: ui-monospace, Consolas, 'Liberation Mono', monospace;
+}
+
+.colSubAmber {
+  font-size: 9px;
+  font-weight: 700;
+  fill: #b45309;
+  font-family: ui-monospace, Consolas, 'Liberation Mono', monospace;
+}
+
+.colSubCyan {
+  font-size: 9px;
+  font-weight: 700;
+  fill: #0369a1;
+  font-family: ui-monospace, Consolas, 'Liberation Mono', monospace;
+}
+
+.tokIdx {
+  font-size: 9.5px;
+  font-weight: 700;
+  fill: #475569;
+  font-family: ui-monospace, Consolas, 'Liberation Mono', monospace;
+}
+
+.tokChar {
+  font-size: 10px;
+  font-weight: 700;
+  fill: #0f172a;
+}
+
+.miniTagAmber {
+  font-size: 8.5px;
+  font-weight: 700;
+  fill: #b45309;
+}
+
+.miniTagCyan {
+  font-size: 8px;
+  font-weight: 700;
+  fill: #0369a1;
+  font-family: ui-monospace, Consolas, 'Liberation Mono', monospace;
+}
+
+.cellText {
+  font-size: 9.2px;
+  font-weight: 600;
+  fill: #334155;
+  font-family: ui-monospace, Consolas, 'Liberation Mono', monospace;
+}
+
+.cellTextWhite {
+  font-size: 9.2px;
+  font-weight: 700;
+  fill: #ffffff;
+  font-family: ui-monospace, Consolas, 'Liberation Mono', monospace;
+}
+
+.cellTextAmber {
+  font-size: 9px;
+  font-weight: 700;
+  fill: #92400e;
+  font-family: ui-monospace, Consolas, 'Liberation Mono', monospace;
+}
+
+.blkLabelOn {
+  font-size: 9.5px;
+  font-weight: 700;
+  fill: #5b21b6;
+}
+
+.blkLabelAmber {
+  font-size: 9.5px;
+  font-weight: 700;
+  fill: #b45309;
+}
+
+.blkLabelOff {
+  font-size: 9.5px;
+  font-weight: 600;
+  fill: #64748b;
+}
+
+.blkSubOn {
+  font-size: 8.5px;
+  font-weight: 700;
+  fill: #7c3aed;
+}
+
+.blkSubAmber {
+  font-size: 8.5px;
+  font-weight: 700;
+  fill: #d97706;
+}
+
+.blkSubOff {
+  font-size: 8.5px;
+  font-weight: 600;
+  fill: #94a3b8;
+}
+
+.ghostBanner {
+  font-size: 10.5px;
+  font-weight: 700;
+  fill: #475569;
+}
+
+.ghostSub {
+  font-size: 9px;
+  font-weight: 500;
+  fill: #64748b;
+}
+
+.inspector {
+  padding: 5px 8px;
+  border-top: 1px solid #e6ecf2;
+  background: #f8fafd;
+  border-radius: 0 0 6px 6px;
+  font-family: ui-monospace, Consolas, 'Liberation Mono', monospace;
+  font-size: 10.8px;
+  font-weight: 600;
+  color: #0f172a;
+}

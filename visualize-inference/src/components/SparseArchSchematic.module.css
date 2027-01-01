@@ -1,0 +1,233 @@
+.wrap {
+  display: grid;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid #d5dde6;
+  border-radius: 6px;
+  background: #ffffff;
+  margin-top: 2px;
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid #e6ecf2;
+  font-size: 12.5px;
+  color: #1e293b;
+}
+
+.head strong {
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+
+.key {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #64748b;
+}
+
+.key span {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.keyWeight,
+.keyMainWeight,
+.keyAct,
+.keyCache {
+  display: inline-block;
+  width: 9px;
+  height: 8px;
+  border-radius: 1.5px;
+}
+
+.keyWeight {
+  background: #ffffff;
+  border: 1px solid #334155;
+  box-shadow: inset 2.5px 0 0 #1e3a5f;
+}
+
+.keyMainWeight {
+  background: #fffaf5;
+  border: 1px solid #9a3412;
+  box-shadow: inset 2.5px 0 0 #9a3412;
+}
+
+.keyAct {
+  background: #eef2ff;
+  border: 1px solid #3730a3;
+  border-radius: 4px;
+}
+
+.keyCache {
+  background: #f2f7f7;
+  border: 1px solid #0f5c57;
+  box-shadow: inset 0 2px 0 rgba(15, 92, 87, 0.35);
+}
+
+.svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.boxInner,
+.circleInner {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  line-height: 1.12;
+  overflow: hidden;
+  padding: 0 2px;
+}
+
+.circleInner {
+  font-size: 8.6px;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.boxWeightTitle {
+  font-size: 8.8px;
+  font-weight: 700;
+  color: #0f172a;
+  font-family: ui-monospace, Consolas, 'Liberation Mono', monospace;
+}
+
+.boxMainWeightTitle {
+  font-size: 8.8px;
+  font-weight: 700;
+  color: #7c2d12;
+  font-family: ui-monospace, Consolas, 'Liberation Mono', monospace;
+}
+
+.boxCacheTitle {
+  font-size: 8.8px;
+  font-weight: 700;
+  color: #0f4c48;
+  font-family: ui-monospace, Consolas, 'Liberation Mono', monospace;
+}
+
+.boxOpTitle {
+  font-size: 8.3px;
+  font-weight: 700;
+  color: #334155;
+}
+
+.actEmphTitle {
+  font-size: 8.5px;
+  font-weight: 700;
+  color: #312e81;
+}
+
+.boxSub {
+  font-size: 7.4px;
+  font-weight: 500;
+  color: #64748b;
+  font-family: ui-monospace, Consolas, 'Liberation Mono', monospace;
+  margin-top: 1px;
+}
+
+.frameTitle {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  font-size: 8px;
+  font-weight: 700;
+  color: #475569;
+  line-height: 1.1;
+}
+
+.ioLabel {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 8.2px;
+  font-weight: 600;
+  color: #334155;
+  font-family: ui-monospace, Consolas, 'Liberation Mono', monospace;
+  line-height: 1.1;
+}
+
+.wireLabel,
+.wireLabelRight,
+.wireLabelTeal,
+.wireLabelMain,
+.wireLabelMainRight {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  font-size: 7.8px;
+  font-weight: 700;
+  color: #1e293b;
+  line-height: 1.05;
+}
+
+.wireLabelRight,
+.wireLabelMainRight {
+  justify-content: flex-end;
+}
+
+.wireLabelTeal {
+  color: #0f5c57;
+}
+
+.wireLabelMain,
+.wireLabelMainRight {
+  color: #9a3412;
+}
+
+.formulaCaption {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 8.6px;
+  color: #1e293b;
+}
+
+.noteLabel {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 7.4px;
+  font-weight: 500;
+  color: #64748b;
+  line-height: 1.1;
+}
+
+.edgeLabel,
+.edgeLabelRight {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  font-size: 7.6px;
+  font-weight: 600;
+  color: #475569;
+  font-family: ui-monospace, Consolas, 'Liberation Mono', monospace;
+  line-height: 1.1;
+}
+
+.edgeLabelRight {
+  justify-content: flex-end;
+}

@@ -110,11 +110,11 @@ function Poem({ state, dispatch, visible }: { state: State; dispatch: Dispatch; 
     <div className={styles.poemHeading}>
       <label>示例文本 <select id="corpus" value={corpus} onChange={e =>
         dispatch({ type:'configure',changes:{ corpus:e.target.value as State['config']['corpus'] } })}>
-        <option value="jiu">李白《将进酒》</option>
-        <option value="tao">《桃花源记》第一段</option>
+        <option value="yue">范仲淹《岳阳楼记》</option>
+        <option value="tao">陶渊明《桃花源记》</option>
       </select></label>
       {lines.length > 1 && <span>显示 {rangeText([visible[0],visible.at(-1)!+1])} / {tokens}</span>}
-      {tokens < corpusLength(corpus) && <button onClick={() => dispatch({ type:'configure', changes:{ tokens:corpusLength(corpus) } })}>{corpus === 'jiu' ? '使用全文' : '使用整段'}（{corpusLength(corpus)}）</button>}
+      {tokens < corpusLength(corpus) && <button onClick={() => dispatch({ type:'configure', changes:{ tokens:corpusLength(corpus) } })}>使用全文（{corpusLength(corpus)}）</button>}
       {input.edited && <button onClick={() => dispatch({ type:'restore-ids' })}>恢复原文</button>}
     </div>
     <div className={styles.verses} style={{ gridTemplateRows:`repeat(${Math.ceil(lines.length/3)}, auto)` }}>

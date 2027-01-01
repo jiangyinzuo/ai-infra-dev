@@ -12,10 +12,24 @@
   padding: 16px 20px;
 }
 
-/* Top Global Shared Config Card */
+/* Top Global Shared Config Bar (Sticky) */
 .configCard {
+  position: sticky;
+  top: 8px;
+  z-index: 40;
   display: grid;
-  gap: 12px;
+  gap: 10px;
+  padding: 12px 18px;
+  background: rgba(255, 255, 255, 0.96);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.08);
+}
+
+.probeCard {
+  background: #ffffff;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 18px;
 }
 
 .configTopBar {

@@ -1,4 +1,4 @@
-import type { Config } from '../core/layout.ts'
+import { limits, type Config } from '../core/layout.ts'
 
 export type AttentionArchId = 'mha' | 'gqa' | 'mqa' | 'mla' | 'csa' | 'csa2' | 'kda'
 
@@ -354,7 +354,7 @@ export const ATTENTION_ARCH_META: Record<AttentionArchId, AttentionArchMeta> = {
     needsAbsorption: '不需要（无 $W^{UK} / W^{UV}$，Prefill 与 Decode 同公式）',
     kvWriteStatefulness: '有状态（未满 $r$ 个暂存 Tail，凑满 $r$ 个触发 Compressor 写入主 Cache）',
     outputProjection: '分组低秩 $W_{O,a} \\to W_{O,b}$ + 可学习 $\\text{attn\\_sink}$',
-    representatives: '新一代超长上下文压缩稀疏注意力架构',
+    representatives: 'DeepSeek-V4，DeepSeek-V4-Flash',
     kvPerTokenFormulaCode: 'kv_bytes_per_token = (kv_lora_rank + index_head_dim) × dtype_size / tokens_per_state',
     attentionFormulaPrefillTex: String.raw`\widetilde{kv}_m = \operatorname{Compressor}(x_{rm:rm+r-1}), \quad O_i = \operatorname{SparseMQA}(Q_i, \widetilde{KV}_{\Omega_K} \cup \text{Tail}, \text{sink})`,
     attentionFormulaDecodeTex: String.raw`\Omega_K = \operatorname{TopK}\!\left(\operatorname{QLI}(q_{\text{idx}}, K^{\text{idx}}_{0:\lfloor T/r\rfloor})\right), \quad O = W_{O,b}\!\big(W_{O,a}(\operatorname{MQA}(Q, \widetilde{KV}_{\Omega_K} \cup \text{Tail}))\big)`,
@@ -533,7 +533,7 @@ export function buildTeachingGridBundle(
   const qRank = Math.max(2, Math.min(8, Math.round(Number.isFinite(config.qRank) ? config.qRank : 4)))
 
   const csaCompressRatio = Math.max(2, Math.min(4, Math.round(Number.isFinite(config.csaCompressRatio) ? config.csaCompressRatio : 2)))
-  const csaTopK = Math.max(1, Math.min(32, Math.round(Number.isFinite(config.csaTopK) ? config.csaTopK : 4)))
+  const csaTopK = Math.max(1, Math.min(limits.csaTopK, Math.round(Number.isFinite(config.csaTopK) ? config.csaTopK : 4)))
   const csaPrimaryCols = kvRank
   const csaAuxCols = rope
 
