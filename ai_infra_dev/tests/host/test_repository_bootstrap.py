@@ -14,7 +14,7 @@ def ncat_available(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(binaries) + ":" + os.environ["PATH"])
 
 
-from ai_infra_dev import repo as update_git_repo
+from ai_infra_dev.repo import cli as update_git_repo
 from ai_infra_dev.cli import build_parser
 from ai_infra_dev.common import remote
 

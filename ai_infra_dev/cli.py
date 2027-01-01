@@ -4,7 +4,7 @@ import argparse
 import os
 import sys
 
-from . import hints, repo
+from . import hints
 from .common.command_errors import run_with_errors
 from .host import binaries, checkhealth, images, models, sync_all
 from .host.containers import interface as containers
@@ -12,6 +12,7 @@ from .ops import bmc, proxy_test
 from .ops.createuser import cli as createuser
 from .ops.machine_info import cli as machine_info
 from .ops.npu_top import cli as npu_top
+from .repo import cli as repo
 
 _PY311_SUBCOMMANDS = (
     ("experiment", "自动选镜像并准备运行实验；跑前检查与预览用 inspect --config（需要 Python >= 3.11）"),

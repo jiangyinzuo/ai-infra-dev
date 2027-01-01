@@ -5,10 +5,10 @@ from pathlib import Path
 import re
 from typing import Optional
 
-from .common.container_command import container_exec
-from .common.dependency import DependencyWhenExecuteOnRemote as RemoteDependency
-from .common.git_command import git
-from .common.git_repositories import (
+from ..common.container_command import container_exec
+from ..common.dependency import DependencyWhenExecuteOnRemote as RemoteDependency
+from ..common.git_command import git
+from ..common.git_repositories import (
     AI_INFRA_DEV,
     ASCEND,
     VIMRC,
@@ -18,8 +18,9 @@ from .common.git_repositories import (
     update_host,
     update_repositories,
 )
-from .common.remote import REPO_ROOT, add_host_argument, is_remote_host, is_wsl
-from .dev.worktree_sync import worktree_name
+from ..common.remote import REPO_ROOT, add_host_argument, is_remote_host, is_wsl
+from .vllm import update as update_dev_repos
+from .worktree import sync_worktree, worktree_name
 
 
 def register(subparsers):
@@ -107,8 +108,6 @@ def _code_dir() -> Path:
 
 
 def execute_dev_repo(args):
-    from .dev.repositories import update as update_dev_repos
-
     host = update_host(args, args.command_parser)
     return update_dev_repos(
         _code_dir(), args.repo_target, host, args.pull_from_github
@@ -116,8 +115,6 @@ def execute_dev_repo(args):
 
 
 def execute_worktree(args):
-    from .dev.worktree_sync import sync_worktree
-
     parser = args.command_parser
     if not all(map(is_remote_host, args.host)):
         parser.error("--host 必须指定远程 SSH Host")

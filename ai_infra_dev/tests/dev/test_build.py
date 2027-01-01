@@ -11,7 +11,8 @@ import pytest
 
 @pytest.fixture
 def builder(monkeypatch, tmp_path):
-    from ai_infra_dev import cli as root_cli, repo as repo_mod
+    from ai_infra_dev import cli as root_cli
+    from ai_infra_dev.repo import cli as repo_mod
     from ai_infra_dev.dev import cli as module
 
     (tmp_path / "dev").mkdir()
@@ -853,7 +854,7 @@ def repo_upstream(monkeypatch, tmp_path, workspace_git):
 def test_repo_update_ascend_only_skips_vllm(
     builder, workspace_git, repo_upstream, tmp_path, monkeypatch, origin_url,
 ):
-    import ai_infra_dev.dev.repositories as repositories
+    import ai_infra_dev.repo.vllm as repositories
 
     monkeypatch.setattr(builder.sys, "version_info", (3, 9, 0))
     monkeypatch.setattr(
@@ -879,7 +880,7 @@ def test_repo_update_ascend_only_skips_vllm(
 def test_repo_update_all_aligns_vllm_worktree(
     builder, workspace_git, repo_upstream, tmp_path, monkeypatch,
 ):
-    import ai_infra_dev.dev.repositories as repositories
+    import ai_infra_dev.repo.vllm as repositories
 
     git = workspace_git
     upstream = repo_upstream("vllm")
@@ -928,7 +929,7 @@ def test_repo_update_all_aligns_vllm_worktree(
 def test_repo_update_all_rejects_checked_out_nightly_branch(
     builder, workspace_git, repo_upstream, tmp_path, monkeypatch, capfd,
 ):
-    import ai_infra_dev.dev.repositories as repositories
+    import ai_infra_dev.repo.vllm as repositories
 
     git = workspace_git
     upstream = repo_upstream("vllm")
@@ -1072,7 +1073,7 @@ def test_repo_update_push_preserves_remote_changes(builder, push_workspace, work
 def test_repo_update_all_aligns_remote_worktree(
     builder, workspace_git, repo_upstream, remote_git_home, monkeypatch, tmp_path, pull_from_github,
 ):
-    import ai_infra_dev.dev.repositories as repositories
+    import ai_infra_dev.repo.vllm as repositories
 
     git = workspace_git
     vllm = repo_upstream("vllm")
@@ -1112,7 +1113,7 @@ def test_repo_update_all_aligns_remote_worktree(
 def test_repo_update_all_push_requires_local_nightly_commit(
     builder, workspace_git, repo_upstream, remote_git_home, monkeypatch,
 ):
-    import ai_infra_dev.dev.repositories as repositories
+    import ai_infra_dev.repo.vllm as repositories
 
     git = workspace_git
     vllm = repo_upstream("vllm")

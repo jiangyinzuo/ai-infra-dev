@@ -6,7 +6,7 @@ import argparse
 from collections.abc import Sequence
 from pathlib import Path
 
-from ..dev.worktree_sync import worktree_name
+from ..repo.worktree import worktree_name
 
 
 def parse_groups(raw: str | Sequence[str] | None) -> list[str]:

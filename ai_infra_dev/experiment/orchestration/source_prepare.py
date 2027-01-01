@@ -15,11 +15,11 @@ if __name__ == "__main__":
         sys.path.insert(0, str(root))
 
 from ai_infra_dev.common.container_command import container_exec
-from ai_infra_dev.dev.repositories import VLLM
+from ai_infra_dev.repo.vllm import VLLM
 from ai_infra_dev.common.git_command import git
 from ai_infra_dev.common.git_repositories import AI_INFRA_DEV, ASCEND, push_checkout
 from ai_infra_dev.common.remote import REPO_ROOT
-from ai_infra_dev.dev.worktree_sync import NON_FAST_FORWARD, sync_worktree
+from ai_infra_dev.repo.worktree import NON_FAST_FORWARD, sync_worktree
 
 from ai_infra_dev.common.dependency import DependencyWhenExecuteOnRemote
 
