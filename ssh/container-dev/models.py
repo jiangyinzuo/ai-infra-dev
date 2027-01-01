@@ -35,7 +35,9 @@ def _raise_walk_error(error: OSError) -> None:
 
 def _read_remote_json(host, script, args, timeout):
     transport = devtools_ssh_arguments(host, script, args, tty=False)
-    result = subprocess.run(transport, capture_output=True, text=True, check=True, timeout=timeout)
+    result = subprocess.run(
+        transport, capture_output=True, text=True, check=True, timeout=timeout
+    )
     return json.loads(result.stdout)
 
 
@@ -54,13 +56,21 @@ def discover_models(
     """
     if is_wsl() and not is_remote_host(host):
         raise ValueError("WSL 中必须指定 --host 为远端服务器别名，不能扫描 WSL 本机")
-    search_roots = _default_roots() if roots is None else [os.fspath(root) for root in roots]
+    search_roots = (
+        _default_roots() if roots is None else [os.fspath(root) for root in roots]
+    )
     if is_remote_host(host):
         host_alias(host)
         # Repeatable --root cannot distinguish omitted roots from an empty list.
         if not search_roots:
             return []
-        args = ["--no-hints", "models", "discovery", "--json", *(f"--root={root}" for root in search_roots)]
+        args = [
+            "--no-hints",
+            "models",
+            "discovery",
+            "--json",
+            *(f"--root={root}" for root in search_roots),
+        ]
         return _read_remote_json(host, ".", args, timeout)
 
     models = set()
@@ -190,8 +200,6 @@ def fetch_model(args) -> int:
                 "--protect-args",
                 "--partial",
                 "--info=progress2",
-                # WSL → Windows SSH 的非阻塞管道可能触发 write failed 11，损坏 rsync 协议流。
-                "--blocking-io",
             ],
         )
         + [
@@ -215,7 +223,9 @@ def upload_model(args) -> int:
     roots = args.root if args.root is not None else _default_roots()
     if any(not Path(root).is_absolute() for root in roots):
         raise ValueError("--root 必须为远端绝对路径")
-    rows = _read_remote_json(args.host, "model_paths.py", [source.name, *roots], args.timeout)
+    rows = _read_remote_json(
+        args.host, "model_paths.py", [source.name, *roots], args.timeout
+    )
     for index, row in enumerate(rows, 1):
         permissions = "/".join(
             f"{label}={'是' if row[key] else '否'}"
@@ -268,7 +278,6 @@ def upload_model(args) -> int:
                 "--chmod=Du=rwx,Dgo=rx,Fu=rw,Fgo=r",
                 "--protect-args",
                 "--partial",
-                "--blocking-io",
                 "--info=progress2",
             ],
         )

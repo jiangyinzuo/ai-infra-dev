@@ -35,7 +35,6 @@ def workspace(tmp_path):
         "GIT_AUTHOR_EMAIL": "smoke@example.invalid",
         "GIT_COMMITTER_NAME": "Smoke",
         "GIT_COMMITTER_EMAIL": "smoke@example.invalid",
-        "USG_IP": "192.0.2.1",
     }
     for name in ("ai-infra-dev", "vimrc"):
         source = sources / name

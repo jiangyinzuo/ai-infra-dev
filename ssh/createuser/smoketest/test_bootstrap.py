@@ -22,9 +22,7 @@ def target(tmp_path):
         "host": "xiaoqiaoling-one",
         "public_key": str(tmp_path / "id_ed25519.pub"),
         "config": str(config),
-        "ssh_config": str(config),
         "ssh": "/usr/bin/ssh",
-        "password_method": "sshpass",
     }
 
 

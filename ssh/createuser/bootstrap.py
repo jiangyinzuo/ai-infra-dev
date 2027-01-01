@@ -13,12 +13,11 @@ def ensure_root_access(target, check=False):
     private = key.with_suffix("")
     if key.name != "id_ed25519.pub" or not key.is_file() or not private.is_file():
         raise ValueError(f"{target['host']}: 缺少 id_ed25519 密钥对：{key.parent}")
-    windows = target["password_method"] == "windows-askpass"
-    with ssh_environment(target["ssh"], windows) as environment:
+    with ssh_environment(target["ssh"]) as environment:
         identity = str(private)
         options = [
             "-F",
-            target["ssh_config"],
+            target["config"],
             "-o",
             "ConnectTimeout=10",
             "-o",
@@ -64,7 +63,7 @@ def ensure_root_access(target, check=False):
         if "bad configuration option: password" in result.stderr.lower():
             raise ValueError(
                 f"{target['host']}: SSH 配置包含自定义 Password 字段；"
-                "请在 ~/.ssh/config 开头加入：IgnoreUnknown Password"
+                + "请在 ~/.ssh/config 开头加入：IgnoreUnknown Password"
             )
         # 连接、主机密钥等故障不应触发密码安装。
         if "permission denied" not in result.stderr.lower():
@@ -79,7 +78,7 @@ def ensure_root_access(target, check=False):
         if password is None:
             password = getpass.getpass(f"{target['host']} root SSH 密码：")
         command = ["ssh-copy-id", "-i", str(key), *options, "root@" + target["host"]]
-        code = copy_key(command, password, environment, 120, target["password_method"])
+        code = copy_key(command, password, environment, 120)
         if code:
             raise ValueError(f"{target['host']}: root 公钥安装失败，退出码 {code}")
         result = authenticated()

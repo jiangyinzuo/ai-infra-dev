@@ -36,7 +36,7 @@ WSL 需安装 Python 依赖、Ansible 和 `ansible.posix` collection；远端需
 
 `--apply` 先检查 root 能否使用对应客户端的 `id_ed25519` 免密登录，成功即跳过公钥安装；否则使用 SSH config 的 `Password`，未配置时隐藏提示输入 root 密码，通过 ssh-copy-id 追加 `id_ed25519.pub`，验证成功后再管理 jiangyinzuo。
 
-root 使用 Windows/WSL SSH 配置对应的密钥对。需安装 ssh-copy-id；Windows 密码认证使用 askpass，WSL 还需 sshpass。首次安装需服务器允许 root 密码登录，密码不写入 inventory 或命令行。
+root 统一使用 WSL 的 `~/.ssh/id_ed25519` 密钥对。需安装 `ssh-copy-id` 和 `sshpass`。首次安装需服务器允许 root 密码登录，密码不写入 inventory 或命令行。
 
 默认 plan 不连接远端。`--check` 需 root 已能免密登录，不上传公钥；连接后预览用户配置和 home 迁移，不应用修改。Ansible 以 root 执行，无需 sudo 密码。
 
@@ -44,11 +44,11 @@ root 使用 Windows/WSL SSH 配置对应的密钥对。需安装 ssh-copy-id；W
 
 账号固定为 `jiangyinzuo`，shell 为 `/bin/bash`，不提供用户配置文件。
 
-每组使用 `HOST_GROUPS` 绑定的 SSH 客户端密钥。`suzhou` 读取 Windows 用户 `.ssh/` 中的密钥对，WSL 组读取 WSL 的 `~/.ssh/`。脚本将所选公钥追加到登录授权，并同步 `id_ed25519` 和 `id_ed25519.pub` 到远端用户 `.ssh/`。同名文件按内容更新，私钥权限为 `0600`，其他密钥和已有授权保留。混选不同密钥来源的组时，plan 会显示每套密钥对应的组。
+所有组统一读取 WSL 的 `~/.ssh/` 密钥对。脚本将公钥追加到登录授权，并同步 `id_ed25519` 和 `id_ed25519.pub` 到远端用户 `.ssh/`。同名文件按内容更新，私钥权限为 `0600`，其他密钥和已有授权保留。
 
 在启用 SELinux 的主机上，`createuser` 按用户的 home 检查 `.ssh` 和 `authorized_keys` 的 SELinux 标签。非标准 home（例如 `/data/jiangyinzuo`）可能需要持久的 `ssh_home_t` 规则，否则即使文件权限正确，`sshd` 也可能无法读取公钥。缺少工具时会报出命令名，`--check` 预览规则或标签变更。
 
-自动维护 GitHub SSH 配置。`suzhou`、`lianqiuhu` 和 `xiaoqiaoling` 组使用 `ssh2` 传入的会话代理。连接 `lianqiuhu` 和 `xiaoqiaoling` 时，在 WSL 上通过 `DEVTOOLS_HTTP_PROXY` 配置代理。`hidevlab` 组直连 `ssh.github.com:443`，跳过 `github-proxy.py` 的部署。配置重复执行可收敛，保留其他 Host。GitHub 公钥仍需自行登记。首次自动信任主机密钥，已有密钥变化时拒绝连接。
+自动维护 GitHub SSH 配置。`suzhou`、`lianqiuhu` 和 `xiaoqiaoling` 组统一使用 `ssh2` 传入的 `DEVTOOLS_HTTP_PROXY` 会话代理。`hidevlab` 组直连 `ssh.github.com:443`，跳过 `github-proxy.py` 的部署。配置重复执行可收敛，保留其他 Host。GitHub 公钥仍需自行登记。首次自动信任主机密钥，已有密钥变化时拒绝连接。
 
 ## Home 目录
 

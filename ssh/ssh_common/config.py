@@ -2,7 +2,6 @@
 WSL 与远程服务器共用的配置，不得存储密钥值
 """
 
-from dataclasses import dataclass
 import os
 from pathlib import Path
 
@@ -13,46 +12,13 @@ export ASCEND_LOCAL_COMM_RES='{"version":"1.3"}'
 export ASCEND_GLOBAL_RESOURCE_CONFIG='{"comm_resource_config.protocol_desc":["uboe:device"]}
 参考链接：https://wiki.huawei.com/domains/181518/wiki/391688/WIKI2026070111687428
 """
-HOST_GROUPS = {
-    "suzhou": "windows",
-    "xiaoqiaoling": "wsl",
-    "lianqiuhu": "wsl",
-    "hidevlab": "wsl",
-}
+HOST_GROUPS = ("suzhou", "xiaoqiaoling", "lianqiuhu", "hidevlab")
 INTERNET_ACCESS_GROUPS = frozenset({"hidevlab"})
 
 
 def is_internet_access_host(host):
     return any(host.startswith(group) for group in INTERNET_ACCESS_GROUPS)
 
-
-SSH_ROUTES = {
-    "suzhou": ("/mnt/c/Windows/System32/OpenSSH/ssh.exe", "USG0_IP"),
-    "lianqiuhu": ("/usr/bin/ssh", None),
-    "xiaoqiaoling": ("/usr/bin/ssh", None),
-    "hidevlab": ("/usr/bin/ssh", None),
-}
-
-
-@dataclass(frozen=True)
-class SSHSource:
-    config: str
-    ssh_config: str
-    public_key: str
-    password_method: str
-
-
-SSH_SOURCES = {
-    "windows": SSHSource(
-        "${WINDOWS_SSH_CONFIG}",
-        "${WINDOWS_SSH_CONFIG_NATIVE}",
-        "${WINDOWS_SSH_HOME}/id_ed25519.pub",
-        "windows-askpass",
-    ),
-    "wsl": SSHSource(
-        "~/.ssh/config", "~/.ssh/config", "${WSL_SSH_HOME}/id_ed25519.pub", "sshpass"
-    ),
-}
 
 # 宿主机 SSH 登录用户与容器内执行用户分别配置。
 REMOTE_USER = "jiangyinzuo"
@@ -89,7 +55,6 @@ SESSION_PROXY_ENV_KEYS = (
 
 HOST_ENV_DEFAULTS = {"NODE_TLS_REJECT_UNAUTHORIZED": "0"}
 HOST_ENV_KEYS = (
-    "USG_IP",
     *SESSION_PROXY_ENV_KEYS,
     "SUDOCODE_API_KEY",
     "TOTOKENS_GEMINI_API_KEY",

@@ -1,24 +1,13 @@
-# 在 ~/.bashrc 中 source；合并 WSL 和 Windows SSH Host，供 ssh2 和相关工具补全。
-_ssh_usg_complete() {
-    local current=${COMP_WORDS[COMP_CWORD]} prefix= host line alias profile
-    local config=${_ssh_usg_config:-} words=() configs=("$@")
+# 在 ~/.bashrc 中 source；读取 ~/.ssh/config，供 ssh2 和相关工具补全。
+_ssh_host_complete() {
+    local current=${COMP_WORDS[COMP_CWORD]} prefix= host line alias
+    local config=${1:-"$HOME/.ssh/config"} words=()
     COMPREPLY=()
-    [[ $current != -* ]] || return 0
+    [[ $current != -* && -r $config ]] || return 0
     if [[ $current == *@* ]]; then
         prefix=${current%@*}@
         current=${current##*@}
     fi
-    if [[ -z $config ]]; then
-        profile=$(cmd.exe /d /c 'chcp 65001 >nul & echo %USERPROFILE%' 2>/dev/null) || profile=
-        profile=${profile//$'\r'/}
-        if [[ -n $profile ]]; then
-            config=$(wslpath -u "$profile\\.ssh\\config" 2>/dev/null) || config=
-        fi
-        _ssh_usg_config=$config
-    fi
-    [[ -z $config ]] || configs+=("$config")
-    for config in "${configs[@]}"; do
-    [[ -r $config ]] || continue
     while IFS= read -r line || [[ -n $line ]]; do
         line=${line%$'\r'}
         line=${line%%#*}
@@ -34,11 +23,10 @@ _ssh_usg_complete() {
             done
         fi
     done < "$config"
-    done
     return 0
 }
 _ssh2_complete() {
-    _ssh_usg_complete "$HOME/.ssh/config"
+    _ssh_host_complete
     local current=${COMP_WORDS[COMP_CWORD]}
     if [[ $current != *@* && jiangyinzuo@ == "$current"* ]]; then
         COMPREPLY+=(jiangyinzuo@)
@@ -80,7 +68,7 @@ _profile_cli_complete() {
                 [[ $group != "$current"* ]] || COMPREPLY+=("$group")
             done < <(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); from ssh_common.config import HOST_GROUPS; print("\n".join(HOST_GROUPS))' "$_ssh_completion_dir" 2>/dev/null)
             ;;
-        --host-glob|--limit|-l) _ssh_usg_complete "$HOME/.ssh/config" ;;
+        --host-glob|--limit|-l) _ssh_host_complete ;;
         -i|--inventory)
             mapfile -t COMPREPLY < <(compgen -f -- "$current")
             compopt -o filenames
@@ -144,7 +132,7 @@ _container_dev_complete() {
     esac
     case $previous in
         --host)
-            _ssh_usg_complete "$HOME/.ssh/config"
+            _ssh_host_complete
             [[ localhost != "$current"* || " ${COMPREPLY[*]} " == *' localhost '* ]] || COMPREPLY+=(localhost)
             ;;
         --npu-platform) _complete_values a2 a3 a5 ;;
@@ -250,7 +238,7 @@ _build_complete() {
         if ((COMP_CWORD == start + 1)); then
             _complete_values -h --help all vllm-ascend vllm-ascend-worktree
         elif [[ $previous == --host ]]; then
-            _ssh_usg_complete "$HOME/.ssh/config"
+            _ssh_host_complete
             [[ $target == vllm-ascend-worktree || localhost != "$current"* ]] || COMPREPLY+=(localhost)
         elif [[ $target == vllm-ascend-worktree ]]; then
             if [[ $previous == --worktree ]]; then
@@ -328,7 +316,7 @@ _build_complete() {
         _complete_config_tree "configs/$resource"
     else
         case $previous in
-            --host) _ssh_usg_complete "$HOME/.ssh/config" ;;
+            --host) _ssh_host_complete ;;
             --container|--devices) return ;;
             --model|--worktree) mapfile -t COMPREPLY < <(compgen -d -- "$current"); compopt -o filenames 2>/dev/null || true ;;
             *)
@@ -354,7 +342,7 @@ _npu_top_complete() {
         _profile_cli_complete npu-top
     elif [[ $action == watch ]]; then
         case ${COMP_WORDS[COMP_CWORD-1]} in
-            --host) _ssh_usg_complete "$HOME/.ssh/config" ;;
+            --host) _ssh_host_complete ;;
             --below|--minutes|--interval|--cards-per-host) return ;;
             *) _complete_values -h --help --host --below --minutes --interval --cards-per-host ;;
         esac
@@ -379,7 +367,7 @@ _bmc_complete() {
             return
             ;;
         --wait-ssh)
-            _ssh_usg_complete "$HOME/.ssh/config"
+            _ssh_host_complete
             return
             ;;
     esac
@@ -409,7 +397,7 @@ _bmc_complete() {
             *) _complete_values -h --help -u --user -p --password --timeout --ssh-config ;;
         esac
     elif ((host_seen == 0)); then
-        _ssh_usg_complete "$HOME/.ssh/config"
+        _ssh_host_complete
     elif [[ -z $subcmd ]]; then
         _complete_values status sel reset screenshot
     fi

@@ -12,52 +12,9 @@ uv tool install --force --with ansible ansible-core
 sudo apt install sshpass
 ```
 
-## sshconfig示例
+## 网络连接与 `ssh2`
 
-`$HOME/.ssh/config`
-```sshconfig
-IgnoreUnknown Password,BMCHost
-Host xiaoqiaoling-a3-xx
-    Hostname 10.246.63.xx
-    User root
-    PassWord xxxxx
-Host lianqiuhu-950pr-xx
-    HostName 141.61.41.xx
-    User root
-    PassWord  xxxxx
-Host lianqiuhu-950dt-xx
-    HostName 141.61.141.xx
-    User root
-    PassWord  xxxxx
-Host github.com
-    HostName ssh.github.com
-    Port 443
-    User git
-    ProxyCommand ncat --proxy 172.23.125.152:3128 --proxy-type http %h %p
-```
-
-`/mnt/c/.../.ssh/config`
-```sshconfig
-IgnoreUnknown Password
-Host suzhou-a3-xx
-    HostName 80.5.9.xx
-    User root
-    PassWord  xxxxx
-Host suzhou-a3-xx
-    HostName 80.5.17.xx
-    User root
-    PassWord  xxxxx
-```
-
-## ssh连接基础脚本
-
-### ssh2
-
-Python 3.9+ 入口，按 Host 前缀选择客户端，配置维护在 `ssh_common/config.py`：
-- `suzhou*`：Windows SSH，绑定 `$USG0_IP`。
-- `lianqiuhu*` 使用 WSL 的 `/usr/bin/ssh`，读取 `~/.ssh/config`。
-- `xiaoqiaoling*`：WSL `/usr/bin/ssh`，不绑定网卡。
-- `hidevlab*`：WSL `/usr/bin/ssh`，不绑定网卡。
+所有主机组统一通过 WSL 的 `/usr/bin/ssh` 和 `~/.ssh/config` 连接（依赖 WSL 默认 NAT 模式由 Windows 宿主机按网段路由），不再依赖 Windows SSH。详见 [网络连接与代理说明](network.md)。
 
 ```bash
 ./ssh2 suzhou-a3-130
@@ -66,20 +23,9 @@ Python 3.9+ 入口，按 Host 前缀选择客户端，配置维护在 `ssh_commo
 ./ssh2 hidevlab-1
 ```
 
-`suzhou*` 保留 `USG_IP`，并使用 `http://<USG_IP>:3128` 作为代理。
-`lianqiuhu*` 和 `xiaoqiaoling*` 共用 WSL 上的 `DEVTOOLS_HTTP_PROXY`。
-`ssh2` 将选中的值通过同名会话变量传入远端。代理非空时统一覆盖六个大小写 HTTP/HTTPS/ALL 代理变量，未设置时仍透传已有代理变量。
-`hidevlab*` 直连。
-
-已设置的 `SUDOCODE_API_KEY`、`OPENAI_API_KEY` 会传入远端，未设置的不覆盖远端值。SFTP、仅转发及配置查询不注入环境。
-
-GitHub SSH 通过 createuser 部署的 `~/.ssh/config` 和 Python 代理读取 `DEVTOOLS_HTTP_PROXY`，支持 URL 编码的用户名和密码；远端需 ncat，首次克隆前需完成 createuser 配置。认证信息可能出现在进程参数中，请勿分享相关调试输出。
-
-> DEVTOOLS_HTTP_PROXY环境变量的端口可能会变，有时候是8888，有时候是8080
-
 ### 共享配置
 
-`ssh_common/config.py` 统一维护主机分组、Windows/WSL SSH 路由、配置路径、公钥、远端用户、平台和环境变量名单。组名加 `*` 匹配主机；所有组通过 `ssh2` 连接。
+`ssh_common/config.py` 统一维护主机分组、远端用户、平台和环境变量名单。组名加 `*` 匹配主机；所有组通过 `ssh2` 连接。
 
 SSH argv 统一由 `ssh_common.remote.ssh_arguments()` 构造，rsync 传输入口复用 `ssh_common.transfer.rsync_command()`；调用方仍决定传输权限、部分文件策略和进程执行方式。bindfs 查询与额度修复共用身份识别，提权修复保持严格读取及源/目标匹配。workspace dev 的 Docker exec 参数由 `dev/container_command.py` 统一构造，不改变服务环境或生命周期。
 

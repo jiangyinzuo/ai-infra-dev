@@ -10,7 +10,7 @@ sudo -n npu-smi info -t board -i 0 查询第 0 张 NPU。NPUPlatform 根据 PCI 
 HDKVersion 取同次查询的 Software Version。版本不可用时保留已有值，无历史值则留空。
 旧三列或四列 CSV 自动升级。未查询或采集失败的数据保留，缺少 npu-smi 不算采集错误。
 容量是文件系统用量，不是目录大小。
-远端需 Python 3、GNU df 和 SSH 密钥登录。连接 suzhou 主机前需设置 USG0_IP。
+远端需 Python 3、GNU df 和 SSH 密钥登录。
 退出码：0 表示采集完整，1 表示有错误（保留已采集结果）。
 """
 

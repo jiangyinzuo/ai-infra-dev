@@ -15,7 +15,6 @@ def complete(tmp_path, words, *, setup="", cwd=None):
     script = f"""
 {setup}
 source {shlex.quote(str(COMPLETION))}
-_ssh_usg_config=/nonexistent
 COMP_WORDS=({" ".join(shlex.quote(word) for word in words)})
 COMP_CWORD=$((${{#COMP_WORDS[@]}} - 1))
 COMP_LINE="${{COMP_WORDS[*]}}"

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""按 Host 前缀选用 Windows/WSL SSH，并透传远端环境。"""
+"""通过 WSL SSH 连接托管主机，并透传远端会话环境。"""
 
 import os
 from pathlib import Path
@@ -11,9 +11,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ssh_common.config import (
     HOST_ENV_DEFAULTS,
     HOST_ENV_KEYS,
+    HOST_GROUPS,
     PROXY_ENV_KEYS,
     SESSION_PROXY_ENV_KEYS,
-    SSH_ROUTES,
     is_internet_access_host,
 )
 
@@ -47,20 +47,17 @@ def parse_connection(argv):
             passthrough |= flag in "sNGV"
             terminal |= flag in "tT"
     if index == len(argv):
-        raise ValueError("请指定 SSH Host：suzhou*、lianqiuhu* 或 xiaoqiaoling*")
+        groups = "、".join(f"{group}*" for group in HOST_GROUPS)
+        raise ValueError(f"请指定 SSH Host：{groups}")
     return options, argv[index:], passthrough, terminal
 
 
 def build_command(argv):
     options, target, passthrough, terminal = parse_connection(argv)
     host = target[0].rsplit("@", 1)[-1]
-    route = next(
-        (value for prefix, value in SSH_ROUTES.items() if host.startswith(prefix)), None
-    )
-    if route is None:
+    if not any(host.startswith(prefix) for prefix in HOST_GROUPS):
         raise ValueError(f"unsupported SSH Host: {host}")
-    executable, bind_variable = route
-    client = [executable]
+    client = ["/usr/bin/ssh"]
     internet_access = is_internet_access_host(host)
     blocked_environment = set(SESSION_PROXY_ENV_KEYS)
     environment = {
@@ -68,16 +65,10 @@ def build_command(argv):
         **{
             key: os.environ[key]
             for key in HOST_ENV_KEYS
-            if key in os.environ and not (internet_access and key in blocked_environment)
+            if key in os.environ
+            and not (internet_access and key in blocked_environment)
         },
     }
-    if bind_variable:
-        ip = os.environ.get(bind_variable)
-        if not ip:
-            raise ValueError(f"{bind_variable} is not set")
-        client += ["-b", ip]
-        environment["USG_IP"] = ip
-        environment["DEVTOOLS_HTTP_PROXY"] = f"http://{ip}:3128"
     if environment.get("DEVTOOLS_HTTP_PROXY"):
         for key in PROXY_ENV_KEYS:
             environment[key] = environment["DEVTOOLS_HTTP_PROXY"]

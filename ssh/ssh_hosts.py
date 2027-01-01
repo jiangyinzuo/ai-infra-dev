@@ -1,21 +1,16 @@
 #!/usr/bin/env python3
-"""从 SSH config 生成 Ansible JSON 主机清单（依赖 sshconf）。"""
+"""从 ~/.ssh/config 生成 Ansible JSON 主机清单（依赖 sshconf）。"""
 
 import argparse
 import fnmatch
 import json
 from pathlib import Path
 import shlex
-import os
-import re
-import subprocess
 import sys
-from functools import lru_cache
 
-REPO = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from ssh_common.config import HOST_GROUPS, SSH_SOURCES
-
+SSH_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(SSH_DIR))
+from ssh_common.config import HOST_GROUPS
 from ssh_config import host_passwords
 
 
@@ -48,7 +43,7 @@ def build_inventory(targets, host_variables=None, inventory_group_name=None):
     for index, target in enumerate(targets):
         variables = host_variables(target) if host_variables else {}
         group = inventory_group(
-            {target["host"]: variables}, target["ssh"], target["ssh_config"]
+            {target["host"]: variables}, target["ssh"], target["config"]
         )
         children[f"target_{index}"] = group
     if inventory_group_name:
@@ -56,76 +51,34 @@ def build_inventory(targets, host_variables=None, inventory_group_name=None):
     return {"all": {"children": children}}
 
 
-@lru_cache(maxsize=1)
-def windows_paths():
-    profile = subprocess.check_output(
-        ["cmd.exe", "/d", "/c", "chcp 65001 >nul & echo %USERPROFILE%"],
-        cwd="/mnt/c",
-        text=True,
-        encoding="utf-8",
-        timeout=15,
-    ).strip()
-    native = profile + "\\.ssh\\config"
-    local = subprocess.check_output(
-        ["wslpath", "-u", native], text=True, timeout=10
-    ).strip()
-    return {
-        "WINDOWS_SSH_CONFIG": local,
-        "WINDOWS_SSH_CONFIG_NATIVE": native,
-        "WINDOWS_SSH_HOME": str(Path(local).parent),
-    }
-
-
 def load_targets(args):
-    selected = {
-        name: source
-        for name, source in HOST_GROUPS.items()
-        if not args.group or name in args.group
-    }
-    missing = set(args.group or []) - selected.keys()
+    selected = [name for name in HOST_GROUPS if not args.group or name in args.group]
+    missing = set(args.group or []) - set(selected)
     if missing:
         raise ValueError("Unknown groups: " + ", ".join(sorted(missing)))
-    variables = {
-        **os.environ,
-        "REPO": str(REPO),
-        "WSL_SSH_HOME": str(Path.home() / ".ssh"),
-    }
-    if "windows" in selected.values():
-        variables.update(windows_paths())
 
-    def expand(value):
-        def replace(match):
-            name = match[1]
-            if name not in variables:
-                raise ValueError("Undefined profile variable: " + name)
-            return variables[name]
-
-        return os.path.expanduser(re.sub(r"\$\{([^}]+)\}", replace, value))
+    ssh_home = Path.home() / ".ssh"
+    config = ssh_home / "config"
+    public_key = str(ssh_home / "id_ed25519.pub")
+    ssh_executable = str(SSH_DIR / "ssh2")
+    all_hosts = host_passwords(config)
 
     targets = []
-    for name, source_name in selected.items():
-        if source_name not in SSH_SOURCES:
-            raise ValueError(f"Unknown SSH source: {source_name}")
-        source = SSH_SOURCES[source_name]
-        config = Path(expand(source.config))
-        matches = [
-            h for h in host_passwords(config) if fnmatch.fnmatchcase(h, name + "*")
-        ]
+    for name in selected:
+        matches = [h for h in all_hosts if fnmatch.fnmatchcase(h, name + "*")]
         for host in sorted(matches):
             if args.host_glob and not any(
-                fnmatch.fnmatchcase(host, p) for p in args.host_glob
+                fnmatch.fnmatchcase(host, pattern) for pattern in args.host_glob
             ):
                 continue
             targets.append(
                 {
                     "group": name,
                     "host": host,
-                    "ssh": str(Path(__file__).resolve().parent / "ssh2"),
-                    "ssh_config": expand(source.ssh_config),
+                    "ssh": ssh_executable,
                     "python": "/usr/bin/python3",
-                    "public_key": expand(source.public_key),
+                    "public_key": public_key,
                     "config": str(config),
-                    "password_method": source.password_method,
                 }
             )
     if not targets:
@@ -147,7 +100,7 @@ def main() -> None:
     args = parser.parse_args()
     try:
         targets = load_targets(args)
-    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+    except (OSError, ValueError, KeyError) as exc:
         parser.error(str(exc))
     print(
         json.dumps(build_inventory(targets, inventory_group_name=args.inventory_group))

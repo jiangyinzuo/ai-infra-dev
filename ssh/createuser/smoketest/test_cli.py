@@ -10,7 +10,6 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT.parent))
-import ssh_hosts
 
 spec = importlib.util.spec_from_file_location("createuser_cli", ROOT / "cli.py")
 cli = importlib.util.module_from_spec(spec)
@@ -19,61 +18,42 @@ spec.loader.exec_module(cli)
 
 @pytest.fixture
 def targets(tmp_path, monkeypatch):
-    windows = tmp_path / "Windows profile/.ssh"
-    wsl = tmp_path / ".ssh"
-    for directory, host in ((windows, "suzhou-1"), (wsl, "hidevlab-1")):
-        directory.mkdir(parents=True)
-        (directory / "config").write_text(f"Host {host}\n")
-        (directory / "id_ed25519").write_text(f"private fixture for {host}")
-        (directory / "id_ed25519.pub").write_text(f"ssh-ed25519 AAAA {host}")
+    ssh_dir = tmp_path / ".ssh"
+    ssh_dir.mkdir(parents=True)
+    (ssh_dir / "config").write_text("Host suzhou-1 hidevlab-1\n")
+    (ssh_dir / "id_ed25519").write_text("private fixture")
+    (ssh_dir / "id_ed25519.pub").write_text("ssh-ed25519 AAAA fixture")
     monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setattr(
-        ssh_hosts,
-        "windows_paths",
-        lambda: {
-            "WINDOWS_SSH_HOME": str(windows),
-            "WINDOWS_SSH_CONFIG": str(windows / "config"),
-            "WINDOWS_SSH_CONFIG_NATIVE": r"C:\Users\Windows profile\.ssh\config",
-        },
-    )
     resolved = cli.load_targets(
         SimpleNamespace(group=["suzhou", "hidevlab"], host_glob=None)
     )
     return {target["group"]: target for target in resolved}
 
 
-@pytest.mark.parametrize("groups", [("suzhou",), ("suzhou", "hidevlab")])
-def test_plan_displays_selected_key_sources(targets, monkeypatch, capsys, groups):
-    if len(groups) == 1:
-        Path(targets["hidevlab"]["public_key"]).with_suffix("").unlink()
-    args = ["createuser"]
-    for group in groups:
-        args.extend(["--group", group])
-    monkeypatch.setattr(sys, "argv", args)
-
+def test_plan_displays_wsl_key_and_proxy_policy(targets, monkeypatch, capsys):
+    monkeypatch.setattr(
+        sys, "argv", ["createuser", "--group", "suzhou", "--group", "hidevlab"]
+    )
     assert cli.main() == 0
     output = json.loads(capsys.readouterr().out)
     assert output["hosts"] == [
-        {
-            "host": targets[group]["host"],
-            "group": group,
-            "github_proxy": group == "suzhou",
-        }
-        for group in groups
+        {"host": "suzhou-1", "group": "suzhou", "github_proxy": True},
+        {"host": "hidevlab-1", "group": "hidevlab", "github_proxy": False},
     ]
-    assert len(output["users"]) == len(groups)
-    for group, user in zip(groups, output["users"]):
-        public_key = targets[group]["public_key"]
-        assert user["ssh_key_files"] == [
-            {
-                "src": str(Path(public_key).with_suffix("")),
-                "name": "id_ed25519",
-                "mode": "0600",
-            },
-            {"src": public_key, "name": "id_ed25519.pub", "mode": "0644"},
-        ]
-        assert "authorized_keys" not in user
-        assert user.get("groups") == ([group] if len(groups) > 1 else None)
+    public_key = targets["suzhou"]["public_key"]
+    assert output["users"] == [
+        {
+            "name": "jiangyinzuo",
+            "ssh_key_files": [
+                {
+                    "src": str(Path(public_key).with_suffix("")),
+                    "name": "id_ed25519",
+                    "mode": "0600",
+                },
+                {"src": public_key, "name": "id_ed25519.pub", "mode": "0644"},
+            ],
+        }
+    ]
 
 
 @pytest.mark.parametrize("mode", ["--apply", "--check"])
@@ -114,19 +94,13 @@ def test_apply_uses_downloaded_socat_for_proxy_hosts(
         sys, "argv", ["createuser", "--group", target["group"], "--apply"]
     )
 
-    if uses_proxy:
-        monkeypatch.setattr(
-            cli.subprocess,
-            "check_output",
-            lambda *args, **kwargs: r"C:\Users\Windows profile\.ssh\id_ed25519",
-        )
-
     def ansible(command, *, check):
         inventory = Path(command[command.index("-i") + 1])
         inventory_data = json.loads(inventory.read_text())["all"]
         variables = inventory_data.get("vars", {})
         host = inventory_data["children"]["target_0"]["hosts"][target["host"]]
         assert host["ansible_python_interpreter"] == "/usr/bin/python3"
+        assert host["ansible_private_key_file"] == str(public_key.with_suffix(""))
         [user] = host["managed_users"]
         assert user["authorized_keys"] == public_key.read_text()
         assert [file["src"] for file in user["ssh_key_files"]] == [

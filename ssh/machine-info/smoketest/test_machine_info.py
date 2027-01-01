@@ -85,7 +85,9 @@ def test_npu_board_probe_retries_timeout(recovers):
     args = ["sudo", "-n", "/bin/npu-smi", "info", "-t", "board", "-i", "0"]
     first = subprocess.TimeoutExpired(args, 8)
     second = (
-        subprocess.CompletedProcess(args, 0, "Device ID : 0xD80A\nSoftware Version : 26.1.0", "")
+        subprocess.CompletedProcess(
+            args, 0, "Device ID : 0xD80A\nSoftware Version : 26.1.0", ""
+        )
         if recovers
         else subprocess.TimeoutExpired(args, 20)
     )
@@ -192,7 +194,7 @@ def test_inventory_filters_concrete_hosts_and_rejects_empty_selection(
     )
     import ssh_hosts
 
-    monkeypatch.setattr(ssh_hosts, "HOST_GROUPS", {"lab": "wsl", "lianqiuhu": "wsl"})
+    monkeypatch.setattr(ssh_hosts, "HOST_GROUPS", ("lab", "lianqiuhu"))
     args = argparse.Namespace(group=["lab"], host_glob=["*-a"])
     assert [target["host"] for target in CLI.load_targets(args)] == ["lab-a"]
     args.group = None
@@ -206,28 +208,15 @@ def test_inventory_filters_concrete_hosts_and_rejects_empty_selection(
         CLI.load_targets(args)
 
 
-def test_npu_inventory_cli_preserves_each_profile_connection(tmp_path, monkeypatch):
-    config = tmp_path / "ssh-config"
+def test_npu_inventory_cli_uses_wsl_ssh_config(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    ssh_dir = tmp_path / ".ssh"
+    ssh_dir.mkdir()
+    config = ssh_dir / "config"
     config.write_text("Host lianqiuhu-one suzhou-two\n User root\n")
+    import shlex
     import ssh_hosts
-    from dataclasses import replace
 
-    monkeypatch.setitem(
-        ssh_hosts.SSH_SOURCES,
-        "wsl",
-        replace(
-            ssh_hosts.SSH_SOURCES["wsl"], config=str(config), ssh_config=str(config)
-        ),
-    )
-    monkeypatch.setattr(
-        ssh_hosts,
-        "windows_paths",
-        lambda: {
-            "WINDOWS_SSH_CONFIG": str(config),
-            "WINDOWS_SSH_CONFIG_NATIVE": "C:\\Users\\example user\\.ssh\\config",
-            "WINDOWS_SSH_HOME": str(tmp_path),
-        },
-    )
     targets = ssh_hosts.load_targets(
         argparse.Namespace(group=["lianqiuhu", "suzhou"], host_glob=None)
     )
@@ -247,13 +236,7 @@ def test_npu_inventory_cli_preserves_each_profile_connection(tmp_path, monkeypat
     assert set(hosts) == {"lianqiuhu-one", "suzhou-two"}
     for host in hosts:
         assert hosts[host]["ansible_ssh_executable"] == str(ROOT.parent / "ssh2")
-    import shlex
-
-    assert (
-        shlex.split(hosts["suzhou-two"]["ansible_ssh_args"])[1]
-        == "C:\\Users\\example user\\.ssh\\config"
-    )
-    assert shlex.split(hosts["lianqiuhu-one"]["ansible_ssh_args"])[1] == str(config)
+        assert shlex.split(hosts[host]["ansible_ssh_args"])[1] == str(config)
 
 
 def test_directory_capacity_resolves_links_and_excludes_files(tmp_path):

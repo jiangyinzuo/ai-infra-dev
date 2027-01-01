@@ -64,7 +64,7 @@ def detect_platform(host=None):
                 "python3",
                 "-c",
                 "import json; from ssh_common.machine_probe import npu_platform; "
-                "print(json.dumps(npu_platform()))",
+                + "print(json.dumps(npu_platform()))",
             ]
         )
         command = 'cd "$HOME/ai-infra-dev/ssh" && ' + probe
@@ -184,7 +184,6 @@ def upload(args):
                 "--partial",
                 "--partial-dir=.rsync-partial",
                 "--protect-args",
-                "--blocking-io",
                 "--info=progress2",
             ],
         )

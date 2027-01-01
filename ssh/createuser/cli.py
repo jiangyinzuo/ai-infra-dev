@@ -46,41 +46,27 @@ def _managed_user(public_key: Path) -> dict:
 
 
 def build_plan(targets):
-    users_by_key = {}
-    plan = []
-    for target in targets:
-        public_key = Path(target["public_key"])
-        if public_key not in users_by_key:
-            users_by_key[public_key] = _managed_user(public_key)
-        user = {
-            **users_by_key[public_key],
-            "github_proxy": target["group"] not in INTERNET_ACCESS_GROUPS,
+    base_user = _managed_user(Path(targets[0]["public_key"]))
+    return [
+        {
+            **target,
+            "users": [
+                {
+                    **base_user,
+                    "github_proxy": target["group"] not in INTERNET_ACCESS_GROUPS,
+                }
+            ],
         }
-        plan.append({**target, "users": [user]})
-    return plan
+        for target in targets
+    ]
 
 
 def describe_plan(plan, mode):
     """输出账号及密钥源路径，不输出密钥内容。"""
-    users_by_key = {}
-    for target in plan:
-        user = target["users"][0]
-        public_key = target["public_key"]
-        if public_key not in users_by_key:
-            users_by_key[public_key] = {
-                "name": user["name"],
-                "ssh_key_files": user["ssh_key_files"],
-                "groups": [],
-            }
-        groups = users_by_key[public_key]["groups"]
-        if target["group"] not in groups:
-            groups.append(target["group"])
-    users = list(users_by_key.values())
-    if len(users) == 1:
-        del users[0]["groups"]
+    user = plan[0]["users"][0]
     return {
         "mode": mode,
-        "users": users,
+        "users": [{"name": user["name"], "ssh_key_files": user["ssh_key_files"]}],
         "hosts": [
             {
                 "host": target["host"],
@@ -110,10 +96,6 @@ def parse_args():
 
 def host_variables(target):
     private_key = str(Path(target["public_key"]).with_suffix(""))
-    if target["password_method"] == "windows-askpass":
-        private_key = subprocess.check_output(
-            ["wslpath", "-w", private_key], text=True
-        ).strip()
     return {
         "ansible_python_interpreter": target["python"],
         "managed_users": target["users"],

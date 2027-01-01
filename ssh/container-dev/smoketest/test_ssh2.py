@@ -20,92 +20,83 @@ loader.exec_module(MODULE)
 def environment(monkeypatch):
     for key in MODULE.HOST_ENV_KEYS:
         monkeypatch.delenv(key, raising=False)
-    monkeypatch.setenv("USG0_IP", "192.0.2.10")
-    monkeypatch.delenv("USG1_IP", raising=False)
 
 
-def test_gateway_binding_and_all_proxy_values(monkeypatch):
-    host, ip = "suzhou-one", "192.0.2.10"
-    monkeypatch.setenv("GIT_SSH_COMMAND", "do-not-forward-local-command")
-    command = MODULE.build_command(["-p", "2222", host, "true"])
-    assert command[:5] == [
-        "/mnt/c/Windows/System32/OpenSSH/ssh.exe",
-        "-b",
-        ip,
-        "-p",
-        "2222",
-    ]
-    check = subprocess.run(
-        ["sh", "-c", command[-1] + "; env"], capture_output=True, text=True, check=True
-    )
-    values = dict(
-        line.split("=", 1) for line in check.stdout.splitlines() if "=" in line
-    )
-    assert values["USG_IP"] == ip
-    assert values["SSH_HOSTNAME_ALIAS"] == host.rsplit("@", 1)[-1]
-    assert values["DEVTOOLS_HTTP_PROXY"] == f"http://{ip}:3128"
-    for key in MODULE.PROXY_ENV_KEYS:
-        assert values[key] == f"http://{ip}:3128"
-    assert "GIT_SSH_COMMAND" not in command[-1]
-
-
-@pytest.mark.parametrize("host", ["xiaoqiaoling-one", "hidevlab-1"])
-def test_native_route_does_not_forward_local_git_command(monkeypatch, host):
-    monkeypatch.setenv("GIT_SSH_COMMAND", "local-only")
-    command = MODULE.build_command([host, "true"])
-    assert "GIT_SSH_COMMAND" not in command[-1]
-
-
-def test_internet_access_route_drops_local_proxy_environment(monkeypatch):
-    monkeypatch.setenv("DEVTOOLS_HTTP_PROXY", "http://127.0.0.1:7890")
-    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:7890")
-    monkeypatch.setenv("OPENAI_API_KEY", "preserve-this")
-    command = MODULE.build_command(["hidevlab-1", "env"])[-1]
-    assert "DEVTOOLS_HTTP_PROXY" not in command
-    assert "HTTP_PROXY" not in command
-    assert "OPENAI_API_KEY" in command
-
-
-@pytest.mark.parametrize("target", ["xiaoqiaoling-one", "user@lianqiuhu-one"])
-def test_native_route_and_quoted_environment(monkeypatch, target):
+@pytest.mark.parametrize(
+    "target", ["suzhou-one", "xiaoqiaoling-one", "user@lianqiuhu-one"]
+)
+def test_proxy_hosts_use_wsl_ssh_and_quote_environment(monkeypatch, target):
     value = "test ' quoted $HOME; $(false)\nnext"
+    proxy = "http://192.0.2.20:3128"
     monkeypatch.setenv("OPENAI_API_KEY", value)
-    monkeypatch.setenv("https_proxy", "http://native-proxy:3128")
-    command = MODULE.build_command([target, "true"])
-    assert command[:2] == ["/usr/bin/ssh", target]
+    monkeypatch.setenv("DEVTOOLS_HTTP_PROXY", proxy)
+    monkeypatch.setenv("http_proxy", "http://wrong:8080")
+    monkeypatch.setenv("GIT_SSH_COMMAND", "do-not-forward")
+
+    command = MODULE.build_command(["-p", "2222", target, "true"])
+    assert command[:4] == ["/usr/bin/ssh", "-p", "2222", target]
+    assert "GIT_SSH_COMMAND" not in command[-1]
+
     check = subprocess.run(
         [
             "sh",
             "-c",
             command[-1]
-            + '; python3 -c \'import os,json;print(json.dumps([os.environ["OPENAI_API_KEY"],os.environ["https_proxy"]]))\'',
+            + "; python3 -c 'import os,json;print(json.dumps(dict(os.environ)))'",
         ],
         capture_output=True,
         text=True,
         check=True,
     )
-    assert json.loads(check.stdout) == [value, "http://native-proxy:3128"]
+    values = json.loads(check.stdout)
+    assert values["OPENAI_API_KEY"] == value
+    assert values["SSH_HOSTNAME_ALIAS"] == target.rsplit("@", 1)[-1]
+    assert values["DEVTOOLS_HTTP_PROXY"] == proxy
+    for key in MODULE.PROXY_ENV_KEYS:
+        assert values[key] == proxy
 
 
-def test_native_proxy_uses_ssh_config_helper(monkeypatch, tmp_path):
-    monkeypatch.setenv("DEVTOOLS_HTTP_PROXY", "http://192.0.2.20:3128")
-    monkeypatch.setenv("USG_IP", "192.0.2.99")
-    monkeypatch.setenv("http_proxy", "http://wrong:8080")
-    monkeypatch.setenv("GIT_SSH_COMMAND", "do-not-forward")
-    command = MODULE.build_command(["xiaoqiaoling-one", "true"])[-1]
-    assert "GIT_SSH_COMMAND" not in command
+def test_internet_access_host_drops_proxy_environment(monkeypatch):
+    monkeypatch.setenv("DEVTOOLS_HTTP_PROXY", "http://127.0.0.1:7890")
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:7890")
+    monkeypatch.setenv("OPENAI_API_KEY", "preserve-this")
+    monkeypatch.setenv("GIT_SSH_COMMAND", "local-only")
+    command = MODULE.build_command(["hidevlab-1", "env"])
+    assert command[:2] == ["/usr/bin/ssh", "hidevlab-1"]
+    assert "DEVTOOLS_HTTP_PROXY" not in command[-1]
+    assert "HTTP_PROXY" not in command[-1]
+    assert "GIT_SSH_COMMAND" not in command[-1]
+    assert "OPENAI_API_KEY" in command[-1]
+
+
+@pytest.mark.parametrize(
+    "options", [["-s"], ["-N"], ["-o", "BatchMode=yes", "-s"], ["-p2222", "-N"]]
+)
+def test_non_shell_modes_are_passed_unchanged(options):
+    assert MODULE.build_command([*options, "suzhou-one", "sftp"]) == [
+        "/usr/bin/ssh",
+        *options,
+        "suzhou-one",
+        "sftp",
+    ]
+
+
+def test_unknown_host_is_rejected():
+    with pytest.raises(ValueError, match="unsupported"):
+        MODULE.build_command(["unknown"])
+
+
+def test_http_proxy_helper_uses_ncat(tmp_path):
     nc = tmp_path / "ncat"
     nc.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
     nc.chmod(0o755)
-    env = dict(os.environ, PATH=str(tmp_path) + ":" + os.environ["PATH"])
-    env["USG_IP"] = "192.0.2.99"
+    env = {
+        **os.environ,
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        "DEVTOOLS_HTTP_PROXY": "http://192.0.2.20:3128",
+    }
     result = subprocess.run(
-        [
-            sys.executable,
-            str(SSH / "ssh_common/http_proxy.py"),
-            "ssh.github.com",
-            "443",
-        ],
+        [sys.executable, str(HTTP_PROXY_HELPER), "ssh.github.com", "443"],
         env=env,
         capture_output=True,
         text=True,
@@ -119,26 +110,6 @@ def test_native_proxy_uses_ssh_config_helper(monkeypatch, tmp_path):
         "ssh.github.com",
         "443",
     ]
-
-
-@pytest.mark.parametrize(
-    "options", [["-s"], ["-N"], ["-o", "BatchMode=yes", "-s"], ["-p2222", "-N"]]
-)
-def test_non_shell_modes_are_passed_unchanged(options):
-    assert MODULE.build_command([*options, "xiaoqiaoling-one", "sftp"]) == [
-        "/usr/bin/ssh",
-        *options,
-        "xiaoqiaoling-one",
-        "sftp",
-    ]
-
-
-def test_unknown_host_and_missing_bind_rejected(monkeypatch):
-    with pytest.raises(ValueError, match="unsupported"):
-        MODULE.build_command(["unknown"])
-    monkeypatch.delenv("USG0_IP")
-    with pytest.raises(ValueError, match="USG0_IP"):
-        MODULE.build_command(["suzhou-one"])
 
 
 @pytest.mark.parametrize(
@@ -201,7 +172,9 @@ def test_invalid_proxy_errors_do_not_disclose_credentials(value):
     assert "secret" not in result.stderr
 
 
-@pytest.mark.parametrize("host", ["xiaoqiaoling-one", "user@lianqiuhu-one"])
+@pytest.mark.parametrize(
+    "host", ["suzhou-one", "xiaoqiaoling-one", "user@lianqiuhu-one"]
+)
 def test_session_proxy_survives_system_override(monkeypatch, host):
     monkeypatch.setenv("http_proxy", "http://other-proxy:8080")
     proxy = "http://session-proxy:3128"

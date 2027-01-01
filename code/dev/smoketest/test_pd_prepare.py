@@ -936,10 +936,10 @@ def test_prepare_hosts_allow_unreachable_handles_ssh_failures_and_preserves_stri
     assert "Could not resolve hostname unreachable-host" in plan_255["server"]["error"]
 
     # 2) ssh2 local wrapper error (exit 2, empty stdout, stderr starts with 'error: ').
-    ssh2_err = 'echo "error: USG0_IP is not set" >&2; exit 2'
+    ssh2_err = 'echo "error: unsupported SSH Host: bad-host" >&2; exit 2'
     plan_ssh2 = run_with_fake_ssh(ssh2_err, allow_unreachable=True)
     assert plan_ssh2["server"]["action"] == "unreachable"
-    assert plan_ssh2["server"]["error"] == "error: USG0_IP is not set"
+    assert plan_ssh2["server"]["error"] == "error: unsupported SSH Host: bad-host"
 
     # 3) Reachable host succeeding with allow_unreachable=True returns normal container plan.
     reachable_ok = 'echo "检查容器 fixture-box"; echo \'__PD_CONTAINER_PLAN__{"action": "reuse"}\'; exit 0'
