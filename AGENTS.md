@@ -2,11 +2,14 @@
 
 vLLM-Ascend, vLLM等大模型推理引擎的个人开发环境。每个子文件夹都有自己的AGENTS.md。
 
-统一开发 CLI（入口在仓库根目录 `__main__.py`，全部包代码在 `ai_infra_dev/`）：
+## 统一开发CLI
+
+入口在仓库根目录 `__main__.py`，全部包代码在 `ai_infra_dev/`
 ```bash
 python3 ~/ai-infra-dev -h
 ```
-- 宿主机与仓库同步命令（`repo-update` / `binaries` / `containers` / `images` / `models` / `sync-all` / `checkhealth`）兼容 Python 3.9+。
+
+- 宿主机与运维命令（`repo-update` / `binaries` / `containers` / `images` / `models` / `sync-all` / `checkhealth` / `proxy-test` / `bmc` / `npu-top` / `machine-info` / `createuser`）兼容 Python 3.9+。
 - 开发服务与实验编排命令（`experiment` / `aisbench` / `vllm` / `vllm-ascend` / `vllm-dev`）要求 Python 3.11+。
 
 ## systemd 服务命名

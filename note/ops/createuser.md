@@ -6,20 +6,18 @@
 
 ## 使用方式
 
-以下命令在 `ssh/` 目录执行。
-
 ```bash
 # 本地预览
-./createuser/cli.py --group suzhou
+python3 ~/ai-infra-dev createuser --group suzhou
 
 # 连接目标检查，不应用修改
-./createuser/cli.py --group suzhou --host-glob '*-130' --check
+python3 ~/ai-infra-dev createuser --group suzhou --host-glob '*-130' --check
 
 # 先在单台服务器应用
-./createuser/cli.py --group suzhou --host-glob '*-130' --apply
+python3 ~/ai-infra-dev createuser --group suzhou --host-glob '*-130' --apply
 
 # 批量应用
-./createuser/cli.py --group suzhou --group lianqiuhu --apply
+python3 ~/ai-infra-dev createuser --group suzhou --group lianqiuhu --apply
 ```
 
 执行 `source ~/ai-infra-dev/completion.bash` 后，可用 Tab 补全选项、组名和主机名。
@@ -32,7 +30,7 @@
 | `--apply` | 应用修改 |
 | `--workers` | Ansible 并发数，默认 5，必须为正整数 |
 
-WSL 需安装 Python 依赖、Ansible 和 `ansible.posix` collection；远端需 Python 3 和 sudo。
+WSL 需安装 Ansible 和 `ansible.posix` collection（如 `uv tool install --force --with ansible ansible-core`）；远端需 Python 3 和 sudo。
 
 `--apply` 先检查 root 能否使用对应客户端的 `id_ed25519` 免密登录，成功即跳过公钥安装；否则使用 SSH config 的 `Password`，未配置时隐藏提示输入 root 密码，通过 ssh-copy-id 追加 `id_ed25519.pub`，验证成功后再管理 jiangyinzuo。
 

@@ -1,4 +1,4 @@
-# 在 ~/.bashrc 中 source；读取 ~/.ssh/config，供 ssh2、ai-infra-dev 及 ssh 独立工具补全。
+# 在 ~/.bashrc 中 source；读取 ~/.ssh/config，供 ssh2 与 ai-infra-dev 统一 CLI 补全。
 _ssh_host_complete() {
     local current=${COMP_WORDS[COMP_CWORD]} prefix= host line alias
     local config=${1:-"$HOME/.ssh/config"} words=()
@@ -37,7 +37,6 @@ _ssh2_complete() {
 complete -F _ssh2_complete ssh2
 
 _repo_completion_dir="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-_ssh_completion_dir="$_repo_completion_dir/ssh"
 
 # 候选值逐个匹配，保留路径中的空格。
 _complete_values() {
@@ -64,6 +63,7 @@ _profile_cli_complete() {
     local -a options=(-h --help --group --host-glob)
     case $profile in
         createuser) options+=(--apply --check --workers) ;;
+        machine-info) options+=(--directory-glob --workers --timeout) ;;
         npu-top) options+=(-i --inventory --containers -f --forks --limit --become) ;;
         *) COMPREPLY=(); return ;;
     esac
@@ -76,7 +76,7 @@ _profile_cli_complete() {
             ;;
         --host-glob|--limit|-l) _ssh_host_complete ;;
         -i|--inventory) _complete_files ;;
-        --workers|-f|--forks|-e|--extra-vars) return ;;
+        --directory-glob|--workers|--timeout|-f|--forks|-e|--extra-vars) return ;;
         *) _complete_values "${options[@]}" ;;
     esac
 }
@@ -149,9 +149,78 @@ _complete_config_tree() {
     fi
 }
 
+_npu_top_complete() {
+    local start=$1 action=${COMP_WORDS[$1]:-}
+    COMPREPLY=()
+    if ((COMP_CWORD == start)); then
+        _complete_values -h --help query watch
+    elif [[ $action == query ]]; then
+        _profile_cli_complete npu-top
+    elif [[ $action == watch ]]; then
+        case ${COMP_WORDS[COMP_CWORD-1]} in
+            --host) _ssh_host_complete ;;
+            --below|--minutes|--interval|--cards-per-host) return ;;
+            *) _complete_values -h --help --host --below --minutes --interval --cards-per-host ;;
+        esac
+    fi
+}
+
+_bmc_complete() {
+    local start=$1 current=${COMP_WORDS[COMP_CWORD]}
+    local prev=${COMP_WORDS[COMP_CWORD-1]} i word subcmd= host_seen=0
+    COMPREPLY=()
+    case $prev in
+        -u|--user|-p|--password|--timeout|-n|--count|--ssh-bin|--wait-timeout|--wait-interval|--initial-delay|--wait)
+            return
+            ;;
+        --ssh-config|-o|--output)
+            _complete_files
+            return
+            ;;
+        --type)
+            _complete_values On ForceOff GracefulShutdown ForceRestart Nmi PowerCycle ForcePowerCycle
+            return
+            ;;
+        --wait-ssh)
+            _ssh_host_complete
+            return
+            ;;
+    esac
+    for ((i = start; i < COMP_CWORD; i++)); do
+        word=${COMP_WORDS[i]}
+        case $word in
+            -u|--user|-p|--password|--timeout|--ssh-config|-n|--count|--type|--wait-ssh|--ssh-bin|--wait-timeout|--wait-interval|--initial-delay|-o|--output|--wait)
+                ((i++))
+                continue
+                ;;
+            -*)
+                continue
+                ;;
+        esac
+        if ((host_seen == 0)); then
+            host_seen=1
+        elif [[ -z $subcmd ]]; then
+            subcmd=$word
+        fi
+    done
+    if [[ $current == -* ]]; then
+        case $subcmd in
+            sel) _complete_values -h --help -n --count ;;
+            reset) _complete_values -h --help --type --yes --wait-ssh --ssh-bin --wait-timeout --wait-interval --initial-delay --no-npu-check ;;
+            screenshot) _complete_values -h --help -o --output --wait ;;
+            status) _complete_values -h --help ;;
+            *) _complete_values -h --help -u --user -p --password --timeout --ssh-config ;;
+        esac
+    elif ((host_seen == 0)); then
+        _ssh_host_complete
+    elif [[ -z $subcmd ]]; then
+        _complete_values status sel reset screenshot
+    fi
+}
+
 _ai_infra_dev_complete() {
     local current=${COMP_WORDS[COMP_CWORD]} previous=${COMP_WORDS[COMP_CWORD-1]}
-    local start=${_cli_completion_start:-1} group= action= word i
+    local start=${_cli_completion_start:-1} group= group_index=0 action= word i
     local -a options=(-h --help)
     COMPREPLY=()
     for ((i=start; i<COMP_CWORD; i++)); do
@@ -162,6 +231,7 @@ _ai_infra_dev_complete() {
         esac
         if [[ -z $group ]]; then
             group=$word
+            group_index=$i
         else
             action=$word
             break
@@ -169,11 +239,14 @@ _ai_infra_dev_complete() {
     done
 
     if [[ -z $group ]]; then
-        _complete_values -h --help --no-hints repo-update binaries containers images models sync-all checkhealth experiment aisbench vllm vllm-ascend vllm-dev
+        _complete_values -h --help --no-hints repo-update binaries containers images models sync-all checkhealth proxy-test bmc npu-top machine-info createuser experiment aisbench vllm vllm-ascend vllm-dev
         return
     fi
 
     case $group in
+        bmc) _bmc_complete $((group_index + 1)); return ;;
+        npu-top) _npu_top_complete $((group_index + 1)); return ;;
+        createuser|machine-info) _profile_cli_complete "$group"; return ;;
         repo-update|binaries|containers|images|models|experiment|aisbench|vllm|vllm-ascend|vllm-dev)
             if [[ -z $action ]]; then
                 case $group in
@@ -190,7 +263,7 @@ _ai_infra_dev_complete() {
                 return
             fi
             ;;
-        sync-all|checkhealth) ;;
+        sync-all|checkhealth|proxy-test) ;;
         *) return ;;
     esac
 
@@ -283,6 +356,7 @@ _ai_infra_dev_complete() {
         repo-update:vllm-all|repo-update:vllm-ascend) options+=(--pull-from-github) ;;
         repo-update:vllm-ascend-worktree) options+=(--worktree --force --replace-head --container --remote-home) ;;
         sync-all:) options+=(--pull-from-github) ;;
+        proxy-test:) options+=(--proxy --target --timeout) ;;
         containers:create) options+=(--image --no-bindfs --share --test-home --npu-platform) ;;
         containers:exec) options+=(--name) ;;
         containers:recover-and-start) options+=(--name) ;;
@@ -319,92 +393,8 @@ _ai_infra_dev_complete() {
             done
             compopt -o noquote +o filenames 2>/dev/null || true
             ;;
-        --image|--name|--timeout|--model|--remote-home|--container|--replace-head) return ;;
+        --image|--name|--timeout|--model|--remote-home|--container|--replace-head|--proxy|--target) return ;;
         *) _complete_values "${options[@]}" ;;
-    esac
-}
-
-_npu_top_complete() {
-    local start=${_cli_completion_start:-1} action=${COMP_WORDS[${_cli_completion_start:-1}]:-}
-    COMPREPLY=()
-    if ((COMP_CWORD == start)); then
-        _complete_values -h --help query watch
-    elif [[ $action == query ]]; then
-        _profile_cli_complete npu-top
-    elif [[ $action == watch ]]; then
-        case ${COMP_WORDS[COMP_CWORD-1]} in
-            --host) _ssh_host_complete ;;
-            --below|--minutes|--interval|--cards-per-host) return ;;
-            *) _complete_values -h --help --host --below --minutes --interval --cards-per-host ;;
-        esac
-    fi
-}
-
-_bmc_complete() {
-    local start=${_cli_completion_start:-1} current=${COMP_WORDS[COMP_CWORD]}
-    local prev=${COMP_WORDS[COMP_CWORD-1]} i word subcmd= host_seen=0
-    COMPREPLY=()
-    case $prev in
-        -u|--user|-p|--password|--timeout|-n|--count|--ssh-bin|--wait-timeout|--wait-interval|--initial-delay|--wait)
-            return
-            ;;
-        --ssh-config|-o|--output)
-            _complete_files
-            return
-            ;;
-        --type)
-            _complete_values On ForceOff GracefulShutdown ForceRestart Nmi PowerCycle ForcePowerCycle
-            return
-            ;;
-        --wait-ssh)
-            _ssh_host_complete
-            return
-            ;;
-    esac
-    for ((i = start; i < COMP_CWORD; i++)); do
-        word=${COMP_WORDS[i]}
-        case $word in
-            -u|--user|-p|--password|--timeout|--ssh-config|-n|--count|--type|--wait-ssh|--ssh-bin|--wait-timeout|--wait-interval|--initial-delay|-o|--output|--wait)
-                ((i++))
-                continue
-                ;;
-            -*)
-                continue
-                ;;
-        esac
-        if ((host_seen == 0)); then
-            host_seen=1
-        elif [[ -z $subcmd ]]; then
-            subcmd=$word
-        fi
-    done
-    if [[ $current == -* ]]; then
-        case $subcmd in
-            sel) _complete_values -h --help -n --count ;;
-            reset) _complete_values -h --help --type --yes --wait-ssh --ssh-bin --wait-timeout --wait-interval --initial-delay --no-npu-check ;;
-            screenshot) _complete_values -h --help -o --output --wait ;;
-            status) _complete_values -h --help ;;
-            *) _complete_values -h --help -u --user -p --password --timeout --ssh-config ;;
-        esac
-    elif ((host_seen == 0)); then
-        _ssh_host_complete
-    elif [[ -z $subcmd ]]; then
-        _complete_values status sel reset screenshot
-    fi
-}
-
-_cli_complete() {
-    local command=${COMP_WORDS[0]} directory
-    case $command in
-        */*) directory=${command%/*} ;;
-        *) directory=$PWD ;;
-    esac
-    [[ $directory != . ]] || directory=$PWD
-    case ${command##*/}:${directory##*/} in
-        __main__.py:ai-infra-dev) _ai_infra_dev_complete ;;
-        cli.py:createuser) _profile_cli_complete createuser ;;
-        cli.py:npu-top|__main__.py:npu-top) _npu_top_complete ;;
-        *) COMPREPLY=() ;;
     esac
 }
 
@@ -421,16 +411,6 @@ _cli_python_complete() {
     if ((COMP_CWORD > 1)) && [[ ${expanded_root##*/} == ai-infra-dev || $expanded_root -ef "$_repo_completion_dir" || -f "$expanded_root/ai_infra_dev/cli.py" ]]; then
         _ai_infra_dev_complete; return
     fi
-    if ((COMP_CWORD > 1)) && { [[ ${_cli_completion_command##*/} == npu-top ]] || [[ $_cli_completion_command == */npu-top/__main__.py ]] ||
-        [[ ${_cli_completion_command##*/} == __main__.py && ${directory##*/} == npu-top ]]; }; then
-        _npu_top_complete; return
-    fi
-    if ((COMP_CWORD > 1)) && { [[ ${_cli_completion_command##*/} == bmc.py ]] && [[ ${directory##*/} == ssh ]]; }; then
-        _bmc_complete; return
-    fi
-    if ((COMP_CWORD > 1)) && [[ ${_cli_completion_command##*/} == cli.py && ${directory##*/} == createuser ]]; then
-        _profile_cli_complete createuser; return
-    fi
     if [[ -n ${_cli_python_original_function:-} ]]; then
         "$_cli_python_original_function" "$@"
     elif ((${#_cli_python_original_args[@]})); then
@@ -440,12 +420,7 @@ _cli_python_complete() {
     fi
 }
 
-complete -F _cli_complete cli.py
 complete -F _ai_infra_dev_complete ./__main__.py "$_repo_completion_dir/__main__.py"
-complete -p __main__.py >/dev/null 2>&1 || complete -o default -F _cli_complete __main__.py
-complete -F _npu_top_complete ./ssh/npu-top/__main__.py ssh/npu-top/__main__.py "$_ssh_completion_dir/npu-top/__main__.py"
-complete -F _bmc_complete ./ssh/bmc.py ssh/bmc.py ./bmc.py bmc.py "$_ssh_completion_dir/bmc.py"
-complete -F _cli_complete ./createuser/cli.py createuser/cli.py "$_ssh_completion_dir/createuser/cli.py"
 
 # 保留已加载的 Python 补全函数及其选项；其他脚本仍交给原补全处理。
 _cli_python_spec=$(complete -p python3 2>/dev/null) || _cli_python_spec=

@@ -4,14 +4,14 @@
 
 ## 上传同步ai-infra-dev
 
-用 `python3 ssh/container-dev git-repo update --host HOST` 推送 `ai-infra-dev` 和 `vimrc` 的本机缓存主线。加 `--with-vllm-ascend` 可一并更新下文的源码仓库。
+用 `python3 ~/ai-infra-dev repo-update dev-env --host HOST` 推送 `ai-infra-dev` 和 `vimrc` 的本机缓存主线。加 `--with-vllm-ascend` 可一并更新下文的源码仓库。
 
 ## 通过 Git SSH 更新远程 vLLM-Ascend
 
 在本地 `ai-infra-dev` 根目录运行，必填的 `--host` 取 `ssh2` 的 SSH 别名。
 
 ```bash
-python3 code/dev repo-update vllm-ascend --host suzhou-a3-130
+python3 ~/ai-infra-dev repo-update vllm-ascend --host suzhou-a3-130
 ```
 
 远程须已有 `~/ai-infra-dev` Git 仓库。首次推送会初始化 `code/vllm-ascend-workspace/vllm-ascend` 并签出 `main`。推送的内容取自本机缓存的 `origin/main` 和它可达的 annotated tag。目标机能直接访问 GitHub 时，可加 `--pull-from-github` 让目标机拉取。
@@ -21,7 +21,7 @@ python3 code/dev repo-update vllm-ascend --host suzhou-a3-130
 在本地 `ai-infra-dev` 根目录执行。`--worktree` 填 `code/vllm-ascend-workspace/` 下的工作树目录名。`--host` 填 `ssh2` 的远程 SSH 别名，可重复指定。
 
 ```bash
-python3 code/dev repo-update vllm-ascend-worktree \
+python3 ~/ai-infra-dev repo-update vllm-ascend-worktree \
   --worktree vllm-ascend-hisparse-dcp \
   --host suzhou-a3-130 --host suzhou-a3-131
 ```
@@ -37,29 +37,29 @@ python3 code/dev repo-update vllm-ascend-worktree \
 使用服务器上已缓存的镜像创建容器，沿用镜像自带的软件包和软件源配置。通过 `--host` 调用时，两端 `ai-infra-dev` 须在同一提交。
 
 ```bash
-python3 ssh/container-dev containers create \
+python3 ~/ai-infra-dev containers create \
   --host lianqiuhu-a5-129 --npu-platform a5 --image fbf4704a0852 \
   --no-bindfs
 ```
 
 ## 查找模型
 
-已知模型名时，可以直接探测目标机上的候选目录及其直接子目录。路径清单见 [model_roots.json](../../ssh/container-dev/model_roots.json)。加载前确认量化格式与硬件匹配，并按权重索引核对分片是否齐全。
+已知模型名时，可以直接探测目标机上的候选目录及其直接子目录。路径清单见 [model_roots.json](../../ai_infra_dev/host/model_roots.json)。加载前确认量化格式与硬件匹配，并按权重索引核对分片是否齐全。
 
 两端仓库提交一致时，也可以用脚本一次扫描清单中的目录。
 
 ```bash
-python3 ssh/container-dev models discovery --host hidevlab-2
+python3 ~/ai-infra-dev models discovery --host hidevlab-2
 ```
 
 缺少本地权重时，通常优先从 ModelScope 下载。
 
 ## pip install 本地源码安装vllm-ascend
 
-python3 code/dev vllm-ascend install --worktree ...
+python3 ~/ai-infra-dev vllm-ascend install --worktree ...
 
 加 `--compile-ops` 时，安装命令按工作树锁定的提交初始化 Catlass，并核对工作树与镜像的 `csrc/cmake/third_party` 声明和补丁。匹配时从镜像 `csrc/third_party` 补齐本次构建的依赖目录及 `pkg/` 归档，已有文件保留。换用依赖声明不同的 worktree、镜像缺包或编译其它可选组件时，上游构建仍可能需要相应的下载源。
 
 ## 查询空余NPU
 
-`python3 ~/ai-infra-dev/ssh/npu-top/ query` 可以用于查询NPU使用情况。查询时最好指定--group缩小查询范围。
+`python3 ~/ai-infra-dev npu-top query` 可以用于查询NPU使用情况。查询时最好指定--group缩小查询范围。

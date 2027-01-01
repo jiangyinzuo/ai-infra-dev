@@ -1,0 +1,21 @@
+# ai_infra_dev/ 下的 Python 代码统一采用 Ruff 默认格式。
+line-length = 88
+indent-width = 4
+target-version = "py311"
+
+[lint]
+select = ["ISC001", "ISC002"]
+
+[lint.flake8-implicit-str-concat]
+allow-multiline = false
+
+[lint.per-file-ignores]
+"aisbench/**" = ["ISC002"]
+"dev/**" = ["ISC002"]
+"experiment/**" = ["ISC002"]
+"tests/**" = ["ISC002"]
+
+[format]
+quote-style = "double"
+indent-style = "space"
+line-ending = "auto"

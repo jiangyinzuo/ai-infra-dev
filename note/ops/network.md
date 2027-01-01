@@ -46,7 +46,7 @@ Host hidevlab-xx
 
 ## `ssh2` 会话环境与代理
 
-`ssh2` 固定调用 `/usr/bin/ssh`，按 `ssh_common/config.py` 中的 `HOST_GROUPS` 与 `INTERNET_ACCESS_GROUPS` 决定代理策略：
+`ssh2` 固定调用 `/usr/bin/ssh`，按 `ai_infra_dev/common/config.py` 中的 `HOST_GROUPS` 与 `INTERNET_ACCESS_GROUPS` 决定代理策略：
 
 - `suzhou*`、`lianqiuhu*`、`xiaoqiaoling*`：透传 WSL 中的 `DEVTOOLS_HTTP_PROXY`，非空时统一覆盖远端六个大小写 HTTP/HTTPS/ALL 代理变量；未设置时透传已有代理变量。
 - `hidevlab*`：直连外网，自动屏蔽会话代理环境变量。
@@ -58,8 +58,8 @@ Host hidevlab-xx
 
 对非直连主机，`createuser` 会在远端 `~/.ssh/config` 部署 `github.com -> ssh.github.com:443`，通过 `~/.ssh/github-proxy.py` 读取 `DEVTOOLS_HTTP_PROXY` 走 HTTP CONNECT（优先 `ncat`，无 `ncat` 时回退到随 `createuser` / `binaries install-socat` 部署的静态 `~/.ssh/socat`）。支持 URL 编码的用户名和密码；认证信息可能出现在进程参数中，请勿分享调试输出。
 
-在远端服务器排查代理连通性：
+排查代理连通性（可直接从 WSL 指定 `--host`，或在远端服务器本机执行）：
 
 ```bash
-python3 ~/ai-infra-dev/ssh/proxy-test.py
+python3 ~/ai-infra-dev proxy-test --host HOST
 ```

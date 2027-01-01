@@ -15,7 +15,13 @@ source ~/ai-infra-dev/completion.bash
 运行单元测试：
 
 ```bash
-uv run --with pytest --with pyyaml --with sshconf python -m pytest ai_infra_dev/tests -q
+uv run --with pytest --with pyyaml python -m pytest ai_infra_dev/tests -q
+```
+
+代码格式检查：
+
+```bash
+uvx ruff check ai_infra_dev
 ```
 
 ai-infra-dev 自身代码行数统计：`scc --no-ignore .`

@@ -60,8 +60,9 @@ from ai_infra_dev.experiment.topology import backend_roles, client_role, endpoin
 from ai_infra_dev.experiment.vllm_serve_config_validate import (
     validate_vllm_serve_group,
 )
+from ai_infra_dev.common import npu_smi_summary
 from ai_infra_dev.dev.serve_config.native import scenario_file
-from ai_infra_dev.dev.serve_resources import choose_npu_devices, device_visibility_variable, load_npu_summary, parse_npu_ids
+from ai_infra_dev.dev.serve_resources import choose_npu_devices, device_visibility_variable, parse_npu_ids
 from ai_infra_dev.dev.tiny_random import read_tiny_preset, tiny_model_args
 
 _CACHE_DIRS = ("TRITON_CACHE_DIR", "PROMETHEUS_MULTIPROC_DIR")
@@ -485,7 +486,7 @@ def _check_devices(service: Service, *, log: Path, allow_low_activity_processes:
                 return service
             devices = parse_npu_ids(ids, _VISIBLE_DEVICES)
             print(f"{service.role} {service.host} 检查目标 NPU [{ids}] 的进程占用（宿主机 npu-smi）", file=output)
-            for line in load_npu_summary().require_unoccupied_devices(
+            for line in npu_smi_summary.require_unoccupied_devices(
                 query, devices, allow_low_activity_processes=allow_low_activity_processes,
             ):
                 print(line, file=output)

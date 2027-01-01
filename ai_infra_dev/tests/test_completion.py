@@ -61,6 +61,28 @@ def test_unified_cli_and_host_completion(tmp_path):
         "vllm-ascend-worktree",
     ]
     assert complete(tmp_path, [*prefix, "experiment", "att"]) == ["attach"]
+    assert complete(tmp_path, [*prefix, "bmc", "server-"]) == [
+        "server-one",
+        "server-two",
+    ]
+    assert complete(tmp_path, [*prefix, "bmc", "server-one", ""]) == [
+        "status",
+        "sel",
+        "reset",
+        "screenshot",
+    ]
+    assert complete(tmp_path, [*prefix, "npu-top", ""]) == [
+        "-h",
+        "--help",
+        "query",
+        "watch",
+    ]
+    assert complete(tmp_path, [*prefix, "proxy-test", "--host", "server-"]) == [
+        "server-one",
+        "server-two",
+    ]
+    assert "--apply" in complete(tmp_path, [*prefix, "createuser", "--"])
+    assert "--directory-glob" in complete(tmp_path, [*prefix, "machine-info", "--"])
     assert complete(
         tmp_path, ["python3", "./__main__.py", "bin"], cwd=REPO_ROOT
     ) == ["binaries"]
