@@ -936,7 +936,7 @@ export function HiSparseDiagram({
                     onClick={() => onSelectCell(layerIndex, colIdx)}
                   >
                     <span>Decode #{colRes.decodeStepNum}</span>
-                    <small>Q=Tok {colRes.queryToken}</small>
+                    <small>Q=Token {colRes.queryToken}</small>
                   </th>
                 ))}
               </tr>

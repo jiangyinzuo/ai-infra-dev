@@ -168,7 +168,7 @@ export function HotLruPaperFigure({ topo }: Props) {
                 </thead>
                 <tbody>
                   <tr>
-                    <th>tok</th>
+                    <th>token</th>
                     {fixedTopKSlots.map((tok, i) => {
                       if (tok === null) {
                         return (

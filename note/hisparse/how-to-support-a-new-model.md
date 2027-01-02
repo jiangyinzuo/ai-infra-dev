@@ -12,15 +12,25 @@
 - [Qwen3.8-Flash-Next 适配](https://github.com/vllm-project/vllm-ascend/pull/23980)
 - [GLM-5.4 适配](https://github.com/vllm-project/vllm-ascend/pull/28358)
 
-### 1. 改配置校验
+### CPU静态元数据：改配置校验
 
 - feature_validation.py: `def _validate_hisparse_config(vllm_config: VllmConfig, ascend_config: AscendConfig) -> None:`
 - 特殊模型的校验，例如models/glm54/config.py: `def validate_glm54_config(vllm_config):`
 
-### 2. KVCache相关定义
+### CPU静态元数据：在模型层声明SparseCacheRole
 
-#### 模型层，适配get_kv_cache_config
+#### SparseCacheRole枚举
 
+vllm启动时，vLLM Core 的 _partition_hisparse_specs 按 cache_role 把模型所有层分成三类：
+- SparseCacheRole.SPARSE → 稀疏主 KV
+    - Host
+    - Resident, Hot (NPU)
+- SparseCacheRole.INDEXER → 索引层
+    - 留在 NPU 统一池，用来做 Top-K 检索，不卸载到 Host。
+- None → 普通层（regular_groups）
+    - 如 KDA、Tail Ring、独立滑窗，走常规分组，不进 HiSparse 卸载链路。
+
+#### 适配get_kv_cache_config
 ##### 复用 MLA（如 GLM-5.3 / GLM-5.3-Flash / Kimi-K3.1），不需要改
 
 vllm/vllm:vllm/model_executor/layers/attention/mla_attention.py:1822
@@ -72,19 +82,38 @@ vllm/vllm-ascend:vllm_ascend/models/glm5next/kv_cache.py:138
 class Glm5NextTailCache(nn.Module, AttentionLayerBase):
 ```
 
-#### 继承HiSparseLayout，新增KVCacheSpec声明
+### CPU静态元数据：继承HiSparseLayout
 
-vllm启动时，vLLM Core 的 _partition_hisparse_specs 按 cache_role 把模型所有层分成三类：
-- SparseCacheRole.SPARSE → 稀疏主 KV
-    - Host
-    - Resident, Hot (NPU)
-- SparseCacheRole.INDEXER → 索引层
-    - 留在 NPU 统一池，用来做 Top-K 检索，不卸载到 Host。
-- None → 普通层（regular_groups）
-    - 如 KDA、Tail Ring、独立滑窗，走常规分组，不进 HiSparse 卸载链路。
+#### HiSparseLayout
 
+HiSparseLayout及其子类的作用：KVCache分组、规划Layout。
 
-HiSparseLayout参考 ./layout.md
+vllm/vllm-ascend:vllm_ascend/hisparse/layout.py:63-63
+```python
+class HiSparseLayout:                         # 基类：resolve_specs / finalize_specs / make_groups / adapt_groups
+class Glm54HiSparseLayout(HiSparseLayout):    # 滑窗 + 双 bank 窗口留存对齐
+class HybridSFAHiSparseLayout(HiSparseLayout):# SFA + KDA/Mamba 混合装箱（_HiSparseMambaGroup）
+class PooledSFAHiSparseLayout(HiSparseLayout):# KPool + Tail Ring 等池化稀疏布局
+
+```
+
+HiSparseLayout及其子类，
+决定：
+- KVCacheGroup
+    - HiSparseLayout.make_groups产出最终的`list[KVCacheGroup]`
+- KVCacheSpec物理块/步长布局（Slab 步长、对齐、页打包）
+    - HiSparseLayout.resolve_specs产出KVCacheSpec
+
+不决定：
+- 张量轴序布局（KVCacheLayout，如 BLHNC / BLNHC / NHD）：不决定，只读取
+
+HiSparse的HotPage、ResidentPage等是从`HiSparseLayout.resolve_specs`定义的
+```
+  󰌗 HiSparseHotPageSpec
+    󰌗 HiSparsePageSpec
+      󰌗 KVCacheSpec
+        󰌗 object
+```
 
 ## PD分离
 

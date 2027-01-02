@@ -8,7 +8,7 @@
     "lint": "biome lint src",
     "deadcode": "knip",
     "dup": "jscpd --reporters ai --summary --no-tips --ignore \"**/node_modules/**,**/dist/**,**/*.test.ts\" src",
-    "test": "node --test src/features/*.test.ts",
+    "test": "node --test src/core/*.test.ts src/features/*.test.ts",
     "check": "npm run typecheck && npm run lint && npm run deadcode && npm test",
     "build": "tsc --noEmit && vite build"
   },

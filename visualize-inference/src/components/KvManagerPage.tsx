@@ -1,23 +1,559 @@
-import { useMemo, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
+import type { KVCacheLayoutName } from '../core/kvCacheLayout.ts'
 import { limits, type Config } from '../core/layout.ts'
-import type { Dispatch, State } from '../state.ts'
+import type { ComponentPackingId } from '../features/kvFormatSpecs.ts'
 import {
   KV_MODE_DEFAULTS,
+  PR_28665_URL,
   buildKvManagerSnapshot,
-  formatByteSize,
+  getModeMainKvFormats,
   type HisparseProfile,
+  type IndexerPackMode,
   type KvManagerMode,
+  type KvManagerSnapshot,
+  type MainKvFormat,
 } from '../features/kvManagerModel.ts'
+import { buildMemoryAnatomyView } from '../features/kvMemoryAnatomy.ts'
+import { WALKTHROUGH_TOTAL_STEPS, buildWalkthroughFrame } from '../features/kvWalkthrough.ts'
+import { buildOpticalZoomPlan } from '../features/kvZoomContract.ts'
+import type { Dispatch, State } from '../state.ts'
+import { ComponentZoomBox } from './ComponentZoomBox.tsx'
 import { FormulaTip } from './FormulaTip.tsx'
+import { KvFloatingDock } from './KvFloatingDock.tsx'
+import { KvPoolColumn } from './KvPoolColumn.tsx'
+import { KvStrideSection } from './KvStrideSection.tsx'
+import { PartDetailZoomBox } from './PartDetailZoomBox.tsx'
+import { SlabZoomBox } from './SlabZoomBox.tsx'
+import { WalkthroughFlowOverlay } from './WalkthroughFlowOverlay.tsx'
 import styles from './KvManagerPage.module.css'
 
 const MODES: readonly { id: KvManagerMode; label: string }[] = [
-  { id: 'paged', label: '单组 PagedAttention' },
+  { id: 'paged', label: 'Qwen3-8B (GQA)' },
   { id: 'glm53', label: 'GLM-5.3' },
   { id: 'glm53_c8_hisparse', label: 'GLM-5.3 + HiSparse' },
   { id: 'glm53_flash', label: 'GLM-5.3-Flash' },
   { id: 'hisparse', label: 'GLM-5.3-Flash + HiSparse' },
+  { id: 'kimi_k31', label: 'Kimi K3.1' },
+  { id: 'kimi_k31_hisparse', label: 'Kimi K3.1 + HiSparse' },
 ]
+
+function GlobalSettingsPanel({
+  mode,
+  config,
+  hisparseProfile,
+  indexerPackMode,
+  mainKvFormat,
+  onSwitchMode,
+  onUpdateInt,
+  onSelectHisparseProfile,
+  onSelectPackMode,
+  onSelectMainKvFormat,
+  onSelectDtype,
+}: {
+  mode: KvManagerMode
+  config: Config
+  hisparseProfile: HisparseProfile
+  indexerPackMode: IndexerPackMode
+  mainKvFormat: MainKvFormat
+  onSwitchMode: (next: KvManagerMode) => void
+  onUpdateInt: (key: keyof Config, min: number, max: number, raw: number) => void
+  onSelectHisparseProfile: (next: HisparseProfile) => void
+  onSelectPackMode: (next: IndexerPackMode) => void
+  onSelectMainKvFormat: (next: MainKvFormat) => void
+  onSelectDtype: (next: 'bf16' | 'fp8') => void
+}) {
+  const usesKda = mode === 'glm53_flash' || mode === 'hisparse' || mode === 'kimi_k31' || mode === 'kimi_k31_hisparse'
+  const usesKpoolRatio = mode === 'glm53_flash' || mode === 'hisparse'
+  const usesIndexerCount =
+    mode === 'glm53' || mode === 'glm53_c8_hisparse' || mode === 'kimi_k31' || mode === 'kimi_k31_hisparse'
+  const minIndexerLayers = mode === 'glm53_c8_hisparse' || mode === 'kimi_k31_hisparse' ? 1 : 0
+  const modeFormatOptions = getModeMainKvFormats(mode)
+  const profileChoices =
+    mode === 'kimi_k31_hisparse'
+      ? ([
+          ['fp8_950dt', 'A5 FP8'],
+          ['int8_a3', 'A3 INT8'],
+        ] as const)
+      : ([
+          ['fp8_950dt', '950DT FP8'],
+          ['int8_a3', 'A3 INT8'],
+        ] as const)
+
+  return (
+    <>
+      <div className={styles.segSwitch} role="radiogroup" aria-label="池化模式">
+        {MODES.map(m => (
+          <label key={m.id}>
+            <input type="radio" name="kv-mgr-mode" checked={mode === m.id} onChange={() => onSwitchMode(m.id)} />
+            <span>{m.label}</span>
+          </label>
+        ))}
+      </div>
+
+      <div className={styles.paramRow}>
+        <label className={styles.numField}>
+          <code>num_tokens</code>
+          <input
+            type="number"
+            className={styles.inputWide}
+            min={64}
+            max={limits.realContextLen}
+            step={1024}
+            value={config.realContextLen}
+            onChange={e => onUpdateInt('realContextLen', 64, limits.realContextLen, e.target.valueAsNumber)}
+          />
+        </label>
+        <label className={styles.numField}>
+          <code>block_size</code>
+          <input
+            type="number"
+            className={styles.inputMid}
+            min={16}
+            max={limits.realBlockSize}
+            step={16}
+            value={config.realBlockSize}
+            onChange={e => onUpdateInt('realBlockSize', 16, limits.realBlockSize, e.target.valueAsNumber)}
+          />
+          <span className={styles.unitTag}>tokens</span>
+        </label>
+        <label className={styles.numField}>
+          <code>num_attention_layers</code>
+          <input
+            type="number"
+            min={1}
+            max={limits.realAttnLayers}
+            value={config.realAttnLayers}
+            onChange={e => onUpdateInt('realAttnLayers', 1, limits.realAttnLayers, e.target.valueAsNumber)}
+          />
+        </label>
+        {usesIndexerCount && (
+          <label className={styles.numField}>
+            <code>num_indexer_layers</code>
+            <input
+              type="number"
+              min={minIndexerLayers}
+              max={config.realAttnLayers}
+              value={Math.max(minIndexerLayers, Math.min(config.realIndexerLayers, config.realAttnLayers))}
+              onChange={e =>
+                onUpdateInt('realIndexerLayers', minIndexerLayers, config.realAttnLayers, e.target.valueAsNumber)
+              }
+            />
+          </label>
+        )}
+        {mode === 'paged' && (
+          <>
+            <label className={styles.numField}>
+              <code>num_kv_heads</code>
+              <input
+                type="number"
+                min={1}
+                max={limits.realGqaKvHeads}
+                value={config.realGqaKvHeads}
+                onChange={e => onUpdateInt('realGqaKvHeads', 1, limits.realGqaKvHeads, e.target.valueAsNumber)}
+              />
+            </label>
+            <label className={styles.numField}>
+              <code>head_size</code>
+              <input
+                type="number"
+                min={32}
+                max={limits.realHeadDim}
+                step={32}
+                value={config.realHeadDim}
+                onChange={e => onUpdateInt('realHeadDim', 32, limits.realHeadDim, e.target.valueAsNumber)}
+              />
+            </label>
+          </>
+        )}
+        {usesKda && (
+          <>
+            <label className={styles.numField}>
+              <code>num_kda_layers</code>
+              <input
+                type="number"
+                min={0}
+                max={limits.realKdaLayers}
+                value={config.realKdaLayers}
+                onChange={e => onUpdateInt('realKdaLayers', 0, limits.realKdaLayers, e.target.valueAsNumber)}
+              />
+            </label>
+            <label className={styles.numField}>
+              <code>num_heads</code>
+              <input
+                type="number"
+                min={2}
+                max={limits.realQHeads}
+                step={2}
+                value={config.realQHeads}
+                onChange={e => onUpdateInt('realQHeads', 2, limits.realQHeads, e.target.valueAsNumber)}
+              />
+            </label>
+            <label className={styles.numField}>
+              <code>tp_size</code>
+              <input
+                type="number"
+                className={styles.inputNarrow}
+                min={1}
+                max={limits.realTpSize}
+                value={config.realTpSize}
+                onChange={e => onUpdateInt('realTpSize', 1, limits.realTpSize, e.target.valueAsNumber)}
+              />
+            </label>
+            <label className={styles.numField}>
+              <code>head_size</code>
+              <input
+                type="number"
+                min={32}
+                max={limits.realHeadDim}
+                step={32}
+                value={config.realHeadDim}
+                onChange={e => onUpdateInt('realHeadDim', 32, limits.realHeadDim, e.target.valueAsNumber)}
+              />
+            </label>
+            {usesKpoolRatio && (
+              <label className={styles.numField}>
+                <code>tokens_per_state</code>
+                <input
+                  type="number"
+                  className={styles.inputNarrow}
+                  min={2}
+                  max={limits.csaCompressRatio}
+                  value={config.csaCompressRatio}
+                  onChange={e => onUpdateInt('csaCompressRatio', 2, limits.csaCompressRatio, e.target.valueAsNumber)}
+                />
+              </label>
+            )}
+          </>
+        )}
+        {mode === 'hisparse' || mode === 'kimi_k31_hisparse' ? (
+          <>
+            <div className={styles.dtypeSwitch} role="radiogroup" aria-label="HiSparse 硬件精度配置">
+              {profileChoices.map(([id, label]) => (
+                <label key={id}>
+                  <input
+                    type="radio"
+                    name="kv-mgr-hisparse-profile"
+                    checked={hisparseProfile === id}
+                    onChange={() => onSelectHisparseProfile(id)}
+                  />
+                  <span>{label}</span>
+                </label>
+              ))}
+            </div>
+            {mode === 'kimi_k31_hisparse' && (
+              <>
+                <div className={styles.packSwitch} role="radiogroup" aria-label="PR #28665 Indexer 打包模式">
+                  {(
+                    [
+                      ['baseline', '优化前（1 页/Slab）'],
+                      ['packed', '优化后（PR #28665）'],
+                    ] as const
+                  ).map(([id, label]) => (
+                    <label key={id}>
+                      <input
+                        type="radio"
+                        name="kv-mgr-indexer-pack"
+                        checked={indexerPackMode === id}
+                        onChange={() => onSelectPackMode(id)}
+                      />
+                      <span>{label}</span>
+                    </label>
+                  ))}
+                </div>
+                <a
+                  className={styles.prBadgeLink}
+                  href={PR_28665_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title="Reduce Kimi K3.1 KV cache padding by packing C8 Indexer pages"
+                >
+                  PR #28665 ↗
+                </a>
+              </>
+            )}
+          </>
+        ) : modeFormatOptions.length > 0 ? (
+          <div className={styles.dtypeSwitch} role="radiogroup" aria-label="主缓存量化格式">
+            {modeFormatOptions.map(opt => (
+              <label key={opt.id} title={opt.tip}>
+                <input
+                  type="radio"
+                  name="kv-mgr-dtype"
+                  checked={mainKvFormat === opt.id}
+                  onChange={() => onSelectMainKvFormat(opt.id)}
+                />
+                <span>{opt.label}</span>
+              </label>
+            ))}
+          </div>
+        ) : (
+          <div className={styles.dtypeSwitch} role="radiogroup" aria-label="KV 精度">
+            {(['bf16', 'fp8'] as const).map(dt => (
+              <label key={dt}>
+                <input
+                  type="radio"
+                  name="kv-mgr-dtype"
+                  checked={config.realKvDtype === dt}
+                  onChange={() => onSelectDtype(dt)}
+                />
+                <span>{dt.toUpperCase()}</span>
+              </label>
+            ))}
+          </div>
+        )}
+      </div>
+    </>
+  )
+}
+
+function LogicalRequestCard({
+  req,
+  primaryGroupId,
+  selectedPhysId,
+  selectedHostId,
+  selectedGroupId,
+  hasSelection,
+  onPickPhys,
+}: {
+  req: KvManagerSnapshot['requests'][number]
+  primaryGroupId: string
+  selectedPhysId: number | null
+  selectedHostId: number | null
+  selectedGroupId: string | null
+  hasSelection: boolean
+  onPickPhys: (blockId: number) => void
+}) {
+  const seqBlocks = req.tables[primaryGroupId] ?? []
+  const isNewReq = req.id === 'req-c' || req.id === 'req-d'
+
+  return (
+    <div className={`${styles.reqBox}${isNewReq ? ` ${styles.reqBoxNew}` : ''}`}>
+      <div className={styles.reqHeader}>
+        <strong>{req.label}</strong>
+        <FormulaTip tip={req.tokensTooltip}>
+          <span>
+            num_tokens={req.tokens}，blocks_per_request={req.totalLogicalBlocks}块
+          </span>
+        </FormulaTip>
+      </div>
+      <div className={styles.logicalRow}>
+        {seqBlocks.map((entry, idx) => {
+          const unmapped = entry.physicalBlockId < 0
+          const hit =
+            (!unmapped && selectedPhysId === entry.physicalBlockId) ||
+            (selectedHostId !== null && selectedHostId === entry.hostBlockId) ||
+            selectedGroupId === entry.groupId
+          const dim = hasSelection && !hit
+          const hashTitle = entry.blockHashFull
+            ? `vLLM 链式 SHA-256（32 B / 64 hex）：\nSHA-256(parent_block_hash, token_ids, extra_keys)\n= ${entry.blockHashFull}`
+            : undefined
+          return (
+            <Fragment key={`${req.id}-${entry.logicalIndex}`}>
+              {idx === 2 && req.omittedMiddleBlocks > 0 && (
+                <div className={styles.ellipsisDivider} role="separator">
+                  <span>··· 省略 {req.omittedMiddleBlocks} 块 ···</span>
+                </div>
+              )}
+              <div
+                data-wt-anchor={`log-${req.id}-${entry.logicalIndex}`}
+                className={`${styles.logicalCell}${entry.sharedPrefix ? ` ${styles.logicalShared}` : ''}${
+                  unmapped ? ` ${styles.logicalPending}` : ''
+                }${hit ? ` ${styles.cellSelected}` : ''}${dim ? ` ${styles.cellDim}` : ''}`}
+                onClick={() => !unmapped && onPickPhys(entry.physicalBlockId)}
+              >
+                <span className={styles.cellTop}>
+                  <b>逻辑块{entry.logicalIndex}</b>
+                  {entry.sharedPrefix && <em>{req.id === 'req-c' ? 'LRU命中' : '共享'}</em>}
+                </span>
+                <span className={styles.cellMid}>
+                  Token {entry.tokenStart}–{entry.tokenEnd - 1}
+                </span>
+                <span className={styles.cellHash} title={hashTitle}>
+                  {entry.blockHash ?? (isNewReq ? 'hash=None' : '\u00A0')}
+                </span>
+              </div>
+            </Fragment>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
+function BlockTableGroupRow({
+  req,
+  col,
+  primaryGroupId,
+  walkthroughStep,
+  selectedPhysId,
+  selectedHostId,
+  selectedGroupId,
+  hasSelection,
+  onPickPhys,
+  onPickGroup,
+}: {
+  req: KvManagerSnapshot['requests'][number]
+  col: KvManagerSnapshot['deviceColumns'][number]
+  primaryGroupId: string
+  walkthroughStep: number
+  selectedPhysId: number | null
+  selectedHostId: number | null
+  selectedGroupId: string | null
+  hasSelection: boolean
+  onPickPhys: (blockId: number) => void
+  onPickGroup: (groupId: string) => void
+}) {
+  const entries = req.tables[col.id] ?? []
+  if (entries.length === 0) return null
+  const isSeq =
+    col.id.startsWith('full-attn') || col.id === 'mla-indexer' || col.id === 'mla-kpool' || col.id === 'indexer'
+  const unmappedText = walkthroughStep === 10 || walkthroughStep === 11 ? '已释放' : '待映射'
+
+  return (
+    <div className={styles.btRow}>
+      <span className={styles.btGroupTag} style={{ background: col.color }} onClick={() => onPickGroup(col.id)}>
+        {col.shortLabel}
+      </span>
+      <div className={styles.btCells}>
+        {entries.map((entry, idx) => {
+          const unmapped = entry.physicalBlockId < 0
+          const hit =
+            (!unmapped && selectedPhysId === entry.physicalBlockId) ||
+            selectedGroupId === col.id ||
+            (selectedHostId !== null && selectedHostId === entry.hostBlockId)
+          const dim = hasSelection && !hit
+          return (
+            <Fragment key={`${col.id}-${entry.logicalIndex}`}>
+              {(isSeq || req.id === 'req-d') && idx === 2 && req.omittedMiddleBlocks > 0 && (
+                <span className={styles.btEllipsisRow} aria-hidden="true">
+                  ··· 省略 {req.omittedMiddleBlocks} 块 ···
+                </span>
+              )}
+              <span
+                data-wt-anchor={col.id === primaryGroupId ? `bt-${req.id}-${entry.logicalIndex}` : undefined}
+                className={`${styles.btCell}${unmapped ? ` ${styles.btCellPending}` : ''}${
+                  hit ? ` ${styles.cellSelected}` : ''
+                }${dim ? ` ${styles.cellDim}` : ''}`}
+                style={unmapped ? undefined : { borderColor: col.color }}
+                onClick={() => !unmapped && onPickPhys(entry.physicalBlockId)}
+              >
+                {unmapped ? `逻辑块${entry.logicalIndex}→${unmappedText}` : `逻辑块${entry.logicalIndex}→#${entry.physicalBlockId}`}
+                {!unmapped && entry.packedSlotIndex !== null && (
+                  <em className={styles.btSlotTag}>[Page {entry.packedSlotIndex}]</em>
+                )}
+              </span>
+            </Fragment>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
+function BlockTableRequestCard({
+  req,
+  hostColumn,
+  diagramColumns,
+  primaryGroupId,
+  walkthroughStep,
+  selectedPhysId,
+  selectedHostId,
+  selectedGroupId,
+  hasSelection,
+  onPickPhys,
+  onPickHost,
+  onPickGroup,
+}: {
+  req: KvManagerSnapshot['requests'][number]
+  hostColumn: KvManagerSnapshot['hostColumn']
+  diagramColumns: KvManagerSnapshot['deviceColumns']
+  primaryGroupId: string
+  walkthroughStep: number
+  selectedPhysId: number | null
+  selectedHostId: number | null
+  selectedGroupId: string | null
+  hasSelection: boolean
+  onPickPhys: (blockId: number) => void
+  onPickHost: (blockId: number) => void
+  onPickGroup: (groupId: string) => void
+}) {
+  const isNewReq = req.id === 'req-c' || req.id === 'req-d'
+  const primaryEntries = req.tables[primaryGroupId] ?? []
+  const hasHostRows = primaryEntries.some(e => e.hostBlockId !== null)
+
+  return (
+    <div className={`${styles.btReqBox}${isNewReq ? ` ${styles.reqBoxNew}` : ''}`}>
+      <div className={styles.btReqHead}>{req.label}</div>
+      {hostColumn && hasHostRows && (
+        <div className={styles.btRow}>
+          <span
+            className={styles.btGroupTag}
+            style={{ background: hostColumn.color }}
+            onClick={() => onPickGroup(hostColumn.id)}
+          >
+            {hostColumn.shortLabel}
+          </span>
+          <div className={styles.btCells}>
+            {primaryEntries.map((entry, idx) => {
+              const hid = entry.hostBlockId
+              const hit =
+                (selectedHostId !== null && selectedHostId === hid) ||
+                selectedPhysId === entry.physicalBlockId ||
+                selectedGroupId === hostColumn.id
+              const dim = hasSelection && !hit
+              return (
+                <Fragment key={`h-${entry.logicalIndex}`}>
+                  {idx === 2 && req.omittedMiddleBlocks > 0 && (
+                    <span className={styles.btEllipsisRow} aria-hidden="true">
+                      ··· 省略 {req.omittedMiddleBlocks} 块 ···
+                    </span>
+                  )}
+                  <span
+                    className={`${styles.btCell}${hit ? ` ${styles.cellSelected}` : ''}${dim ? ` ${styles.cellDim}` : ''}`}
+                    style={{ borderColor: hostColumn.color }}
+                    onClick={() => hid !== null && onPickHost(hid)}
+                  >
+                    逻辑块{entry.logicalIndex}→Host#{hid}
+                  </span>
+                </Fragment>
+              )
+            })}
+          </div>
+        </div>
+      )}
+      {diagramColumns.map(col => (
+        <BlockTableGroupRow
+          key={col.id}
+          req={req}
+          col={col}
+          primaryGroupId={primaryGroupId}
+          walkthroughStep={walkthroughStep}
+          selectedPhysId={selectedPhysId}
+          selectedHostId={selectedHostId}
+          selectedGroupId={selectedGroupId}
+          hasSelection={hasSelection}
+          onPickPhys={onPickPhys}
+          onPickGroup={onPickGroup}
+        />
+      ))}
+    </div>
+  )
+}
+
+function buildGlobalSummary(
+  mode: KvManagerMode,
+  config: Config,
+  hisparseProfile: HisparseProfile,
+  mainKvFormat: MainKvFormat,
+): string {
+  const modeLabel = MODES.find(m => m.id === mode)?.label ?? mode
+  const formatOpt = getModeMainKvFormats(mode).find(opt => opt.id === mainKvFormat)
+  let precisionLabel = formatOpt?.label ?? config.realKvDtype.toUpperCase()
+  if (mode === 'hisparse' || mode === 'kimi_k31_hisparse') {
+    precisionLabel = hisparseProfile === 'fp8_950dt' ? (mode === 'kimi_k31_hisparse' ? 'A5 FP8' : '950DT FP8') : 'A3 INT8'
+  }
+  return `${modeLabel}, ${config.realContextLen} tokens, block_size=${config.realBlockSize} tokens, ${precisionLabel}`
+}
 
 export function KvManagerPage({ state, dispatch }: { state: State; dispatch: Dispatch }) {
   const c = state.config
@@ -25,27 +561,97 @@ export function KvManagerPage({ state, dispatch }: { state: State; dispatch: Dis
 
   const [mode, setMode] = useState<KvManagerMode>('glm53')
   const [hisparseProfile, setHisparseProfile] = useState<HisparseProfile>('fp8_950dt')
+  const [indexerPackMode, setIndexerPackMode] = useState<IndexerPackMode>('packed')
+  const [mainKvFormat, setMainKvFormat] = useState<MainKvFormat | null>(null)
+  const [kernelBlockSize, setKernelBlockSize] = useState<number | null>(null)
+  const [kvCacheLayout, setKvCacheLayout] = useState<KVCacheLayoutName | null>(null)
+  const [selectedSpecId, setSelectedSpecId] = useState<string | null>(null)
+  const [componentPacking, setComponentPacking] = useState<ComponentPackingId | null>(null)
+  const [componentZoomOpen, setComponentZoomOpen] = useState<boolean>(true)
+  const [selectedPartId, setSelectedPartId] = useState<string | null>(null)
   const [selectedPhysId, setSelectedPhysId] = useState<number | null>(null)
   const [selectedHostId, setSelectedHostId] = useState<number | null>(null)
   const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null)
+  const [walkthroughStep, setWalkthroughStep] = useState<number>(0)
+  const [isFlowVisible, setIsFlowVisible] = useState<boolean>(true)
+  const flowGridRef = useRef<HTMLDivElement | null>(null)
 
-  const snap = useMemo(
-    () => buildKvManagerSnapshot(mode, c, hisparseProfile),
-    [mode, c, hisparseProfile],
+  useEffect(() => {
+    const el = flowGridRef.current
+    if (!el || typeof IntersectionObserver === 'undefined') return
+    const observer = new IntersectionObserver(
+      entries => {
+        if (entries[0]) setIsFlowVisible(entries[0].isIntersecting)
+      },
+      { threshold: 0.12, rootMargin: '-48px 0px -80px 0px' },
+    )
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
+
+  const baseSnap = useMemo(
+    () => buildKvManagerSnapshot(mode, c, hisparseProfile, indexerPackMode, mainKvFormat),
+    [mode, c, hisparseProfile, indexerPackMode, mainKvFormat],
+  )
+  const walkthroughFrame = useMemo(() => buildWalkthroughFrame(baseSnap, walkthroughStep), [baseSnap, walkthroughStep])
+  const snap = walkthroughFrame.snapshot
+  const effectiveSelectedPhysId = selectedPhysId ?? walkthroughFrame.focusBlockId
+  const memoryAnatomy = useMemo(
+    () =>
+      buildMemoryAnatomyView(snap, effectiveSelectedPhysId, kernelBlockSize, kvCacheLayout, selectedSpecId, componentPacking),
+    [snap, effectiveSelectedPhysId, kernelBlockSize, kvCacheLayout, selectedSpecId, componentPacking],
   )
 
   const switchMode = (next: KvManagerMode) => {
     setMode(next)
+    setMainKvFormat(null)
+    setWalkthroughStep(0)
+    setKernelBlockSize(null)
+    setKvCacheLayout(null)
+    setSelectedSpecId(null)
+    setComponentPacking(null)
+    setComponentZoomOpen(true)
+    setSelectedPartId(null)
     setSelectedPhysId(null)
     setSelectedHostId(null)
     setSelectedGroupId(null)
     change(KV_MODE_DEFAULTS[next])
   }
 
+  const selectMainKvFormat = (next: MainKvFormat) => {
+    setMainKvFormat(next)
+    setSelectedPartId(null)
+    change({ realKvDtype: next === 'bf16' ? 'bf16' : 'fp8' })
+  }
+
+  const stepWalkthrough = (next: number) => {
+    setWalkthroughStep(Math.max(0, Math.min(WALKTHROUGH_TOTAL_STEPS - 1, next)))
+    setSelectedPhysId(null)
+    setSelectedHostId(null)
+    setSelectedGroupId(null)
+  }
+
   const pickPhys = (blockId: number | null) => {
     setSelectedHostId(null)
     setSelectedGroupId(null)
-    setSelectedPhysId(prev => (prev === blockId ? null : blockId))
+    setSelectedPhysId(prev => {
+      if (prev === blockId) return null
+      setSelectedSpecId(null)
+      setSelectedPartId(null)
+      setComponentZoomOpen(true)
+      return blockId
+    })
+  }
+
+  const handleClickSpecTarget = (specId: string) => {
+    if (componentZoomOpen && memoryAnatomy.activeSpecId === specId) {
+      setComponentZoomOpen(false)
+      setSelectedPartId(null)
+      return
+    }
+    setSelectedSpecId(specId)
+    setSelectedPartId(null)
+    setComponentZoomOpen(true)
   }
 
   const pickHost = (blockId: number | null) => {
@@ -60,242 +666,123 @@ export function KvManagerPage({ state, dispatch }: { state: State; dispatch: Dis
     setSelectedGroupId(prev => (prev === groupId ? null : groupId))
   }
 
-  const diagramColumns = snap.deviceColumns.filter(col => !col.isTailGroup)
-  const primaryGroupId = diagramColumns[0].id
-  const groupColorMap = new Map(snap.deviceColumns.map(col => [col.id, col.color]))
-  const groupShortLabelMap = new Map(snap.deviceColumns.map(col => [col.id, col.shortLabel]))
-  const hasSelection = selectedPhysId !== null || selectedHostId !== null || selectedGroupId !== null
-
   const updateInt = (key: keyof Config, min: number, max: number, raw: number) => {
     if (!Number.isFinite(raw)) return
     change({ [key]: Math.max(min, Math.min(max, Math.round(raw))) } as Partial<Config>)
   }
 
-  const usesKda = mode === 'glm53_flash' || mode === 'hisparse'
-  const usesIndexerCount = mode === 'glm53' || mode === 'glm53_c8_hisparse'
+  const selectPackMode = (next: IndexerPackMode) => {
+    setIndexerPackMode(next)
+    setWalkthroughStep(0)
+    setSelectedPhysId(null)
+    setSelectedHostId(null)
+  }
+
+  const diagramColumns = snap.deviceColumns.filter(col => !col.isTailGroup)
+  const primaryGroupId = diagramColumns[0].id
+  const groupColorMap = new Map(snap.deviceColumns.map(col => [col.id, col.color]))
+  const groupShortLabelMap = new Map(snap.deviceColumns.map(col => [col.id, col.shortLabel]))
+  const hasSelection = selectedPhysId !== null || selectedHostId !== null || selectedGroupId !== null
+  const globalSummary = buildGlobalSummary(mode, c, hisparseProfile, baseSnap.mainKvFormat)
+
+  const isInspectedAllocated =
+    memoryAnatomy.inspectedBlockState !== 'null' && memoryAnatomy.inspectedBlockState !== 'free'
+  const isSplitPlanes = memoryAnatomy.isSplitComponentPlanes
+  const showComponentZoom =
+    selectedPhysId !== null &&
+    isInspectedAllocated &&
+    componentZoomOpen &&
+    !isSplitPlanes &&
+    memoryAnatomy.canInspectComponents &&
+    memoryAnatomy.activeSpecView !== null
+
+  const activePart = useMemo(() => {
+    const sv = memoryAnatomy.activeSpecView
+    if (!sv || selectedPhysId === null || !isInspectedAllocated) return null
+    if (isSplitPlanes) {
+      return componentZoomOpen ? (sv.parts.find(p => p.id === selectedPartId) ?? sv.parts[0] ?? null) : null
+    }
+    return showComponentZoom && selectedPartId !== null ? (sv.parts.find(p => p.id === selectedPartId) ?? null) : null
+  }, [memoryAnatomy.activeSpecView, selectedPhysId, isInspectedAllocated, isSplitPlanes, componentZoomOpen, showComponentZoom, selectedPartId])
+
+  const handleClickSplitPart = (partId: string) => {
+    if (componentZoomOpen && activePart?.id === partId) {
+      setComponentZoomOpen(false)
+      setSelectedPartId(null)
+      return
+    }
+    setSelectedPartId(partId)
+    setComponentZoomOpen(true)
+  }
+
+  const zoomPlan = useMemo(() => {
+    const sv = memoryAnatomy.activeSpecView
+    const revision = `${mode}-${baseSnap.mainKvFormat}-${memoryAnatomy.activeLayout.name}-${
+      memoryAnatomy.activeSpecId ?? ''
+    }-${sv?.activePacking ?? ''}-${memoryAnatomy.effectiveKernelBlockSize}-${activePart?.id ?? ''}-${
+      isSplitPlanes ? 's' : 'u'
+    }`
+    return buildOpticalZoomPlan({
+      anatomy: memoryAnatomy,
+      selectedPhysId,
+      showComponentZoom,
+      activePart,
+      revision,
+    })
+  }, [mode, baseSnap.mainKvFormat, memoryAnatomy, selectedPhysId, showComponentZoom, activePart, isSplitPlanes])
+
+  const globalPanelContent = (
+    <GlobalSettingsPanel
+      mode={mode}
+      config={c}
+      hisparseProfile={hisparseProfile}
+      indexerPackMode={indexerPackMode}
+      mainKvFormat={baseSnap.mainKvFormat}
+      onSwitchMode={switchMode}
+      onUpdateInt={updateInt}
+      onSelectHisparseProfile={setHisparseProfile}
+      onSelectPackMode={selectPackMode}
+      onSelectMainKvFormat={selectMainKvFormat}
+      onSelectDtype={dt => change({ realKvDtype: dt })}
+    />
+  )
 
   return (
     <div className={styles.page}>
-      {/* External Inputs (Global Shared Parameters) */}
-      <section className={styles.topBar} aria-label="KV Cache 管理外部输入参数">
-        <div className={styles.segSwitch} role="radiogroup" aria-label="池化模式">
-          {MODES.map(m => (
-            <label key={m.id}>
-              <input
-                type="radio"
-                name="kv-mgr-mode"
-                checked={mode === m.id}
-                onChange={() => switchMode(m.id)}
-              />
-              <span>{m.label}</span>
-            </label>
-          ))}
-        </div>
+      <KvFloatingDock
+        globalSummary={globalSummary}
+        globalPanelContent={globalPanelContent}
+        showStepsButton={isFlowVisible}
+        walkthroughFrame={walkthroughFrame}
+        onStepChange={stepWalkthrough}
+      />
 
-        <div className={styles.paramRow}>
-          <label className={styles.numField}>
-            <code>num_tokens</code>
-            <input
-              type="number"
-              className={styles.inputWide}
-              min={64}
-              max={limits.realContextLen}
-              step={1024}
-              value={c.realContextLen}
-              onChange={e => updateInt('realContextLen', 64, limits.realContextLen, e.target.valueAsNumber)}
-            />
-          </label>
-          <label className={styles.numField}>
-            <code>block_size</code>
-            <input
-              type="number"
-              className={styles.inputMid}
-              min={16}
-              max={limits.realBlockSize}
-              step={16}
-              value={c.realBlockSize}
-              onChange={e => updateInt('realBlockSize', 16, limits.realBlockSize, e.target.valueAsNumber)}
-            />
-          </label>
-          <label className={styles.numField}>
-            <code>num_attention_layers</code>
-            <input
-              type="number"
-              min={1}
-              max={limits.realAttnLayers}
-              value={c.realAttnLayers}
-              onChange={e => updateInt('realAttnLayers', 1, limits.realAttnLayers, e.target.valueAsNumber)}
-            />
-          </label>
-          {usesIndexerCount && (
-            <label className={styles.numField}>
-              <code>num_indexer_layers</code>
-              <input
-                type="number"
-                min={mode === 'glm53_c8_hisparse' ? 1 : 0}
-                max={c.realAttnLayers}
-                value={Math.max(mode === 'glm53_c8_hisparse' ? 1 : 0, Math.min(c.realIndexerLayers, c.realAttnLayers))}
-                onChange={e =>
-                  updateInt(
-                    'realIndexerLayers',
-                    mode === 'glm53_c8_hisparse' ? 1 : 0,
-                    c.realAttnLayers,
-                    e.target.valueAsNumber,
-                  )
-                }
-              />
-            </label>
-          )}
-          {mode === 'paged' && (
-            <>
-              <label className={styles.numField}>
-                <code>num_kv_heads</code>
-                <input
-                  type="number"
-                  min={1}
-                  max={limits.realGqaKvHeads}
-                  value={c.realGqaKvHeads}
-                  onChange={e => updateInt('realGqaKvHeads', 1, limits.realGqaKvHeads, e.target.valueAsNumber)}
-                />
-              </label>
-              <label className={styles.numField}>
-                <code>head_size</code>
-                <input
-                  type="number"
-                  min={32}
-                  max={limits.realHeadDim}
-                  step={32}
-                  value={c.realHeadDim}
-                  onChange={e => updateInt('realHeadDim', 32, limits.realHeadDim, e.target.valueAsNumber)}
-                />
-              </label>
-            </>
-          )}
-          {usesKda && (
-            <>
-              <label className={styles.numField}>
-                <code>num_kda_layers</code>
-                <input
-                  type="number"
-                  min={0}
-                  max={limits.realKdaLayers}
-                  value={c.realKdaLayers}
-                  onChange={e => updateInt('realKdaLayers', 0, limits.realKdaLayers, e.target.valueAsNumber)}
-                />
-              </label>
-              <label className={styles.numField}>
-                <code>num_heads</code>
-                <input
-                  type="number"
-                  min={2}
-                  max={limits.realQHeads}
-                  step={2}
-                  value={c.realQHeads}
-                  onChange={e => updateInt('realQHeads', 2, limits.realQHeads, e.target.valueAsNumber)}
-                />
-              </label>
-              <label className={styles.numField}>
-                <code>tp_size</code>
-                <input
-                  type="number"
-                  className={styles.inputNarrow}
-                  min={1}
-                  max={limits.realTpSize}
-                  value={c.realTpSize}
-                  onChange={e => updateInt('realTpSize', 1, limits.realTpSize, e.target.valueAsNumber)}
-                />
-              </label>
-              <label className={styles.numField}>
-                <code>head_size</code>
-                <input
-                  type="number"
-                  min={32}
-                  max={limits.realHeadDim}
-                  step={32}
-                  value={c.realHeadDim}
-                  onChange={e => updateInt('realHeadDim', 32, limits.realHeadDim, e.target.valueAsNumber)}
-                />
-              </label>
-              <label className={styles.numField}>
-                <code>tokens_per_state</code>
-                <input
-                  type="number"
-                  className={styles.inputNarrow}
-                  min={2}
-                  max={limits.csaCompressRatio}
-                  value={c.csaCompressRatio}
-                  onChange={e => updateInt('csaCompressRatio', 2, limits.csaCompressRatio, e.target.valueAsNumber)}
-                />
-              </label>
-            </>
-          )}
-          {mode === 'hisparse' ? (
-            <div className={styles.dtypeSwitch} role="radiogroup" aria-label="HiSparse 硬件精度配置">
-              {(
-                [
-                  ['fp8_950dt', '950DT FP8'],
-                  ['int8_a3', 'A3 INT8'],
-                ] as const
-              ).map(([id, label]) => (
-                <label key={id}>
-                  <input
-                    type="radio"
-                    name="kv-mgr-hisparse-profile"
-                    checked={hisparseProfile === id}
-                    onChange={() => setHisparseProfile(id)}
-                  />
-                  <span>{label}</span>
-                </label>
-              ))}
-            </div>
-          ) : mode === 'glm53_c8_hisparse' ? (
-            <div className={styles.dtypeSwitch} role="radiogroup" aria-label="KV 量化位宽">
-              {(
-                [
-                  ['bf16', '16-bit (BF16)'],
-                  ['fp8', '8-bit (C8)'],
-                ] as const
-              ).map(([dt, label]) => (
-                <label key={dt}>
-                  <input
-                    type="radio"
-                    name="kv-mgr-dtype"
-                    checked={c.realKvDtype === dt}
-                    onChange={() => change({ realKvDtype: dt })}
-                  />
-                  <span>{label}</span>
-                </label>
-              ))}
-            </div>
-          ) : (
-            <div className={styles.dtypeSwitch} role="radiogroup" aria-label="KV 精度">
-              {(['bf16', 'fp8'] as const).map(dt => (
-                <label key={dt}>
-                  <input
-                    type="radio"
-                    name="kv-mgr-dtype"
-                    checked={c.realKvDtype === dt}
-                    onChange={() => change({ realKvDtype: dt })}
-                  />
-                  <span>{dt.toUpperCase()}</span>
-                </label>
-              ))}
-            </div>
-          )}
-        </div>
-      </section>
-
-      {/* Diagram 1: Logical Blocks -> BlockTable -> Unified BlockPool */}
       <section className={styles.card} aria-labelledby="kv-flow-title">
         <div className={styles.cardHead}>
-          <h2 id="kv-flow-title">KV Cache 管理：逻辑块 → BlockTable → 物理块池（BlockPool）</h2>
+          <div className={styles.cardTitleGroup}>
+            <h2 id="kv-flow-title">
+              KVCache 内存管理：Logical Block → BlockTable → BlockPool / Physical Block (Slab) → Kernel Block
+            </h2>
+            <span className={styles.activeConfigChip}>{globalSummary}</span>
+          </div>
           <div className={styles.legend}>
-            <span><i style={{ background: '#008368' }} />共享前缀（引用 2）</span>
-            <span><i style={{ background: '#2d62c6' }} />独占使用（引用 1）</span>
-            <span><i style={{ background: '#e2e8f0', border: '1px dashed #64748b' }} />缓存可驱逐（引用 0）</span>
-            <span><i style={{ background: '#f8fafc', border: '1px solid #cbd5e1' }} />Free Queue</span>
+            <span><i style={{ background: 'color-mix(in srgb, #2d62c6 42%, white)', border: '1px solid #2d62c6' }} />共享前缀（ref_cnt≥2）</span>
+            <span><i style={{ background: 'color-mix(in srgb, #2d62c6 18%, white)', border: '1px solid #93c5fd' }} />独占使用（ref_cnt=1）</span>
+            <span><i style={{ background: 'color-mix(in srgb, #2d62c6 6%, white)', border: '1px dashed #64748b' }} />可驱逐，也可随时被复用（ref_cnt=0）</span>
+            <span><i style={{ background: '#ffffff', border: '1px solid #cbd5e1' }} />Free Queue（ref_cnt=0）</span>
           </div>
         </div>
+
+        {walkthroughStep > 0 && (
+          <div className={styles.wtBanner}>
+            <span className={styles.wtStepTag}>
+              {walkthroughFrame.meta.l1Label} › {walkthroughFrame.meta.l2Label} ({walkthroughStep}/
+              {WALKTHROUGH_TOTAL_STEPS - 1})
+            </span>
+            <code className={styles.wtApiBadge}>{walkthroughFrame.apiBadge}</code>
+            <span className={styles.wtSummary}>{walkthroughFrame.summary}</span>
+          </div>
+        )}
 
         <div className={styles.formulaStrip}>
           <code className={styles.formulaChip}>{snap.logicalBlocksFormula}</code>
@@ -311,496 +798,114 @@ export function KvManagerPage({ state, dispatch }: { state: State; dispatch: Dis
           )}
         </div>
 
-        <div className={styles.flowGrid}>
-          {/* Column 1: Requests & Logical Blocks */}
-          <div className={styles.column}>
-            <div className={styles.colTitle}>1. 请求逻辑块（Logical Blocks）</div>
-            <div className={styles.reqList}>
-              {snap.requests.map(req => {
-                const seqBlocks = req.tables[primaryGroupId] ?? []
-                return (
-                  <div key={req.id} className={styles.reqBox}>
-                    <div className={styles.reqHeader}>
-                      <strong>{req.label}</strong>
-                      <FormulaTip tip={req.tokensTooltip}>
-                        <span>
-                          num_tokens={req.tokens.toLocaleString()}，blocks_per_request={req.totalLogicalBlocks}块
-                        </span>
-                      </FormulaTip>
-                    </div>
-                    <div className={styles.logicalRow}>
-                      {seqBlocks.map((entry, idx) => {
-                        const hit =
-                          selectedPhysId === entry.physicalBlockId ||
-                          (selectedHostId !== null && selectedHostId === entry.hostBlockId) ||
-                          selectedGroupId === entry.groupId
-                        const dim = hasSelection && !hit
-                        return (
-                          <div key={`${req.id}-${entry.logicalIndex}`} className={styles.logicalPairWrap}>
-                            {idx === 2 && req.omittedMiddleBlocks > 0 && (
-                              <div className={styles.ellipsisCell}>
-                                <span>… 省略 {req.omittedMiddleBlocks} 块 …</span>
-                              </div>
-                            )}
-                            <div
-                              className={`${styles.logicalCell}${
-                                entry.sharedPrefix ? ` ${styles.logicalShared}` : ''
-                              }${hit ? ` ${styles.cellSelected}` : ''}${dim ? ` ${styles.cellDim}` : ''}`}
-                              onClick={() => pickPhys(entry.physicalBlockId)}
-                            >
-                              <span className={styles.cellTop}>
-                                逻辑块 {entry.logicalIndex}
-                                {entry.sharedPrefix && <em>共享</em>}
-                              </span>
-                              <span className={styles.cellMid}>
-                                Token {entry.tokenStart}–{entry.tokenEnd - 1}
-                              </span>
-                              {entry.blockHash && <span className={styles.cellHash}>{entry.blockHash}</span>}
-                            </div>
-                          </div>
-                        )
-                      })}
-                    </div>
-                  </div>
-                )
-              })}
-            </div>
-          </div>
+        <div className={styles.flowGrid} ref={flowGridRef}>
+          <WalkthroughFlowOverlay
+            containerRef={flowGridRef}
+            arrows={walkthroughFrame.connectorArrows}
+            zoomLinks={zoomPlan.edges}
+          />
 
-          <div className={styles.arrowCol} aria-hidden="true">→</div>
-
-          {/* Column 2: Per-Group BlockTable */}
-          <div className={styles.column}>
-            <div className={styles.colTitle}>2. 分组映射表（BlockTable）</div>
-            <div className={styles.tableList}>
-              {snap.requests.map(req => (
-                <div key={req.id} className={styles.btReqBox}>
-                  <div className={styles.btReqHead}>{req.label}</div>
-                  {snap.hostColumn && (
-                    <div className={styles.btRow}>
-                      <span
-                        className={styles.btGroupTag}
-                        style={{ background: snap.hostColumn.color }}
-                        onClick={() => pickGroup(snap.hostColumn!.id)}
-                      >
-                        {snap.hostColumn.shortLabel}
-                      </span>
-                      <div className={styles.btCells}>
-                        {(req.tables[primaryGroupId] ?? []).map((entry, idx) => {
-                          const hid = entry.hostBlockId
-                          const hit =
-                            (selectedHostId !== null && selectedHostId === hid) ||
-                            selectedPhysId === entry.physicalBlockId ||
-                            selectedGroupId === snap.hostColumn!.id
-                          const dim = hasSelection && !hit
-                          return (
-                            <span key={`h-${entry.logicalIndex}`} className={styles.btPairWrap}>
-                              {idx === 2 && req.omittedMiddleBlocks > 0 && (
-                                <span className={styles.btEllipsis}>…</span>
-                              )}
-                              <span
-                                className={`${styles.btCell}${hit ? ` ${styles.cellSelected}` : ''}${dim ? ` ${styles.cellDim}` : ''}`}
-                                style={{ borderColor: snap.hostColumn!.color }}
-                                onClick={() => hid !== null && pickHost(hid)}
-                              >
-                                块 {entry.logicalIndex}→Host #{hid}
-                              </span>
-                            </span>
-                          )
-                        })}
-                      </div>
-                    </div>
-                  )}
-                  {diagramColumns.map(col => {
-                    const entries = req.tables[col.id] ?? []
-                    const isSeq =
-                      col.id.startsWith('full-attn') ||
-                      col.id === 'mla-indexer' ||
-                      col.id === 'mla-kpool' ||
-                      col.id === 'indexer'
-                    return (
-                      <div key={col.id} className={styles.btRow}>
-                        <span
-                          className={styles.btGroupTag}
-                          style={{ background: col.color }}
-                          onClick={() => pickGroup(col.id)}
-                        >
-                          {col.shortLabel}
-                        </span>
-                        <div className={styles.btCells}>
-                          {entries.map((entry, idx) => {
-                            const hit =
-                              selectedPhysId === entry.physicalBlockId ||
-                              selectedGroupId === col.id ||
-                              (selectedHostId !== null && selectedHostId === entry.hostBlockId)
-                            const dim = hasSelection && !hit
-                            return (
-                              <span key={`${col.id}-${entry.logicalIndex}`} className={styles.btPairWrap}>
-                                {isSeq && idx === 2 && req.omittedMiddleBlocks > 0 && (
-                                  <span className={styles.btEllipsis}>…</span>
-                                )}
-                                <span
-                                  className={`${styles.btCell}${hit ? ` ${styles.cellSelected}` : ''}${dim ? ` ${styles.cellDim}` : ''}`}
-                                  style={{ borderColor: col.color }}
-                                  onClick={() => pickPhys(entry.physicalBlockId)}
-                                >
-                                  块 {entry.logicalIndex}→#{entry.physicalBlockId}
-                                </span>
-                              </span>
-                            )
-                          })}
-                        </div>
-                      </div>
-                    )
-                  })}
-                </div>
-              ))}
-            </div>
-          </div>
-
-          <div className={styles.arrowCol} aria-hidden="true">→</div>
-
-          {/* Column 3: Unified Physical BlockPool (+ Host Pool in HiSparse) */}
-          <div className={styles.column}>
-            <div className={styles.colTitle}>3. 物理块池（BlockPool）</div>
-
-            {snap.hostColumn && (
-              <div className={styles.poolBoxHost}>
-                <div className={styles.poolHeader}>
-                  <strong>Host DRAM 源池</strong>
-                  <FormulaTip tip={snap.hostFormula ? `${snap.hostFormula}\n${snap.hostFormulaTooltip ?? ''}`.trim() : null}>
-                    <span>host_bytes_per_block={formatByteSize(snap.hostColumn.payloadBytes)}</span>
-                  </FormulaTip>
-                </div>
-                <div className={styles.physGrid}>
-                  {snap.hostBlocks.map(hb => {
-                    const hit = selectedHostId === hb.blockId || selectedGroupId === snap.hostColumn!.id
-                    const dim = hasSelection && !hit
-                    return (
-                      <div
-                        key={`hb-${hb.blockId}`}
-                        className={`${styles.physCell} ${styles[`p_${hb.state}`]}${
-                          hit ? ` ${styles.cellSelected}` : ''
-                        }${dim ? ` ${styles.cellDim}` : ''}`}
-                        style={
-                          hb.state === 'shared' || hb.state === 'active'
-                            ? { borderColor: snap.hostColumn!.color }
-                            : undefined
-                        }
-                        onClick={() => hb.state !== 'null' && pickHost(hb.blockId)}
-                      >
-                        <b>Host #{hb.blockId}</b>
-                        <span>{hb.state === 'null' ? '空块' : hb.state === 'free' ? '空闲' : `引用 ${hb.refCount}`}</span>
-                      </div>
-                    )
-                  })}
-                </div>
+          <div className={styles.colLeftStack}>
+            <div className={styles.column}>
+              <div className={styles.colTitle}>1. Logical Block（逻辑块，调度视角）</div>
+              <div className={styles.reqList}>
+                {snap.requests.map(req => (
+                  <LogicalRequestCard
+                    key={req.id}
+                    req={req}
+                    primaryGroupId={primaryGroupId}
+                    selectedPhysId={selectedPhysId}
+                    selectedHostId={selectedHostId}
+                    selectedGroupId={selectedGroupId}
+                    hasSelection={hasSelection}
+                    onPickPhys={pickPhys}
+                  />
+                ))}
               </div>
+            </div>
+            {showComponentZoom && memoryAnatomy.activeSpecView && (
+              <ComponentZoomBox
+                spec={memoryAnatomy.activeSpecView}
+                activePartId={activePart?.id ?? null}
+                onSelectPacking={setComponentPacking}
+                onClickPart={partId => setSelectedPartId(prev => (prev === partId ? null : partId))}
+              />
             )}
+            {activePart && memoryAnatomy.activeSpecView && zoomPlan.partDetail && (
+              <PartDetailZoomBox spec={memoryAnatomy.activeSpecView} part={activePart} detail={zoomPlan.partDetail} />
+            )}
+          </div>
 
-            <div className={styles.poolBoxHbm}>
-              <div className={styles.poolHeader}>
-                <strong>HBM 统一设备池</strong>
-                <FormulaTip tip={`${snap.strideFormulaSymbolic}\n${snap.strideFormulaNumeric}`}>
-                  <span>bytes_per_block={formatByteSize(snap.strideBytes)}</span>
-                </FormulaTip>
-              </div>
-              <div className={styles.physGrid}>
-                {snap.physicalBlocks.map(blk => {
-                  const gColor = blk.groupId ? (groupColorMap.get(blk.groupId) ?? '#64748b') : '#cbd5e1'
-                  const hit =
-                    selectedPhysId === blk.blockId ||
-                    (selectedGroupId !== null && selectedGroupId === blk.groupId)
-                  const dim = hasSelection && !hit
-                  return (
-                    <div
-                      key={blk.blockId}
-                      className={`${styles.physCell} ${styles[`p_${blk.state}`]}${
-                        hit ? ` ${styles.cellSelected}` : ''
-                      }${dim ? ` ${styles.cellDim}` : ''}`}
-                      style={
-                        blk.groupId
-                          ? {
-                              borderColor: gColor,
-                              background:
-                                blk.state === 'cached_free'
-                                  ? '#f1f5f9'
-                                  : `color-mix(in srgb, ${gColor} ${blk.state === 'shared' ? '18%' : '10%'}, white)`,
-                            }
-                          : undefined
-                      }
-                      onClick={() => blk.state !== 'null' && pickPhys(blk.blockId)}
-                    >
-                      <b>#{blk.blockId}</b>
-                      <span className={styles.physGroup} style={{ color: blk.groupId ? gColor : '#94a3b8' }}>
-                        {blk.groupId ? (groupShortLabelMap.get(blk.groupId) ?? blk.groupId) : blk.state === 'null' ? '空块' : '空闲'}
-                      </span>
-                      <span className={styles.physRef}>
-                        {blk.state === 'null'
-                          ? '保留'
-                          : blk.state === 'free'
-                            ? '可分配'
-                            : blk.state === 'cached_free'
-                              ? '引用 0'
-                              : `引用 ${blk.refCount}`}
-                      </span>
-                    </div>
-                  )
-                })}
-              </div>
+          <div className={styles.arrowCol} aria-hidden="true">→</div>
 
-              <div className={styles.freeQueue}>
-                <span>Free Queue（LRU）</span>
-                <div className={styles.fqChain}>
-                  {snap.freeQueueIds.map((id, idx) => {
-                    const blk = snap.physicalBlocks[id]
-                    const isEvict = blk?.state === 'cached_free'
-                    return (
-                      <span key={id} className={styles.fqItem}>
-                        {idx > 0 && <i>→</i>}
-                        <b
-                          className={isEvict ? styles.fqCached : styles.fqFree}
-                          onClick={() => pickPhys(id)}
-                        >
-                          #{id}
-                          {isEvict ? '(缓存)' : ''}
-                        </b>
-                      </span>
-                    )
-                  })}
-                </div>
+          <div className={styles.colMidStack}>
+            <div className={styles.column}>
+              <div className={styles.colTitle}>2. BlockTable（分组映射表，req_to_blocks）</div>
+              <div className={styles.tableList}>
+                {snap.requests.map(req => (
+                  <BlockTableRequestCard
+                    key={req.id}
+                    req={req}
+                    hostColumn={snap.hostColumn}
+                    diagramColumns={diagramColumns}
+                    primaryGroupId={primaryGroupId}
+                    walkthroughStep={walkthroughStep}
+                    selectedPhysId={selectedPhysId}
+                    selectedHostId={selectedHostId}
+                    selectedGroupId={selectedGroupId}
+                    hasSelection={hasSelection}
+                    onPickPhys={pickPhys}
+                    onPickHost={pickHost}
+                    onPickGroup={pickGroup}
+                  />
+                ))}
               </div>
             </div>
+            {selectedPhysId !== null && (
+              <SlabZoomBox
+                anatomy={memoryAnatomy}
+                componentZoomOpen={showComponentZoom}
+                activePartId={activePart?.id ?? null}
+                onSelectKernelBlockSize={setKernelBlockSize}
+                onClickSpecTarget={handleClickSpecTarget}
+                onClickSplitPart={handleClickSplitPart}
+              />
+            )}
           </div>
+
+          <div className={styles.arrowCol} aria-hidden="true">→</div>
+
+          <KvPoolColumn
+            mode={mode}
+            snap={snap}
+            mainKvFormat={baseSnap.mainKvFormat}
+            memoryAnatomy={memoryAnatomy}
+            walkthroughFrame={walkthroughFrame}
+            selectedPhysId={selectedPhysId}
+            effectiveSelectedPhysId={effectiveSelectedPhysId}
+            selectedHostId={selectedHostId}
+            selectedGroupId={selectedGroupId}
+            hasSelection={hasSelection}
+            isSplitPlanes={isSplitPlanes}
+            groupColorMap={groupColorMap}
+            groupShortLabelMap={groupShortLabelMap}
+            onSelectLayout={setKvCacheLayout}
+            onSelectMainKvFormat={selectMainKvFormat}
+            onSelectPacking={setComponentPacking}
+            onSelectSpec={setSelectedSpecId}
+            onPickPhys={pickPhys}
+            onPickHost={pickHost}
+          />
         </div>
       </section>
 
-      {/* Diagram 2: Unified Pool Physical Block Stride & Group Layout */}
-      <section className={styles.card} aria-labelledby="kv-stride-title">
-        <div className={styles.cardHead}>
-          <h2 id="kv-stride-title">统一池物理块步长与分组布局</h2>
-          <div className={styles.strideSummary}>
-            <FormulaTip tip={`${snap.strideFormulaSymbolic}\n${snap.strideFormulaNumeric}`}>
-              <span>bytes_per_block=<b>{formatByteSize(snap.strideBytes)}</b></span>
-            </FormulaTip>
-            <FormulaTip tip={snap.totalDeviceBlocksTooltip}>
-              <span>单请求 <b>{snap.totalDeviceBlocksPerReq}</b> 块（{formatByteSize(snap.totalDeviceBytesPerReq)}）</span>
-            </FormulaTip>
-            <FormulaTip tip={snap.totalPadTooltip}>
-              <span className={snap.totalPadBytesPerReq > 0 ? styles.padWarn : styles.padZero}>
-                步长 PAD <b>{formatByteSize(snap.totalPadBytesPerReq)}</b>（{snap.padPercent.toFixed(1)}%）
-              </span>
-            </FormulaTip>
-          </div>
-        </div>
-
-        <div className={styles.formulaStrip}>
-          <div className={styles.formulaBlock}>
-            <code>{snap.strideFormulaSymbolic}</code>
-            <code className={styles.formulaSub}>{snap.strideFormulaNumeric}</code>
-          </div>
-          {snap.layersPerGroupFormula && (
-            <FormulaTip tip={snap.layersPerGroupTooltip}>
-              <code className={styles.formulaChip}>{snap.layersPerGroupFormula}</code>
-            </FormulaTip>
-          )}
-          <code className={styles.formulaChip}>{snap.padFormula}</code>
-        </div>
-
-        <div className={styles.layoutSections}>
-          {snap.layoutSections.map(sec => (
-            <div
-              key={sec.id}
-              className={styles.layoutSection}
-              style={{ borderColor: `color-mix(in srgb, ${sec.accentColor} 32%, #dce5ef)` }}
-            >
-              <div className={styles.layoutSectionHead}>
-                <i className={styles.layoutSectionDot} style={{ background: sec.accentColor }} />
-                <h3>{sec.title}</h3>
-              </div>
-
-              <div className={styles.columnsGrid}>
-                {sec.columns.map(col => {
-                  const active = selectedGroupId === col.id
-                  const dim = hasSelection && selectedGroupId !== null && !active
-                  const padPct = (col.padBytes / snap.strideBytes) * 100
-                  const multiRegion = col.regions.length > 1
-
-                  return (
-                    <div
-                      key={col.id}
-                      className={`${styles.groupCol}${active ? ` ${styles.groupColActive}` : ''}${
-                        dim ? ` ${styles.cellDim}` : ''
-                      }`}
-                      onClick={() => pickGroup(col.id)}
-                    >
-                      <div className={styles.groupColHead}>
-                        <strong style={{ color: col.color }}>{col.label}</strong>
-                        <span>
-                          {col.groupCount > 1 ? `${col.groupCount} 组，` : ''}
-                          每块{' '}
-                          {multiRegion
-                            ? col.regions.map(r => r.layers).join('+')
-                            : col.layersPerGroup}
-                          {' '}层，
-                          <FormulaTip tip={col.blocksFormulaTooltip ? `${col.blocksFormulaNumeric}\n${col.blocksFormulaTooltip}` : col.blocksFormulaNumeric}>
-                            blocks_per_request={col.blocksPerRequest}块
-                          </FormulaTip>
-                        </span>
-                      </div>
-
-                      <div className={styles.colFormulaBlock}>
-                        {col.regions.map(region => (
-                          <FormulaTip key={region.id} tip={region.layerFormulaTooltip} block>
-                            <div className={styles.regionFormulaGroup}>
-                              <code className={styles.colFormulaLine}>
-                                {multiRegion && (
-                                  <i className={styles.regionDot} style={{ background: region.color }} />
-                                )}
-                                {region.layerFormulaSymbolic}
-                              </code>
-                              <code className={styles.colFormulaNum}>{region.layerFormulaNumeric}</code>
-                            </div>
-                          </FormulaTip>
-                        ))}
-                        {col.packFormulaNumeric && (
-                          <code className={styles.colFormulaNum}>{col.packFormulaNumeric}</code>
-                        )}
-                        <FormulaTip tip={col.blocksFormulaTooltip} block>
-                          <code className={styles.colFormulaNum}>{col.blocksFormulaNumeric}</code>
-                        </FormulaTip>
-                      </div>
-
-                      <div className={styles.slabColumn}>
-                        {col.regions.map(region => {
-                          const regionPct = (region.regionBytes / snap.strideBytes) * 100
-                          const sliceBg = `color-mix(in srgb, ${region.color} 15%, white)`
-                          const sliceBorder = `color-mix(in srgb, ${region.color} 55%, white)`
-
-                          if (!multiRegion && region.layers <= 5) {
-                            const layerPct = (region.layerBytes / snap.strideBytes) * 100
-                            return Array.from({ length: region.layers }, (_, lIdx) => (
-                              <div
-                                key={`${region.id}-${lIdx}`}
-                                className={styles.layerSlice}
-                                style={{
-                                  height: `${layerPct}%`,
-                                  background: sliceBg,
-                                  borderColor: sliceBorder,
-                                  color: region.color,
-                                }}
-                              >
-                                <span>层 {lIdx + 1}（{formatByteSize(region.layerBytes)}）</span>
-                              </div>
-                            ))
-                          }
-
-                          return (
-                            <div
-                              key={region.id}
-                              className={styles.payloadBlock}
-                              style={{
-                                height: `${regionPct}%`,
-                                background: sliceBg,
-                                borderColor: sliceBorder,
-                                color: region.color,
-                              }}
-                              title={`${region.label}：${region.layers} 层 × ${formatByteSize(region.layerBytes)} = ${formatByteSize(region.regionBytes)}`}
-                            >
-                              {!multiRegion && regionPct >= 26 ? (
-                                <>
-                                  <div className={styles.compactSlice} style={{ borderColor: sliceBorder }}>
-                                    层 1（{formatByteSize(region.layerBytes)}）
-                                  </div>
-                                  <div className={styles.compactEllipsis} style={{ borderColor: sliceBorder }}>
-                                    ⋮ 共 {region.layers} 层
-                                  </div>
-                                  <div className={styles.compactSlice}>
-                                    层 {region.layers}（{formatByteSize(region.layerBytes)}）
-                                  </div>
-                                </>
-                              ) : regionPct >= 14 ? (
-                                <div className={styles.regionSlabInner}>
-                                  <b>{region.label}</b>
-                                  <span>
-                                    {region.layers} 层 × {formatByteSize(region.layerBytes)} = {formatByteSize(region.regionBytes)}
-                                  </span>
-                                </div>
-                              ) : (
-                                <div className={styles.compactEllipsis}>
-                                  {region.label}，{region.layers} 层（{formatByteSize(region.regionBytes)}）
-                                </div>
-                              )}
-                            </div>
-                          )
-                        })}
-                        {col.padBytes > 0 && (
-                          <div
-                            className={styles.padSlice}
-                            style={{ height: `${padPct}%` }}
-                            title={`步长 PAD：${formatByteSize(col.padBytes)}（${col.padPercent.toFixed(1)}%）`}
-                          >
-                            {padPct >= 8 && <span>PAD {col.padPercent.toFixed(1)}%</span>}
-                          </div>
-                        )}
-                      </div>
-
-                      <div className={styles.groupColFoot}>
-                        <code className={styles.colPadFormula}>{col.padFormulaNumeric}</code>
-                        <div className={styles.groupColFootRow}>
-                          <FormulaTip
-                            tip={
-                              col.packFormulaNumeric ??
-                              `group_payload_bytes = ${col.regions.map(r => `${r.layers} × ${formatByteSize(r.layerBytes)}`).join(' + ')} = ${formatByteSize(col.payloadBytes)}`
-                            }
-                          >
-                            <span>有效 {formatByteSize(col.payloadBytes)}</span>
-                          </FormulaTip>
-                          <FormulaTip
-                            tip={`${col.padFormulaNumeric}\npad_ratio = ${formatByteSize(col.padBytes)} / ${formatByteSize(snap.strideBytes)} = ${col.padPercent.toFixed(1)}%`}
-                          >
-                            <span className={col.padBytes > 0 ? styles.padText : styles.okText}>
-                              PAD {formatByteSize(col.padBytes)}
-                            </span>
-                          </FormulaTip>
-                        </div>
-                      </div>
-                    </div>
-                  )
-                })}
-              </div>
-
-              {sec.hostColumn && sec.hostFormula && (
-                <div
-                  className={`${styles.hostFooter}${selectedGroupId === sec.hostColumn.id ? ` ${styles.groupColActive}` : ''}`}
-                  onClick={() => pickGroup(sec.hostColumn!.id)}
-                >
-                  <strong>{sec.hostColumn.label}（独立 Host 池，不占 HBM 步长）</strong>
-                  <span className={styles.hostFormulaRow}>
-                    <FormulaTip tip={snap.hostFormulaTooltip}>
-                      <code className={styles.hostFormulaCode}>{sec.hostFormula}</code>
-                    </FormulaTip>
-                    <code className={styles.hostFormulaCode}>{sec.hostColumn.blocksFormulaNumeric}</code>
-                    <span>
-                      每块 {sec.hostColumn.layersPerGroup} 层，
-                      <FormulaTip tip={sec.hostColumn.blocksFormulaNumeric}>
-                        blocks_per_request={sec.hostColumn.blocksPerRequest}块
-                      </FormulaTip>
-                      （
-                      <FormulaTip
-                        tip={`host_total_bytes = blocks_per_request × host_bytes_per_block = ${sec.hostColumn.blocksPerRequest} × ${formatByteSize(sec.hostColumn.payloadBytes)} = ${formatByteSize(sec.hostColumn.blocksPerRequest * sec.hostColumn.payloadBytes)}`}
-                      >
-                        {formatByteSize(sec.hostColumn.blocksPerRequest * sec.hostColumn.payloadBytes)}
-                      </FormulaTip>
-                      ），PAD 0%
-                    </span>
-                  </span>
-                </div>
-              )}
-            </div>
-          ))}
-        </div>
-      </section>
+      <KvStrideSection
+        snap={snap}
+        selectedGroupId={selectedGroupId}
+        hasSelection={hasSelection}
+        onPickGroup={pickGroup}
+        onSelectPackMode={selectPackMode}
+      />
     </div>
   )
 }

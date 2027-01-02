@@ -1,0 +1,312 @@
+.wrap {
+  display: grid;
+  gap: 5px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px dashed #cbd5e1;
+  background: #ffffff;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.bar {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.bar b {
+  font-family: ui-monospace, Consolas, 'Liberation Mono', monospace;
+  font-size: 11px;
+}
+
+.meta {
+  font-family: ui-monospace, Consolas, 'Liberation Mono', monospace;
+  font-size: 9px;
+  font-weight: 600;
+  color: #64748b;
+}
+
+/* Zero-gap, equal-size sharp-cornered cells */
+.cellStrip {
+  display: flex;
+  width: 100%;
+  gap: 0;
+  border: 1px solid;
+  border-radius: 0;
+  overflow: hidden;
+  background: #ffffff;
+}
+
+.cell {
+  flex: 1 1 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  padding: 5px 2px;
+  min-width: 0;
+  text-align: center;
+}
+
+.cell b {
+  font-family: ui-monospace, Consolas, 'Liberation Mono', monospace;
+  font-size: 9.5px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.cell span {
+  font-family: ui-monospace, Consolas, 'Liberation Mono', monospace;
+  font-size: 8.5px;
+  font-weight: 600;
+  color: #334155;
+  white-space: nowrap;
+}
+
+.cell small {
+  font-family: ui-monospace, Consolas, 'Liberation Mono', monospace;
+  font-size: 7.5px;
+  font-weight: 600;
+  color: #64748b;
+  white-space: nowrap;
+}
+
+.cellEllipsis {
+  color: #94a3b8;
+}
+
+.innerHeadCue {
+  font-family: ui-monospace, Consolas, 'Liberation Mono', monospace;
+  font-size: 8.5px;
+  font-weight: 700;
+  color: #1e40af;
+  padding-left: 2px;
+}
+
+.foot {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.footCode {
+  font-family: ui-monospace, Consolas, 'Liberation Mono', monospace;
+  font-size: 8.8px;
+  font-weight: 600;
+  color: #64748b;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+/* Logical ND vs Physical PA_NZ side-by-side memory order comparison */
+.nzCompare {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 5px;
+  padding: 5px 6px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+}
+
+.nzPanel {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.nzPanelHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px;
+  font-family: ui-monospace, Consolas, 'Liberation Mono', monospace;
+  font-size: 8.5px;
+  color: #334155;
+}
+
+.nzPanelHead span {
+  font-size: 7.5px;
+  font-weight: 600;
+  color: #64748b;
+  white-space: nowrap;
+}
+
+.nzMatrixWrap {
+  display: grid;
+  gap: 1px;
+}
+
+.nzRowWithLabel {
+  display: grid;
+  grid-template-columns: 38px minmax(0, 1fr);
+  align-items: stretch;
+  gap: 3px;
+}
+
+.nzCorner {
+  display: block;
+}
+
+.nzRowGutter {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 2px 0;
+  text-align: right;
+  font-family: ui-monospace, Consolas, 'Liberation Mono', monospace;
+  font-size: 7px;
+  font-weight: 700;
+  color: #64748b;
+  white-space: nowrap;
+}
+
+.nzGutterEllipsis {
+  color: #94a3b8;
+  line-height: 9px;
+}
+
+.nzColHeads {
+  display: grid;
+  text-align: center;
+  font-family: ui-monospace, Consolas, 'Liberation Mono', monospace;
+  font-size: 7.2px;
+  font-weight: 700;
+  color: #64748b;
+}
+
+.nzGrid {
+  border: 1px solid;
+  border-radius: 0;
+  background: #ffffff;
+  overflow: hidden;
+}
+
+.nzRow {
+  display: grid;
+}
+
+.nzCell {
+  padding: 2px 1px;
+  text-align: center;
+  font-family: ui-monospace, Consolas, 'Liberation Mono', monospace;
+  font-size: 7.8px;
+  font-weight: 700;
+  color: #1e3a8a;
+  white-space: nowrap;
+}
+
+.nzEllipsisRow {
+  padding: 0 2px;
+  text-align: center;
+  border-bottom: 1px dashed #cbd5e1;
+  background: #f8fafc;
+  font-family: ui-monospace, Consolas, 'Liberation Mono', monospace;
+  font-size: 7.5px;
+  line-height: 11px;
+  color: #94a3b8;
+}
+
+.nzCaption {
+  font-size: 7.8px;
+  font-weight: 600;
+  color: #64748b;
+}
+
+.nzArrowCol {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  font-family: ui-monospace, Consolas, 'Liberation Mono', monospace;
+  color: #1d4ed8;
+}
+
+.nzArrowCol span {
+  font-size: 7.2px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.nzArrowCol b {
+  font-size: 12px;
+  line-height: 1;
+}
+
+/* 6D PA_NZ Scale [16, 2] fractal fragment micro-grid */
+.scaleFragWrap {
+  display: grid;
+  gap: 3px;
+  padding: 5px 6px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+}
+
+.scaleFragTitle {
+  font-family: ui-monospace, Consolas, 'Liberation Mono', monospace;
+  font-size: 8.2px;
+  font-weight: 700;
+  color: #1e3a8a;
+}
+
+.scaleFragTable {
+  display: grid;
+  grid-template-columns: 50px minmax(0, 1fr) minmax(0, 1fr);
+  align-items: stretch;
+}
+
+.scaleFragCorner {
+  height: 13px;
+}
+
+.scaleFragColHead {
+  text-align: center;
+  font-family: ui-monospace, Consolas, 'Liberation Mono', monospace;
+  font-size: 7.4px;
+  font-weight: 700;
+  color: #64748b;
+  padding-bottom: 2px;
+}
+
+.scaleFragRowGroup {
+  display: contents;
+}
+
+.scaleFragRowLabel {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding-right: 5px;
+  font-family: ui-monospace, Consolas, 'Liberation Mono', monospace;
+  font-size: 7.5px;
+  font-weight: 700;
+  color: #64748b;
+  white-space: nowrap;
+}
+
+.scaleFragCell {
+  padding: 2px 3px;
+  text-align: center;
+  font-family: ui-monospace, Consolas, 'Liberation Mono', monospace;
+  font-size: 7.8px;
+  font-weight: 700;
+  color: #1e3a8a;
+  white-space: nowrap;
+}
+
+.scaleFragEllipsis {
+  grid-column: 2 / -1;
+  padding: 1px 4px;
+  text-align: center;
+  border-left: 1px solid #2d62c6;
+  border-right: 1px solid #2d62c6;
+  border-top: 1px dashed #cbd5e1;
+  background: #ffffff;
+  font-family: ui-monospace, Consolas, 'Liberation Mono', monospace;
+  font-size: 7.4px;
+  color: #94a3b8;
+}

@@ -1,6 +1,8 @@
 # AI Infra Dev
 
-vLLM-Ascend, vLLM等大模型推理引擎的个人开发环境。每个子文件夹都有自己的AGENTS.md。
+vLLM-Ascend, vLLM等大模型推理引擎的个人开发环境。
+
+每个子文件夹都有自己的AGENTS.md。例如 ./visualize-inference/AGENTS.md
 
 ## 统一开发CLI
 

@@ -9,11 +9,17 @@ export const INDEXER_BF16_ROW_BYTES = 256 // index_head_dim × 2 B (BF16 Key, sc
 export const CSA2_MXFP4_IDX_ROW_BYTES = 68 // index_head_dim / 2 B (MXFP4 Key) + (index_head_dim / 32) × 1 B (UE8M0 scale)
 
 /** Ground-truth production model layer counts verified from vLLM / vLLM-Ascend configs & tests. */
+export const QWEN3_8B_LAYERS = 36 // Pure GQA dense: 36 FullAttention layers, 32 Q heads, 8 KV heads, head_dim=128
+export const QWEN3_8B_KV_HEADS = 8
+export const QWEN3_8B_HEAD_DIM = 128
 export const DEEPSEEK_V32_LAYERS = 61
 export const GLM53_LAYERS = 78
 export const GLM53_FLASH_TOTAL_LAYERS = 45 // 3:1 hybrid: 11 Sparse MLA + KPool (layer % 4 === 3) + 34 KDA linear
 export const GLM53_FLASH_KPOOL_LAYERS = 11
 export const GLM53_FLASH_KDA_LAYERS = GLM53_FLASH_TOTAL_LAYERS - GLM53_FLASH_KPOOL_LAYERS
+export const KIMI_K31_DSA_LAYERS = 24 // 3:1 hybrid: 24 Sparse MLA (C8 RoPE) + 24 C8 Indexer + 69 KDA linear
+export const KIMI_K31_KDA_LAYERS = 69
+export const KIMI_K31_KDA_HEADS = 96
 export const DEEPSEEK_V4_FLASH_TOTAL_LAYERS = 40 // [0, 1] pure SWA + 19 C4 (QLI) + 19 C128
 export const DEEPSEEK_V41_FLASH_TOTAL_LAYERS = 40 // [0, 1] pure SWA + [2,8,14,20] kv_source + [24,28,32,36] QSLI
 export const DEEPSEEK_V4_SLIDING_WINDOW = 128
