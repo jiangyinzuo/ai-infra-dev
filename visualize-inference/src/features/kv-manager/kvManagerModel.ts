@@ -1,0 +1,1578 @@
+import type { Config } from '../../core/layout.ts'
+import {
+  computeBlocksPerSlab,
+  formatByteSize,
+  formatExactBytes,
+  formatExactWithMiB,
+  formatSeqBlocksFormulaNumeric,
+  lcm,
+  roundUp,
+  type IndexerPackingComparison,
+  type IndexerPackingVariant,
+  type KvGroupColumn,
+  type KvGroupRegion,
+  type KvManagerSnapshot,
+  type ModeBuildContext,
+  type ModePlanResult,
+} from './kvManagerTypes.ts'
+import {
+  INDEXER_FORMAT_SPECS,
+  KV_MODE_DEFAULTS,
+  PR_28665_URL,
+  getModeIndexerFormats,
+  getModeMainKvFormats,
+  resolveIndexerFormat,
+  resolveMainKvFormat,
+  type HisparseProfile,
+  type IndexerFormatSpec,
+  type IndexerKvFormat,
+  type IndexerPackMode,
+  type KvManagerMode,
+  type MainKvFormat,
+} from './kvModelRegistry.ts'
+import {
+  DEFAULT_RANK_CURSOR,
+  computeWorkerSlice,
+  type KvParallelConfig,
+  type KvParallelRankCursor,
+  type TpSizeOption,
+} from './kvParallelism.ts'
+import { buildLayoutSections, buildSamplePoolAndRequests } from './kvSamplePoolBuilder.ts'
+
+export {
+  formatByteSize,
+  getModeIndexerFormats,
+  getModeMainKvFormats,
+  INDEXER_FORMAT_SPECS,
+  KV_MODE_DEFAULTS,
+  PR_28665_URL,
+  type HisparseProfile,
+  type IndexerKvFormat,
+  type IndexerPackingComparison,
+  type IndexerPackingVariant,
+  type IndexerPackMode,
+  type KvManagerMode,
+  type KvManagerSnapshot,
+  type MainKvFormat,
+}
+
+const INDEXER_HEAD_DIM = 128
+const KV_LORA_RANK = 512
+const QK_ROPE_HEAD_DIM = 64
+const C8_NOPE_ROW_BYTES = 528 // 512 B packed C8 + (512 / 128) * 4 B FP32 tile scales (vllm_ascend/hisparse/c8.py)
+const C8_ROW_BYTES = 656 // 512 B packed C8 NoPE + 64 * 2 B BF16 RoPE + 4 * 4 B FP32 scales (vllm_ascend/hisparse/c8.py)
+const TQ4_NOPE_ROW_BYTES = KV_LORA_RANK / 2 + 2 // 256 B INT4 NoPE + 2 B FP16 scale (get_tq_fused_slot_bytes(512, 0))
+const TQ4_ROW_BYTES = KV_LORA_RANK / 2 + QK_ROPE_HEAD_DIM * 2 + 2 // 256 + 128 + 2 = 386 B
+const MXFP8_GROUP_SIZE = 32 // vllm_ascend/attention/attention_c8_mxfp.py
+const SFA_QSFA_TILE_SIZE = 128 // vllm_ascend/attention/utils.py
+const CANN_KPOOL_MAX_POOLED_ROWS = 2048 // vllm_ascend/hisparse/utils.py
+const DEFAULT_INDEX_TOPK = 2048
+const DEFAULT_HISPARSE_DEVICE_BUFFER = 2 * DEFAULT_INDEX_TOPK
+
+interface FormulaBlockSpec {
+  layerBytes: number
+  symbolic: string
+  numeric: string
+  tooltip: string
+}
+
+/**
+ * Pack `totalLayers` homogeneous layers of size `layerBytes` into groups that fit inside `strideBytes`,
+ * returning 1 column for full groups plus 1 optional tail column if there are leftover layers.
+ */
+function packHomogeneousColumns(opts: {
+  idPrefix: string
+  baseLabel: string
+  shortLabel: string
+  color: string
+  totalLayers: number
+  layerBytes: number
+  layerFormulaSymbolic: string
+  layerFormulaNumeric: string
+  layerFormulaTooltip: string
+  strideBytes: number
+  packLimitBytes?: number
+  blocksPerGroupPerReq: number
+  blocksPerGroupReason: string
+  blocksFormulaTooltip?: string | null
+}): KvGroupColumn[] {
+  if (opts.totalLayers <= 0) return []
+  const packBudget = opts.packLimitBytes ?? opts.strideBytes
+  const maxPerGroup = Math.max(1, Math.floor(packBudget / opts.layerBytes))
+  const fullGroups = Math.floor(opts.totalLayers / maxPerGroup)
+  const remainder = opts.totalLayers % maxPerGroup
+  const cols: KvGroupColumn[] = []
+  const strideExact = formatExactBytes(opts.strideBytes)
+  const budgetExact = formatExactBytes(packBudget)
+  const layerExact = formatExactBytes(opts.layerBytes)
+
+  const makeRegion = (id: string, layers: number): KvGroupRegion => ({
+    id,
+    label: opts.baseLabel,
+    color: opts.color,
+    layers,
+    layerBytes: opts.layerBytes,
+    regionBytes: layers * opts.layerBytes,
+    layerFormulaSymbolic: opts.layerFormulaSymbolic,
+    layerFormulaNumeric: opts.layerFormulaNumeric,
+    layerFormulaTooltip: opts.layerFormulaTooltip,
+  })
+
+  if (fullGroups === 0) {
+    const payload = opts.totalLayers * opts.layerBytes
+    const pad = Math.max(0, opts.strideBytes - payload)
+    cols.push({
+      id: opts.idPrefix,
+      shortLabel: opts.shortLabel,
+      label: opts.baseLabel,
+      color: opts.color,
+      groupCount: 1,
+      layersPerGroup: opts.totalLayers,
+      layerBytes: opts.layerBytes,
+      regions: [makeRegion(opts.idPrefix, opts.totalLayers)],
+      packFormulaNumeric: `layers_per_group = min(${opts.totalLayers}, ⌊${budgetExact} / ${layerExact}⌋) = ${opts.totalLayers}`,
+      blocksFormulaNumeric: `blocks_per_request = 1 × ${opts.blocksPerGroupReason} = ${opts.blocksPerGroupPerReq}`,
+      blocksFormulaTooltip: opts.blocksFormulaTooltip ?? null,
+      padFormulaNumeric: `pad_bytes = ${strideExact} − ${opts.totalLayers} × ${layerExact} = ${formatExactBytes(pad)}`,
+      payloadBytes: payload,
+      padBytes: pad,
+      padPercent: opts.strideBytes > 0 ? (pad / opts.strideBytes) * 100 : 0,
+      blocksPerRequest: opts.blocksPerGroupPerReq,
+      samplePoolBlocks: 0,
+      isTailGroup: false,
+      hostResident: false,
+    })
+    return cols
+  }
+
+  const fullPayload = maxPerGroup * opts.layerBytes
+  const fullPad = Math.max(0, opts.strideBytes - fullPayload)
+  cols.push({
+    id: remainder > 0 ? `${opts.idPrefix}-full` : opts.idPrefix,
+    shortLabel: opts.shortLabel,
+    label: remainder > 0 ? `${opts.baseLabel}（满组）` : opts.baseLabel,
+    color: opts.color,
+    groupCount: fullGroups,
+    layersPerGroup: maxPerGroup,
+    layerBytes: opts.layerBytes,
+    regions: [makeRegion(`${opts.idPrefix}-full`, maxPerGroup)],
+    packFormulaNumeric: `layers_per_group = max(1, ⌊${budgetExact} / ${layerExact}⌋) = ${maxPerGroup}`,
+    blocksFormulaNumeric: `blocks_per_request = num_groups × ${opts.blocksPerGroupReason} = ${fullGroups} × ${opts.blocksPerGroupPerReq} = ${fullGroups * opts.blocksPerGroupPerReq}`,
+    blocksFormulaTooltip: opts.blocksFormulaTooltip ?? null,
+    padFormulaNumeric: `pad_bytes = ${strideExact} − ${maxPerGroup} × ${layerExact} = ${formatExactBytes(fullPad)}`,
+    payloadBytes: fullPayload,
+    padBytes: fullPad,
+    padPercent: opts.strideBytes > 0 ? (fullPad / opts.strideBytes) * 100 : 0,
+    blocksPerRequest: fullGroups * opts.blocksPerGroupPerReq,
+    samplePoolBlocks: 0,
+    isTailGroup: false,
+    hostResident: false,
+  })
+
+  if (remainder > 0) {
+    const payload = remainder * opts.layerBytes
+    const pad = Math.max(0, opts.strideBytes - payload)
+    cols.push({
+      id: `${opts.idPrefix}-tail`,
+      shortLabel: `${opts.shortLabel}尾组`,
+      label: `${opts.baseLabel}（尾组）`,
+      color: opts.color,
+      groupCount: 1,
+      layersPerGroup: remainder,
+      layerBytes: opts.layerBytes,
+      regions: [makeRegion(`${opts.idPrefix}-tail`, remainder)],
+      packFormulaNumeric: `tail_layers = ${opts.totalLayers} − ${fullGroups} × ${maxPerGroup} = ${remainder}`,
+      blocksFormulaNumeric: `blocks_per_request = 1 × ${opts.blocksPerGroupReason} = ${opts.blocksPerGroupPerReq}`,
+      blocksFormulaTooltip: opts.blocksFormulaTooltip ?? null,
+      padFormulaNumeric: `pad_bytes = ${strideExact} − ${remainder} × ${layerExact} = ${formatExactBytes(pad)}`,
+      payloadBytes: payload,
+      padBytes: pad,
+      padPercent: opts.strideBytes > 0 ? (pad / opts.strideBytes) * 100 : 0,
+      blocksPerRequest: opts.blocksPerGroupPerReq,
+      samplePoolBlocks: 0,
+      isTailGroup: true,
+      hostResident: false,
+    })
+  }
+
+  return cols
+}
+
+function buildHisparseResidentHotColumns(args: {
+  attnLayers: number
+  mainLayerBytes: number
+  mainFormulaSymbolic: string
+  mainFormulaNumeric: string
+  mainFormulaTooltip: string
+  strideBytes: number
+  blockSize: number
+}): KvGroupColumn[] {
+  const hotBlocksPerGroup = Math.max(1, Math.ceil(DEFAULT_HISPARSE_DEVICE_BUFFER / args.blockSize))
+  const activeTailTip =
+    'ACTIVE_TAIL_PAGES = 2（vllm/v1/hisparse/types.py）\nHiSparse 为每个请求每组常驻预留 2 个活跃尾页，承接最新生成页与异步回写'
+  const hotBufferTip =
+    `vllm/v1/hisparse/runtime.py（HiSparseHotManager）：\n` +
+    `device_buffer_size = (max_decode_query_len + 1) × index_topk = (1 + 1) × ${DEFAULT_INDEX_TOPK} = ${DEFAULT_HISPARSE_DEVICE_BUFFER}\n` +
+    `每 Hot 组块数 = ⌈device_buffer_size / block_size⌉ = ⌈${DEFAULT_HISPARSE_DEVICE_BUFFER} / ${args.blockSize}⌉ = ${hotBlocksPerGroup}`
+  return [
+    ...packHomogeneousColumns({
+      idPrefix: 'resident',
+      baseLabel: 'Resident',
+      shortLabel: 'Resident',
+      color: '#008368',
+      totalLayers: args.attnLayers,
+      layerBytes: args.mainLayerBytes,
+      layerFormulaSymbolic: args.mainFormulaSymbolic,
+      layerFormulaNumeric: args.mainFormulaNumeric,
+      layerFormulaTooltip: args.mainFormulaTooltip,
+      strideBytes: args.strideBytes,
+      blocksPerGroupPerReq: 2,
+      blocksPerGroupReason: 'ACTIVE_TAIL_PAGES (2)',
+      blocksFormulaTooltip: activeTailTip,
+    }),
+    ...packHomogeneousColumns({
+      idPrefix: 'hot',
+      baseLabel: 'Hot',
+      shortLabel: 'Hot',
+      color: '#2d62c6',
+      totalLayers: args.attnLayers,
+      layerBytes: args.mainLayerBytes,
+      layerFormulaSymbolic: args.mainFormulaSymbolic,
+      layerFormulaNumeric: args.mainFormulaNumeric,
+      layerFormulaTooltip: args.mainFormulaTooltip,
+      strideBytes: args.strideBytes,
+      blocksPerGroupPerReq: hotBlocksPerGroup,
+      blocksPerGroupReason: `⌈device_buffer_size / block_size⌉ (${hotBlocksPerGroup})`,
+      blocksFormulaTooltip: hotBufferTip,
+    }),
+  ]
+}
+
+function buildHostSourceColumn(args: {
+  formatTag: string
+  attnLayers: number
+  mainLayerBytes: number
+  hostBytesPerBlock: number
+  mainFormulaSymbolic: string
+  mainFormulaNumeric: string
+  mainFormulaTooltip: string
+  contextLen: number
+  blockSize: number
+  totalLogicalBlocks: number
+}): KvGroupColumn {
+  const label = `Host Source 源池（${args.formatTag}）`
+  return {
+    id: 'host-source',
+    shortLabel: 'Host 源池',
+    label,
+    color: '#1a5b94',
+    groupCount: 1,
+    layersPerGroup: args.attnLayers,
+    layerBytes: args.mainLayerBytes,
+    regions: [
+      {
+        id: 'host-source',
+        label,
+        color: '#1a5b94',
+        layers: args.attnLayers,
+        layerBytes: args.mainLayerBytes,
+        regionBytes: args.hostBytesPerBlock,
+        layerFormulaSymbolic: args.mainFormulaSymbolic,
+        layerFormulaNumeric: args.mainFormulaNumeric,
+        layerFormulaTooltip: args.mainFormulaTooltip,
+      },
+    ],
+    packFormulaNumeric: null,
+    blocksFormulaNumeric: `blocks_per_request = ⌈num_tokens / block_size⌉ = ⌈${args.contextLen} / ${args.blockSize}⌉ = ${args.totalLogicalBlocks}`,
+    blocksFormulaTooltip: null,
+    padFormulaNumeric: 'pad_bytes = 0 B',
+    payloadBytes: args.hostBytesPerBlock,
+    padBytes: 0,
+    padPercent: 0,
+    blocksPerRequest: args.totalLogicalBlocks,
+    samplePoolBlocks: 0,
+    isTailGroup: false,
+    hostResident: true,
+  }
+}
+
+function buildKdaAndTailColumns(args: {
+  ctx: ModeBuildContext
+  tailGroupBytes: number
+  tailPad: number
+  strideBytes: number
+  packLimitBytes?: number
+}): KvGroupColumn[] {
+  const { ctx, tailGroupBytes, tailPad, strideBytes, packLimitBytes } = args
+  return [
+    ...packHomogeneousColumns({
+      idPrefix: 'kda-state',
+      baseLabel: 'KDA 状态',
+      shortLabel: 'KDA 状态',
+      color: '#b26219',
+      totalLayers: ctx.kdaLayers,
+      layerBytes: ctx.kdaLayerBytes,
+      layerFormulaSymbolic: ctx.kdaFormulaSymbolic,
+      layerFormulaNumeric: ctx.kdaFormulaNumeric,
+      layerFormulaTooltip: ctx.kdaFormulaTooltip,
+      strideBytes,
+      ...(packLimitBytes !== undefined ? { packLimitBytes } : {}),
+      blocksPerGroupPerReq: 1,
+      blocksPerGroupReason: '1（每组定长状态）',
+      blocksFormulaTooltip: 'KDA 为 O(1) 递推状态，不随 num_tokens 增长，每组固定占 1 块',
+    }),
+    {
+      id: 'kpool-tail',
+      shortLabel: 'Tail Ring',
+      label: 'KPool Tail 环形缓存',
+      color: '#0e7490',
+      groupCount: 1,
+      layersPerGroup: ctx.attnLayers,
+      layerBytes: ctx.tailLayerBytes,
+      regions: [
+        {
+          id: 'kpool-tail',
+          label: 'KPool Tail 环形缓存',
+          color: '#0e7490',
+          layers: ctx.attnLayers,
+          layerBytes: ctx.tailLayerBytes,
+          regionBytes: tailGroupBytes,
+          layerFormulaSymbolic: ctx.tailFormulaSymbolic,
+          layerFormulaNumeric: ctx.tailFormulaNumeric,
+          layerFormulaTooltip: ctx.tailFormulaTooltip,
+        },
+      ],
+      packFormulaNumeric: `group_payload_bytes = ${ctx.attnLayers} × ${formatExactBytes(ctx.tailLayerBytes)} = ${formatExactBytes(tailGroupBytes)}`,
+      blocksFormulaNumeric: 'blocks_per_request = 1（每请求固定 1 块环形缓存）',
+      blocksFormulaTooltip: `仅暂存最近未凑满 tokens_per_state = ${ctx.r} 的尾部状态，与上下文长度无关，每请求恒为 1 块`,
+      padFormulaNumeric: `pad_bytes = ${formatExactBytes(strideBytes)} − ${formatExactBytes(tailGroupBytes)} = ${formatExactBytes(tailPad)}`,
+      payloadBytes: tailGroupBytes,
+      padBytes: tailPad,
+      padPercent: strideBytes > 0 ? (tailPad / strideBytes) * 100 : 0,
+      blocksPerRequest: 1,
+      samplePoolBlocks: 0,
+      isTailGroup: false,
+      hostResident: false,
+    },
+  ]
+}
+
+function buildGqaLayerFormula(
+  mainKvFormat: MainKvFormat,
+  blockSize: number,
+  gqaKvHeads: number,
+  headDim: number,
+): { bytes: number; symbolic: string; numeric: string; tooltip: string } {
+  if (mainKvFormat === 'int8_c8') {
+    const bytes = blockSize * gqaKvHeads * (2 * headDim + 4)
+    return {
+      bytes,
+      symbolic: 'page_size_bytes = block_size × num_kv_heads × (head_size + 4 + head_size) B',
+      numeric: `= ${blockSize} × ${gqaKvHeads} × (${headDim} + 4 + ${headDim}) B = ${formatExactBytes(bytes)}`,
+      tooltip:
+        'QFA INT8 C8（vllm_ascend/attention/attention_int8_gqa.py）：\n' +
+        'packet 顺序 [K(PA_NZ) | K_descale(FP32) | V(PA_NZ)]\n' +
+        'K/V：INT8 PA_NZ 5D [B, H, D/32, N, 32]；K_descale 每 (head, token) 1 个 FP32（4 B）；V 用静态 per-head descale',
+    }
+  }
+  if (mainKvFormat === 'c8_mxfp') {
+    const scalePerHead = Math.max(1, Math.round((2 * headDim) / MXFP8_GROUP_SIZE))
+    const bytes = blockSize * gqaKvHeads * (2 * headDim + scalePerHead)
+    return {
+      bytes,
+      symbolic: 'page_size_bytes = block_size × num_kv_heads × (2 × head_size + 2 × head_size / 32) B',
+      numeric: `= ${blockSize} × ${gqaKvHeads} × (${2 * headDim} + ${scalePerHead}) B = ${formatExactBytes(bytes)}`,
+      tooltip:
+        'C8_MXFP（vllm_ascend/attention/attention_c8_mxfp.py）：\n' +
+        'packet 顺序 [K | K_scale | V | V_scale]\n' +
+        'K/V：FP8 PA_NZ 5D [B, H, D/32, N, 32]；K_scale/V_scale：每 32 维 1 B E8M0，6D PA_NZ 分形排布',
+    }
+  }
+  const dtypeSize = mainKvFormat === 'fp8_per_tensor' ? 1 : 2
+  const bytes = blockSize * 2 * gqaKvHeads * headDim * dtypeSize
+  return {
+    bytes,
+    symbolic: 'page_size_bytes = block_size × 2 × num_kv_heads × head_size × dtype_size',
+    numeric: `= ${blockSize} × 2 × ${gqaKvHeads} × ${headDim} × ${dtypeSize} B = ${formatExactBytes(bytes)}`,
+    tooltip:
+      mainKvFormat === 'fp8_per_tensor'
+        ? 'FP8_PER_TENSOR：K/V 各占 head_size × 1 B，静态标量 scale 挂在层权重上，不占 KV Cache'
+        : '常量来源：\n2 = K 与 V 两个独立缓存张量\ndtype_size = 2 B（BF16）',
+  }
+}
+
+function buildPagedModePlan(ctx: ModeBuildContext): ModePlanResult {
+  const { attnLayers, gqaLayerBytes, contextLen, blockSize, logicalBlockSize, totalLogicalBlocksA } = ctx
+  const strideBytes = attnLayers * gqaLayerBytes
+  return {
+    numStatesFormula: null,
+    numStatesTooltip: null,
+    indexerMergeFormula: null,
+    indexerMergeTooltip: null,
+    indexerBlockSize: blockSize,
+    compressedRowsPerBlock: null,
+    strideBytes,
+    strideFormulaSymbolic: 'bytes_per_block = num_attention_layers × page_size_bytes',
+    strideFormulaNumeric: `= ${attnLayers} × ${formatExactBytes(gqaLayerBytes)} = ${formatExactWithMiB(strideBytes)}`,
+    layersPerGroupFormula: null,
+    layersPerGroupTooltip: null,
+    padFormula: `pad_bytes = bytes_per_block − num_attention_layers × page_size_bytes = ${formatExactBytes(strideBytes)} − ${attnLayers} × ${formatExactBytes(gqaLayerBytes)} = 0 B`,
+    hostFormula: null,
+    hostFormulaTooltip: null,
+    hostColumn: null,
+    indexerPackingComparison: null,
+    packedIndexerPagesPerSlab: 1,
+    deviceColumns: [
+      {
+        id: 'full-attn',
+        shortLabel: 'GQA',
+        label: 'Qwen3-8B 全注意力（GQA）',
+        color: '#2d62c6',
+        groupCount: 1,
+        layersPerGroup: attnLayers,
+        layerBytes: gqaLayerBytes,
+        regions: [
+          {
+            id: 'full-attn',
+            label: 'Qwen3-8B GQA',
+            color: '#2d62c6',
+            layers: attnLayers,
+            layerBytes: gqaLayerBytes,
+            regionBytes: strideBytes,
+            layerFormulaSymbolic: ctx.gqaFormulaSymbolic,
+            layerFormulaNumeric: ctx.gqaFormulaNumeric,
+            layerFormulaTooltip: ctx.gqaFormulaTooltip,
+          },
+        ],
+        packFormulaNumeric: null,
+        blocksFormulaNumeric: formatSeqBlocksFormulaNumeric(
+          contextLen,
+          blockSize,
+          logicalBlockSize,
+          totalLogicalBlocksA,
+        ),
+        blocksFormulaTooltip: null,
+        padFormulaNumeric: `pad_bytes = ${formatExactBytes(strideBytes)} − ${attnLayers} × ${formatExactBytes(gqaLayerBytes)} = 0 B`,
+        payloadBytes: strideBytes,
+        padBytes: 0,
+        padPercent: 0,
+        blocksPerRequest: totalLogicalBlocksA,
+        samplePoolBlocks: 0,
+        isTailGroup: false,
+        hostResident: false,
+      },
+    ],
+  }
+}
+
+function describeRopeMlaRow(mainKvFormat: MainKvFormat, blockSize: number): FormulaBlockSpec {
+  const mlaHeadSize = KV_LORA_RANK + QK_ROPE_HEAD_DIM
+  if (mainKvFormat === 'c8') {
+    const layerBytes = blockSize * C8_ROW_BYTES
+    return {
+      layerBytes,
+      symbolic: 'mla_page_bytes = block_size × 656 B',
+      numeric: `= ${blockSize} × ${C8_ROW_BYTES} B = ${formatExactBytes(layerBytes)}`,
+      tooltip:
+        'cache_sparse_sfa_c8（vllm_ascend/hisparse/c8.py）：\n512 B 8-bit NoPE + 128 B BF16 RoPE + 16 B (4×FP32 tile scale) = 656 B/token',
+    }
+  }
+  if (mainKvFormat === 'tq4') {
+    const layerBytes = blockSize * TQ4_ROW_BYTES
+    return {
+      layerBytes,
+      symbolic: 'mla_page_bytes = block_size × 386 B',
+      numeric: `= ${blockSize} × ${TQ4_ROW_BYTES} B = ${formatExactBytes(layerBytes)}`,
+      tooltip:
+        'cache_sparse_sfa_turboquant（get_tq_fused_slot_bytes）：\n256 B INT4 打包 NoPE + 128 B BF16 RoPE + 2 B FP16 scale = 386 B/token',
+    }
+  }
+  const elemBytes = mainKvFormat === 'hif8' ? 1 : 2
+  const layerBytes = blockSize * mlaHeadSize * elemBytes
+  return {
+    layerBytes,
+    symbolic: `mla_page_bytes = block_size × (kv_lora_rank + qk_rope_head_dim) × ${elemBytes} B`,
+    numeric: `= ${blockSize} × (${KV_LORA_RANK} + ${QK_ROPE_HEAD_DIM}) × ${elemBytes} B = ${formatExactBytes(layerBytes)}`,
+    tooltip:
+      mainKvFormat === 'hif8'
+        ? 'cache_sparse_sfa_hif8（静态 per-tensor scale，不进 KV Cache）：\n(kv_lora_rank + qk_rope_head_dim) × 1 B = 576 B/token'
+        : `BF16 原始 MLA：\n(kv_lora_rank + qk_rope_head_dim) × 2 B = (${KV_LORA_RANK} + ${QK_ROPE_HEAD_DIM}) × 2 = 1152 B/token`,
+  }
+}
+
+function describeNopeMlaRow(mainKvFormat: MainKvFormat, blockSize: number): FormulaBlockSpec {
+  if (mainKvFormat === 'c8') {
+    const layerBytes = blockSize * C8_NOPE_ROW_BYTES
+    return {
+      layerBytes,
+      symbolic: 'mla_page_bytes = block_size × 528 B',
+      numeric: `= ${blockSize} × ${C8_NOPE_ROW_BYTES} B = ${formatExactBytes(layerBytes)}`,
+      tooltip:
+        'C8_NOPE_ROW_BYTES（qk_rope_head_dim = 0）：\n512 B 8-bit NoPE + 16 B (4×FP32 tile scale) = 528 B/token',
+    }
+  }
+  if (mainKvFormat === 'tq4') {
+    const layerBytes = blockSize * TQ4_NOPE_ROW_BYTES
+    return {
+      layerBytes,
+      symbolic: 'mla_page_bytes = block_size × 258 B',
+      numeric: `= ${blockSize} × ${TQ4_NOPE_ROW_BYTES} B = ${formatExactBytes(layerBytes)}`,
+      tooltip:
+        'NoPE TQ4（get_tq_fused_slot_bytes(512, 0)）：\n256 B INT4 打包 NoPE + 2 B FP16 scale = 258 B/token',
+    }
+  }
+  const elemBytes = mainKvFormat === 'hif8' ? 1 : 2
+  const layerBytes = blockSize * KV_LORA_RANK * elemBytes
+  return {
+    layerBytes,
+    symbolic: `mla_page_bytes = block_size × kv_lora_rank × ${elemBytes} B`,
+    numeric: `= ${blockSize} × ${KV_LORA_RANK * elemBytes} B = ${formatExactBytes(layerBytes)}`,
+    tooltip: `GLM-5.3-Flash NoPE 架构常量：\nkv_lora_rank = ${KV_LORA_RANK}（qk_rope_head_dim = 0，无独立 RoPE 尾）\n${mainKvFormat === 'hif8' ? 'HIF8 静态 per-tensor scale，1 B/元素' : 'BF16，2 B/元素'}`,
+  }
+}
+
+function describeIndexerRow(
+  fmt: IndexerKvFormat,
+  slots: number,
+  slotVar: string,
+  extraNote?: string,
+): FormulaBlockSpec & { spec: IndexerFormatSpec } {
+  const spec = INDEXER_FORMAT_SPECS[fmt]
+  const layerBytes = slots * spec.rowBytes
+  let symbolic: string
+  let numeric: string
+  let tooltip: string
+
+  if (fmt === 'bf16') {
+    symbolic = `indexer_page_bytes = ${slotVar} × index_head_dim × 2 B`
+    numeric = `= ${slots} × ${INDEXER_HEAD_DIM} × 2 B = ${formatExactBytes(layerBytes)}`
+    tooltip = `256 B 计算公式（BF16 未量化，scale_dim = 0）：\nindex_row_bytes = index_head_dim × 2 B = ${INDEXER_HEAD_DIM} × 2 = 256 B`
+  } else if (fmt === 'mxfp4_e8m0') {
+    symbolic = `indexer_page_bytes = ${slotVar} × 68 B`
+    numeric = `= ${slots} × 68 B = ${formatExactBytes(layerBytes)}`
+    tooltip = `68 B 计算公式（MXFP4+E8M0，A5 only，cache_sparse_li_c4=True）：\nindex_row_bytes = index_head_dim / 2 + 4 B = ${INDEXER_HEAD_DIM} / 2 + 4 = 68 B\n（64 B FP4x2 uint8 索引键 + 4 B 4×E8M0 scale [..., 2, 2]，indexer.py:331,421，HiSparse 不支持）`
+  } else {
+    symbolic = `indexer_page_bytes = ${slotVar} × ${spec.rowBytes} B`
+    numeric = `= ${slots} × ${spec.rowBytes} B = ${formatExactBytes(layerBytes)}`
+    tooltip =
+      `${spec.rowBytes} B 计算公式（${spec.label}，${spec.hardwareLabel}）：\n` +
+      `index_row_bytes = index_head_dim × 1 B + ${spec.scaleBytes} B = ${INDEXER_HEAD_DIM} + ${spec.scaleBytes} = ${spec.rowBytes} B\n` +
+      `（${INDEXER_HEAD_DIM} 维 ${spec.keyDtypeLabel} 索引键 + 1 个 ${spec.scaleDtypeLabel} scale，indexer.py, hisparse/binding.py）`
+  }
+
+  return {
+    spec,
+    layerBytes,
+    symbolic,
+    numeric,
+    tooltip: extraNote ? `${tooltip}\n${extraNote}` : tooltip,
+  }
+}
+
+function buildPairedMlaIndexerColumn(args: {
+  columnId: string
+  shortLabel: string
+  label: string
+  mlaRegionId: string
+  mlaRegionLabel: string
+  mlaLayers: number
+  mla: FormulaBlockSpec
+  idxRegionId: string
+  idxRegionLabel: string
+  idxLayers: number
+  idx: FormulaBlockSpec
+  strideBytes: number
+  packFormulaNumeric: string | null
+  blocksFormulaTooltip: string | null
+  ctx: ModeBuildContext
+}): KvGroupColumn {
+  const { mlaLayers, mla, idxLayers, idx, strideBytes, ctx } = args
+  const mlaRegionBytes = mlaLayers * mla.layerBytes
+  const idxRegionBytes = idxLayers * idx.layerBytes
+  const payloadBytes = mlaRegionBytes + idxRegionBytes
+  const padBytes = Math.max(0, strideBytes - payloadBytes)
+  const regions: KvGroupRegion[] = [
+    {
+      id: args.mlaRegionId,
+      label: args.mlaRegionLabel,
+      color: '#2d62c6',
+      layers: mlaLayers,
+      layerBytes: mla.layerBytes,
+      regionBytes: mlaRegionBytes,
+      layerFormulaSymbolic: mla.symbolic,
+      layerFormulaNumeric: mla.numeric,
+      layerFormulaTooltip: mla.tooltip,
+    },
+  ]
+  if (idxLayers > 0) {
+    regions.push({
+      id: args.idxRegionId,
+      label: args.idxRegionLabel,
+      color: '#2d62c6',
+      layers: idxLayers,
+      layerBytes: idx.layerBytes,
+      regionBytes: idxRegionBytes,
+      layerFormulaSymbolic: idx.symbolic,
+      layerFormulaNumeric: idx.numeric,
+      layerFormulaTooltip: idx.tooltip,
+    })
+  }
+  return {
+    id: args.columnId,
+    shortLabel: args.shortLabel,
+    label: args.label,
+    color: '#2d62c6',
+    groupCount: 1,
+    layersPerGroup: mlaLayers + idxLayers,
+    layerBytes: mla.layerBytes,
+    regions,
+    packFormulaNumeric: args.packFormulaNumeric,
+    blocksFormulaNumeric: formatSeqBlocksFormulaNumeric(
+      ctx.contextLen,
+      ctx.blockSize,
+      ctx.logicalBlockSize,
+      ctx.totalLogicalBlocksA,
+    ),
+    blocksFormulaTooltip: args.blocksFormulaTooltip,
+    padFormulaNumeric: `pad_bytes = ${formatExactBytes(strideBytes)} − ${formatExactBytes(payloadBytes)} = ${formatExactBytes(padBytes)}`,
+    payloadBytes,
+    padBytes,
+    padPercent: strideBytes > 0 ? (padBytes / strideBytes) * 100 : 0,
+    blocksPerRequest: ctx.totalLogicalBlocksA,
+    samplePoolBlocks: 0,
+    isTailGroup: false,
+    hostResident: false,
+  }
+}
+
+function buildSingleIndexerDeviceColumn(args: {
+  label: string
+  shortLabel: string
+  layers: number
+  idx: FormulaBlockSpec
+  strideBytes: number
+  packFormulaNumeric: string
+  blocksFormulaNumeric: string
+  blocksFormulaTooltip: string
+  blocksPerRequest: number
+}): KvGroupColumn {
+  const payloadBytes = args.layers * args.idx.layerBytes
+  const padBytes = Math.max(0, args.strideBytes - payloadBytes)
+  return {
+    id: 'indexer',
+    shortLabel: args.shortLabel,
+    label: args.label,
+    color: '#6d3fb3',
+    groupCount: 1,
+    layersPerGroup: args.layers,
+    layerBytes: args.idx.layerBytes,
+    regions: [
+      {
+        id: 'indexer',
+        label: args.label,
+        color: '#6d3fb3',
+        layers: args.layers,
+        layerBytes: args.idx.layerBytes,
+        regionBytes: payloadBytes,
+        layerFormulaSymbolic: args.idx.symbolic,
+        layerFormulaNumeric: args.idx.numeric,
+        layerFormulaTooltip: args.idx.tooltip,
+      },
+    ],
+    packFormulaNumeric: args.packFormulaNumeric,
+    blocksFormulaNumeric: args.blocksFormulaNumeric,
+    blocksFormulaTooltip: args.blocksFormulaTooltip,
+    padFormulaNumeric: `pad_bytes = ${formatExactBytes(args.strideBytes)} − ${formatExactBytes(payloadBytes)} = ${formatExactBytes(padBytes)}`,
+    payloadBytes,
+    padBytes,
+    padPercent: args.strideBytes > 0 ? (padBytes / args.strideBytes) * 100 : 0,
+    blocksPerRequest: args.blocksPerRequest,
+    samplePoolBlocks: 0,
+    isTailGroup: false,
+    hostResident: false,
+  }
+}
+
+function buildGlm53ModePlan(ctx: ModeBuildContext): ModePlanResult {
+  const { attnLayers, indexerLayers, blockSize, logicalBlockSize, mainKvFormat } = ctx
+  const dcpSize = Math.max(1, Math.round(logicalBlockSize / blockSize))
+  const mla = describeRopeMlaRow(mainKvFormat, blockSize)
+  const idxSlots = blockSize * dcpSize
+  const idxSlotVar = dcpSize > 1 ? '(block_size × dcp_size)' : 'block_size'
+  const idxExtra =
+    dcpSize > 1
+      ? `sfa_dcp_replicated_indexer_size = dcp_size = ${dcpSize}（GLM-5.3 复制型 Indexer 在每张 DCP 卡上完整保留全量 ${idxSlots} tokens 索引以共享单张 BlockTable，kv_cache_interface.py:463）`
+      : undefined
+  const idx = describeIndexerRow(ctx.indexerFormat ?? 'fp8_fp32', idxSlots, idxSlotVar, idxExtra)
+  const mlaRegionBytes = attnLayers * mla.layerBytes
+  const idxRegionBytes = indexerLayers * idx.layerBytes
+  const strideBytes = mlaRegionBytes + idxRegionBytes
+
+  return {
+    numStatesFormula: null,
+    numStatesTooltip: null,
+    indexerMergeFormula: null,
+    indexerMergeTooltip: null,
+    indexerBlockSize: blockSize,
+    compressedRowsPerBlock: null,
+    strideBytes,
+    strideFormulaSymbolic:
+      indexerLayers > 0
+        ? 'bytes_per_block = num_attention_layers × mla_page_bytes + num_indexer_layers × indexer_page_bytes'
+        : 'bytes_per_block = num_attention_layers × mla_page_bytes',
+    strideFormulaNumeric:
+      indexerLayers > 0
+        ? `= ${attnLayers} × ${formatExactBytes(mla.layerBytes)} + ${indexerLayers} × ${formatExactBytes(idx.layerBytes)} = ${formatExactBytes(mlaRegionBytes)} + ${formatExactBytes(idxRegionBytes)} = ${formatExactWithMiB(strideBytes)}`
+        : `= ${attnLayers} × ${formatExactBytes(mla.layerBytes)} = ${formatExactWithMiB(strideBytes)}`,
+    layersPerGroupFormula: null,
+    layersPerGroupTooltip: null,
+    padFormula: 'pad_bytes = 0 B（MLA 与 Indexer 同属 FullAttentionManager，共享 1 张 BlockTable 紧凑混装）',
+    hostFormula: null,
+    hostFormulaTooltip: null,
+    hostColumn: null,
+    indexerPackingComparison: null,
+    packedIndexerPagesPerSlab: 1,
+    deviceColumns: [
+      buildPairedMlaIndexerColumn({
+        columnId: 'mla-indexer',
+        shortLabel: 'MLA + Indexer',
+        label: 'GLM-5.3 共享组（MLA + Indexer）',
+        mlaRegionId: 'glm53-mla',
+        mlaRegionLabel: 'MLA 主缓存',
+        mlaLayers: attnLayers,
+        mla,
+        idxRegionId: 'glm53-indexer',
+        idxRegionLabel: 'IndexShare Indexer',
+        idxLayers: indexerLayers,
+        idx,
+        strideBytes,
+        packFormulaNumeric: null,
+        blocksFormulaTooltip: null,
+        ctx,
+      }),
+    ],
+  }
+}
+
+function buildGlm53HisparseModePlan(ctx: ModeBuildContext): ModePlanResult {
+  const { attnLayers, indexerLayers, blockSize, contextLen, totalLogicalBlocksA, mainKvFormat } = ctx
+  const activeIdxLayers = Math.max(1, indexerLayers)
+  const isQuant = mainKvFormat !== 'bf16'
+  const isTq4 = mainKvFormat === 'tq4'
+  const main = describeRopeMlaRow(isTq4 ? 'tq4' : isQuant ? 'c8' : 'bf16', blockSize)
+  const mainFormulaSymbolic = main.symbolic.replace('mla_page_bytes', 'main_page_bytes')
+  const idx = describeIndexerRow(ctx.indexerFormat ?? 'fp8_fp32', blockSize, 'block_size')
+  const hostBytesPerBlock = attnLayers * main.layerBytes
+  const indexerGroupBytes = activeIdxLayers * idx.layerBytes
+  const strideBytes = Math.max(indexerGroupBytes, main.layerBytes)
+  const layersPerHotGroup = Math.max(1, Math.floor(strideBytes / main.layerBytes))
+  const formatTag = isTq4 ? 'TQ4 4-bit' : isQuant ? 'C8 8-bit' : 'BF16 16-bit'
+
+  return {
+    numStatesFormula: null,
+    numStatesTooltip: null,
+    indexerMergeFormula: null,
+    indexerMergeTooltip: null,
+    indexerBlockSize: blockSize,
+    compressedRowsPerBlock: null,
+    strideBytes,
+    strideFormulaSymbolic: 'bytes_per_block = max(indexer_group_bytes, main_page_bytes)',
+    strideFormulaNumeric: `= max(${formatExactBytes(indexerGroupBytes)}, ${formatExactBytes(main.layerBytes)}) = ${formatExactWithMiB(strideBytes)}`,
+    layersPerGroupFormula: `hot_layers_per_group = max(1, ⌊bytes_per_block / main_page_bytes⌋) = max(1, ⌊${formatExactBytes(strideBytes)} / ${formatExactBytes(main.layerBytes)}⌋) = ${layersPerHotGroup}`,
+    layersPerGroupTooltip: `vllm/v1/hisparse/layout.py (_fill_hisparse_groups)：\nhot_group_page_limit = max(block_bytes, indexer_group_bytes) = ${formatExactBytes(indexerGroupBytes)}\nResident 与 Hot 按此步长对称切分，避免被 ${formatExactBytes(hostBytesPerBlock)} 的整模型 Host 块撑大 HBM 步长`,
+    padFormula: 'pad_bytes = bytes_per_block − group_payload_bytes',
+    hostFormula: `host_bytes_per_block = num_attention_layers × main_page_bytes = ${attnLayers} × ${formatExactBytes(main.layerBytes)} = ${formatExactWithMiB(hostBytesPerBlock)}`,
+    hostFormulaTooltip: main.tooltip,
+    indexerPackingComparison: null,
+    packedIndexerPagesPerSlab: 1,
+    deviceColumns: [
+      buildSingleIndexerDeviceColumn({
+        shortLabel: 'SFA 索引',
+        label: `SFA Indexer（${idx.spec.label}）`,
+        layers: activeIdxLayers,
+        idx,
+        strideBytes,
+        packFormulaNumeric: `group_payload_bytes = ${activeIdxLayers} × ${formatExactBytes(idx.layerBytes)} = ${formatExactBytes(indexerGroupBytes)}`,
+        blocksFormulaNumeric: `blocks_per_request = ⌈num_tokens / block_size⌉ = ⌈${contextLen} / ${blockSize}⌉ = ${totalLogicalBlocksA}`,
+        blocksFormulaTooltip: `逐 Token 索引（tokens_per_state = 1），每逻辑块对应 ${blockSize} tokens，共 ${totalLogicalBlocksA} 块`,
+        blocksPerRequest: totalLogicalBlocksA,
+      }),
+      ...buildHisparseResidentHotColumns({
+        attnLayers,
+        mainLayerBytes: main.layerBytes,
+        mainFormulaSymbolic,
+        mainFormulaNumeric: main.numeric,
+        mainFormulaTooltip: main.tooltip,
+        strideBytes,
+        blockSize,
+      }),
+    ],
+    hostColumn: buildHostSourceColumn({
+      formatTag,
+      attnLayers,
+      mainLayerBytes: main.layerBytes,
+      hostBytesPerBlock,
+      mainFormulaSymbolic,
+      mainFormulaNumeric: main.numeric,
+      mainFormulaTooltip: main.tooltip,
+      contextLen,
+      blockSize,
+      totalLogicalBlocks: totalLogicalBlocksA,
+    }),
+  }
+}
+
+function buildGlm53FlashModePlan(ctx: ModeBuildContext): ModePlanResult {
+  const { attnLayers, kdaLayers, blockSize, baseCompressedRows, r } = ctx
+  const mla = describeNopeMlaRow(ctx.mainKvFormat, blockSize)
+  const idx = describeIndexerRow(
+    ctx.indexerFormat ?? 'fp8_fp32',
+    baseCompressedRows,
+    'num_states',
+    `num_states = ⌈${blockSize} / ${r}⌉ = ${baseCompressedRows}`,
+  )
+  const mlaIndexerGroupBytes = attnLayers * (mla.layerBytes + idx.layerBytes)
+  const tailGroupBytes = attnLayers * ctx.tailLayerBytes
+  const strideBytes = Math.max(mlaIndexerGroupBytes, kdaLayers > 0 ? ctx.kdaLayerBytes : 0, tailGroupBytes)
+  const kdaPerGrp = Math.max(1, Math.floor(strideBytes / ctx.kdaLayerBytes))
+  const tailPad = Math.max(0, strideBytes - tailGroupBytes)
+
+  return {
+    numStatesFormula: `num_states = ⌈block_size / tokens_per_state⌉ = ⌈${blockSize} / ${r}⌉ = ${baseCompressedRows}`,
+    numStatesTooltip: `KPool Indexer 按 tokens_per_state = ${r} 对块内 Token 做压缩池化，每块写入 ${baseCompressedRows} 条索引状态行`,
+    indexerMergeFormula: null,
+    indexerMergeTooltip: null,
+    indexerBlockSize: blockSize,
+    compressedRowsPerBlock: baseCompressedRows,
+    strideBytes,
+    strideFormulaSymbolic: `bytes_per_block = max(${kdaLayers > 0 ? 'mla_indexer_group_bytes, kda_page_bytes, tail_group_bytes' : 'mla_indexer_group_bytes, tail_group_bytes'})`,
+    strideFormulaNumeric: `= max(${kdaLayers > 0 ? `${formatExactBytes(mlaIndexerGroupBytes)}, ${formatExactBytes(ctx.kdaLayerBytes)}, ${formatExactBytes(tailGroupBytes)}` : `${formatExactBytes(mlaIndexerGroupBytes)}, ${formatExactBytes(tailGroupBytes)}`}) = ${formatExactWithMiB(strideBytes)}`,
+    layersPerGroupFormula: `layers_per_group = ⌊bytes_per_block / kda_page_bytes⌋ = ⌊${formatExactBytes(strideBytes)} / ${formatExactBytes(ctx.kdaLayerBytes)}⌋ = ${kdaPerGrp}`,
+    layersPerGroupTooltip: '每个 KDA 物理块能装入的层数上限（vLLM unify_hybrid_kv_cache_managers）',
+    padFormula: 'pad_bytes = bytes_per_block − group_payload_bytes',
+    hostFormula: null,
+    hostFormulaTooltip: null,
+    hostColumn: null,
+    indexerPackingComparison: null,
+    packedIndexerPagesPerSlab: 1,
+    deviceColumns: [
+      buildPairedMlaIndexerColumn({
+        columnId: 'mla-kpool',
+        shortLabel: 'MLA + KPool',
+        label: 'Sparse MLA + KPool Indexer',
+        mlaRegionId: 'flash-mla',
+        mlaRegionLabel: 'Sparse MLA（NoPE）',
+        mlaLayers: attnLayers,
+        mla,
+        idxRegionId: 'flash-kpool',
+        idxRegionLabel: 'KPool Indexer',
+        idxLayers: attnLayers,
+        idx,
+        strideBytes,
+        packFormulaNumeric: `group_payload_bytes = ${attnLayers} × ${formatExactBytes(mla.layerBytes)} + ${attnLayers} × ${formatExactBytes(idx.layerBytes)} = ${formatExactBytes(mlaIndexerGroupBytes)}`,
+        blocksFormulaTooltip: null,
+        ctx,
+      }),
+      ...buildKdaAndTailColumns({ ctx, tailGroupBytes, tailPad, strideBytes }),
+    ],
+  }
+}
+
+function buildFlashHisparseModePlan(ctx: ModeBuildContext): ModePlanResult {
+  const { attnLayers, kdaLayers, blockSize, contextLen, totalLogicalBlocksA, baseCompressedRows, r } = ctx
+  const indexerFmt = ctx.indexerFormat ?? 'fp8_fp32'
+  const indexerRowBytes = INDEXER_FORMAT_SPECS[indexerFmt].rowBytes
+  const main = describeNopeMlaRow('c8', blockSize)
+  const mainFormulaSymbolic = main.symbolic.replace('mla_page_bytes', 'main_page_bytes')
+
+  const hostBytesPerBlock = attnLayers * main.layerBytes
+  const tailGroupBytes = attnLayers * ctx.tailLayerBytes
+  const targetBytes = Math.max(hostBytesPerBlock, tailGroupBytes)
+  const kdaMaxPerGroup = kdaLayers > 0 ? Math.max(1, Math.floor(targetBytes / ctx.kdaLayerBytes)) : 0
+  const kdaGroupBytes = kdaLayers > 0 ? Math.min(kdaLayers, kdaMaxPerGroup) * ctx.kdaLayerBytes : 0
+  const blockBytes = Math.max(targetBytes, kdaGroupBytes)
+
+  const baseIdxAllLayersBytes = attnLayers * baseCompressedRows * indexerRowBytes
+  const rawPagesPerBlock = Math.max(1, Math.floor(blockBytes / baseIdxAllLayersBytes))
+  const cannMaxTokens = Math.max(blockSize, Math.floor((CANN_KPOOL_MAX_POOLED_ROWS * r) / blockSize) * blockSize)
+  const indexerBlockSize = Math.min(blockSize * rawPagesPerBlock, cannMaxTokens)
+  const indexerStates = Math.max(1, Math.ceil(indexerBlockSize / r))
+  const idx = describeIndexerRow(
+    indexerFmt,
+    indexerStates,
+    'indexer_states',
+    `indexer_states = ⌈${indexerBlockSize} / ${r}⌉ = ${indexerStates}`,
+  )
+  const indexerGroupBytes = attnLayers * idx.layerBytes
+  const indexerBlocksPerReq = Math.max(1, Math.ceil(contextLen / indexerBlockSize))
+  const strideBytes = Math.max(blockBytes, indexerGroupBytes)
+  const tailPad = Math.max(0, strideBytes - tailGroupBytes)
+
+  return {
+    numStatesFormula: `indexer_states = ⌈indexer_block_size / tokens_per_state⌉ = ⌈${indexerBlockSize} / ${r}⌉ = ${indexerStates}（CANN 上限 ${CANN_KPOOL_MAX_POOLED_ROWS}）`,
+    numStatesTooltip: `CANN_KPOOL_MAX_POOLED_ROWS = ${CANN_KPOOL_MAX_POOLED_ROWS}（vllm_ascend/hisparse/utils.py）\nAscend CANN Indexer 算子单物理块最多容纳 ${CANN_KPOOL_MAX_POOLED_ROWS} 条 pooled 行\n换算最大 token 覆盖上限 = ${CANN_KPOOL_MAX_POOLED_ROWS} × ${r} = ${CANN_KPOOL_MAX_POOLED_ROWS * r} tokens`,
+    indexerMergeFormula: `indexer_block_size = min(block_size × ⌊target_block / base_indexer_bytes⌋, ${CANN_KPOOL_MAX_POOLED_ROWS} × tokens_per_state) = min(${blockSize} × ${rawPagesPerBlock}, ${cannMaxTokens}) = ${indexerBlockSize} → blocks_per_request=${indexerBlocksPerReq}块`,
+    indexerMergeTooltip: `合并页推导（PooledSFAHiSparseLayout._fill_hisparse_groups）：\ntarget_block = max(host_bytes_per_block, kda_group_bytes, tail_group_bytes) = ${formatExactBytes(blockBytes)}\nbase_indexer_bytes = ${attnLayers} × ${baseCompressedRows} × ${indexerRowBytes} B = ${formatExactBytes(baseIdxAllLayersBytes)}\n⌊${formatExactBytes(blockBytes)} / ${formatExactBytes(baseIdxAllLayersBytes)}⌋ = ${rawPagesPerBlock}（单块最多合并 ${rawPagesPerBlock} 个基础页）\nCANN 上限 = ${CANN_KPOOL_MAX_POOLED_ROWS} × ${r} = ${cannMaxTokens} tokens`,
+    indexerBlockSize,
+    compressedRowsPerBlock: indexerStates,
+    strideBytes,
+    strideFormulaSymbolic: `bytes_per_block = max(${kdaLayers > 0 ? 'host_bytes_per_block, kda_group_bytes, indexer_group_bytes, tail_group_bytes' : 'host_bytes_per_block, indexer_group_bytes, tail_group_bytes'})`,
+    strideFormulaNumeric: `= max(${kdaLayers > 0 ? `${formatExactBytes(hostBytesPerBlock)}, ${formatExactBytes(kdaGroupBytes)}, ${formatExactBytes(indexerGroupBytes)}, ${formatExactBytes(tailGroupBytes)}` : `${formatExactBytes(hostBytesPerBlock)}, ${formatExactBytes(indexerGroupBytes)}, ${formatExactBytes(tailGroupBytes)}`}) = ${formatExactWithMiB(strideBytes)}`,
+    layersPerGroupFormula: `kda_layers_per_group = max(1, ⌊target_bytes / kda_page_bytes⌋) = max(1, ⌊${formatExactBytes(targetBytes)} / ${formatExactBytes(ctx.kdaLayerBytes)}⌋) = ${Math.max(1, kdaMaxPerGroup)}`,
+    layersPerGroupTooltip: `PooledSFAHiSparseLayout._split_recurrent_bucket：\ntarget_bytes = max(host_bytes_per_block, tail_group_bytes)\n= max(${formatExactBytes(hostBytesPerBlock)}, ${formatExactBytes(tailGroupBytes)}) = ${formatExactBytes(targetBytes)}`,
+    padFormula: 'pad_bytes = bytes_per_block − group_payload_bytes',
+    hostFormula: `host_bytes_per_block = num_attention_layers × main_page_bytes = ${attnLayers} × ${formatExactBytes(main.layerBytes)} = ${formatExactWithMiB(hostBytesPerBlock)}`,
+    hostFormulaTooltip: main.tooltip,
+    indexerPackingComparison: null,
+    packedIndexerPagesPerSlab: 1,
+    deviceColumns: [
+      buildSingleIndexerDeviceColumn({
+        shortLabel: 'KPool 索引',
+        label: 'KPool Indexer',
+        layers: attnLayers,
+        idx,
+        strideBytes,
+        packFormulaNumeric: `group_payload_bytes = ${attnLayers} × ${formatExactBytes(idx.layerBytes)} = ${formatExactBytes(indexerGroupBytes)}（每块覆盖 ${indexerBlockSize} tokens）`,
+        blocksFormulaNumeric: `blocks_per_request = ⌈num_tokens / indexer_block_size⌉ = ⌈${contextLen} / ${indexerBlockSize}⌉ = ${indexerBlocksPerReq}`,
+        blocksFormulaTooltip: `因单个合并索引页覆盖 indexer_block_size = ${indexerBlockSize} tokens，所需块数从 ${totalLogicalBlocksA} 块降至 ${indexerBlocksPerReq} 块`,
+        blocksPerRequest: indexerBlocksPerReq,
+      }),
+      ...buildHisparseResidentHotColumns({
+        attnLayers,
+        mainLayerBytes: main.layerBytes,
+        mainFormulaSymbolic,
+        mainFormulaNumeric: main.numeric,
+        mainFormulaTooltip: main.tooltip,
+        strideBytes,
+        blockSize,
+      }),
+      ...buildKdaAndTailColumns({ ctx, tailGroupBytes, tailPad, strideBytes, packLimitBytes: targetBytes }),
+    ],
+    hostColumn: buildHostSourceColumn({
+      formatTag: 'NoPE C8',
+      attnLayers,
+      mainLayerBytes: main.layerBytes,
+      hostBytesPerBlock,
+      mainFormulaSymbolic,
+      mainFormulaNumeric: main.numeric,
+      mainFormulaTooltip: main.tooltip,
+      contextLen,
+      blockSize,
+      totalLogicalBlocks: totalLogicalBlocksA,
+    }),
+  }
+}
+
+function buildKimiIndexerVariant(args: {
+  id: IndexerPackMode
+  pagesPerSlab: number
+  nativeIndexerPageBytes: number
+  activeIdxLayers: number
+  indexerLayerBytes: number
+  strideBytes: number
+  contextLen: number
+  blockSize: number
+  totalLogicalBlocksA: number
+  otherBlocksPerReq: number
+  otherPadBytesPerReq: number
+}): IndexerPackingVariant {
+  const {
+    id,
+    pagesPerSlab,
+    nativeIndexerPageBytes,
+    activeIdxLayers,
+    indexerLayerBytes,
+    strideBytes,
+    contextLen,
+    blockSize,
+    totalLogicalBlocksA,
+    otherBlocksPerReq,
+    otherPadBytesPerReq,
+  } = args
+  const payloadBytes = pagesPerSlab * nativeIndexerPageBytes
+  const padBytes = Math.max(0, strideBytes - payloadBytes)
+  const blocksPerRequest = Math.max(1, Math.ceil(totalLogicalBlocksA / pagesPerSlab))
+  const totalDeviceBlocksPerReq = otherBlocksPerReq + blocksPerRequest
+  const totalDeviceBytesPerReq = totalDeviceBlocksPerReq * strideBytes
+  const totalPadBytesPerReq = otherPadBytesPerReq + blocksPerRequest * padBytes
+  return {
+    id,
+    title: id === 'baseline' ? '优化前（1 页 / Slab）' : `优化后（PR #28665，${pagesPerSlab} 页 / Slab）`,
+    managerLabel: pagesPerSlab > 1 ? 'IndexerManager（多页打包）' : 'FullAttentionManager（单页）',
+    pagesPerSlab,
+    nativePageBytes: nativeIndexerPageBytes,
+    payloadBytes,
+    padBytes,
+    padPercent: strideBytes > 0 ? (padBytes / strideBytes) * 100 : 0,
+    utilizationPercent: strideBytes > 0 ? (payloadBytes / strideBytes) * 100 : 0,
+    blocksPerRequest,
+    totalDeviceBlocksPerReq,
+    totalDeviceBytesPerReq,
+    totalPadBytesPerReq,
+    totalPadPercent: totalDeviceBytesPerReq > 0 ? (totalPadBytesPerReq / totalDeviceBytesPerReq) * 100 : 0,
+    packFormulaNumeric: `slab_payload_bytes = ${pagesPerSlab} 页 × (${activeIdxLayers} 层 × ${formatExactBytes(indexerLayerBytes)}) = ${formatExactBytes(payloadBytes)}`,
+    padFormulaNumeric: `pad_bytes = ${formatExactBytes(strideBytes)} − ${formatExactBytes(payloadBytes)} = ${formatExactBytes(padBytes)}`,
+    blocksFormulaNumeric:
+      pagesPerSlab > 1
+        ? `blocks_per_request = ⌈${totalLogicalBlocksA} 逻辑页 / ${pagesPerSlab} 页每块⌉ = ${blocksPerRequest} 物理块`
+        : `blocks_per_request = ⌈num_tokens / block_size⌉ = ⌈${contextLen} / ${blockSize}⌉ = ${blocksPerRequest} 物理块`,
+  }
+}
+
+function describeKimiIndexerMerge(args: {
+  idxSpec: IndexerFormatSpec
+  activePagesPerSlab: number
+  maxFeasiblePagesPerSlab: number
+  blockSize: number
+  strideBytes: number
+  nativeIndexerPageBytes: number
+  indexerAlignBytes: number
+  qsfaTileAlign: number
+  baselineBlocks: number
+  baselinePadPercent: number
+  packedBlocks: number
+}): { formula: string; tooltip: string } {
+  const {
+    idxSpec,
+    activePagesPerSlab,
+    maxFeasiblePagesPerSlab,
+    blockSize,
+    strideBytes,
+    nativeIndexerPageBytes,
+    indexerAlignBytes,
+    qsfaTileAlign,
+    baselineBlocks,
+    baselinePadPercent,
+    packedBlocks,
+  } = args
+  if (!idxSpec.isC8Quant) {
+    return {
+      formula: `blocks_per_slab = 1（当前 Indexer 为 ${idxSpec.label} 非 C8 量化，PR #28665 _can_pack_indexer 要求 cache_sparse_li_c8=True，禁用多页打包）`,
+      tooltip:
+        `vllm_ascend/hisparse/layout.py:674 (_can_pack_indexer, PR #28665)：\n` +
+        `多页打包要求 cache_sparse_li_c8=True（仅支持 FP8+FP32 或 INT8+FP16 Indexer）\n` +
+        `当前为 ${idxSpec.label}（${idxSpec.rowBytes} B/token），自动回退 blocks_per_slab = 1`,
+    }
+  }
+  const formula =
+    activePagesPerSlab > 1
+      ? `blocks_per_slab = ${activePagesPerSlab}（保持逻辑 block_size=${blockSize} 不变，${formatExactBytes(strideBytes)} % (${activePagesPerSlab} × ${indexerAlignBytes} B) = 0 → Indexer 物理块 ${baselineBlocks} → ${packedBlocks}）`
+      : maxFeasiblePagesPerSlab > 1
+        ? `优化前：blocks_per_slab = 1（每块 ${formatExactBytes(strideBytes)} 仅装 1 页 ${formatExactBytes(nativeIndexerPageBytes)}，PAD ${baselinePadPercent.toFixed(1)}%，可开启 PR #28665 打包 ${maxFeasiblePagesPerSlab} 页/块）`
+        : `blocks_per_slab = 1（当前步长 ${formatExactBytes(strideBytes)} 仅容纳 1 页 ${formatExactBytes(nativeIndexerPageBytes)}，自动回退单页布局）`
+  const tooltip =
+    `vllm_ascend/hisparse/layout.py (_blocks_per_slab & _pack_indexer_group, PR #28665)：\n` +
+    `qsfa_tile_align = ${SFA_QSFA_TILE_SIZE} × ${C8_ROW_BYTES} B = ${formatExactBytes(qsfaTileAlign)}\n` +
+    `indexer_align = lcm(${INDEXER_HEAD_DIM}, ${idxSpec.scaleAlignBytes}) = ${indexerAlignBytes} B\n` +
+    `最大可行页数 = max n ∈ [1, ⌊${formatExactBytes(strideBytes)} / ${formatExactBytes(nativeIndexerPageBytes)}⌋] 使 stride % (n × ${indexerAlignBytes} B) == 0 → n = ${maxFeasiblePagesPerSlab}\n` +
+    `不放大逻辑 block_size，完整保留 ${blockSize}-token Automatic Prefix Caching 前缀命中粒度`
+  return { formula, tooltip }
+}
+
+function buildKimiHisparseModePlan(ctx: ModeBuildContext): ModePlanResult {
+  const { attnLayers, indexerLayers, kdaLayers, blockSize, contextLen, totalLogicalBlocksA, indexerPackMode } = ctx
+  const activeIdxLayers = Math.max(1, indexerLayers)
+  const indexerFmt = ctx.indexerFormat ?? 'fp8_fp32'
+  const idxSpec = INDEXER_FORMAT_SPECS[indexerFmt]
+  const profileLabel =
+    indexerFmt === 'fp8_fp32' ? 'A5 FP8+FP32' : indexerFmt === 'int8_fp16' ? 'A3 INT8+FP16' : 'BF16（未量化）'
+  const main = describeRopeMlaRow('c8', blockSize)
+  const mainFormulaSymbolic = main.symbolic.replace('mla_page_bytes', 'main_page_bytes')
+
+  const hostBytesPerBlock = attnLayers * main.layerBytes
+  const nativeIndexerPageBytes = activeIdxLayers * blockSize * idxSpec.rowBytes
+  const idx = describeIndexerRow(
+    indexerFmt,
+    blockSize,
+    'block_size',
+    `${activeIdxLayers} 层原生页 = ${activeIdxLayers} × ${formatExactBytes(blockSize * idxSpec.rowBytes)} = ${formatExactBytes(nativeIndexerPageBytes)}`,
+  )
+
+  const qsfaTileAlign = SFA_QSFA_TILE_SIZE * C8_ROW_BYTES
+  const indexerAlignBytes = lcm(INDEXER_HEAD_DIM, idxSpec.scaleAlignBytes)
+  const deviceAlignmentBytes = lcm(qsfaTileAlign, indexerAlignBytes)
+  const strideBytes = roundUp(
+    Math.max(nativeIndexerPageBytes, main.layerBytes, kdaLayers > 0 ? ctx.kdaLayerBytes : 0),
+    deviceAlignmentBytes,
+  )
+  const maxFeasiblePagesPerSlab = idxSpec.isC8Quant
+    ? computeBlocksPerSlab(strideBytes, nativeIndexerPageBytes, indexerAlignBytes)
+    : 1
+  const activePagesPerSlab = indexerPackMode === 'packed' ? maxFeasiblePagesPerSlab : 1
+
+  const residentHotCols = buildHisparseResidentHotColumns({
+    attnLayers,
+    mainLayerBytes: main.layerBytes,
+    mainFormulaSymbolic,
+    mainFormulaNumeric: main.numeric,
+    mainFormulaTooltip: main.tooltip,
+    strideBytes,
+    blockSize,
+  })
+  const kdaCols = packHomogeneousColumns({
+    idPrefix: 'kda-state',
+    baseLabel: 'KDA 状态',
+    shortLabel: 'KDA 状态',
+    color: '#b26219',
+    totalLayers: kdaLayers,
+    layerBytes: ctx.kdaLayerBytes,
+    layerFormulaSymbolic: ctx.kdaFormulaSymbolic,
+    layerFormulaNumeric: ctx.kdaFormulaNumeric,
+    layerFormulaTooltip: ctx.kdaFormulaTooltip,
+    strideBytes,
+    blocksPerGroupPerReq: 2,
+    blocksPerGroupReason: '2（1 活跃态 + 1 Automatic Prefix Caching 检查点）',
+    blocksFormulaTooltip:
+      'HybridSFAHiSparseLayout + MambaManager align Automatic Prefix Caching：\n每组 KDA 保留 1 块运行态 + 1 块 128-token 前缀对齐检查点（如 tp_size=8 下 69 组 × 2 = 138 块，对应 PR #28665 实测）',
+  })
+
+  const otherBlocksPerReq = [...residentHotCols, ...kdaCols].reduce((s, c) => s + c.blocksPerRequest, 0)
+  const otherPadBytesPerReq = [...residentHotCols, ...kdaCols].reduce((s, c) => s + c.blocksPerRequest * c.padBytes, 0)
+  const variantBase = {
+    nativeIndexerPageBytes,
+    activeIdxLayers,
+    indexerLayerBytes: idx.layerBytes,
+    strideBytes,
+    contextLen,
+    blockSize,
+    totalLogicalBlocksA,
+    otherBlocksPerReq,
+    otherPadBytesPerReq,
+  }
+  const baselineVariant = buildKimiIndexerVariant({ ...variantBase, id: 'baseline', pagesPerSlab: 1 })
+  const packedVariant = buildKimiIndexerVariant({ ...variantBase, id: 'packed', pagesPerSlab: maxFeasiblePagesPerSlab })
+  const activeVariant = indexerPackMode === 'packed' ? packedVariant : baselineVariant
+  const savedDeviceBytesPerReq = baselineVariant.totalDeviceBytesPerReq - packedVariant.totalDeviceBytesPerReq
+
+  const indexerPackingComparison: IndexerPackingComparison = {
+    prNumber: 28665,
+    prUrl: PR_28665_URL,
+    prTitle: 'Reduce Kimi K3.1 KV cache padding by packing C8 Indexer pages',
+    activeMode: indexerPackMode,
+    maxFeasiblePagesPerSlab,
+    indexerAlignBytes,
+    deviceAlignmentBytes,
+    strideBytes,
+    indexerLayers: activeIdxLayers,
+    indexerLayerBytes: idx.layerBytes,
+    indexerRowBytes: idxSpec.rowBytes,
+    blockSize,
+    profileLabel,
+    baseline: baselineVariant,
+    packed: packedVariant,
+    savedIndexerBlocksPerReq: baselineVariant.blocksPerRequest - packedVariant.blocksPerRequest,
+    savedDeviceBytesPerReq,
+    deviceKvReductionPercent:
+      baselineVariant.totalDeviceBytesPerReq > 0
+        ? (savedDeviceBytesPerReq / baselineVariant.totalDeviceBytesPerReq) * 100
+        : 0,
+  }
+
+  const hotLayersPerGroup = Math.max(1, Math.floor(strideBytes / main.layerBytes))
+  const mergeDesc = describeKimiIndexerMerge({
+    idxSpec,
+    activePagesPerSlab,
+    maxFeasiblePagesPerSlab,
+    blockSize,
+    strideBytes,
+    nativeIndexerPageBytes,
+    indexerAlignBytes,
+    qsfaTileAlign,
+    baselineBlocks: baselineVariant.blocksPerRequest,
+    baselinePadPercent: baselineVariant.padPercent,
+    packedBlocks: packedVariant.blocksPerRequest,
+  })
+  const idxPrefix = idxSpec.isC8Quant ? 'C8' : idxSpec.label
+  const indexerRegions: KvGroupRegion[] = Array.from({ length: activePagesPerSlab }, (_, pageIdx) => ({
+    id: `indexer-page-${pageIdx}`,
+    label:
+      activePagesPerSlab > 1
+        ? `${idxPrefix} Indexer Page ${pageIdx}（${blockSize} token）`
+        : `${idxPrefix} Indexer（${profileLabel}）`,
+    color: pageIdx % 2 === 0 ? '#6d3fb3' : '#8b5cf6',
+    layers: activeIdxLayers,
+    layerBytes: idx.layerBytes,
+    regionBytes: nativeIndexerPageBytes,
+    layerFormulaSymbolic: idx.symbolic,
+    layerFormulaNumeric: idx.numeric,
+    layerFormulaTooltip: idx.tooltip,
+  }))
+
+  return {
+    numStatesFormula: null,
+    numStatesTooltip: null,
+    indexerMergeFormula: mergeDesc.formula,
+    indexerMergeTooltip: mergeDesc.tooltip,
+    indexerBlockSize: blockSize,
+    compressedRowsPerBlock: null,
+    strideBytes,
+    strideFormulaSymbolic: `bytes_per_block = ⌈max(${kdaLayers > 0 ? 'indexer_page_bytes, main_page_bytes, kda_page_bytes' : 'indexer_page_bytes, main_page_bytes'}) / qsfa_tile_align⌉ × qsfa_tile_align`,
+    strideFormulaNumeric: `= ⌈max(${kdaLayers > 0 ? `${formatExactBytes(nativeIndexerPageBytes)}, ${formatExactBytes(main.layerBytes)}, ${formatExactBytes(ctx.kdaLayerBytes)}` : `${formatExactBytes(nativeIndexerPageBytes)}, ${formatExactBytes(main.layerBytes)}`}) / ${formatExactBytes(deviceAlignmentBytes)}⌉ × ${formatExactBytes(deviceAlignmentBytes)} = ${formatExactWithMiB(strideBytes)}`,
+    layersPerGroupFormula: `hot_layers_per_group = ⌊${formatExactBytes(strideBytes)} / ${formatExactBytes(main.layerBytes)}⌋ = ${hotLayersPerGroup}，kda_layers_per_group = ${Math.max(1, Math.floor(strideBytes / ctx.kdaLayerBytes))}`,
+    layersPerGroupTooltip: `HybridSFAHiSparseLayout.make_groups：\n所有设备组共用 ${formatExactBytes(strideBytes)} 物理 Slab，Resident/Hot 按 ${hotLayersPerGroup} 层/满组切分，KDA 按 ${Math.max(1, Math.floor(strideBytes / ctx.kdaLayerBytes))} 层/组切分`,
+    padFormula: 'pad_bytes = bytes_per_block − slab_payload_bytes',
+    hostFormula: `host_bytes_per_block = num_attention_layers × main_page_bytes = ${attnLayers} × ${formatExactBytes(main.layerBytes)} = ${formatExactWithMiB(hostBytesPerBlock)}`,
+    hostFormulaTooltip: main.tooltip,
+    indexerPackingComparison,
+    packedIndexerPagesPerSlab: activePagesPerSlab,
+    deviceColumns: [
+      {
+        id: 'indexer',
+        shortLabel: activePagesPerSlab > 1 ? `SFA 索引(${activePagesPerSlab}页)` : 'SFA 索引',
+        label:
+          activePagesPerSlab > 1
+            ? `${idxPrefix} Indexer（${profileLabel}，${activePagesPerSlab} 页打包）`
+            : `${idxPrefix} Indexer（${profileLabel}，单页）`,
+        color: '#6d3fb3',
+        groupCount: 1,
+        layersPerGroup: activeIdxLayers,
+        layerBytes: idx.layerBytes,
+        regions: indexerRegions,
+        packFormulaNumeric: activeVariant.packFormulaNumeric,
+        blocksFormulaNumeric: activeVariant.blocksFormulaNumeric,
+        blocksFormulaTooltip:
+          activePagesPerSlab > 1
+            ? `PR #28665 IndexerManager：每物理块打包 ${activePagesPerSlab} 个 ${blockSize}-token 原生页，单请求物理块数 = ⌈${totalLogicalBlocksA} / ${activePagesPerSlab}⌉ = ${activeVariant.blocksPerRequest} 块（逻辑块仍为 ${totalLogicalBlocksA} 块）`
+            : `逐 Token 原生页（tokens_per_state = 1），每逻辑块独占 1 个物理 Slab，共 ${activeVariant.blocksPerRequest} 块`,
+        padFormulaNumeric: activeVariant.padFormulaNumeric,
+        payloadBytes: activeVariant.payloadBytes,
+        padBytes: activeVariant.padBytes,
+        padPercent: activeVariant.padPercent,
+        blocksPerRequest: activeVariant.blocksPerRequest,
+        samplePoolBlocks: 0,
+        isTailGroup: false,
+        hostResident: false,
+      },
+      ...residentHotCols,
+      ...kdaCols,
+    ],
+    hostColumn: buildHostSourceColumn({
+      formatTag: 'C8 8-bit 含 RoPE',
+      attnLayers,
+      mainLayerBytes: main.layerBytes,
+      hostBytesPerBlock,
+      mainFormulaSymbolic,
+      mainFormulaNumeric: main.numeric,
+      mainFormulaTooltip: main.tooltip,
+      contextLen,
+      blockSize,
+      totalLogicalBlocks: totalLogicalBlocksA,
+    }),
+  }
+}
+
+function buildBalancedKimiKdaColumns(ctx: ModeBuildContext, strideBytes: number): KvGroupColumn[] {
+  const { kdaLayers, attnLayers, kdaLayerBytes, kdaFormulaSymbolic, kdaFormulaNumeric, kdaFormulaTooltip } = ctx
+  if (kdaLayers <= 0) return []
+  const groupCount = Math.max(1, Math.ceil(kdaLayers / Math.max(1, attnLayers)))
+  const baseLayers = Math.floor(kdaLayers / groupCount)
+  const extraGroups = kdaLayers % groupCount
+  const makeCol = (id: string, label: string, count: number, layers: number, isTail: boolean): KvGroupColumn => {
+    const payload = layers * kdaLayerBytes
+    const pad = Math.max(0, strideBytes - payload)
+    return {
+      id,
+      shortLabel: 'KDA 状态',
+      label,
+      color: '#b26219',
+      groupCount: count,
+      layersPerGroup: layers,
+      layerBytes: kdaLayerBytes,
+      regions: [
+        {
+          id,
+          label,
+          color: '#b26219',
+          layers,
+          layerBytes: kdaLayerBytes,
+          regionBytes: payload,
+          layerFormulaSymbolic: kdaFormulaSymbolic,
+          layerFormulaNumeric: kdaFormulaNumeric,
+          layerFormulaTooltip: kdaFormulaTooltip,
+        },
+      ],
+      packFormulaNumeric: `group_payload_bytes = ${layers} × ${formatExactBytes(kdaLayerBytes)} = ${formatExactBytes(payload)}`,
+      blocksFormulaNumeric: `blocks_per_request = ${count} 组 × 2 = ${count * 2}（1 活跃态 + 1 Automatic Prefix Caching 检查点）`,
+      blocksFormulaTooltip: `make_kimi_cache_groups（recurrent_group_size = ${attnLayers}）：\n${kdaLayers} 层 KDA 均分到 ${groupCount} 组（每组 ${layers} 层），每组保留 1 块运行态 + 1 块对齐 Automatic Prefix Caching 检查点，复用 MLA 物理槽位`,
+      padFormulaNumeric: `pad_bytes = ${formatExactBytes(strideBytes)} − ${formatExactBytes(payload)} = ${formatExactBytes(pad)}`,
+      payloadBytes: payload,
+      padBytes: pad,
+      padPercent: strideBytes > 0 ? (pad / strideBytes) * 100 : 0,
+      blocksPerRequest: count * 2,
+      samplePoolBlocks: 0,
+      isTailGroup: isTail,
+      hostResident: false,
+    }
+  }
+
+  if (extraGroups === 0) {
+    return [makeCol('kda-state', `KDA 状态（${groupCount} 组均分）`, groupCount, baseLayers, false)]
+  }
+  return [
+    makeCol('kda-state', `KDA 状态（${extraGroups} 满组）`, extraGroups, baseLayers + 1, false),
+    makeCol('kda-state-tail', `KDA 状态（${groupCount - extraGroups} 均分组）`, groupCount - extraGroups, baseLayers, true),
+  ]
+}
+
+function buildKimiK31ModePlan(ctx: ModeBuildContext): ModePlanResult {
+  const { attnLayers, indexerLayers, kdaLayers, blockSize, mainKvFormat } = ctx
+  const mla = describeRopeMlaRow(mainKvFormat, blockSize)
+  const idx = describeIndexerRow(ctx.indexerFormat ?? 'fp8_fp32', blockSize, 'block_size')
+  const mlaIndexerGroupBytes = attnLayers * mla.layerBytes + indexerLayers * idx.layerBytes
+
+  const kdaGroupCount = kdaLayers > 0 ? Math.max(1, Math.ceil(kdaLayers / Math.max(1, attnLayers))) : 0
+  const maxKdaLayersPerGroup = kdaGroupCount > 0 ? Math.ceil(kdaLayers / kdaGroupCount) : 0
+  const maxKdaGroupBytes = maxKdaLayersPerGroup * ctx.kdaLayerBytes
+  const strideBytes = Math.max(mlaIndexerGroupBytes, maxKdaGroupBytes)
+
+  return {
+    numStatesFormula: null,
+    numStatesTooltip: null,
+    indexerMergeFormula: null,
+    indexerMergeTooltip: null,
+    indexerBlockSize: blockSize,
+    compressedRowsPerBlock: null,
+    strideBytes,
+    strideFormulaSymbolic:
+      kdaLayers > 0
+        ? 'bytes_per_block = max(mla_indexer_group_bytes, kda_group_bytes)'
+        : 'bytes_per_block = mla_indexer_group_bytes',
+    strideFormulaNumeric:
+      kdaLayers > 0
+        ? `= max(${formatExactBytes(mlaIndexerGroupBytes)}, ${formatExactBytes(maxKdaGroupBytes)}) = ${formatExactWithMiB(strideBytes)}`
+        : `= ${formatExactWithMiB(strideBytes)}`,
+    layersPerGroupFormula:
+      kdaLayers > 0
+        ? `kda_groups = ⌈num_kda_layers / num_attention_layers⌉ = ⌈${kdaLayers} / ${attnLayers}⌉ = ${kdaGroupCount} 组（每组 ${maxKdaLayersPerGroup} 层）`
+        : null,
+    layersPerGroupTooltip:
+      `vllm_ascend/models/kimi_k3/paired_sfa_cache.py + cache_config.py::make_kimi_cache_groups：\n` +
+      `单层 MLA 页 ${formatExactBytes(mla.layerBytes)} ${mla.layerBytes >= ctx.kdaLayerBytes ? '≥' : '<'} 单层 KDA 页 ${formatExactBytes(ctx.kdaLayerBytes)}，` +
+      `KDA 均分到 ${kdaGroupCount} 组（≤ ${attnLayers} 槽/组），与 MLA 共享物理池且不撑大 Indexer 区域`,
+    padFormula: 'pad_bytes = bytes_per_block − group_payload_bytes',
+    hostFormula: null,
+    hostFormulaTooltip: null,
+    hostColumn: null,
+    indexerPackingComparison: null,
+    packedIndexerPagesPerSlab: 1,
+    deviceColumns: [
+      buildPairedMlaIndexerColumn({
+        columnId: 'mla-indexer',
+        shortLabel: 'MLA + Indexer',
+        label: 'Kimi K3.1 共享组（DSA MLA + Indexer）',
+        mlaRegionId: 'kimi-mla',
+        mlaRegionLabel: 'Sparse MLA 主缓存',
+        mlaLayers: attnLayers,
+        mla,
+        idxRegionId: 'indexer-kimi',
+        idxRegionLabel: 'DSA Indexer',
+        idxLayers: indexerLayers,
+        idx,
+        strideBytes,
+        packFormulaNumeric:
+          indexerLayers > 0
+            ? `group_payload_bytes = ${attnLayers} × ${formatExactBytes(mla.layerBytes)} + ${indexerLayers} × ${formatExactBytes(idx.layerBytes)} = ${formatExactBytes(mlaIndexerGroupBytes)}`
+            : `group_payload_bytes = ${attnLayers} × ${formatExactBytes(mla.layerBytes)} = ${formatExactBytes(mlaIndexerGroupBytes)}`,
+        blocksFormulaTooltip: `paired_sfa_cache.py：${attnLayers} 层 Sparse MLA 与 ${indexerLayers} 层 DSA Indexer 1:1 配对共享 1 张 FullAttention BlockTable`,
+        ctx,
+      }),
+      ...buildBalancedKimiKdaColumns(ctx, strideBytes),
+    ],
+  }
+}
+
+const MODE_PLANNERS: Record<KvManagerMode, (ctx: ModeBuildContext) => ModePlanResult> = {
+  paged: buildPagedModePlan,
+  glm53: buildGlm53ModePlan,
+  glm53_c8_hisparse: buildGlm53HisparseModePlan,
+  glm53_flash: buildGlm53FlashModePlan,
+  hisparse: buildFlashHisparseModePlan,
+  kimi_k31: buildKimiK31ModePlan,
+  kimi_k31_hisparse: buildKimiHisparseModePlan,
+}
+
+function clampConfigInt(value: number, fallback: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, Math.round(Number.isFinite(value) ? value : fallback)))
+}
+
+function resolveFallbackTpOption(tp: number): TpSizeOption {
+  if (tp >= 8) return 8
+  if (tp >= 4) return 4
+  if (tp >= 2) return 2
+  return 1
+}
+
+/**
+ * Build a 100% real-formula vLLM / vLLM-Ascend KV Cache management snapshot directly from global shared `Config`.
+ * Every byte size, group split, stride, and padding percentage is computed analytically with zero magic numbers.
+ */
+export function buildKvManagerSnapshot(
+  mode: KvManagerMode,
+  config: Config,
+  hisparseProfile: HisparseProfile = 'fp8_950dt',
+  indexerPackMode: IndexerPackMode = 'packed',
+  requestedMainKvFormat: MainKvFormat | null = null,
+  requestedIndexerFormat: IndexerKvFormat | null = null,
+  parallel?: KvParallelConfig,
+  rankCursor: KvParallelRankCursor = DEFAULT_RANK_CURSOR,
+): KvManagerSnapshot {
+  const contextLen = clampConfigInt(config.realContextLen, 32768, 64, 2097152)
+  const blockSize = clampConfigInt(config.realBlockSize, 128, 16, 65536)
+  const qHeads = clampConfigInt(config.realQHeads, 64, 2, 256)
+  const rawTp = clampConfigInt(config.realTpSize, 8, 1, 32)
+  const totalGqaKvHeads = clampConfigInt(config.realGqaKvHeads, 8, 1, qHeads)
+  const headDim = clampConfigInt(config.realHeadDim, 128, 32, 256)
+  const totalAttnLayers = clampConfigInt(config.realAttnLayers, 78, 1, 128)
+  const totalIndexerLayers = clampConfigInt(config.realIndexerLayers, 21, 0, totalAttnLayers)
+  const totalKdaLayers = clampConfigInt(config.realKdaLayers, 34, 0, 128)
+
+  const effectiveParallel: KvParallelConfig = parallel ?? {
+    tpSize: mode === 'paged' ? 1 : resolveFallbackTpOption(rawTp),
+    pcpSize: 1,
+    dcpSize: 1,
+    ppSize: 1,
+  }
+  const workerSlice = computeWorkerSlice({
+    mode,
+    parallel: effectiveParallel,
+    cursor: rankCursor,
+    totalAttnLayers,
+    totalIndexerLayers,
+    totalKdaLayers,
+    totalGqaKvHeads,
+    physicalBlockSize: blockSize,
+  })
+
+  const tpSize = parallel ? effectiveParallel.tpSize : rawTp
+  const localQHeads = Math.max(1, Math.ceil(qHeads / tpSize))
+  const gqaKvHeads = parallel && mode === 'paged' ? workerSlice.localKvHeads : totalGqaKvHeads
+  const attnLayers = parallel ? Math.max(1, workerSlice.stageAttnLayers) : totalAttnLayers
+  const indexerLayers = parallel ? workerSlice.stageIndexerLayers : totalIndexerLayers
+  const kdaLayers = parallel ? workerSlice.stageKdaLayers : totalKdaLayers
+  const logicalBlockSize = workerSlice.logicalBlockSize
+  const dtype: 'bf16' | 'fp8' = config.realKvDtype === 'fp8' ? 'fp8' : 'bf16'
+  const mainKvFormat = resolveMainKvFormat(mode, dtype, requestedMainKvFormat)
+  const indexerFormat = resolveIndexerFormat(mode, mainKvFormat, hisparseProfile, requestedIndexerFormat)
+  const r = clampConfigInt(config.csaCompressRatio, 4, 2, 4)
+
+  const totalLogicalBlocksA = Math.max(2, Math.ceil(contextLen / logicalBlockSize))
+  const totalLogicalBlocksB = Math.max(
+    2,
+    Math.min(totalLogicalBlocksA, Math.max(3, Math.ceil(totalLogicalBlocksA * 0.75))),
+  )
+  const reqBTokens = Math.min(
+    contextLen,
+    Math.max(logicalBlockSize + 1, totalLogicalBlocksB * logicalBlockSize - Math.floor(logicalBlockSize / 2)),
+  )
+
+  const gqa = buildGqaLayerFormula(mainKvFormat, blockSize, gqaKvHeads, headDim)
+  const kdaLayerBytes = localQHeads * headDim * headDim * 4 + 9 * localQHeads * headDim * 2
+  const tailLayerBytes = 2 * r * INDEXER_HEAD_DIM * 4
+
+  const ctx: ModeBuildContext = {
+    mode,
+    hisparseProfile,
+    indexerPackMode,
+    mainKvFormat,
+    indexerFormat,
+    dtype,
+    contextLen,
+    blockSize,
+    logicalBlockSize,
+    qHeads,
+    tpSize,
+    localQHeads,
+    gqaKvHeads,
+    headDim,
+    attnLayers,
+    indexerLayers,
+    kdaLayers,
+    r,
+    totalLogicalBlocksA,
+    totalLogicalBlocksB,
+    reqBTokens,
+    baseCompressedRows: Math.max(1, Math.ceil(blockSize / r)),
+    gqaLayerBytes: gqa.bytes,
+    gqaFormulaSymbolic: gqa.symbolic,
+    gqaFormulaNumeric: gqa.numeric,
+    gqaFormulaTooltip: gqa.tooltip,
+    kdaLayerBytes,
+    kdaFormulaSymbolic:
+      'kda_page_bytes = (num_heads / tp_size) × head_size² × 4 + 3 × (conv_kernel_size − 1) × (num_heads / tp_size) × head_size × 2',
+    kdaFormulaNumeric: `= ${localQHeads} × ${headDim}² × 4 + 3 × (4 − 1) × ${localQHeads} × ${headDim} × 2 B = ${formatExactBytes(kdaLayerBytes)}`,
+    kdaFormulaTooltip: `常量来源（vLLM kda_state_shape）：\nlocal_num_heads = num_heads / tp_size = ${qHeads} / ${tpSize} = ${localQHeads}\n× 4：FP32 递推状态矩阵 S_t 每元素 4 B\n3 × (conv_kernel_size − 1)：Q/K/V 三路短卷积，conv_kernel_size = 4 保留 3 步历史\n× 2：BF16 短卷积状态每元素 2 B`,
+    tailLayerBytes,
+    tailFormulaSymbolic: 'tail_page_bytes = 2 × tokens_per_state × index_head_dim × 4 B',
+    tailFormulaNumeric: `= 2 × ${r} × ${INDEXER_HEAD_DIM} × 4 B = ${formatExactBytes(tailLayerBytes)}`,
+    tailFormulaTooltip: `常量来源（AscendIndexerKPoolTailSpec）：\n2 × tokens_per_state = 2 × ${r} = ${2 * r}（双倍环形缓冲槽容量，防止未凑满尾段覆盖）\nindex_head_dim = ${INDEXER_HEAD_DIM}\n4 B = FP32 精度（存储未压缩尾部的 Key 累加状态）`,
+  }
+
+  const plan = MODE_PLANNERS[mode](ctx)
+  const { requests, scatteredPhys, scatteredHost, freeQueueIds } = buildSamplePoolAndRequests(ctx, plan)
+  const layoutSections = buildLayoutSections(ctx, plan)
+
+  const totalDeviceBlocksPerReq = plan.deviceColumns.reduce((s, c) => s + c.blocksPerRequest, 0)
+  const totalDeviceBytesPerReq = totalDeviceBlocksPerReq * plan.strideBytes
+  const totalPadBytesPerReq = plan.deviceColumns.reduce((s, c) => s + c.blocksPerRequest * c.padBytes, 0)
+  const totalPadPct = totalDeviceBytesPerReq > 0 ? (totalPadBytesPerReq / totalDeviceBytesPerReq) * 100 : 0
+  const paddedCols = plan.deviceColumns.filter(c => c.padBytes > 0)
+
+  return {
+    mode,
+    hisparseProfile,
+    mainKvFormat,
+    indexerFormat,
+    contextLen,
+    blockSize,
+    indexerBlockSize: plan.indexerBlockSize,
+    qHeads,
+    localQHeads,
+    tpSize,
+    gqaKvHeads,
+    headDim,
+    attnLayers,
+    indexerLayers,
+    kdaLayers,
+    dtype,
+    csaCompressRatio: r,
+    totalLogicalBlocks: totalLogicalBlocksA,
+    compressedRowsPerBlock: plan.compressedRowsPerBlock,
+    strideBytes: plan.strideBytes,
+    logicalBlocksFormula:
+      workerSlice.parallel.dcpSize > 1
+        ? `blocks_per_request = ⌈num_tokens / (block_size × dcp_size)⌉ = ⌈${contextLen} / (${blockSize} × ${workerSlice.parallel.dcpSize})⌉ = ${totalLogicalBlocksA}`
+        : `blocks_per_request = ⌈num_tokens / block_size⌉ = ⌈${contextLen} / ${blockSize}⌉ = ${totalLogicalBlocksA}`,
+    numStatesFormula: plan.numStatesFormula,
+    numStatesTooltip: plan.numStatesTooltip,
+    indexerMergeFormula: plan.indexerMergeFormula,
+    indexerMergeTooltip: plan.indexerMergeTooltip,
+    strideFormulaSymbolic: plan.strideFormulaSymbolic,
+    strideFormulaNumeric: plan.strideFormulaNumeric,
+    layersPerGroupFormula: plan.layersPerGroupFormula,
+    layersPerGroupTooltip: plan.layersPerGroupTooltip,
+    padFormula: plan.padFormula,
+    hostFormula: plan.hostFormula,
+    hostFormulaTooltip: plan.hostFormulaTooltip,
+    totalDeviceBlocksTooltip:
+      `total_blocks = ${plan.deviceColumns.map(c => `${c.blocksPerRequest} (${c.shortLabel})`).join(' + ')} = ${totalDeviceBlocksPerReq} 块\n` +
+      `total_device_bytes = total_blocks × bytes_per_block = ${totalDeviceBlocksPerReq} × ${formatExactBytes(plan.strideBytes)} = ${formatByteSize(totalDeviceBytesPerReq)}`,
+    totalPadTooltip:
+      paddedCols.length > 0
+        ? `total_pad = Σ(blocks_per_request × pad_bytes)\n= ${paddedCols.map(c => `${c.blocksPerRequest} × ${formatExactBytes(c.padBytes)} (${c.shortLabel})`).join(' + ')}\n= ${formatByteSize(totalPadBytesPerReq)}\n` +
+          `pad_ratio = ${formatByteSize(totalPadBytesPerReq)} / ${formatByteSize(totalDeviceBytesPerReq)} = ${totalPadPct.toFixed(1)}%`
+        : `所有设备分组有效载荷均等于 bytes_per_block = ${formatExactBytes(plan.strideBytes)}，步长 PAD = 0 B`,
+    deviceColumns: plan.deviceColumns,
+    hostColumn: plan.hostColumn,
+    layoutSections,
+    requests,
+    physicalBlocks: scatteredPhys,
+    hostBlocks: scatteredHost,
+    freeQueueIds,
+    totalDeviceBlocksPerReq,
+    totalDeviceBytesPerReq,
+    totalPadBytesPerReq,
+    padPercent: totalPadPct,
+    indexerPackingComparison: plan.indexerPackingComparison,
+    workerSlice,
+  }
+}

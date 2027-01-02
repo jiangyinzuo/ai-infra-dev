@@ -1,0 +1,301 @@
+.poolBoxHost {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  border-radius: var(--radius-md);
+  border: 1.5px solid #96bde2;
+  background: #f3f8fe;
+}
+
+.hostSubNote {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  color: var(--text-subtle);
+}
+
+.physGridHost {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-auto-rows: 42px;
+  gap: 1px;
+  background: var(--text-faint);
+  border: 1px solid var(--text-subtle);
+}
+
+.physGridHbm {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-auto-rows: minmax(60px, auto);
+  gap: 1px;
+  background: var(--text-faint);
+  border: 1px solid var(--text-subtle);
+}
+
+.splitPoolStack {
+  display: grid;
+  gap: 8px;
+}
+
+.splitPoolPlane {
+  display: grid;
+  gap: 2px;
+}
+
+.splitPoolHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+}
+
+.splitPoolHead b {
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.splitPoolHead span {
+  font-size: 8.8px;
+  font-weight: 600;
+  color: var(--text-subtle);
+}
+
+.physGridSplit {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-auto-rows: minmax(44px, auto);
+  gap: 1px;
+  background: var(--text-faint);
+  border: 1px solid var(--text-subtle);
+}
+
+.physCell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  height: 100%;
+  margin: 0;
+  padding: 4px;
+  border: none;
+  border-radius: 0;
+  background: var(--surface);
+  font-size: 11px;
+  line-height: 1.2;
+  overflow: hidden;
+  cursor: pointer;
+  transition: filter 120ms ease;
+}
+
+.physCell b {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--ink);
+}
+
+.slabLayerStripe {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 3px;
+  border-radius: 0;
+  opacity: 0.55;
+  background-image: repeating-linear-gradient(
+    90deg,
+    transparent,
+    transparent 6px,
+    rgba(255, 255, 255, 0.78) 6px,
+    rgba(255, 255, 255, 0.78) 8px
+  );
+  pointer-events: none;
+}
+
+.physWtRibbon {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  z-index: 3;
+  font-style: normal;
+  padding: 0 4px;
+  border-radius: 0;
+  font-size: 8.5px;
+  font-weight: 800;
+  line-height: 13px;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.wtBg_revived,
+.wtBg_survived {
+  background: #047857;
+  color: var(--surface);
+}
+
+.wtBg_allocated {
+  background: #1d4ed8;
+  color: var(--surface);
+}
+
+.wtBg_freed_lifo {
+  background: var(--text-muted);
+  color: var(--surface);
+}
+
+.wtBg_freed_mru {
+  background: #d97706;
+  color: var(--surface);
+}
+
+.wtBg_evicted {
+  background: #dc2626;
+  color: var(--surface);
+}
+
+.wtBg_pending {
+  background: #7c3aed;
+  color: var(--surface);
+}
+
+.wtRing_revived,
+.wtRing_survived {
+  z-index: 3;
+  box-shadow: inset 0 0 0 2px rgba(4, 120, 87, 0.72);
+}
+
+.wtRing_allocated {
+  z-index: 3;
+  box-shadow: inset 0 0 0 2px rgba(29, 78, 216, 0.72);
+}
+
+.wtRing_freed_lifo {
+  z-index: 3;
+  box-shadow: inset 0 0 0 2px rgba(71, 85, 105, 0.68);
+}
+
+.wtRing_freed_mru {
+  z-index: 3;
+  box-shadow: inset 0 0 0 2px rgba(217, 119, 6, 0.75);
+}
+
+.wtRing_evicted {
+  z-index: 3;
+  box-shadow: inset 0 0 0 2px rgba(220, 38, 38, 0.78);
+}
+
+.wtRing_pending {
+  z-index: 3;
+  box-shadow: inset 0 0 0 2px rgba(124, 58, 237, 0.68);
+}
+
+.p_null {
+  background: #d5dde7;
+}
+
+.p_cached_free {
+  background: color-mix(in srgb, var(--q) 6%, white);
+}
+
+.p_null::after,
+.p_cached_free::after {
+  content: '';
+  position: absolute;
+  inset: 2px;
+  border: 1px dashed var(--text-subtle);
+  pointer-events: none;
+}
+
+.p_free {
+  background: var(--surface);
+}
+
+.physGroup {
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.physRef {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.refZero {
+  color: var(--text-subtle);
+  font-weight: 600;
+}
+
+.refOne {
+  color: #1d4ed8;
+  font-weight: 700;
+}
+
+.refShared {
+  color: #172554;
+  font-weight: 800;
+}
+
+.physPackedSlots {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  width: 100%;
+}
+
+.physPackedPill {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 0 2px;
+  border-radius: 3px;
+  background: rgba(109, 63, 179, 0.12);
+  border: 1px dashed rgba(109, 63, 179, 0.45);
+  color: #4c1d95;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.physPackedShared {
+  background: rgba(0, 131, 104, 0.14);
+  border-color: rgba(0, 131, 104, 0.55);
+  color: #006651;
+}
+
+.cellSelected {
+  box-shadow: 0 0 0 1px #1d4ed8;
+  z-index: 2;
+}
+
+.cellPaired {
+  box-shadow: inset 0 0 0 2px #2563eb;
+  z-index: 3;
+}
+
+.physCell.cellSelected {
+  box-shadow: none;
+  z-index: 4;
+}
+
+.cellDim {
+  opacity: 0.34;
+}
+
+.physCell.cellDim {
+  opacity: 1;
+  filter: grayscale(0.75);
+}
+
+.physCell.cellDim > * {
+  opacity: 0.34;
+}

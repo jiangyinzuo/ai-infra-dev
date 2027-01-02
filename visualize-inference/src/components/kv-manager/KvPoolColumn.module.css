@@ -1,0 +1,245 @@
+.nodePanel {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.pdPoolGrid {
+  display: grid;
+  grid-template-columns: minmax(320px, 1.15fr) minmax(248px, 0.78fr) minmax(340px, 1.22fr);
+  gap: 10px;
+  align-items: start;
+}
+
+@media (max-width: 1180px) {
+  .pdPoolGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.workerStrip {
+  display: grid;
+  gap: 4px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid #dbe5f1;
+  background: #f8fbff;
+}
+
+.workerStripTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.workerBadge {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--navy);
+  white-space: nowrap;
+}
+
+.workerRankSelectors {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.rankAxis {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.rankAxisLabel {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  color: var(--text-subtle);
+}
+
+.dcpRankTag {
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid #bfdbfe;
+  background: #eff6ff;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  color: #1e40af;
+}
+
+.workerCutLine {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  color: var(--text-subtle);
+  line-height: 1.35;
+}
+
+.nodeBanner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.nodeTagP,
+.nodeTagD {
+  padding: 2px 7px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--surface);
+  white-space: nowrap;
+}
+
+.nodeTagP {
+  background: #334155;
+}
+
+.nodeTagD {
+  background: #1d4ed8;
+}
+
+.nodeTitle {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--navy);
+}
+
+.poolBoxCpu,
+.poolBoxHbm {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+
+.poolBoxCpu {
+  gap: 6px;
+  border: 1px dashed #94a3b8;
+  background: #f8fafc;
+}
+
+.cpuLedgerNote {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  color: var(--text-subtle);
+  line-height: 1.4;
+}
+
+.poolBoxHbm {
+  border: 1px solid #d5e0ec;
+}
+
+.layoutStrip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.layoutStripTag {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text-subtle);
+  white-space: nowrap;
+}
+
+.constraintStack {
+  display: grid;
+  gap: 4px;
+}
+
+.constraintItem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 3px 7px;
+  border-radius: 5px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  line-height: 1.35;
+}
+
+.constraintInfo {
+  background: #f1f5f9;
+  border: 1px solid #cbd5e1;
+  color: #334155;
+}
+
+.constraintWarn {
+  background: #fffbeb;
+  border: 1px solid #f59e0b;
+  color: #92400e;
+  font-weight: 700;
+}
+
+.constraintText {
+  min-width: 0;
+}
+
+.layerDeck {
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  margin-bottom: -4px;
+  padding-left: 2px;
+}
+
+.layerDeckTabActive,
+.layerDeckTab,
+.layerDeckBtnActive,
+.layerDeckBtn {
+  padding: 2px 7px;
+  border-radius: 5px 5px 0 0;
+  border: 1px solid var(--border-strong);
+  border-bottom: none;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+}
+
+.layerDeckTabActive {
+  background: #eff6ff;
+  border-color: #93c5fd;
+  color: #1e40af;
+}
+
+.layerDeckTab {
+  background: var(--surface-muted);
+  color: var(--text-subtle);
+}
+
+.layerDeckBtn,
+.layerDeckBtnActive {
+  cursor: pointer;
+  transition: background 110ms ease, color 110ms ease;
+}
+
+.layerDeckBtn {
+  background: var(--surface-muted);
+  color: var(--text-subtle);
+}
+
+.layerDeckBtn:hover {
+  background: var(--border-subtle);
+  color: var(--text-body);
+}
+
+.layerDeckBtnActive {
+  background: var(--surface);
+}

@@ -13,7 +13,7 @@
     "deadcode": "npm run deadcode:ts && npm run deadcode:css",
     "dup": "jscpd --reporters ai --summary --no-tips --ignore \"**/node_modules/**,**/dist/**,**/*.test.ts\" src",
     "dup:css": "jscpd --reporters ai --summary --no-tips --min-lines 8 --min-tokens 50 --pattern \"**/*.css\" src",
-    "test": "node --test src/core/*.test.ts src/features/*.test.ts",
+    "test": "node --test \"src/**/*.test.ts\"",
     "check": "npm run typecheck && npm run lint && npm run deadcode && npm test",
     "build": "tsc --noEmit && vite build"
   },
