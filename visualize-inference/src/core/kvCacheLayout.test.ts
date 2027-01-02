@@ -38,6 +38,15 @@ describe('vLLM KVCacheLayout 5D axis permutations and mode eligibility', () => {
     assert.equal(getModeLayoutPolicy('paged').allowedLayouts.length, 6)
     assert.equal(getModeLayoutPolicy('paged').defaultLayout, 'LBNHC')
 
+    // PA_NZ GQA formats require is_block_compact (reject LHBNC / BHLNC) and default to LBHNC
+    for (const fmt of ['int8_c8', 'c8_mxfp'] as const) {
+      const nzPolicy = getModeLayoutPolicy('paged', fmt)
+      assert.deepEqual(nzPolicy.allowedLayouts, ['LBNHC', 'LBHNC', 'BLHNC', 'BLNHC'])
+      assert.equal(nzPolicy.defaultLayout, 'LBHNC')
+      assert.ok(nzPolicy.disabledReason(getKVCacheLayoutSpec('LHBNC')) !== null)
+      assert.ok(nzPolicy.disabledReason(getKVCacheLayoutSpec('BHLNC')) !== null)
+    }
+
     // Mixed HNC requires is_block_compact
     const glm53 = getModeLayoutPolicy('glm53')
     assert.deepEqual(glm53.allowedLayouts, ['LBNHC', 'LBHNC', 'BLHNC', 'BLNHC'])

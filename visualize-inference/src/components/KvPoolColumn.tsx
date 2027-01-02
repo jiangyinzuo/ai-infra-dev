@@ -1,5 +1,5 @@
 import type { KVCacheLayoutName } from '../core/kvCacheLayout.ts'
-import type { ComponentPackingId } from '../features/kvFormatSpecs.ts'
+import type { ComponentPackingId, KvConstraintFixPatch, KvConstraintItem } from '../features/kvFormatSpecs.ts'
 import {
   formatByteSize,
   getModeMainKvFormats,
@@ -33,6 +33,7 @@ interface Props {
   onSelectMainKvFormat: (fmt: MainKvFormat) => void
   onSelectPacking: (packing: ComponentPackingId) => void
   onSelectSpec: (specId: string) => void
+  onApplyConstraintFix: (patch: KvConstraintFixPatch) => void
   onPickPhys: (blockId: number | null) => void
   onPickHost: (blockId: number | null) => void
 }
@@ -246,7 +247,7 @@ function ContiguousComponentsStrip({
           'True：整层按组件拆为独立连续平面\n' +
           'False：组件合装在每个 Block / Slab 内部\n' +
           '各架构对应组件（components）：\n' +
-          '- GQA：Key, Value（INT8 C8 含 K_descale；C8_MXFP 为页内 4 段 packet）\n' +
+          '- GQA：Key, Value（INT8 C8 与 C8_MXFP 为页内 PA_NZ packet，不拆跨块平面）\n' +
           '- MLA：NoPE, RoPE（C8 / TQ4 为逐 token 密排行，不拆平面）\n' +
           '- Indexer：Key, Scale'
         }
@@ -259,8 +260,8 @@ function ContiguousComponentsStrip({
             sv.contiguousTrueReason ??
             'contiguous_cache_components=True：\n' +
               '整层按组件拆分为独立连续平面（仅 L 外层且无 Padding 可用）：\n' +
-              '- GQA：Key, Value（INT8 C8：K, K_descale, V）\n' +
-              '- MLA：NoPE, RoPE\n' +
+              '- GQA（BF16 / FP8）：Key, Value\n' +
+              '- MLA（BF16 / HIF8）：NoPE, RoPE\n' +
               '- Indexer：Key, Scale'
           }
         >
@@ -280,7 +281,7 @@ function ContiguousComponentsStrip({
             sv.contiguousFalseReason ??
             'contiguous_cache_components=False：\n' +
               '组件合装在统一 Block / Slab 池内（块内支持 page_local 或 token_interleaved）：\n' +
-              '- GQA：Key, Value（C8_MXFP：K, K_scale, V, V_scale）\n' +
+              '- GQA：Key, Value（INT8 C8：K, K_descale, V；C8_MXFP：K, K_scale, V, V_scale）\n' +
               '- MLA：NoPE, RoPE（C8 / TQ4 含 Scale）\n' +
               '- Indexer：Key, Scale'
           }
@@ -301,6 +302,44 @@ function ContiguousComponentsStrip({
           </button>
         </FormulaTip>
       </div>
+    </div>
+  )
+}
+
+function KvConstraintsStrip({
+  constraints,
+  onApplyFix,
+}: {
+  constraints: readonly KvConstraintItem[]
+  onApplyFix: (patch: KvConstraintFixPatch) => void
+}) {
+  if (constraints.length === 0) return null
+  return (
+    <div className={styles.constraintStack} aria-label="vLLM-Ascend 源码约束校验">
+      {constraints.map(item => (
+        <div
+          key={item.id}
+          className={`${styles.constraintItem}${
+            item.severity === 'warning' ? ` ${styles.constraintWarn}` : ` ${styles.constraintInfo}`
+          }`}
+        >
+          <FormulaTip tip={`${item.sourceRef}\n${item.detail}`}>
+            <span className={styles.constraintText}>
+              {item.severity === 'warning' ? '⚠ ' : '约束: '}
+              {item.label}
+            </span>
+          </FormulaTip>
+          {item.fix && (
+            <button
+              type="button"
+              className={styles.constraintFixBtn}
+              onClick={() => onApplyFix(item.fix!.patch)}
+            >
+              {item.fix.buttonLabel}
+            </button>
+          )}
+        </div>
+      ))}
     </div>
   )
 }
@@ -393,6 +432,7 @@ export function KvPoolColumn({
   onSelectMainKvFormat,
   onSelectPacking,
   onSelectSpec,
+  onApplyConstraintFix,
   onPickPhys,
   onPickHost,
 }: Props) {
@@ -472,6 +512,8 @@ export function KvPoolColumn({
         {memoryAnatomy.activeSpecView?.hasMultipleParts && (
           <ContiguousComponentsStrip sv={memoryAnatomy.activeSpecView} onSelectPacking={onSelectPacking} />
         )}
+
+        <KvConstraintsStrip constraints={memoryAnatomy.constraints} onApplyFix={onApplyConstraintFix} />
 
         {memoryAnatomy.activeLayout.isLayerCompact && (
           <div className={styles.layerDeck} aria-label="Layer-outermost 独立连续层区域">

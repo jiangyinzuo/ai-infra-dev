@@ -16,16 +16,35 @@ interface Props {
 
 function InnerOrderMicroStrip({
   orderTag,
+  cacheMode,
   headCount,
   tokenSlots,
   accent,
 }: {
   orderTag: 'HND' | 'NHD' | 'Head-Split'
+  cacheMode: 'PA_NZ' | 'PA_BSND' | 'PA_BNSD' | 'ND' | undefined
   headCount: number
   tokenSlots: number
   accent: string
 }) {
   if (headCount <= 1) return null
+  if (cacheMode === 'PA_NZ') {
+    return (
+      <div
+        className={styles.microMatrix}
+        title={`PA_NZ 块内固定 H 外层：每头按 [D/32, N=${tokenSlots}, 32] 分形切块（不受外层 NHD 影响）`}
+      >
+        {Array.from({ length: Math.min(headCount, 2) }, (_, h) => (
+          <div key={h} className={styles.microRow}>
+            <span className={styles.microAxis}>head {h}</span>
+            <div className={styles.microBand} style={{ background: `color-mix(in srgb, ${accent} ${24 + h * 16}%, white)` }}>
+              [D/32, N={tokenSlots}, 32]
+            </div>
+          </div>
+        ))}
+      </div>
+    )
+  }
   const sampleCount = Math.min(headCount, 3)
   if (orderTag === 'NHD') {
     return (
@@ -134,7 +153,8 @@ function SlabBandRow({
           <span className={styles.offsetTag}>offset={formatByteSize(seg.offsetBytes)}</span>
         ) : (
           <InnerOrderMicroStrip
-            orderTag={anatomy.activeLayout.innerOrderTag}
+            orderTag={anatomy.effectiveInnerOrderTag}
+            cacheMode={anatomy.activeSpecView?.cacheMode}
             headCount={anatomy.layoutHeadCount}
             tokenSlots={anatomy.layoutTokenSlots}
             accent={seg.color}
@@ -429,7 +449,8 @@ function ZoomBody({
             </span>
             {shownKb.length <= 4 && !isNeutral && (
               <InnerOrderMicroStrip
-                orderTag={activeLayout.innerOrderTag}
+                orderTag={anatomy.effectiveInnerOrderTag}
+                cacheMode={activeSpecView?.cacheMode}
                 headCount={anatomy.layoutHeadCount}
                 tokenSlots={anatomy.layoutTokenSlots}
                 accent={accent}
@@ -498,6 +519,16 @@ export function SlabZoomBox({
               >
                 {activeSpecView.cacheMode}
               </span>
+            </FormulaTip>
+          )}
+          {anatomy.isPaNzOverridesInnerOrder && (
+            <FormulaTip
+              tip={
+                `外层 BlockPool 使用 ${activeLayout.name}（NHD），但 PA_NZ 在 get_runtime_shapes_and_dtypes 中执行 del layout，` +
+                '单个 packet 内部物理固定为 H 外层 [B, H, D/32, N, 32]'
+              }
+            >
+              <span className={styles.overrideBadge}>块内固定 H 外层</span>
             </FormulaTip>
           )}
           <span className={styles.bytesMeta}>

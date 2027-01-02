@@ -33,6 +33,24 @@ export interface StaticWeightScaleSpec {
   tip: string
 }
 
+export interface KvConstraintFixPatch {
+  realBlockSize?: number
+  realHeadDim?: number
+  realGqaKvHeads?: number
+}
+
+export interface KvConstraintItem {
+  id: string
+  severity: 'warning' | 'info'
+  label: string
+  detail: string
+  sourceRef: string
+  fix?: {
+    buttonLabel: string
+    patch: KvConstraintFixPatch
+  }
+}
+
 export interface SpecViewDetail {
   id: string
   label: string
@@ -344,7 +362,9 @@ function buildGqaParts(
           rowBytes: scaleRow,
           pageBytes: slots * scaleRow,
           color: '#2d62c6',
-          tip: `V_scale 6D PA_NZ [B, H=${heads}, D/16=${Math.max(1, Math.floor(headDim / 16))}, N/64=${Math.max(1, Math.floor(tokenSlots / 64))}, 16, 2]：\n沿 token 维（axis=0）每 32 token 1 个 E8M0（1 B），末尾 2 为奇偶 32-token 配对`,
+          tip:
+            `V_scale 6D PA_NZ [B, H=${heads}, D/16=${Math.max(1, Math.floor(headDim / 16))}, N/64=${Math.max(1, Math.floor(tokenSlots / 64))}, 16, 2]：\n` +
+            '由层权重静态 per-channel E8M0（layer.v_cache_scale）经 MXFPVScale.bind 广播预填进第 4 段 KV Cache，沿 token 维每 32 token 配对奇偶 E8M0',
         },
       ],
     }
@@ -516,6 +536,9 @@ function getBlockPlanarDisableReason(
   }
   if (kind === 'c8_main_rope' || kind === 'c8_main_nope') {
     return 'C8 主缓存须按 Token 打包成 656 B / 528 B 密排行（c8_storage_view），不拆跨块平面'
+  }
+  if (kind === 'gqa_int8_c8') {
+    return 'attention_int8_gqa.py::AscendQFA3Int8Impl 按单页 packet [K(PA_NZ) | K_descale(FP32) | V(PA_NZ)] 共享 block_stride，requires_contiguous_pa_kv_cache 排除了 QFA INT8，不使用跨块连续平面'
   }
   if (kind === 'gqa_c8_mxfp') {
     return 'attention_c8_mxfp.py::mxfp_paged_cache_views 按单页 packet [K | K_scale | V | V_scale] 共享 block_stride，不使用跨块连续平面'
@@ -831,7 +854,10 @@ export function resolveCacheMode(
       cacheMode: 'PA_NZ',
       cacheModeTip:
         'Ascend Cube 分形格式 PA_NZ（layout_kv="PA_NZ"）：\n' +
-        '将 head_dim 按 Cube 硬件最小通道宽 C0 = 32 B（8-bit 32 元素）切分并转置到内层，物理形状 [B, H, D/32, N, 32]，让矩阵单元直接连续载入 16×32 B 分形块。点击下方 K / V 可放大对比 ND 与 PA_NZ。',
+        '块内物理固定按 H 外层排布（get_runtime_shapes_and_dtypes 忽略外层 LBNHC / BLNHC 的 NHD 轴序）：\n' +
+        '• K / V 5D 视图 [B, H, D/32, N, 32]：沿 head_dim 按 Cube 通道宽 C0 = 32 B 切块，每块连续存整条 [N, 32]，天然对齐 16×32 B Cube 搬运\n' +
+        '• C8_MXFP Scale 6D 视图：K_scale [B, H, N/16, D/64, 16, 2] 与 V_scale [B, H, D/16, N/64, 16, 2]\n' +
+        '点击下方 K / V 可放大对比 Logical ND 与 Physical PA_NZ。',
     }
   }
   if (kind === 'kda_state' || kind === 'tail_ring') {
@@ -965,4 +991,211 @@ export function describeSpecViewStrides(args: {
     formula: `逐 Token 行宽 = ${parts.map(p => `${p.label}(${p.rowBytes} B)`).join(' + ')} = ${rowTotal} B`,
     numeric: `单页 ${tokenSlots} 槽 × ${rowTotal} B = ${formatByteSize(tokenSlots * rowTotal)}, block_stride = ${formatByteSize(blockStrideBytes)}`,
   }
+}
+
+function isPowerOfTwo(n: number): boolean {
+  return Number.isInteger(n) && n > 0 && (n & (n - 1)) === 0
+}
+
+function nearestPowerOfTwo(n: number, min: number, max: number): number {
+  const clamped = Math.max(min, Math.min(max, Math.round(n)))
+  let best = min
+  let bestDist = Infinity
+  for (let p = 1; p <= max; p *= 2) {
+    if (p < min) continue
+    const d = Math.abs(p - clamped)
+    if (d <= bestDist) {
+      bestDist = d
+      best = p
+    }
+  }
+  return best
+}
+
+export function buildPagedFormatAlignmentPatch(args: {
+  prevFormat: string
+  nextFormat: string
+  blockSize: number
+  headDim: number
+  gqaKvHeads: number
+  maxHeadDim: number
+  maxKvHeads: number
+}): KvConstraintFixPatch {
+  const { prevFormat, nextFormat, blockSize, headDim, gqaKvHeads, maxHeadDim, maxKvHeads } = args
+  const patch: KvConstraintFixPatch = {}
+  if (nextFormat === 'c8_mxfp') {
+    if (blockSize < 512 || blockSize % 512 !== 0) patch.realBlockSize = 512
+    if (headDim % 64 !== 0) patch.realHeadDim = Math.min(maxHeadDim, Math.max(64, Math.ceil(headDim / 64) * 64))
+    return patch
+  }
+  if (nextFormat === 'int8_c8') {
+    if (prevFormat === 'c8_mxfp' && blockSize === 512) {
+      patch.realBlockSize = 128
+    } else if (blockSize < 128 || blockSize % 128 !== 0) {
+      patch.realBlockSize = Math.max(128, Math.ceil(blockSize / 128) * 128)
+    }
+    if (headDim % 32 !== 0 || !isPowerOfTwo(headDim / 32)) {
+      patch.realHeadDim = nearestPowerOfTwo(Math.max(1, Math.round(headDim / 32)), 1, 8) * 32
+    }
+    if (!isPowerOfTwo(gqaKvHeads)) {
+      patch.realGqaKvHeads = nearestPowerOfTwo(gqaKvHeads, 1, maxKvHeads)
+    }
+    return patch
+  }
+  if (prevFormat === 'c8_mxfp' && blockSize === 512) {
+    patch.realBlockSize = 128
+  }
+  return patch
+}
+
+function evaluateC8MxfpConstraints(
+  snap: KvManagerSnapshot,
+  activeLayout: KVCacheLayoutSpec,
+  groupLogicalBlockSize: number,
+): KvConstraintItem[] {
+  const items: KvConstraintItem[] = []
+  if (groupLogicalBlockSize < 512 || groupLogicalBlockSize % 512 !== 0) {
+    const nextBs = Math.max(512, Math.ceil(groupLogicalBlockSize / 512) * 512)
+    items.push({
+      id: 'mxfp-block-size',
+      severity: 'warning',
+      label: `block_size=${groupLogicalBlockSize} 须为 512 的倍数`,
+      detail:
+        'AscendC8MXFPAttentionBackend.get_supported_kernel_block_sizes() 固定返回 [512]：每个 PA_NZ packet 为 512 tokens，manager block_size 须为 512 的正整数倍（如 512、1024）',
+      sourceRef: 'attention_c8_mxfp.py::get_supported_kernel_block_sizes',
+      fix: { buttonLabel: `对齐 block_size=${nextBs}`, patch: { realBlockSize: nextBs } },
+    })
+  } else if (activeLayout.isBlockOutermost && groupLogicalBlockSize !== 512) {
+    items.push({
+      id: 'mxfp-bl-block-size',
+      severity: 'warning',
+      label: `${activeLayout.name} 下 block_size 须为 512`,
+      detail: `${activeLayout.name} 为 B 最外层（无法把单页拆成多个 512-token Kernel Block），C8_MXFP 需令 block_size = kernel_block_size = 512`,
+      sourceRef: 'attn_utils.py::create_kv_cache_runtime_views',
+      fix: { buttonLabel: '设为 block_size=512', patch: { realBlockSize: 512 } },
+    })
+  }
+  if (snap.headDim % 64 !== 0) {
+    const nextDim = Math.min(256, Math.max(64, Math.ceil(snap.headDim / 64) * 64))
+    items.push({
+      id: 'mxfp-head-dim',
+      severity: 'warning',
+      label: `head_size=${snap.headDim} 须为 64 的倍数`,
+      detail:
+        'validate_mxfp_k_scale_head_dim 要求 head_size % 64 == 0（K_scale 6D PA_NZ 按 D/64 存放奇偶 32 维 E8M0 scale）',
+      sourceRef: 'attention_c8_mxfp.py::validate_mxfp_k_scale_head_dim',
+      fix: { buttonLabel: `对齐 head_size=${nextDim}`, patch: { realHeadDim: nextDim } },
+    })
+  }
+  if (activeLayout.innerOrderTag === 'NHD') {
+    items.push({
+      id: 'mxfp-override-nhd',
+      severity: 'info',
+      label: `PA_NZ 忽略 ${activeLayout.name} 的 NHD 轴序`,
+      detail: `get_runtime_shapes_and_dtypes 内部执行 del layout：外层池保留 ${activeLayout.name} 的 L/B 嵌套，但单个 packet 内部物理固定为 H 外层 5D / 6D PA_NZ`,
+      sourceRef: 'attention_c8_mxfp.py::get_runtime_shapes_and_dtypes',
+    })
+  }
+  items.push({
+    id: 'mxfp-kernel-512',
+    severity: 'info',
+    label: 'kernel_block_size=512, V_scale 经 MXFPVScale.bind 预填',
+    detail:
+      'C8_MXFP 锁定 512-token packet 且禁用 contiguous_cache_components；第 4 段 V_scale 由静态层权重 v_cache_scale 经 MXFPVScale.bind 广播预填，跨组复用后按需重填',
+    sourceRef: 'attention_c8_mxfp.py / mxfp_v_scale.py',
+  })
+  return items
+}
+
+function evaluateInt8QfaConstraints(
+  snap: KvManagerSnapshot,
+  activeLayout: KVCacheLayoutSpec,
+  groupLogicalBlockSize: number,
+): KvConstraintItem[] {
+  const items: KvConstraintItem[] = []
+  const numFrags = snap.headDim / 32
+  if (snap.headDim % 32 !== 0 || !isPowerOfTwo(numFrags)) {
+    const nextDim = nearestPowerOfTwo(Math.max(1, Math.round(snap.headDim / 32)), 1, 8) * 32
+    items.push({
+      id: 'int8-head-dim',
+      severity: 'warning',
+      label: `head_size=${snap.headDim} 须为 32×2^k`,
+      detail:
+        'qfa_int8_cache_spec 要求 head_size % 32 == 0 且 head_size // 32 为 2 的幂（Triton qfa_kv_scatter 的 tl.arange 约束，合法值 32, 64, 128, 256）',
+      sourceRef: 'attention_int8_gqa.py::qfa_int8_cache_spec',
+      fix: { buttonLabel: `对齐 head_size=${nextDim}`, patch: { realHeadDim: nextDim } },
+    })
+  }
+  if (!isPowerOfTwo(snap.gqaKvHeads)) {
+    const nextHeads = nearestPowerOfTwo(snap.gqaKvHeads, 1, 64)
+    items.push({
+      id: 'int8-kv-heads',
+      severity: 'warning',
+      label: `num_kv_heads=${snap.gqaKvHeads} 须为 2 的幂`,
+      detail:
+        'qfa_int8_cache_spec 要求 num_kv_heads 为 2 的幂（Triton qfa_kv_scatter 的 tl.arange 约束，如 1, 2, 4, 8, 16, 32, 64）',
+      sourceRef: 'attention_int8_gqa.py::qfa_int8_cache_spec',
+      fix: { buttonLabel: `对齐 num_kv_heads=${nextHeads}`, patch: { realGqaKvHeads: nextHeads } },
+    })
+  }
+  if (groupLogicalBlockSize < 128 || groupLogicalBlockSize % 128 !== 0) {
+    const nextBs = Math.max(128, Math.ceil(groupLogicalBlockSize / 128) * 128)
+    items.push({
+      id: 'int8-block-size',
+      severity: 'warning',
+      label: `block_size=${groupLogicalBlockSize} 须为 128 的倍数`,
+      detail: 'AscendAttentionBackend.get_supported_kernel_block_sizes() 返回 [128]，manager block_size 须为 128 的正整数倍',
+      sourceRef: 'attention_v1.py::get_supported_kernel_block_sizes',
+      fix: { buttonLabel: `对齐 block_size=${nextBs}`, patch: { realBlockSize: nextBs } },
+    })
+  }
+  if (activeLayout.innerOrderTag === 'NHD') {
+    items.push({
+      id: 'int8-override-nhd',
+      severity: 'info',
+      label: `PA_NZ 忽略 ${activeLayout.name} 的 NHD 轴序`,
+      detail:
+        'AscendAttentionBackend.get_runtime_shapes_and_dtypes 对 QFA INT8 固定返回 H 外层 packet [K(PA_NZ 5D) | K_descale(FP32, 固定 HND) | V(PA_NZ 5D)]',
+      sourceRef: 'attention_v1.py::get_runtime_shapes_and_dtypes',
+    })
+  }
+  items.push({
+    id: 'int8-packet-contract',
+    severity: 'info',
+    label: '页内 3 段 packet，K_descale 固定 HND，不拆跨块平面',
+    detail:
+      'requires_contiguous_pa_kv_cache 排除了 AscendQFA3Int8Impl；K / V 为 5D PA_NZ，K_descale 固定 4D HND [B, H, N, 1]，V 使用层权重静态 per-head v_cache_scale',
+    sourceRef: 'attention_int8_gqa.py / attention/utils.py',
+  })
+  return items
+}
+
+const FUSED_MLA_ROW_BYTES = new Set([656, 528, 386, 258])
+
+export function evaluateKvConstraints(args: {
+  snap: KvManagerSnapshot
+  activeLayout: KVCacheLayoutSpec
+  groupLogicalBlockSize: number
+  activeSpecView: SpecViewDetail | null
+}): KvConstraintItem[] {
+  const { snap, activeLayout, groupLogicalBlockSize, activeSpecView } = args
+  if (snap.mode === 'paged' && snap.mainKvFormat === 'c8_mxfp') {
+    return evaluateC8MxfpConstraints(snap, activeLayout, groupLogicalBlockSize)
+  }
+  if (snap.mode === 'paged' && snap.mainKvFormat === 'int8_c8') {
+    return evaluateInt8QfaConstraints(snap, activeLayout, groupLogicalBlockSize)
+  }
+  if (activeSpecView && FUSED_MLA_ROW_BYTES.has(activeSpecView.contentBytes)) {
+    return [
+      {
+        id: 'mla-fused-row',
+        severity: 'info',
+        label: '动态量化行锁定 token_interleaved，禁用跨块平面',
+        detail:
+          'C8 (656 / 528 B) 与 TQ4 (386 / 258 B) 将 NoPE, RoPE, Scale 焊成单 token 连续行，支持稀疏 Gather 与 Host→NPU 单次连续搬运',
+        sourceRef: 'hisparse/c8.py / attention/utils.py',
+      },
+    ]
+  }
+  return []
 }

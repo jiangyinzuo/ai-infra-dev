@@ -105,6 +105,57 @@
   color: var(--surface);
 }
 
+.constraintStack {
+  display: grid;
+  gap: 4px;
+}
+
+.constraintItem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 3px 7px;
+  border-radius: 5px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  line-height: 1.35;
+}
+
+.constraintInfo {
+  background: #f1f5f9;
+  border: 1px solid #cbd5e1;
+  color: #334155;
+}
+
+.constraintWarn {
+  background: #fffbeb;
+  border: 1px solid #f59e0b;
+  color: #92400e;
+  font-weight: 700;
+}
+
+.constraintText {
+  min-width: 0;
+}
+
+.constraintFixBtn {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid #d97706;
+  background: #ffffff;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  color: #b45309;
+  cursor: pointer;
+}
+
+.constraintFixBtn:hover {
+  background: #fef3c7;
+}
+
 .layerDeck {
   display: flex;
   align-items: flex-end;

@@ -55,6 +55,17 @@
   color: #1d4ed8;
 }
 
+.overrideBadge {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #fef3c7;
+  border: 1px solid #f59e0b;
+  font-family: ui-monospace, Consolas, 'Liberation Mono', monospace;
+  font-size: 9px;
+  font-weight: 700;
+  color: #92400e;
+}
+
 .specBadge {
   padding: 1px 5px;
   border-radius: 4px;

@@ -110,8 +110,21 @@ export interface ModeLayoutPolicy {
  * - `vllm_ascend/hisparse/layout.py::_can_pack_indexer` (requires is_block_outermost && is_block_compact)
  * - `vllm_ascend/attention/indexer_kpool.py::_SUPPORTED_KV_CACHE_LAYOUTS` (LBNHC, LBHNC, BLHNC)
  */
-export function getModeLayoutPolicy(mode: string): ModeLayoutPolicy {
+export function getModeLayoutPolicy(mode: string, mainKvFormat?: string | null): ModeLayoutPolicy {
   if (mode === 'paged') {
+    if (mainKvFormat === 'int8_c8' || mainKvFormat === 'c8_mxfp') {
+      const allowed: readonly KVCacheLayoutName[] = ['LBNHC', 'LBHNC', 'BLHNC', 'BLNHC']
+      const fmtLabel = mainKvFormat === 'c8_mxfp' ? 'C8_MXFP' : 'QFA INT8'
+      return {
+        defaultLayout: 'LBHNC',
+        allowedLayouts: allowed,
+        hostFixedLayout: null,
+        disabledReason: spec =>
+          allowed.includes(spec.name)
+            ? null
+            : `${spec.name} 非 block_compact（H 轴拆散单页连续性），${fmtLabel} PA_NZ packet 须按单块连续步长切分视图（create_cache_component_views），不支持按头拆块`,
+      }
+    }
     return {
       defaultLayout: 'LBNHC',
       allowedLayouts: ['LBNHC', 'LBHNC', 'LHBNC', 'BLHNC', 'BLNHC', 'BHLNC'],

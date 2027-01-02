@@ -139,10 +139,13 @@ describe('kvZoomContract business-side byte conservation invariant', () => {
       const state = update(base, { type: 'configure', changes: KV_MODE_DEFAULTS[mode] })
       const formatList: (MainKvFormat | null)[] =
         getModeMainKvFormats(mode).length > 0 ? getModeMainKvFormats(mode).map(o => o.id) : [null]
-      const layouts = getModeLayoutPolicy(mode).allowedLayouts
-
       for (const fmt of formatList) {
-        const snap = buildKvManagerSnapshot(mode, state.config, 'fp8_950dt', 'packed', fmt)
+        const cfgForFmt =
+          mode === 'paged' && fmt === 'c8_mxfp'
+            ? update(state, { type: 'configure', changes: { realBlockSize: 512 } }).config
+            : state.config
+        const snap = buildKvManagerSnapshot(mode, cfgForFmt, 'fp8_950dt', 'packed', fmt)
+        const layouts = getModeLayoutPolicy(mode, fmt).allowedLayouts
         for (const layout of layouts) {
           verifiedPlans += verifyLayoutBlockMatrix(snap, layout, `${mode}-${fmt ?? 'def'}`)
         }
@@ -152,15 +155,15 @@ describe('kvZoomContract business-side byte conservation invariant', () => {
     assert.ok(verifiedPlans > 800, `Expected exhaustive Cartesian sweep > 800 plans, got ${verifiedPlans}`)
   })
 
-  it('conserves both outer (8 heads × 16 KiB = 128 KiB) and inner (4 NZ × 4 KiB = 16 KiB) bytes on Qwen3-8B PA_NZ', () => {
+  it('conserves bytes on Qwen3-8B PA_NZ (C8_MXFP 512-token & INT8 C8 fixed-HND K_descale)', () => {
     const base = preset(defaultExample)
-    const state = update(base, {
+    const state512 = update(base, {
       type: 'configure',
-      changes: { ...KV_MODE_DEFAULTS.paged, realBlockSize: 128, realGqaKvHeads: 8, realHeadDim: 128 },
+      changes: { ...KV_MODE_DEFAULTS.paged, realBlockSize: 512, realGqaKvHeads: 8, realHeadDim: 128 },
     })
-    const snap = buildKvManagerSnapshot('paged', state.config, 'fp8_950dt', 'packed', 'c8_mxfp')
+    const snap = buildKvManagerSnapshot('paged', state512.config, 'fp8_950dt', 'packed', 'c8_mxfp')
     const physId = snap.requests[0].tables['full-attn'][0].physicalBlockId
-    const anatomy = buildMemoryAnatomyView(snap, physId, 128, 'LBNHC', 'full-attn', 'page_local')
+    const anatomy = buildMemoryAnatomyView(snap, physId, 512, 'LBNHC', 'full-attn', 'page_local')
     const sv = anatomy.activeSpecView!
 
     const kPart = sv.parts.find(p => p.id === 'k_mxfp')!
@@ -171,10 +174,10 @@ describe('kvZoomContract business-side byte conservation invariant', () => {
       activePart: kPart,
       revision: 'mxfp-k',
     })
-    assert.equal(kPlan.partDetail!.totalBytes, 128 * 1024)
+    assert.equal(kPlan.partDetail!.totalBytes, 512 * 1024)
     assert.equal(kPlan.partDetail!.outerHeadStrip!.headCount, 8)
-    assert.equal(kPlan.partDetail!.outerHeadStrip!.headBytes, 16 * 1024)
-    assert.equal(kPlan.partDetail!.innerTotalBytes, 16 * 1024)
+    assert.equal(kPlan.partDetail!.outerHeadStrip!.headBytes, 64 * 1024)
+    assert.equal(kPlan.partDetail!.innerTotalBytes, 64 * 1024)
 
     const kScalePart = sv.parts.find(p => p.id === 'k_scale_mxfp')!
     const ksPlan = buildOpticalZoomPlan({
@@ -184,9 +187,28 @@ describe('kvZoomContract business-side byte conservation invariant', () => {
       activePart: kScalePart,
       revision: 'mxfp-ks',
     })
-    assert.equal(ksPlan.partDetail!.totalBytes, 4 * 1024)
+    assert.equal(ksPlan.partDetail!.totalBytes, 16 * 1024)
     assert.equal(ksPlan.partDetail!.outerHeadStrip!.headCount, 8)
-    assert.equal(ksPlan.partDetail!.outerHeadStrip!.headBytes, 512)
-    assert.equal(ksPlan.partDetail!.innerTotalBytes, 512)
+    assert.equal(ksPlan.partDetail!.outerHeadStrip!.headBytes, 2 * 1024)
+    assert.equal(ksPlan.partDetail!.innerTotalBytes, 2 * 1024)
+
+    // INT8 C8 K_descale must stay fixed HND even when outer pool layout is LBNHC (NHD)
+    const state128 = update(base, {
+      type: 'configure',
+      changes: { ...KV_MODE_DEFAULTS.paged, realBlockSize: 128, realGqaKvHeads: 8, realHeadDim: 128 },
+    })
+    const snapInt8 = buildKvManagerSnapshot('paged', state128.config, 'fp8_950dt', 'packed', 'int8_c8')
+    const int8Anatomy = buildMemoryAnatomyView(snapInt8, physId, 128, 'LBNHC', 'full-attn', 'page_local')
+    const kDescalePart = int8Anatomy.activeSpecView!.parts.find(p => p.id === 'k_scale')!
+    const kdPlan = buildOpticalZoomPlan({
+      anatomy: int8Anatomy,
+      selectedPhysId: physId,
+      showComponentZoom: true,
+      activePart: kDescalePart,
+      revision: 'int8-kd',
+    })
+    assert.equal(kdPlan.partDetail!.totalBytes, 4 * 1024)
+    assert.ok(kdPlan.partDetail!.scopeLabel.includes('固定 HND'))
+    assert.equal(kdPlan.partDetail!.cells[0].title, 'head 0')
   })
 })

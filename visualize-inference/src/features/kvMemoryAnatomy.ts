@@ -13,9 +13,11 @@ import {
   classifyRegionKind,
   describeContentBytesFormula,
   describeSpecViewStrides,
+  evaluateKvConstraints,
   resolveCacheMode,
   resolveStaticScaleAndNote,
   type ComponentPackingId,
+  type KvConstraintItem,
   type SpecViewDetail,
 } from './kvFormatSpecs.ts'
 import { formatByteSize, type KvManagerSnapshot } from './kvManagerModel.ts'
@@ -59,6 +61,12 @@ interface LayoutChoiceItem {
 export interface MemoryAnatomyView {
   /** Active 5D physical KV cache layout (`vllm/v1/kv_cache_layout.py`). */
   activeLayout: KVCacheLayoutSpec
+  /** True inner axis order inside one kernel block (PA_NZ forces H-outer even under LBNHC/BLNHC). */
+  effectiveInnerOrderTag: 'HND' | 'NHD' | 'Head-Split'
+  /** True when active PA_NZ packet overrides an outer NHD pool layout (`del layout` in runtime view builder). */
+  isPaNzOverridesInnerOrder: boolean
+  /** Real vLLM-Ascend format / geometry / layout constraints & violations for current configuration. */
+  constraints: KvConstraintItem[]
   layoutChoices: LayoutChoiceItem[]
   layoutAxes: LayoutAxisDetail[]
   layoutLayerStrideBytes: number
@@ -558,20 +566,41 @@ function resolveKernelBlockPolicy(args: {
 } {
   const { snap, activeLayout, isRecurrentO1, groupLogicalBlockSize, requestedKernelBlockSize } = args
   const isMxfpMode = snap.mode === 'paged' && snap.mainKvFormat === 'c8_mxfp'
+  const isInt8QfaMode = snap.mode === 'paged' && snap.mainKvFormat === 'int8_c8'
   const canSplitSubBlocks = !isRecurrentO1 && activeLayout.isLayerCompact && activeLayout.isBlockCompact
-  const rawSizes = canSplitSubBlocks ? getSupportedKernelBlockSizes(groupLogicalBlockSize) : [groupLogicalBlockSize]
-  const filtered = isMxfpMode ? rawSizes.filter(bs => bs >= 64 && bs % 64 === 0) : rawSizes
-  const supportedKernelBlockSizes = filtered.length > 0 ? filtered : [groupLogicalBlockSize]
 
+  let supportedKernelBlockSizes: number[]
   let subBlockLockReason: string | null = null
+
   if (isRecurrentO1) {
+    supportedKernelBlockSizes = [groupLogicalBlockSize]
     subBlockLockReason = 'O(1) 递推状态（KDA / Tail）按单状态块存储，不支持按 Token 拆分子块'
   } else if (!activeLayout.isLayerCompact) {
+    supportedKernelBlockSizes = [groupLogicalBlockSize]
     subBlockLockReason = `${activeLayout.name} 为跨层交错排布（block_stride ≠ page_size），create_kv_cache_views 禁止拆分子块，须 1:1`
   } else if (!activeLayout.isBlockCompact) {
+    supportedKernelBlockSizes = [groupLogicalBlockSize]
     subBlockLockReason = `${activeLayout.name} 将 H 拆出块外（is_block_compact=False），不支持拆分子块`
-  } else if (isMxfpMode && supportedKernelBlockSizes.length <= 1) {
-    subBlockLockReason = 'C8_MXFP V_scale 6D PA_NZ 要求 kernel_block_size 为 64 的倍数（validate_mxfp_v_scale_block_size）'
+  } else if (isMxfpMode) {
+    if (groupLogicalBlockSize >= 512 && groupLogicalBlockSize % 512 === 0) {
+      supportedKernelBlockSizes = [512]
+      subBlockLockReason =
+        'AscendC8MXFPAttentionBackend.get_supported_kernel_block_sizes() 固定为 512 tokens（每个 512-token Kernel Block 为一个 PA_NZ packet）'
+    } else {
+      supportedKernelBlockSizes = [groupLogicalBlockSize]
+      subBlockLockReason = 'C8_MXFP 算子固定要求 kernel_block_size = 512 tokens，请将 block_size 设为 512 的倍数'
+    }
+  } else if (isInt8QfaMode) {
+    if (groupLogicalBlockSize >= 128 && groupLogicalBlockSize % 128 === 0) {
+      supportedKernelBlockSizes = [128]
+      subBlockLockReason =
+        'AscendAttentionBackend.get_supported_kernel_block_sizes() 固定为 128 tokens（QFA INT8 PA_NZ packet）'
+    } else {
+      supportedKernelBlockSizes = [groupLogicalBlockSize]
+      subBlockLockReason = 'QFA INT8 算子固定要求 kernel_block_size = 128 tokens，请将 block_size 设为 128 的倍数'
+    }
+  } else {
+    supportedKernelBlockSizes = getSupportedKernelBlockSizes(groupLogicalBlockSize)
   }
 
   const effectiveKernelBlockSize =
@@ -672,6 +701,65 @@ function buildFreeQueueSummary(snap: KvManagerSnapshot): MemoryAnatomyView['free
   }
 }
 
+function decorateSingleSpecLayoutAxes(args: {
+  axes: LayoutAxisDetail[]
+  activeLayout: KVCacheLayoutSpec
+  activeSpecView: SpecViewDetail | null
+  isPaNzView: boolean
+  isPaNzOverridesInnerOrder: boolean
+}): LayoutAxisDetail[] {
+  const { axes, activeLayout, activeSpecView, isPaNzView, isPaNzOverridesInnerOrder } = args
+  return axes.map(ax => {
+    if (ax.axis === 'C' && activeSpecView) {
+      return {
+        ...ax,
+        sizeLabel: activeSpecView.contentFormulaInline,
+        detailTip: `C (content_bytes), stride = 1 B\n${activeSpecView.contentFormulaTip}`,
+      }
+    }
+    if (isPaNzView && (ax.axis === 'H' || ax.axis === 'N')) {
+      const overrideNote = isPaNzOverridesInnerOrder
+        ? `\n外层池配置为 ${activeLayout.name}（NHD），但 PA_NZ 在 get_runtime_shapes_and_dtypes 中执行 del layout，块内物理固定为 H 外层 [H, D/32, N, 32]`
+        : '\nPA_NZ packet 块内物理固定为 H 外层 [H, D/32, N, 32]'
+      return {
+        ...ax,
+        detailTip: `${ax.axis} (${ax.name}), ${ax.sizeLabel}\nstride = ${formatByteSize(ax.strideBytes)}${overrideNote}`,
+      }
+    }
+    return ax
+  })
+}
+
+function resolveDims5D(args: {
+  snap: KvManagerSnapshot
+  activeSpecView: SpecViewDetail | null
+  subBlocksPerLogicalPage: number
+  effectiveKernelBlockSize: number
+  groupLogicalBlockSize: number
+  strideBytes: number
+}): { L: number; B: number; H: number; N: number; C: number } {
+  const { snap, activeSpecView, subBlocksPerLogicalPage, effectiveKernelBlockSize, groupLogicalBlockSize, strideBytes } =
+    args
+  const blockCount = snap.physicalBlocks.length * subBlocksPerLogicalPage
+  if (activeSpecView) {
+    return {
+      L: activeSpecView.layers,
+      B: blockCount,
+      H: activeSpecView.heads,
+      N: activeSpecView.tokenSlots,
+      C: activeSpecView.contentBytes,
+    }
+  }
+  const fallbackHeads = snap.mode === 'paged' ? snap.gqaKvHeads : 1
+  return {
+    L: snap.attnLayers,
+    B: blockCount,
+    H: fallbackHeads,
+    N: effectiveKernelBlockSize,
+    C: Math.max(1, Math.round(strideBytes / Math.max(1, snap.attnLayers * fallbackHeads * groupLogicalBlockSize))),
+  }
+}
+
 export function buildMemoryAnatomyView(
   snap: KvManagerSnapshot,
   selectedPhysId: number | null,
@@ -680,7 +768,7 @@ export function buildMemoryAnatomyView(
   selectedSpecId: string | null = null,
   requestedPacking: ComponentPackingId | null = null,
 ): MemoryAnatomyView {
-  const layoutPolicy = getModeLayoutPolicy(snap.mode)
+  const layoutPolicy = getModeLayoutPolicy(snap.mode, snap.mainKvFormat)
   const resolvedLayoutName =
     requestedLayout !== null && layoutPolicy.allowedLayouts.includes(requestedLayout)
       ? requestedLayout
@@ -745,36 +833,40 @@ export function buildMemoryAnatomyView(
     layerKernelBytes,
   })
 
-  const fallbackHeads = snap.mode === 'paged' ? snap.gqaKvHeads : 1
-  const dims5D = activeSpecView
-    ? {
-        L: activeSpecView.layers,
-        B: snap.physicalBlocks.length * kbPolicy.subBlocksPerLogicalPage,
-        H: activeSpecView.heads,
-        N: activeSpecView.tokenSlots,
-        C: activeSpecView.contentBytes,
-      }
-    : {
-        L: snap.attnLayers,
-        B: snap.physicalBlocks.length * kbPolicy.subBlocksPerLogicalPage,
-        H: fallbackHeads,
-        N: kbPolicy.effectiveKernelBlockSize,
-        C: Math.max(1, Math.round(strideBytes / Math.max(1, snap.attnLayers * fallbackHeads * groupLogicalBlockSize))),
-      }
+  const dims5D = resolveDims5D({
+    snap,
+    activeSpecView,
+    subBlocksPerLogicalPage: kbPolicy.subBlocksPerLogicalPage,
+    effectiveKernelBlockSize: kbPolicy.effectiveKernelBlockSize,
+    groupLogicalBlockSize,
+    strideBytes,
+  })
 
-  const axisResult = computeLayoutAxisDetails(activeLayout, { ...dims5D, sharedSlabStrideBytes: strideBytes })
+  const isPaNzView = activeSpecView?.cacheMode === 'PA_NZ'
+  const effectiveInnerOrderTag: 'HND' | 'NHD' | 'Head-Split' = isPaNzView ? 'HND' : activeLayout.innerOrderTag
+  const isPaNzOverridesInnerOrder = isPaNzView && activeLayout.innerOrderTag === 'NHD'
+  const axisLayoutSpec = isPaNzOverridesInnerOrder
+    ? getKVCacheLayoutSpec(activeLayout.isBlockOutermost ? 'BLHNC' : 'LBHNC')
+    : activeLayout
+
+  const axisResult = computeLayoutAxisDetails(axisLayoutSpec, { ...dims5D, sharedSlabStrideBytes: strideBytes })
   const layoutAxes =
     activeLayout.isBlockOutermost && specViews.length > 1
       ? buildMultiSpecLayoutAxes(axisResult.axes, specViews, strideBytes, isPackedSlab)
-      : axisResult.axes.map(ax =>
-          ax.axis === 'C' && activeSpecView
-            ? {
-                ...ax,
-                sizeLabel: activeSpecView.contentFormulaInline,
-                detailTip: `C (content_bytes), stride = 1 B\n${activeSpecView.contentFormulaTip}`,
-              }
-            : ax,
-        )
+      : decorateSingleSpecLayoutAxes({
+          axes: axisResult.axes,
+          activeLayout,
+          activeSpecView,
+          isPaNzView,
+          isPaNzOverridesInnerOrder,
+        })
+
+  const constraints = evaluateKvConstraints({
+    snap,
+    activeLayout,
+    groupLogicalBlockSize,
+    activeSpecView,
+  })
 
   const { addressFormula, addressNumeric } = buildAddressSummary({
     activeLayout,
@@ -788,6 +880,9 @@ export function buildMemoryAnatomyView(
 
   return {
     activeLayout,
+    effectiveInnerOrderTag,
+    isPaNzOverridesInnerOrder,
+    constraints,
     layoutChoices,
     layoutAxes,
     layoutLayerStrideBytes: axisResult.layerStrideBytes,

@@ -1,7 +1,12 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import type { KVCacheLayoutName } from '../core/kvCacheLayout.ts'
 import { limits, type Config } from '../core/layout.ts'
-import type { ComponentPackingId } from '../features/kvFormatSpecs.ts'
+import {
+  buildPagedFormatAlignmentPatch,
+  type ComponentPackingId,
+  type KvConstraintFixPatch,
+  type KvConstraintItem,
+} from '../features/kvFormatSpecs.ts'
 import {
   KV_MODE_DEFAULTS,
   PR_28665_URL,
@@ -44,8 +49,10 @@ function GlobalSettingsPanel({
   hisparseProfile,
   indexerPackMode,
   mainKvFormat,
+  warnings,
   onSwitchMode,
   onUpdateInt,
+  onApplyConstraintFix,
   onSelectHisparseProfile,
   onSelectPackMode,
   onSelectMainKvFormat,
@@ -56,8 +63,10 @@ function GlobalSettingsPanel({
   hisparseProfile: HisparseProfile
   indexerPackMode: IndexerPackMode
   mainKvFormat: MainKvFormat
+  warnings: readonly KvConstraintItem[]
   onSwitchMode: (next: KvManagerMode) => void
   onUpdateInt: (key: keyof Config, min: number, max: number, raw: number) => void
+  onApplyConstraintFix: (patch: KvConstraintFixPatch) => void
   onSelectHisparseProfile: (next: HisparseProfile) => void
   onSelectPackMode: (next: IndexerPackMode) => void
   onSelectMainKvFormat: (next: MainKvFormat) => void
@@ -68,6 +77,9 @@ function GlobalSettingsPanel({
   const usesIndexerCount =
     mode === 'glm53' || mode === 'glm53_c8_hisparse' || mode === 'kimi_k31' || mode === 'kimi_k31_hisparse'
   const minIndexerLayers = mode === 'glm53_c8_hisparse' || mode === 'kimi_k31_hisparse' ? 1 : 0
+  const blockSizeStep =
+    mode === 'paged' && mainKvFormat === 'c8_mxfp' ? 512 : mode === 'paged' && mainKvFormat === 'int8_c8' ? 128 : 16
+  const headDimStep = mode === 'paged' && mainKvFormat === 'c8_mxfp' ? 64 : 32
   const modeFormatOptions = getModeMainKvFormats(mode)
   const profileChoices =
     mode === 'kimi_k31_hisparse'
@@ -111,7 +123,7 @@ function GlobalSettingsPanel({
             className={shared.inputMid}
             min={16}
             max={limits.realBlockSize}
-            step={16}
+            step={blockSizeStep}
             value={config.realBlockSize}
             onChange={e => onUpdateInt('realBlockSize', 16, limits.realBlockSize, e.target.valueAsNumber)}
           />
@@ -159,7 +171,7 @@ function GlobalSettingsPanel({
                 type="number"
                 min={32}
                 max={limits.realHeadDim}
-                step={32}
+                step={headDimStep}
                 value={config.realHeadDim}
                 onChange={e => onUpdateInt('realHeadDim', 32, limits.realHeadDim, e.target.valueAsNumber)}
               />
@@ -206,7 +218,7 @@ function GlobalSettingsPanel({
                 type="number"
                 min={32}
                 max={limits.realHeadDim}
-                step={32}
+                step={headDimStep}
                 value={config.realHeadDim}
                 onChange={e => onUpdateInt('realHeadDim', 32, limits.realHeadDim, e.target.valueAsNumber)}
               />
@@ -303,6 +315,26 @@ function GlobalSettingsPanel({
           </div>
         )}
       </div>
+      {warnings.length > 0 && (
+        <div className={styles.settingsWarnList} role="alert">
+          {warnings.map(item => (
+            <div key={item.id} className={styles.settingsWarnRow}>
+              <FormulaTip tip={`${item.sourceRef}\n${item.detail}`}>
+                <span>⚠ {item.label}</span>
+              </FormulaTip>
+              {item.fix && (
+                <button
+                  type="button"
+                  className={styles.settingsWarnBtn}
+                  onClick={() => onApplyConstraintFix(item.fix!.patch)}
+                >
+                  {item.fix.buttonLabel}
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
     </>
   )
 }
@@ -621,8 +653,22 @@ export function KvManagerPage({ state, dispatch }: { state: State; dispatch: Dis
 
   const selectMainKvFormat = (next: MainKvFormat) => {
     setMainKvFormat(next)
+    setKernelBlockSize(null)
+    setComponentPacking(null)
     setSelectedPartId(null)
-    change({ realKvDtype: next === 'bf16' ? 'bf16' : 'fp8' })
+    const alignPatch =
+      mode === 'paged'
+        ? buildPagedFormatAlignmentPatch({
+            prevFormat: baseSnap.mainKvFormat,
+            nextFormat: next,
+            blockSize: c.realBlockSize,
+            headDim: c.realHeadDim,
+            gqaKvHeads: c.realGqaKvHeads,
+            maxHeadDim: limits.realHeadDim,
+            maxKvHeads: limits.realGqaKvHeads,
+          })
+        : {}
+    change({ realKvDtype: next === 'bf16' ? 'bf16' : 'fp8', ...alignPatch })
   }
 
   const stepWalkthrough = (next: number) => {
@@ -732,6 +778,7 @@ export function KvManagerPage({ state, dispatch }: { state: State; dispatch: Dis
     })
   }, [mode, baseSnap.mainKvFormat, memoryAnatomy, selectedPhysId, showComponentZoom, activePart, isSplitPlanes])
 
+  const constraintWarnings = memoryAnatomy.constraints.filter(item => item.severity === 'warning')
   const globalPanelContent = (
     <GlobalSettingsPanel
       mode={mode}
@@ -739,8 +786,10 @@ export function KvManagerPage({ state, dispatch }: { state: State; dispatch: Dis
       hisparseProfile={hisparseProfile}
       indexerPackMode={indexerPackMode}
       mainKvFormat={baseSnap.mainKvFormat}
+      warnings={constraintWarnings}
       onSwitchMode={switchMode}
       onUpdateInt={updateInt}
+      onApplyConstraintFix={change}
       onSelectHisparseProfile={setHisparseProfile}
       onSelectPackMode={selectPackMode}
       onSelectMainKvFormat={selectMainKvFormat}
@@ -894,6 +943,7 @@ export function KvManagerPage({ state, dispatch }: { state: State; dispatch: Dis
             onSelectMainKvFormat={selectMainKvFormat}
             onSelectPacking={setComponentPacking}
             onSelectSpec={setSelectedSpecId}
+            onApplyConstraintFix={change}
             onPickPhys={pickPhys}
             onPickHost={pickHost}
           />

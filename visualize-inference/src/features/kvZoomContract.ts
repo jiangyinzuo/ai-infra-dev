@@ -141,6 +141,29 @@ function buildNzDetailModel(spec: SpecViewDetail, part: ComponentPart): PartDeta
     }
   }
 
+  if (part.id === 'k_scale') {
+    return {
+      scopeLabel: `ND 4D 固定 HND [H=${spec.heads}, N=${spec.tokenSlots}, 1] (FP32)`,
+      innerTotalBytes: totalBytes,
+      totalBytes,
+      cells: buildCompactSeries(
+        spec.heads,
+        h => ({
+          id: `kd-h-${h}`,
+          title: `head ${h}`,
+          sub: `token 0–${spec.tokenSlots - 1} (${formatByteSize(headBytes)})`,
+          offsetLabel: h === 0 ? '+0 B' : `+${formatByteSize(h * headBytes)}`,
+        }),
+        `${Math.max(0, spec.heads - 3)} 头`,
+      ),
+      footerText: `固定 HND (忽略外层 NHD), head_stride=${formatByteSize(headBytes)}, token_stride=4 B, total=${formatByteSize(totalBytes)}`,
+      footerTip:
+        'attention_int8_gqa.py::qfa_int8_packet_shapes_and_dtypes &\n' +
+        'mooncake/base_worker.py::_get_transfer_block_shape：\n' +
+        `FP32 K_descale 物理形状固定为 [B, H=${spec.heads}, N=${spec.tokenSlots}, 1]（HND），每 (head, token) 4 B，即使外层池设为 LBNHC / BLNHC 也不改为 NHD`,
+    }
+  }
+
   if (part.id === 'v_scale_mxfp') {
     const headDim = part.rowBytes * 32
     const dimFrags = Math.max(1, Math.floor(headDim / 16))
@@ -164,8 +187,8 @@ function buildNzDetailModel(spec: SpecViewDetail, part: ComponentPart): PartDeta
       ),
       footerText: `沿 token 每 32 token 1 B E8M0 (末尾 2=奇偶组), frag=${fragBytes} B, head=${formatByteSize(headBytes)}, total=${formatByteSize(totalBytes)}`,
       footerTip:
-        `attention_c8_mxfp.py::mxfp_v_scale_cache_shape：\n` +
-        `V 沿 token 维（axis=0）量化；单头内每 16 维组成 1 个 NZ frag，内部存 N/64=${tokPairs} 组 × (16 dims × 2 奇偶 E8M0) = ${fragBytes} B`,
+        `attention_c8_mxfp.py::mxfp_v_scale_cache_shape & mxfp_v_scale.py::MXFPVScale.bind：\n` +
+        `由层权重静态 per-channel E8M0（layer.v_cache_scale）广播预填进第 4 段 KV Cache；单头内每 16 维组成 1 个 NZ frag，内部存 N/64=${tokPairs} 组 × (16 dims × 2 奇偶 E8M0) = ${fragBytes} B`,
     }
   }
   return null
@@ -456,7 +479,7 @@ export function buildOpticalZoomPlan(args: {
 
   let partDetail: PartDetailModel | null = null
   if (activePart && sv) {
-    partDetail = buildPartDetailModel(sv, activePart, anatomy.activeLayout.innerOrderTag)
+    partDetail = buildPartDetailModel(sv, activePart, anatomy.effectiveInnerOrderTag)
     const partSourceBytes =
       !anatomy.isSplitComponentPlanes && sv.activePacking === 'token_interleaved'
         ? activePart.rowBytes

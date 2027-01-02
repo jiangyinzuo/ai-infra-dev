@@ -254,7 +254,21 @@ describe('kvMemoryAnatomy physical slab, FreeQueue, 5D Layout, and Kernel Block 
     const viewInt8Default = buildMemoryAnatomyView(snapInt8, physId, null, 'LBNHC', 'full-attn', null)
     assert.equal(viewInt8Default.activeSpecView?.activePacking, 'page_local')
     assert.equal(viewInt8Default.activeSpecView?.cacheMode, 'PA_NZ')
+    assert.equal(viewInt8Default.effectiveInnerOrderTag, 'HND')
+    assert.equal(viewInt8Default.isPaNzOverridesInnerOrder, true)
+    assert.deepEqual(
+      viewInt8Default.layoutAxes.map(a => a.axis),
+      ['L', 'B', 'H', 'N', 'C'],
+    )
+    assert.equal(viewInt8Default.layoutChoices.find(c => c.spec.name === 'LHBNC')?.allowed, false)
+    assert.equal(viewInt8Default.layoutChoices.find(c => c.spec.name === 'BHLNC')?.allowed, false)
+
+    // INT8 C8 QFA must disallow contiguous_cache_components=True (block_planar)
     const viewInt8 = buildMemoryAnatomyView(snapInt8, physId, null, 'LBNHC', 'full-attn', 'block_planar')
+    assert.equal(viewInt8.isSplitComponentPlanes, false)
+    assert.equal(viewInt8.activeSpecView?.canSetContiguousTrue, false)
+    assert.equal(viewInt8.activeSpecView?.activePacking, 'page_local')
+    assert.deepEqual(viewInt8.supportedKernelBlockSizes, [128])
     assert.equal(viewInt8.layoutAxes.find(a => a.axis === 'C')?.sizeLabel, '128+4+128=260 B')
     assert.deepEqual(
       viewInt8.activeSpecView?.parts.map(p => [p.id, p.rowBytes]),
@@ -265,14 +279,55 @@ describe('kvMemoryAnatomy physical slab, FreeQueue, 5D Layout, and Kernel Block 
       ],
     )
 
-    const snapMxfp = buildKvManagerSnapshot('paged', state.config, 'fp8_950dt', 'packed', 'c8_mxfp')
-    const viewMxfp = buildMemoryAnatomyView(snapMxfp, physId, null, 'LBNHC', 'full-attn', 'block_planar')
-    assert.equal(viewMxfp.activeSpecView?.contentBytes, 264)
-    assert.equal(viewMxfp.activeSpecView?.cacheMode, 'PA_NZ')
-    assert.equal(viewMxfp.layoutAxes.find(a => a.axis === 'C')?.sizeLabel, '128+4+128+4=264 B')
-    assert.equal(viewMxfp.isSplitComponentPlanes, false)
-    assert.equal(viewMxfp.activeSpecView?.canSetContiguousTrue, false)
-    assert.equal(viewMxfp.activeSpecView?.activePacking, 'page_local')
-    assert.deepEqual(viewMxfp.supportedKernelBlockSizes, [128, 64])
+    // INT8 C8 constraint violations: non-pow2 num_kv_heads or head_size // 32
+    const badInt8State = update(base, {
+      type: 'configure',
+      changes: { ...KV_MODE_DEFAULTS.paged, realBlockSize: 64, realGqaKvHeads: 6, realHeadDim: 96 },
+    })
+    const badInt8Snap = buildKvManagerSnapshot('paged', badInt8State.config, 'fp8_950dt', 'packed', 'int8_c8')
+    const badInt8View = buildMemoryAnatomyView(badInt8Snap, physId, null, 'LBHNC', 'full-attn', null)
+    const badInt8Ids = badInt8View.constraints.filter(c => c.severity === 'warning').map(c => c.id)
+    assert.ok(badInt8Ids.includes('int8-head-dim'))
+    assert.ok(badInt8Ids.includes('int8-kv-heads'))
+    assert.ok(badInt8Ids.includes('int8-block-size'))
+
+    // C8_MXFP at real 512-token block_size locks kernel_block_size=[512] with zero warnings
+    const state512 = update(base, {
+      type: 'configure',
+      changes: { ...KV_MODE_DEFAULTS.paged, realBlockSize: 512, realGqaKvHeads: 8, realHeadDim: 128 },
+    })
+    const snapMxfp512 = buildKvManagerSnapshot('paged', state512.config, 'fp8_950dt', 'packed', 'c8_mxfp')
+    const viewMxfp512 = buildMemoryAnatomyView(snapMxfp512, physId, null, 'LBNHC', 'full-attn', 'block_planar')
+    assert.equal(viewMxfp512.activeSpecView?.contentBytes, 264)
+    assert.equal(viewMxfp512.activeSpecView?.cacheMode, 'PA_NZ')
+    assert.equal(viewMxfp512.effectiveInnerOrderTag, 'HND')
+    assert.equal(viewMxfp512.isPaNzOverridesInnerOrder, true)
+    assert.equal(viewMxfp512.layoutAxes.find(a => a.axis === 'C')?.sizeLabel, '128+4+128+4=264 B')
+    assert.equal(viewMxfp512.isSplitComponentPlanes, false)
+    assert.equal(viewMxfp512.activeSpecView?.canSetContiguousTrue, false)
+    assert.equal(viewMxfp512.activeSpecView?.activePacking, 'page_local')
+    assert.deepEqual(viewMxfp512.supportedKernelBlockSizes, [512])
+    assert.equal(viewMxfp512.constraints.filter(c => c.severity === 'warning').length, 0)
+
+    // C8_MXFP at 1024-token block_size under LB* splits into 2 × 512-token kernel blocks
+    const state1024 = update(base, {
+      type: 'configure',
+      changes: { ...KV_MODE_DEFAULTS.paged, realBlockSize: 1024, realGqaKvHeads: 8, realHeadDim: 128 },
+    })
+    const snapMxfp1024 = buildKvManagerSnapshot('paged', state1024.config, 'fp8_950dt', 'packed', 'c8_mxfp')
+    const viewMxfp1024 = buildMemoryAnatomyView(snapMxfp1024, physId, null, 'LBHNC', 'full-attn', null)
+    assert.deepEqual(viewMxfp1024.supportedKernelBlockSizes, [512])
+    assert.equal(viewMxfp1024.subBlocksPerLogicalPage, 2)
+
+    // C8_MXFP constraint warnings when block_size < 512 or head_size % 64 !== 0
+    const badMxfpState = update(base, {
+      type: 'configure',
+      changes: { ...KV_MODE_DEFAULTS.paged, realBlockSize: 128, realGqaKvHeads: 8, realHeadDim: 96 },
+    })
+    const badMxfpSnap = buildKvManagerSnapshot('paged', badMxfpState.config, 'fp8_950dt', 'packed', 'c8_mxfp')
+    const badMxfpView = buildMemoryAnatomyView(badMxfpSnap, physId, null, 'LBHNC', 'full-attn', null)
+    const badMxfpIds = badMxfpView.constraints.filter(c => c.severity === 'warning').map(c => c.id)
+    assert.ok(badMxfpIds.includes('mxfp-block-size'))
+    assert.ok(badMxfpIds.includes('mxfp-head-dim'))
   })
 })
