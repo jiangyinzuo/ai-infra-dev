@@ -115,6 +115,29 @@ HiSparse的HotPage、ResidentPage等是从`HiSparseLayout.resolve_specs`定义�
         󰌗 object
 ```
 
+**NOTE:** 注意Layout规划，减少内部碎片。参考[Kimi-K3.1优化Layout](https://github.com/vllm-project/vllm-ascend/pull/28665)
+
+### NPU Worker初始化：绑定KVCache Views
+
+源头是这个函数
+```python
+class AscendHiSparseBackend(HiSparseBackend):
+    def prepare_kv_cache_views(
+        self,
+        kv_cache_config: KVCacheConfig,
+        kv_caches: dict[str, Any],
+        forward_context: dict[str, Any],
+    ) -> None:
+```
+
+但有很多方法加入到了binding.py。这个文件的抽象可能不是很好，未来可以重构。
+
+vllm_ascend/hisparse/binding.py
+
+### Attention桥接
+
+### 底层算子适配
+
 ## PD分离
 
 参考PR
