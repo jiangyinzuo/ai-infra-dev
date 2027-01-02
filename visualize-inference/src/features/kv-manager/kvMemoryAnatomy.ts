@@ -383,7 +383,7 @@ function buildSlabSegments(
         label:
           inspected.state === 'null'
             ? 'Null Block #0（全0，不存元数据）'
-            : '空闲物理 Slab（可分给任意 KVCacheGroup）',
+            : '空闲物理 Block（可分给任意 KVCacheGroup）',
         detail:
           inspected.state === 'null'
             ? `全 0x00（${formatByteSize(strideBytes)}）：推理时给空位读 0 防越界；warmup / graph capture 时把假请求 KV 写进这里，跑完清 0`
@@ -538,7 +538,7 @@ function buildMultiSpecLayoutAxes(
         ...ax,
         detailTip: isPackedSlab
           ? `B (packed pages): ${specViews.length} 页/Slab, page_stride = ${formatByteSize(Math.round(strideBytes / specViews.length))}\n${viewsBreakdown}`
-          : `B (num_blocks), ${ax.sizeLabel}\n共享 block_stride = ${formatByteSize(strideBytes)}（${specViews.length} 个 KVCacheTensor 视图共享同一 Slab 步长）\n${viewsBreakdown}`,
+          : `B (num_blocks), ${ax.sizeLabel}\n共享 block_stride = ${formatByteSize(strideBytes)}（${specViews.length} 个 KVCacheTensor 视图共享同一 Block 步长）\n${viewsBreakdown}`,
       }
     }
     if (ax.axis === 'L') {
@@ -668,7 +668,7 @@ function buildAddressSummary(args: {
   const { activeLayout, specViews, activeSpecView, inspectedBlockId, blockCount, layerStrideBytes, blockStrideBytes } =
     args
   if (activeLayout.isBlockOutermost) {
-    const addressFormula = `addr(layer l, slab b) = aligned_base + offset + b × block_stride + l × layer_stride  [${activeLayout.name}]`
+    const addressFormula = `addr(layer l, block b) = aligned_base + offset + b × block_stride + l × layer_stride  [${activeLayout.name}]`
     const addressNumeric =
       specViews.length > 1
         ? specViews
@@ -677,7 +677,7 @@ function buildAddressSummary(args: {
                 `${v.label}: offset=${formatByteSize(v.offsetBytes)}, layer_stride=${formatByteSize(v.layerStrideBytes)}, block_stride=${formatByteSize(v.blockStrideBytes)}`,
             )
             .join('\n')
-        : `Slab #${inspectedBlockId}: base + ${inspectedBlockId} × ${formatByteSize(blockStrideBytes)} = base + ${formatByteSize(inspectedBlockId * blockStrideBytes)}（layer_stride = ${formatByteSize(layerStrideBytes)}）`
+        : `Block #${inspectedBlockId}: base + ${inspectedBlockId} × ${formatByteSize(blockStrideBytes)} = base + ${formatByteSize(inspectedBlockId * blockStrideBytes)}（layer_stride = ${formatByteSize(layerStrideBytes)}）`
     return { addressFormula, addressNumeric }
   }
   return {

@@ -183,7 +183,7 @@ export function KvFlowCardHeader({ globalSummary }: { globalSummary: string }) {
     <div className={kvShared.cardHead}>
       <div className={styles.cardTitleGroup}>
         <h2 id="kv-flow-title">
-          KVCache 内存管理：Logical Block → BlockTable → BlockPool / Physical Block (Slab) → Kernel Block
+          KVCache 内存管理：Logical Block → BlockTable → BlockPool / Physical Block → Kernel Block
         </h2>
         <span className={styles.activeConfigChip}>{globalSummary}</span>
       </div>

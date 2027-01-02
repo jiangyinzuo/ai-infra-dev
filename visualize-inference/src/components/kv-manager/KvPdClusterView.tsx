@@ -134,7 +134,7 @@ export function KvPdClusterView({
           />
         </div>
         <div className={styles.pdNodePoolZone}>
-          <div className={kvShared.colTitle}>BlockPool &amp; Physical Block / Slab（P 端物理池）</div>
+          <div className={kvShared.colTitle}>BlockPool &amp; Physical Block（P 端物理池）</div>
           <PoolInstancePanel
             mode={pMode}
             snap={pSnap}
@@ -205,7 +205,7 @@ export function KvPdClusterView({
           />
         </div>
         <div className={styles.pdNodePoolZone}>
-          <div className={kvShared.colTitle}>BlockPool &amp; Physical Block / Slab（D 端物理池）</div>
+          <div className={kvShared.colTitle}>BlockPool &amp; Physical Block（D 端物理池）</div>
           <PoolInstancePanel
             mode={dMode}
             snap={dSnap}

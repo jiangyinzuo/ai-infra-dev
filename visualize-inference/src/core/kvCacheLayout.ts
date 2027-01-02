@@ -74,7 +74,7 @@ export const ALL_KV_CACHE_LAYOUTS: readonly KVCacheLayoutSpec[] = [
     isBlockCompact: true,
     isBlockOutermost: true,
     innerOrderTag: 'NHD',
-    brief: '按块（Slab）最外层 + NHD；当 H=1（MLA/C8 Indexer）时与 BLHNC 字节等价',
+    brief: '按块最外层 + NHD；当 H=1（MLA/C8 Indexer）时与 BLHNC 字节等价',
   },
   {
     name: 'BHLNC',

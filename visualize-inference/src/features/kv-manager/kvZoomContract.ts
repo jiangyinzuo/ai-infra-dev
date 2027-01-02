@@ -466,7 +466,7 @@ function buildUnifiedPoolZoomEdges(args: {
       stage: 'pool_to_slab',
       fromAnchor: `${anchorPrefix}slab-${selectedPhysId}`,
       toAnchor: 'slab-zoom-box',
-      fromLabel: `${isBlockOuter ? 'Slab' : 'Block'} #${selectedPhysId}`,
+      fromLabel: `${anatomy.isPackedSlab ? 'Slab' : 'Block'} #${selectedPhysId}`,
       toLabel: 'SlabZoomBox',
       sourceBytes: unitSourceBytes,
       targetBytes: unitTargetBytes,

@@ -310,9 +310,7 @@ function UnifiedPoolCell({
       title={blk.state === 'null' ? NULL_BLOCK_TITLE : undefined}
     >
       {wtBadge && <em className={`${styles.physWtRibbon} ${styles[`wtBg_${wtBadge.tone}`]}`}>{wtBadge.label}</em>}
-      <b>
-        {isBlockOuter ? 'Slab' : 'Block'} #{blk.blockId}
-      </b>
+      <b>Block #{blk.blockId}</b>
       <span className={styles.physGroup} style={{ color: blk.groupId ? gColor : '#94a3b8' }}>
         {groupLabel}
       </span>

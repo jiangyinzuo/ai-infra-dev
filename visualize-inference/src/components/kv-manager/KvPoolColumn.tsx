@@ -121,7 +121,7 @@ function ContiguousComponentsStrip({
         tip={
           'contiguous_cache_components（同层多组件拆分开关）\n' +
           'True：整层按组件拆为独立连续平面\n' +
-          'False：组件合装在每个 Block / Slab 内部\n' +
+          'False：组件合装在每个 Block 内部\n' +
           '- GQA：Key, Value（INT8 C8 与 C8_MXFP 为页内 PA_NZ packet，不拆平面）\n' +
           '- MLA：NoPE, RoPE（C8 / TQ4 为逐 token 密排行，不拆平面）\n' +
           '- Indexer：Key, Scale'
@@ -145,7 +145,7 @@ function ContiguousComponentsStrip({
           label="False"
           active={!sv.contiguousComponents}
           disabledReason={falseDisabled}
-          tip="contiguous_cache_components=False：组件合装在统一 Block / Slab 池内"
+          tip="contiguous_cache_components=False：组件合装在统一 Block 池内"
           onSelect={() => {
             onClearReject()
             const firstIntra = sv.intraBlockChoices.find(item => item.allowed)
@@ -386,12 +386,12 @@ function resolveDefaultHostSubNote(snap: KvManagerSnapshot): string | null {
 }
 
 function resolveHbmPoolTitle(snap: KvManagerSnapshot, isBlockOuter: boolean): string {
-  const outerTag = isBlockOuter ? 'B 外层，1 Slab 跨本卡全层' : 'L 外层，每层独立连续块'
+  const outerTag = isBlockOuter ? 'B 外层，1 Block 跨本卡全层' : 'L 外层，每层独立连续块'
   if (snap.workerSlice.worldSize > 1 || snap.workerSlice.parallel.dcpSize > 1) {
     return `Worker #${snap.workerSlice.globalRank} 本地独立 HBM：kv_caches（${outerTag}）`
   }
   return isBlockOuter
-    ? 'NPU 本地 HBM：kv_caches（B 外层，1 Slab 跨全层）'
+    ? 'NPU 本地 HBM：kv_caches（B 外层，1 Block 跨全层）'
     : 'NPU 本地 HBM：kv_caches（L 外层，每层独立连续块）'
 }
 
@@ -595,7 +595,7 @@ export function PoolInstancePanel({
 export function KvPoolColumn(props: PoolPanelProps) {
   return (
     <div className={kvShared.column}>
-      <div className={kvShared.colTitle}>BlockPool &amp; Physical Block / Slab（物理池）</div>
+      <div className={kvShared.colTitle}>BlockPool &amp; Physical Block（物理池）</div>
       <PoolInstancePanel {...props} />
     </div>
   )

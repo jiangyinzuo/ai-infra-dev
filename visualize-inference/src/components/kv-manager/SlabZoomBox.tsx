@@ -492,7 +492,7 @@ export function SlabZoomBox({
   const isBlockOuter = activeLayout.isBlockOutermost
   const isMultiSpec = specViews.length > 1
   const accent = !isBlockOuter && activeSpecView ? activeSpecView.color : anatomy.inspectedGroupColor
-  const unitLabel = isBlockOuter ? `Slab #${anatomy.inspectedBlockId}` : `Block #${anatomy.inspectedBlockId}`
+  const unitLabel = anatomy.isPackedSlab ? `Slab #${anatomy.inspectedBlockId}` : `Block #${anatomy.inspectedBlockId}`
   const kernelBlockBytes = activeSpecView?.pageBytes ?? anatomy.layoutBlockStrideBytes
   const unitBytes = isBlockOuter
     ? anatomy.strideBytes
