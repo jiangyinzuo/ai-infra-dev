@@ -163,7 +163,7 @@ function resolveRegionSlotGeometry(
     return { heads, fullN: slots, kernelN: slots }
   }
   if (isFlashKpool) {
-    const fullN = Math.max(1, Math.round(region.layerBytes / 132))
+    const fullN = snap.compressedRowsPerBlock ?? Math.max(1, Math.ceil(groupLogicalBlockSize / snap.csaCompressRatio))
     return { heads, fullN, kernelN: Math.max(1, Math.round(fullN / subBlocksPerLogicalPage)) }
   }
   if (isHiSparseKpool) {
@@ -224,6 +224,8 @@ function buildSpecViews(args: {
     const { parts, scaleAlignmentBytes } = buildPartsForKind({ kind, heads, tokenSlots: kernelN, contentBytes, snap })
     const { choices, activePacking } = buildPackingChoices({
       kind,
+      mode: snap.mode,
+      regionId: region.id,
       layout: activeLayout,
       isHiSparseMode,
       hasPad: inspectedCol.padBytes > 0,
@@ -494,19 +496,34 @@ function buildKernelBlocks(args: {
   return items
 }
 
+function shortSpecAxisTag(v: SpecViewDetail): string {
+  if (v.id.includes('indexer') || v.id === 'flash-kpool') return 'Indexer'
+  if (v.id.includes('mla')) return 'MLA'
+  return v.label
+}
+
+function formatNSlotsLabel(v: SpecViewDetail, mode: KvManagerSnapshot['mode']): string {
+  if (v.id.startsWith('kda-state')) return `${v.tokenSlots} state`
+  if (v.id === 'flash-kpool' || (mode === 'hisparse' && v.id === 'indexer')) {
+    return `${v.tokenSlots} states`
+  }
+  return `${v.tokenSlots} tokens`
+}
+
 function buildMultiSpecLayoutAxes(
   baseAxes: LayoutAxisDetail[],
   specViews: SpecViewDetail[],
+  mode: KvManagerSnapshot['mode'],
   strideBytes: number,
   isPackedSlab: boolean,
 ): LayoutAxisDetail[] {
-  const uniqueN = [...new Set(specViews.map(v => v.tokenSlots))]
+  const uniqueN = [...new Set(specViews.map(v => formatNSlotsLabel(v, mode)))]
   const uniqueH = [...new Set(specViews.map(v => v.heads))]
   const uniqueC = [...new Set(specViews.map(v => v.contentBytes))]
   const viewsBreakdown = specViews
     .map(
       v =>
-        `• ${v.label}: L=${v.layers} 层, N=${v.tokenSlots} 槽, H=${v.heads} 头, C=${v.contentBytes} B, offset=${formatByteSize(v.offsetBytes)}, layer_stride=${formatByteSize(v.layerStrideBytes)}`,
+        `• ${v.label}: L=${v.layers} 层, N=${formatNSlotsLabel(v, mode)}, H=${v.heads} 头, C=${v.contentBytes} B, offset=${formatByteSize(v.offsetBytes)}, layer_stride=${formatByteSize(v.layerStrideBytes)}`,
     )
     .join('\n')
 
@@ -523,27 +540,41 @@ function buildMultiSpecLayoutAxes(
       return {
         ...ax,
         sizeLabel: isPackedSlab
-          ? `${specViews[0].layers} 层 × ${specViews.length} 页`
-          : `${specViews.map(v => v.layers).join('+')} 层`,
+          ? `${specViews[0].layers}层 × ${specViews.length}页`
+          : specViews.map(v => `${v.layers}层${shortSpecAxisTag(v)}`).join(' + '),
         detailTip: isPackedSlab
           ? `L (每个打包原生页包含 ${specViews[0].layers} 层，Slab 内共装 ${specViews.length} 页)\n${viewsBreakdown}`
           : `L (多视图独立层数，不拼成单一矩形张量)\n${viewsBreakdown}`,
       }
     }
     if (ax.axis === 'N' && uniqueN.length > 1) {
-      return { ...ax, sizeLabel: `${uniqueN.join('/')} 槽`, detailTip: `N (多视图各自页槽数)\n${viewsBreakdown}` }
+      const sizeLines = specViews.map(v => `${shortSpecAxisTag(v)}: ${formatNSlotsLabel(v, mode)}`)
+      return {
+        ...ax,
+        sizeLabel: sizeLines.join('\n'),
+        sizeLines,
+        detailTip: `N (多视图各自页长)\n${viewsBreakdown}`,
+      }
     }
     if (ax.axis === 'H' && uniqueH.length > 1) {
       return { ...ax, sizeLabel: `${uniqueH.join('/')} 头`, detailTip: `H (多视图各自头数)\n${viewsBreakdown}` }
     }
     if (ax.axis === 'C') {
       const cFormulas = specViews.map(v => `• ${v.label} (${v.contentBytes} B):\n${v.contentFormulaTip}`).join('\n')
+      if (uniqueC.length > 1) {
+        const sizeLines = specViews.map(
+          v => `${shortSpecAxisTag(v)}: ${v.contentFormulaInline.replace(/\s+/g, '')}`,
+        )
+        return {
+          ...ax,
+          sizeLabel: sizeLines.join('\n'),
+          sizeLines,
+          detailTip: `C (独立 KVCacheTensor 视图行宽计算)\n${cFormulas}`,
+        }
+      }
       return {
         ...ax,
-        sizeLabel:
-          uniqueC.length > 1
-            ? specViews.map(v => v.contentFormulaInline).join(' / ')
-            : specViews[0].contentFormulaInline,
+        sizeLabel: specViews[0].contentFormulaInline,
         detailTip: `C (独立 KVCacheTensor 视图行宽计算)\n${cFormulas}`,
       }
     }
@@ -703,12 +734,13 @@ function buildFreeQueueSummary(snap: KvManagerSnapshot): MemoryAnatomyView['free
 
 function decorateSingleSpecLayoutAxes(args: {
   axes: LayoutAxisDetail[]
+  mode: KvManagerSnapshot['mode']
   activeLayout: KVCacheLayoutSpec
   activeSpecView: SpecViewDetail | null
   isPaNzView: boolean
   isPaNzOverridesInnerOrder: boolean
 }): LayoutAxisDetail[] {
-  const { axes, activeLayout, activeSpecView, isPaNzView, isPaNzOverridesInnerOrder } = args
+  const { axes, mode, activeLayout, activeSpecView, isPaNzView, isPaNzOverridesInnerOrder } = args
   return axes.map(ax => {
     if (ax.axis === 'C' && activeSpecView) {
       return {
@@ -717,14 +749,20 @@ function decorateSingleSpecLayoutAxes(args: {
         detailTip: `C (content_bytes), stride = 1 B\n${activeSpecView.contentFormulaTip}`,
       }
     }
+    const nextSizeLabel =
+      ax.axis === 'N' && activeSpecView ? formatNSlotsLabel(activeSpecView, mode) : ax.sizeLabel
     if (isPaNzView && (ax.axis === 'H' || ax.axis === 'N')) {
       const overrideNote = isPaNzOverridesInnerOrder
         ? `\n外层池配置为 ${activeLayout.name}（NHD），但 PA_NZ 在 get_runtime_shapes_and_dtypes 中执行 del layout，块内物理固定为 H 外层 [H, D/32, N, 32]`
         : '\nPA_NZ packet 块内物理固定为 H 外层 [H, D/32, N, 32]'
       return {
         ...ax,
-        detailTip: `${ax.axis} (${ax.name}), ${ax.sizeLabel}\nstride = ${formatByteSize(ax.strideBytes)}${overrideNote}`,
+        sizeLabel: nextSizeLabel,
+        detailTip: `${ax.axis} (${ax.name}), ${nextSizeLabel}\nstride = ${formatByteSize(ax.strideBytes)}${overrideNote}`,
       }
+    }
+    if (nextSizeLabel !== ax.sizeLabel) {
+      return { ...ax, sizeLabel: nextSizeLabel }
     }
     return ax
   })
@@ -852,9 +890,10 @@ export function buildMemoryAnatomyView(
   const axisResult = computeLayoutAxisDetails(axisLayoutSpec, { ...dims5D, sharedSlabStrideBytes: strideBytes })
   const layoutAxes =
     activeLayout.isBlockOutermost && specViews.length > 1
-      ? buildMultiSpecLayoutAxes(axisResult.axes, specViews, strideBytes, isPackedSlab)
+      ? buildMultiSpecLayoutAxes(axisResult.axes, specViews, snap.mode, strideBytes, isPackedSlab)
       : decorateSingleSpecLayoutAxes({
           axes: axisResult.axes,
+          mode: snap.mode,
           activeLayout,
           activeSpecView,
           isPaNzView,

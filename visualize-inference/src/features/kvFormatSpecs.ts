@@ -1,5 +1,10 @@
 import type { KVCacheLayoutSpec } from '../core/kvCacheLayout.ts'
-import { formatByteSize, type KvManagerSnapshot } from './kvManagerModel.ts'
+import {
+  INDEXER_FORMAT_SPECS,
+  formatByteSize,
+  type KvManagerMode,
+  type KvManagerSnapshot,
+} from './kvManagerModel.ts'
 
 export type ComponentPackingId = 'block_planar' | 'page_local' | 'token_interleaved'
 
@@ -99,6 +104,7 @@ export interface SpecViewDetail {
 
 type SpecComponentKind =
   | 'indexer_quant'
+  | 'indexer_c4'
   | 'indexer_bf16'
   | 'c8_main_rope'
   | 'c8_main_nope'
@@ -128,7 +134,9 @@ export function classifyRegionKind(
   if (region.id.startsWith('kda-state')) return 'kda_state'
   if (region.id === 'kpool-tail') return 'tail_ring'
   if (region.id === 'glm53-indexer' || region.id === 'flash-kpool' || region.id.startsWith('indexer')) {
-    return contentBytes === 256 ? 'indexer_bf16' : 'indexer_quant'
+    if (snap.indexerFormat === 'bf16' || contentBytes === 256) return 'indexer_bf16'
+    if (snap.indexerFormat === 'mxfp4_e8m0' || contentBytes === 68) return 'indexer_c4'
+    return 'indexer_quant'
   }
   if (contentBytes === 386) return 'tq4_main_rope'
   if (contentBytes === 258) return 'tq4_main_nope'
@@ -415,8 +423,10 @@ function buildSingleComponentPart(
           ? `HIF8 (${contentBytes} B)`
           : `${snap.dtype.toUpperCase()} (${contentBytes} B)`
   const label = kind === 'tail_ring' ? 'Tail Ring' : kind === 'indexer_bf16' ? 'Key（未量化）' : 'NoPE Latent'
+  const scaleAlignmentBytes =
+    kind === 'indexer_bf16' ? INDEXER_FORMAT_SPECS.bf16.scaleAlignBytes : isHif8Nope ? 1 : 4
   return {
-    scaleAlignmentBytes: isHif8Nope ? 1 : 4,
+    scaleAlignmentBytes,
     parts: [
       {
         id: 'single',
@@ -433,6 +443,75 @@ function buildSingleComponentPart(
   }
 }
 
+function buildIndexerQuantParts(
+  kind: 'indexer_quant' | 'indexer_c4',
+  slots: number,
+  contentBytes: number,
+  snap: KvManagerSnapshot,
+): { parts: ComponentPart[]; scaleAlignmentBytes: number } {
+  if (kind === 'indexer_c4') {
+    const spec = INDEXER_FORMAT_SPECS.mxfp4_e8m0
+    return {
+      scaleAlignmentBytes: spec.scaleAlignBytes,
+      parts: [
+        {
+          id: 'key',
+          label: 'Key',
+          dtypeLabel: 'FP4x2 (64 B)',
+          rowBytes: spec.keyBytes,
+          pageBytes: slots * spec.keyBytes,
+          color: '#2d62c6',
+          tip:
+            `索引键（cache_sparse_li_c4=True，indexer.py:331,421）：\n` +
+            `index_head_dim = 128 按 FP4x2 uint8 打包为 head_dim / 2 = 64 B/token，整页共 ${formatByteSize(slots * spec.keyBytes)}；仅 A5 硬件支持，HiSparse 不支持 C4`,
+        },
+        {
+          id: 'scale',
+          label: 'Scale',
+          dtypeLabel: '4×E8M0 [2, 2] (4 B)',
+          rowBytes: spec.scaleBytes,
+          pageBytes: slots * spec.scaleBytes,
+          color: '#2d62c6',
+          tip:
+            `量化 Scale（indexer.py:331 & attn_utils.py:1657）：\n` +
+            `每 token 4×E8M0 共 4 B（每 32 维 1 个 E8M0，重排为 [..., 2, 2]），整页共 ${formatByteSize(slots * spec.scaleBytes)}；cache_sparse_li_c4=True 仅 A5 支持，HiSparse (hisparse/binding.py:289) 不支持 C4`,
+        },
+      ],
+    }
+  }
+
+  const isInt8 = snap.indexerFormat === 'int8_fp16' || contentBytes === INDEXER_FORMAT_SPECS.int8_fp16.rowBytes
+  const spec = isInt8 ? INDEXER_FORMAT_SPECS.int8_fp16 : INDEXER_FORMAT_SPECS.fp8_fp32
+  return {
+    scaleAlignmentBytes: spec.scaleAlignBytes,
+    parts: [
+      {
+        id: 'key',
+        label: 'Key',
+        dtypeLabel: `${spec.keyDtypeLabel} (${spec.keyBytes} B)`,
+        rowBytes: spec.keyBytes,
+        pageBytes: slots * spec.keyBytes,
+        color: '#2d62c6',
+        tip: `索引键：index_head_dim = 128，每 token 占 ${spec.keyBytes} B（${spec.keyDtypeLabel}），整页共 ${formatByteSize(slots * spec.keyBytes)}`,
+      },
+      {
+        id: 'scale',
+        label: 'Scale',
+        dtypeLabel: `${spec.scaleDtypeLabel} (${spec.scaleBytes} B)`,
+        rowBytes: spec.scaleBytes,
+        pageBytes: slots * spec.scaleBytes,
+        color: '#2d62c6',
+        tip:
+          `量化 Scale：每 token 1 个 ${spec.scaleDtypeLabel}（${spec.scaleBytes} B），整页共 ${formatByteSize(slots * spec.scaleBytes)}\n` +
+          'vllm_ascend Indexer 合法格式（indexer.py, hisparse/binding.py）：\n' +
+          '• A5 / 950DT FP8+FP32: 128 B Key + 4 B FP32 Scale (132 B)\n' +
+          '• A2 / A3 INT8+FP16: 128 B Key + 2 B FP16 Scale (130 B)\n' +
+          '• A5 MXFP4+E8M0: 64 B FP4x2 Key + 4 B 4×E8M0 Scale (68 B，非 HiSparse)',
+      },
+    ],
+  }
+}
+
 export function buildPartsForKind(args: {
   kind: SpecComponentKind
   heads: number
@@ -443,39 +522,8 @@ export function buildPartsForKind(args: {
   const { kind, heads, tokenSlots, contentBytes, snap } = args
   const slots = Math.max(1, heads * tokenSlots)
 
-  if (kind === 'indexer_quant') {
-    const isInt8 = contentBytes === 130
-    const scaleRow = isInt8 ? 2 : 4
-    const keyDtype = isInt8 ? 'INT8' : 'FP8 E4M3'
-    const scaleDtype = isInt8 ? 'FP16' : 'FP32'
-    return {
-      scaleAlignmentBytes: scaleRow,
-      parts: [
-        {
-          id: 'key',
-          label: 'Key',
-          dtypeLabel: `${keyDtype} (128 B)`,
-          rowBytes: 128,
-          pageBytes: slots * 128,
-          color: '#2d62c6',
-          tip: `索引键：index_head_dim = 128，每 token 占 128 B（${keyDtype}），整页共 ${formatByteSize(slots * 128)}`,
-        },
-        {
-          id: 'scale',
-          label: 'Scale',
-          dtypeLabel: `${scaleDtype} (${scaleRow} B)`,
-          rowBytes: scaleRow,
-          pageBytes: slots * scaleRow,
-          color: '#2d62c6',
-          tip:
-            `量化 Scale：每 token 1 个 ${scaleDtype}（${scaleRow} B），整页共 ${formatByteSize(slots * scaleRow)}\n` +
-            'vllm_ascend/hisparse/binding.py::_validate_indexer_spec 合法组合：\n' +
-            '• 950DT FP8: 128 B Key + 4 B FP32 Scale (132 B)\n' +
-            '• A3 INT8: 128 B Key + 2 B FP16 Scale (130 B)\n' +
-            '• MXFP8: 128 B Key + 4×1 B E8M0 Scale (132 B, 每 32 维 1 个)',
-        },
-      ],
-    }
+  if (kind === 'indexer_quant' || kind === 'indexer_c4') {
+    return buildIndexerQuantParts(kind, slots, contentBytes, snap)
   }
 
   if (
@@ -530,6 +578,8 @@ function getBlockPlanarDisableReason(
   layout: KVCacheLayoutSpec,
   isHiSparseMode: boolean,
   hasPad: boolean,
+  mode: KvManagerMode,
+  regionId: string,
 ): string | null {
   if (kind === 'tq4_main_rope' || kind === 'tq4_main_nope') {
     return 'TurboQuant 4-bit 主缓存须按 Token 打包成 386 B / 258 B 密排行（get_tq_fused_slot_bytes），不拆跨块平面'
@@ -545,6 +595,12 @@ function getBlockPlanarDisableReason(
   }
   if (kind === 'kda_state') {
     return 'MambaSpec / KDA 按每物理块内分段保存 (recurrent_state, conv_state)，不使用跨块平面'
+  }
+  if (regionId === 'flash-kpool') {
+    return 'AscendIndexerKPoolBackend (indexer_kpool.py) 不支持 contiguous_cache_components=True，KPool Indexer 始终按单页 page_local 分段存放 (Key, Scale)'
+  }
+  if (mode === 'kimi_k31') {
+    return 'paired_sfa_cache.py:139-144 将 Kimi K3.1 的 MLA 与 Indexer 均强制设为 contiguous_cache_components=False，不使用跨块连续平面'
   }
   if (isHiSparseMode) {
     return 'HiSparse 设备池采用 BL* 共享 Slab 与 _quantized_indexer_views，禁止跨块连续平面'
@@ -575,7 +631,7 @@ function getPageLocalDisableReason(kind: SpecComponentKind, layout: KVCacheLayou
 }
 
 function getTokenInterleavedDisableReason(kind: SpecComponentKind): string | null {
-  if (kind === 'indexer_quant') {
+  if (kind === 'indexer_quant' || kind === 'indexer_c4') {
     return 'Ascend npu_lightning_indexer 与 store_indexer_key_scale 接收分离的 (key, key_scale) 视图，不支持逐 Token 交错 [K0 S0 | K1 S1]'
   }
   if (kind === 'kda_state') {
@@ -641,16 +697,18 @@ function pickDefaultPacking(
 
 export function buildPackingChoices(args: {
   kind: SpecComponentKind
+  mode: KvManagerMode
+  regionId: string
   layout: KVCacheLayoutSpec
   isHiSparseMode: boolean
   hasPad: boolean
   requestedPacking: ComponentPackingId | null
 }): { choices: ComponentPackingChoice[]; activePacking: ComponentPackingId } {
-  const { kind, layout, isHiSparseMode, hasPad, requestedPacking } = args
+  const { kind, mode, regionId, layout, isHiSparseMode, hasPad, requestedPacking } = args
   const isOpaqueRowPacked =
     kind === 'c8_main_rope' || kind === 'c8_main_nope' || kind === 'tq4_main_rope' || kind === 'tq4_main_nope'
 
-  const blockPlanarReason = getBlockPlanarDisableReason(kind, layout, isHiSparseMode, hasPad)
+  const blockPlanarReason = getBlockPlanarDisableReason(kind, layout, isHiSparseMode, hasPad, mode, regionId)
   const pageLocalReason = getPageLocalDisableReason(kind, layout)
   const tokenInterleavedReason = getTokenInterleavedDisableReason(kind)
 
@@ -741,6 +799,13 @@ const STATIC_CONTENT_FORMULAS: Partial<Record<SpecComponentKind, { inline: strin
       '  = 512 × 1 + 64 × 1\n' +
       '  = 512 (HIF8 NoPE) + 64 (HIF8 RoPE) = 576 B',
   },
+  indexer_c4: {
+    inline: '64+4=68 B',
+    tip:
+      'C = index_head_dim / 2 (FP4x2 uint8 Key) + 4 (4×E8M0 Scale [..., 2, 2])\n' +
+      '  = 128 / 2 + 4\n' +
+      '  = 64 (FP4x2 Key) + 4 (4×E8M0 Scale) = 68 B',
+  },
   indexer_bf16: {
     inline: '128×2=256 B',
     tip: 'C = index_head_dim × 2 = 128 × 2 = 256 B (BF16 Key, scale_dim = 0)',
@@ -826,16 +891,14 @@ export function describeContentBytesFormula(args: {
     }
   }
   if (kind === 'indexer_quant') {
-    const isInt8 = contentBytes === 130
-    const scaleBytes = isInt8 ? 2 : 4
-    const keyDtype = isInt8 ? 'INT8' : 'FP8'
-    const scaleDtype = isInt8 ? 'FP16' : 'FP32'
+    const isInt8 = snap.indexerFormat === 'int8_fp16' || contentBytes === INDEXER_FORMAT_SPECS.int8_fp16.rowBytes
+    const spec = isInt8 ? INDEXER_FORMAT_SPECS.int8_fp16 : INDEXER_FORMAT_SPECS.fp8_fp32
     return {
-      inline: `128+${scaleBytes}=${contentBytes} B`,
+      inline: `${spec.keyBytes}+${spec.scaleBytes}=${spec.rowBytes} B`,
       tip:
         `C = index_head_dim × 1 + scale_bytes\n` +
-        `  = 128 × 1 + ${scaleBytes}\n` +
-        `  = 128 (${keyDtype} Key) + ${scaleBytes} (${scaleDtype} Scale) = ${contentBytes} B`,
+        `  = ${spec.keyBytes} × 1 + ${spec.scaleBytes}\n` +
+        `  = ${spec.keyBytes} (${spec.keyDtypeLabel} Key) + ${spec.scaleBytes} (${spec.scaleDtypeLabel} Scale) = ${spec.rowBytes} B`,
     }
   }
   return describeGqaOrKdaContentFormula(
@@ -1185,17 +1248,36 @@ export function evaluateKvConstraints(args: {
   if (snap.mode === 'paged' && snap.mainKvFormat === 'int8_c8') {
     return evaluateInt8QfaConstraints(snap, activeLayout, groupLogicalBlockSize)
   }
+  const items: KvConstraintItem[] = []
   if (activeSpecView && FUSED_MLA_ROW_BYTES.has(activeSpecView.contentBytes)) {
-    return [
-      {
-        id: 'mla-fused-row',
-        severity: 'info',
-        label: '动态量化行锁定 token_interleaved，禁用跨块平面',
-        detail:
-          'C8 (656 / 528 B) 与 TQ4 (386 / 258 B) 将 NoPE, RoPE, Scale 焊成单 token 连续行，支持稀疏 Gather 与 Host→NPU 单次连续搬运',
-        sourceRef: 'hisparse/c8.py / attention/utils.py',
-      },
-    ]
+    items.push({
+      id: 'mla-fused-row',
+      severity: 'info',
+      label: '动态量化行锁定 token_interleaved，禁用跨块平面',
+      detail:
+        'C8 (656 / 528 B) 与 TQ4 (386 / 258 B) 将 NoPE, RoPE, Scale 焊成单 token 连续行，支持稀疏 Gather 与 Host→NPU 单次连续搬运',
+      sourceRef: 'hisparse/c8.py / attention/utils.py',
+    })
   }
-  return []
+  if (snap.indexerFormat === 'mxfp4_e8m0') {
+    items.push({
+      id: 'indexer-c4-a5-only',
+      severity: 'info',
+      label: 'MXFP4 Indexer 仅支持 A5，Scale 重排 [..., 2, 2]，HiSparse 禁用 C4',
+      detail:
+        'cache_sparse_li_c4=True 将 128 维 Key 打包为 64 B FP4x2 (uint8)，附带 4×E8M0 Scale [..., 2, 2]（共 68 B/token）；仅 A5 硬件支持，HiSparse 在 hisparse/binding.py:289 显式拒绝 C4 Indexer',
+      sourceRef: 'indexer.py:331,421 / attn_utils.py:1657 / hisparse/binding.py:289',
+    })
+  }
+  if (snap.mode === 'kimi_k31_hisparse' && snap.indexerFormat === 'bf16') {
+    items.push({
+      id: 'kimi-hisparse-bf16-no-pack',
+      severity: 'info',
+      label: 'BF16 Indexer 禁用 PR #28665 多页打包（回退 1 页 / Slab）',
+      detail:
+        '_can_pack_indexer 要求 cache_sparse_li_c8=True（仅 FP8+FP32 或 INT8+FP16 可多页打包）；切换为 BF16 未量化 Indexer 后固定为 1 页 / Slab',
+      sourceRef: 'vllm_ascend/hisparse/layout.py:674',
+    })
+  }
+  return items
 }

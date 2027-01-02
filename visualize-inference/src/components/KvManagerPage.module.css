@@ -472,3 +472,15 @@
 .settingsWarnBtn:hover {
   background: #fef3c7;
 }
+
+.dcpChip {
+  font-style: normal;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  color: #1e40af;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 700;
+}

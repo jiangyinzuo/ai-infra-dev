@@ -6,7 +6,9 @@ import type { ComponentPackingId } from './kvFormatSpecs.ts'
 import {
   KV_MODE_DEFAULTS,
   buildKvManagerSnapshot,
+  getModeIndexerFormats,
   getModeMainKvFormats,
+  type IndexerKvFormat,
   type KvManagerMode,
   type KvManagerSnapshot,
   type MainKvFormat,
@@ -106,6 +108,31 @@ function verifyLayoutBlockMatrix(snap: KvManagerSnapshot, layout: KVCacheLayoutN
   return total
 }
 
+function verifyModeFormatSweep(mode: KvManagerMode): number {
+  const base = preset(defaultExample)
+  const state = update(base, { type: 'configure', changes: KV_MODE_DEFAULTS[mode] })
+  const formatList: (MainKvFormat | null)[] =
+    getModeMainKvFormats(mode).length > 0 ? getModeMainKvFormats(mode).map(o => o.id) : [null]
+  const indexerFormatList: (IndexerKvFormat | null)[] =
+    getModeIndexerFormats(mode).length > 0 ? getModeIndexerFormats(mode).map(o => o.id) : [null]
+
+  let verified = 0
+  for (const fmt of formatList) {
+    const cfgForFmt =
+      mode === 'paged' && fmt === 'c8_mxfp'
+        ? update(state, { type: 'configure', changes: { realBlockSize: 512 } }).config
+        : state.config
+    const layouts = getModeLayoutPolicy(mode, fmt).allowedLayouts
+    for (const idxFmt of indexerFormatList) {
+      const snap = buildKvManagerSnapshot(mode, cfgForFmt, 'fp8_950dt', 'packed', fmt, idxFmt)
+      for (const layout of layouts) {
+        verified += verifyLayoutBlockMatrix(snap, layout, `${mode}-${fmt ?? 'def'}-${idxFmt ?? 'none'}`)
+      }
+    }
+  }
+  return verified
+}
+
 describe('kvZoomContract business-side byte conservation invariant', () => {
   it('throws immediately when any optical zoom edge violates sourceBytes === targetBytes', () => {
     const badEdge: OpticalZoomEdge = {
@@ -122,7 +149,7 @@ describe('kvZoomContract business-side byte conservation invariant', () => {
     assert.throws(() => assertOpticalZoomConservation([badEdge]), /Optical zoom byte conservation violated/)
   })
 
-  it('strictly conserves bytes across ALL modes, main_kv_formats, 5D layouts, kernel_block_sizes, packings, and Stage-3 parts', () => {
+  it('strictly conserves bytes across ALL modes, main_kv_formats, indexer_formats, 5D layouts, kernel_block_sizes, packings, and Stage-3 parts', () => {
     const modes: readonly KvManagerMode[] = [
       'paged',
       'glm53',
@@ -133,26 +160,47 @@ describe('kvZoomContract business-side byte conservation invariant', () => {
       'kimi_k31_hisparse',
     ]
     let verifiedPlans = 0
-
     for (const mode of modes) {
-      const base = preset(defaultExample)
-      const state = update(base, { type: 'configure', changes: KV_MODE_DEFAULTS[mode] })
-      const formatList: (MainKvFormat | null)[] =
-        getModeMainKvFormats(mode).length > 0 ? getModeMainKvFormats(mode).map(o => o.id) : [null]
-      for (const fmt of formatList) {
-        const cfgForFmt =
-          mode === 'paged' && fmt === 'c8_mxfp'
-            ? update(state, { type: 'configure', changes: { realBlockSize: 512 } }).config
-            : state.config
-        const snap = buildKvManagerSnapshot(mode, cfgForFmt, 'fp8_950dt', 'packed', fmt)
-        const layouts = getModeLayoutPolicy(mode, fmt).allowedLayouts
-        for (const layout of layouts) {
-          verifiedPlans += verifyLayoutBlockMatrix(snap, layout, `${mode}-${fmt ?? 'def'}`)
-        }
-      }
+      verifiedPlans += verifyModeFormatSweep(mode)
     }
 
-    assert.ok(verifiedPlans > 800, `Expected exhaustive Cartesian sweep > 800 plans, got ${verifiedPlans}`)
+    assert.ok(verifiedPlans > 2500, `Expected exhaustive Cartesian sweep > 2500 plans, got ${verifiedPlans}`)
+  })
+
+  it('renders crisp MXFP4+E8M0 Key (64 B/token) and Scale (4×E8M0 [2, 2], 4 B/token) zoom details with exact conservation', () => {
+    const base = preset(defaultExample)
+    const stGlm = update(base, { type: 'configure', changes: KV_MODE_DEFAULTS.glm53 })
+    const snap = buildKvManagerSnapshot('glm53', stGlm.config, 'fp8_950dt', 'packed', 'hif8', 'mxfp4_e8m0')
+    const physId = snap.requests[0].tables['mla-indexer'][0].physicalBlockId
+
+    for (const kbSize of [128, 16]) {
+      const anatomy = buildMemoryAnatomyView(snap, physId, kbSize, 'LBNHC', 'glm53-indexer', 'page_local')
+      const sv = anatomy.activeSpecView!
+      const keyPart = sv.parts.find(p => p.id === 'key')!
+      const scalePart = sv.parts.find(p => p.id === 'scale')!
+
+      const keyPlan = buildOpticalZoomPlan({
+        anatomy,
+        selectedPhysId: physId,
+        showComponentZoom: true,
+        activePart: keyPart,
+        revision: `c4-key-${kbSize}`,
+      })
+      assert.equal(keyPlan.partDetail!.totalBytes, kbSize * 64)
+      assert.ok(keyPlan.partDetail!.scopeLabel.includes('64 B/token'))
+      assert.ok(keyPlan.partDetail!.cells[0].sub.includes('FP4x2'))
+
+      const scalePlan = buildOpticalZoomPlan({
+        anatomy,
+        selectedPhysId: physId,
+        showComponentZoom: true,
+        activePart: scalePart,
+        revision: `c4-scale-${kbSize}`,
+      })
+      assert.equal(scalePlan.partDetail!.totalBytes, kbSize * 4)
+      assert.ok(scalePlan.partDetail!.scopeLabel.includes('4×E8M0 [2, 2]'))
+      assert.ok(scalePlan.partDetail!.cells[0].sub.includes('4×E8M0'))
+    }
   })
 
   it('conserves bytes on Qwen3-8B PA_NZ (C8_MXFP 512-token & INT8 C8 fixed-HND K_descale)', () => {

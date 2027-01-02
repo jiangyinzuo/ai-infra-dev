@@ -8,24 +8,42 @@ import {
   type KvConstraintItem,
 } from '../features/kvFormatSpecs.ts'
 import {
+  INDEXER_FORMAT_SPECS,
   KV_MODE_DEFAULTS,
   PR_28665_URL,
   buildKvManagerSnapshot,
   getModeMainKvFormats,
   type HisparseProfile,
+  type IndexerKvFormat,
   type IndexerPackMode,
   type KvManagerMode,
   type KvManagerSnapshot,
   type MainKvFormat,
 } from '../features/kvManagerModel.ts'
 import { buildMemoryAnatomyView } from '../features/kvMemoryAnatomy.ts'
+import {
+  DEFAULT_PD_CONFIG,
+  alignLayoutInnerOrder,
+  buildPdTransferBridge,
+  canPdUseMainFormatPair,
+  getDcpRankForLogicalBlock,
+  resolveEffectivePdDecodeInputs,
+  resolveEffectivePdPrefillInputs,
+  resolvePdSideModes,
+  resolvePdUiConstraints,
+  type PdBridgeSummary,
+  type PdConfig,
+  type PdFixAction,
+  type PdInspectedSide,
+} from '../features/kvPdBridge.ts'
 import { WALKTHROUGH_TOTAL_STEPS, buildWalkthroughFrame } from '../features/kvWalkthrough.ts'
 import { buildOpticalZoomPlan } from '../features/kvZoomContract.ts'
 import type { Dispatch, State } from '../state.ts'
 import { ComponentZoomBox } from './ComponentZoomBox.tsx'
 import { FormulaTip } from './FormulaTip.tsx'
 import { KvFloatingDock } from './KvFloatingDock.tsx'
-import { KvPoolColumn } from './KvPoolColumn.tsx'
+import { GlobalArchControls } from './KvPdControls.tsx'
+import { KvPdPoolColumn, KvPoolColumn } from './KvPoolColumn.tsx'
 import { KvStrideSection } from './KvStrideSection.tsx'
 import { PartDetailZoomBox } from './PartDetailZoomBox.tsx'
 import { SlabZoomBox } from './SlabZoomBox.tsx'
@@ -33,24 +51,49 @@ import { WalkthroughFlowOverlay } from './WalkthroughFlowOverlay.tsx'
 import shared from '../styles/sharedControls.module.css'
 import styles from './KvManagerPage.module.css'
 
-const MODES: readonly { id: KvManagerMode; label: string }[] = [
-  { id: 'paged', label: 'Qwen3-8B (GQA)' },
-  { id: 'glm53', label: 'GLM-5.3' },
-  { id: 'glm53_c8_hisparse', label: 'GLM-5.3 + HiSparse' },
-  { id: 'glm53_flash', label: 'GLM-5.3-Flash' },
-  { id: 'hisparse', label: 'GLM-5.3-Flash + HiSparse' },
-  { id: 'kimi_k31', label: 'Kimi K3.1' },
-  { id: 'kimi_k31_hisparse', label: 'Kimi K3.1 + HiSparse' },
+type BaseKvModel = 'paged' | 'glm53' | 'glm53_flash' | 'kimi_k31'
+
+const BASE_MODELS: readonly { id: BaseKvModel; label: string; supportsHiSparse: boolean }[] = [
+  { id: 'paged', label: 'Qwen3-8B (GQA)', supportsHiSparse: false },
+  { id: 'glm53', label: 'GLM-5.3', supportsHiSparse: true },
+  { id: 'glm53_flash', label: 'GLM-5.3-Flash', supportsHiSparse: true },
+  { id: 'kimi_k31', label: 'Kimi K3.1', supportsHiSparse: true },
 ]
 
+function resolveModeFromBaseModel(baseModel: BaseKvModel, hisparseEnabled: boolean): KvManagerMode {
+  if (!hisparseEnabled || baseModel === 'paged') return baseModel
+  if (baseModel === 'glm53') return 'glm53_c8_hisparse'
+  if (baseModel === 'glm53_flash') return 'hisparse'
+  return 'kimi_k31_hisparse'
+}
+
+function resolveGlobalPanelMetrics(baseModel: BaseKvModel, hisparseEnabled: boolean, mainKvFormat: MainKvFormat) {
+  const isPaged = baseModel === 'paged'
+  return {
+    usesKda: baseModel === 'glm53_flash' || baseModel === 'kimi_k31',
+    usesKpoolRatio: baseModel === 'glm53_flash',
+    usesIndexerCount: baseModel === 'glm53' || baseModel === 'kimi_k31',
+    minIndexerLayers: hisparseEnabled && (baseModel === 'glm53' || baseModel === 'kimi_k31') ? 1 : 0,
+    blockSizeStep: isPaged && mainKvFormat === 'c8_mxfp' ? 512 : isPaged && mainKvFormat === 'int8_c8' ? 128 : 16,
+    headDimStep: isPaged && mainKvFormat === 'c8_mxfp' ? 64 : 32,
+  }
+}
+
 function GlobalSettingsPanel({
+  baseModel,
+  hisparseEnabled,
   mode,
   config,
+  pdConfig,
+  pdBridge,
   hisparseProfile,
   indexerPackMode,
   mainKvFormat,
   warnings,
-  onSwitchMode,
+  onSwitchBaseModel,
+  onToggleHisparse,
+  onTogglePd,
+  onPatchPd,
   onUpdateInt,
   onApplyConstraintFix,
   onSelectHisparseProfile,
@@ -58,13 +101,20 @@ function GlobalSettingsPanel({
   onSelectMainKvFormat,
   onSelectDtype,
 }: {
+  baseModel: BaseKvModel
+  hisparseEnabled: boolean
   mode: KvManagerMode
   config: Config
+  pdConfig: PdConfig
+  pdBridge: PdBridgeSummary
   hisparseProfile: HisparseProfile
   indexerPackMode: IndexerPackMode
   mainKvFormat: MainKvFormat
   warnings: readonly KvConstraintItem[]
-  onSwitchMode: (next: KvManagerMode) => void
+  onSwitchBaseModel: (next: BaseKvModel) => void
+  onToggleHisparse: (next: boolean) => void
+  onTogglePd: (next: boolean) => void
+  onPatchPd: (patch: Partial<PdConfig>) => void
   onUpdateInt: (key: keyof Config, min: number, max: number, raw: number) => void
   onApplyConstraintFix: (patch: KvConstraintFixPatch) => void
   onSelectHisparseProfile: (next: HisparseProfile) => void
@@ -72,14 +122,9 @@ function GlobalSettingsPanel({
   onSelectMainKvFormat: (next: MainKvFormat) => void
   onSelectDtype: (next: 'bf16' | 'fp8') => void
 }) {
-  const usesKda = mode === 'glm53_flash' || mode === 'hisparse' || mode === 'kimi_k31' || mode === 'kimi_k31_hisparse'
-  const usesKpoolRatio = mode === 'glm53_flash' || mode === 'hisparse'
-  const usesIndexerCount =
-    mode === 'glm53' || mode === 'glm53_c8_hisparse' || mode === 'kimi_k31' || mode === 'kimi_k31_hisparse'
-  const minIndexerLayers = mode === 'glm53_c8_hisparse' || mode === 'kimi_k31_hisparse' ? 1 : 0
-  const blockSizeStep =
-    mode === 'paged' && mainKvFormat === 'c8_mxfp' ? 512 : mode === 'paged' && mainKvFormat === 'int8_c8' ? 128 : 16
-  const headDimStep = mode === 'paged' && mainKvFormat === 'c8_mxfp' ? 64 : 32
+  const modelMeta = BASE_MODELS.find(m => m.id === baseModel) ?? BASE_MODELS[1]
+  const { usesKda, usesKpoolRatio, usesIndexerCount, minIndexerLayers, blockSizeStep, headDimStep } =
+    resolveGlobalPanelMetrics(baseModel, hisparseEnabled, mainKvFormat)
   const modeFormatOptions = getModeMainKvFormats(mode)
   const profileChoices =
     mode === 'kimi_k31_hisparse'
@@ -94,14 +139,31 @@ function GlobalSettingsPanel({
 
   return (
     <>
-      <div className={shared.segSwitch} role="radiogroup" aria-label="池化模式">
-        {MODES.map(m => (
+      <div className={shared.segSwitch} role="radiogroup" aria-label="模型架构">
+        {BASE_MODELS.map(m => (
           <label key={m.id}>
-            <input type="radio" name="kv-mgr-mode" checked={mode === m.id} onChange={() => onSwitchMode(m.id)} />
+            <input
+              type="radio"
+              name="kv-mgr-mode"
+              checked={baseModel === m.id}
+              onChange={() => onSwitchBaseModel(m.id)}
+            />
             <span>{m.label}</span>
           </label>
         ))}
       </div>
+
+      <GlobalArchControls
+        modelKey={baseModel}
+        modelLabel={modelMeta.label}
+        supportsHiSparse={modelMeta.supportsHiSparse}
+        hisparseEnabled={hisparseEnabled}
+        pdConfig={pdConfig}
+        bridge={pdBridge}
+        onToggleHisparse={onToggleHisparse}
+        onTogglePd={onTogglePd}
+        onPatchPd={onPatchPd}
+      />
 
       <div className={shared.paramRow}>
         <label className={shared.numField}>
@@ -346,6 +408,7 @@ function LogicalRequestCard({
   selectedHostId,
   selectedGroupId,
   hasSelection,
+  pdDcpSize,
   onPickPhys,
 }: {
   req: KvManagerSnapshot['requests'][number]
@@ -354,6 +417,7 @@ function LogicalRequestCard({
   selectedHostId: number | null
   selectedGroupId: string | null
   hasSelection: boolean
+  pdDcpSize: number
   onPickPhys: (blockId: number) => void
 }) {
   const seqBlocks = req.tables[primaryGroupId] ?? []
@@ -396,7 +460,11 @@ function LogicalRequestCard({
               >
                 <span className={styles.cellTop}>
                   <b>逻辑块{entry.logicalIndex}</b>
-                  {entry.sharedPrefix && <em>{req.id === 'req-c' ? 'LRU命中' : '共享'}</em>}
+                  {pdDcpSize > 1 ? (
+                    <em className={styles.dcpChip}>dcp_rank={getDcpRankForLogicalBlock(entry.logicalIndex, pdDcpSize)}</em>
+                  ) : (
+                    entry.sharedPrefix && <em>{req.id === 'req-c' ? 'LRU命中' : '共享'}</em>
+                  )}
                 </span>
                 <span className={styles.cellMid}>
                   Token {entry.tokenStart}–{entry.tokenEnd - 1}
@@ -574,28 +642,163 @@ function BlockTableRequestCard({
 }
 
 function buildGlobalSummary(
+  baseModel: BaseKvModel,
+  hisparseEnabled: boolean,
   mode: KvManagerMode,
   config: Config,
   hisparseProfile: HisparseProfile,
   mainKvFormat: MainKvFormat,
+  indexerFormat: IndexerKvFormat | null,
+  pdEnabled: boolean,
 ): string {
-  const modeLabel = MODES.find(m => m.id === mode)?.label ?? mode
+  const baseLabel = BASE_MODELS.find(m => m.id === baseModel)?.label ?? baseModel
+  const modeLabel = hisparseEnabled ? `${baseLabel} + HiSparse` : baseLabel
   const formatOpt = getModeMainKvFormats(mode).find(opt => opt.id === mainKvFormat)
   let precisionLabel = formatOpt?.label ?? config.realKvDtype.toUpperCase()
   if (mode === 'hisparse' || mode === 'kimi_k31_hisparse') {
     precisionLabel = hisparseProfile === 'fp8_950dt' ? (mode === 'kimi_k31_hisparse' ? 'A5 FP8' : '950DT FP8') : 'A3 INT8'
   }
-  return `${modeLabel}, ${config.realContextLen} tokens, block_size=${config.realBlockSize} tokens, ${precisionLabel}`
+  const idxSuffix = indexerFormat ? `, Indexer ${INDEXER_FORMAT_SPECS[indexerFormat].label}` : ''
+  const pdSuffix = pdEnabled ? ', PD 分离' : ''
+  return `${modeLabel}, ${config.realContextLen} tokens, block_size=${config.realBlockSize} tokens, ${precisionLabel}${idxSuffix}${pdSuffix}`
+}
+
+function dispatchPdFix(
+  action: PdFixAction,
+  handlers: {
+    patchPd: (patch: Partial<PdConfig>) => void
+    setPLayout: (layout: KVCacheLayoutName | null) => void
+    setDLayout: (layout: KVCacheLayoutName | null) => void
+    syncMainFormat: () => void
+    syncIndexerFormat: () => void
+  },
+) {
+  switch (action.kind) {
+    case 'pd':
+      handlers.patchPd(action.patch)
+      return
+    case 'p_layout':
+      handlers.setPLayout(action.layout)
+      return
+    case 'd_layout':
+      handlers.setDLayout(action.layout)
+      return
+    case 'both_hnd':
+      handlers.setPLayout('LBHNC')
+      handlers.setDLayout('BLHNC')
+      return
+    case 'sync_main_format':
+      handlers.syncMainFormat()
+      return
+    case 'sync_indexer_format':
+      handlers.syncIndexerFormat()
+      return
+  }
+}
+
+function buildZoomRevision(args: {
+  mode: KvManagerMode
+  pdEnabled: boolean
+  inspectedSide: PdInspectedSide
+  snap: KvManagerSnapshot
+  anatomy: ReturnType<typeof buildMemoryAnatomyView>
+  activePartId: string | null
+  isSplitPlanes: boolean
+}): string {
+  const { mode, pdEnabled, inspectedSide, snap, anatomy, activePartId, isSplitPlanes } = args
+  const sv = anatomy.activeSpecView
+  return `${mode}-${pdEnabled ? inspectedSide : 'coloc'}-${snap.mainKvFormat}-${snap.indexerFormat ?? ''}-${
+    anatomy.activeLayout.name
+  }-${anatomy.activeSpecId ?? ''}-${sv?.activePacking ?? ''}-${anatomy.effectiveKernelBlockSize}-${
+    activePartId ?? ''
+  }-${isSplitPlanes ? 's' : 'u'}`
+}
+
+function resolveActivePart(args: {
+  sv: ReturnType<typeof buildMemoryAnatomyView>['activeSpecView']
+  selectedPhysId: number | null
+  isInspectedAllocated: boolean
+  isSplitPlanes: boolean
+  componentZoomOpen: boolean
+  showComponentZoom: boolean
+  selectedPartId: string | null
+}) {
+  const { sv, selectedPhysId, isInspectedAllocated, isSplitPlanes, componentZoomOpen, showComponentZoom, selectedPartId } =
+    args
+  if (!sv || selectedPhysId === null || !isInspectedAllocated) return null
+  if (isSplitPlanes) {
+    return componentZoomOpen ? (sv.parts.find(p => p.id === selectedPartId) ?? sv.parts[0] ?? null) : null
+  }
+  return showComponentZoom && selectedPartId !== null ? (sv.parts.find(p => p.id === selectedPartId) ?? null) : null
+}
+
+function KvFlowCardHeader({ globalSummary }: { globalSummary: string }) {
+  return (
+    <div className={styles.cardHead}>
+      <div className={styles.cardTitleGroup}>
+        <h2 id="kv-flow-title">
+          KVCache 内存管理：Logical Block → BlockTable → BlockPool / Physical Block (Slab) → Kernel Block
+        </h2>
+        <span className={styles.activeConfigChip}>{globalSummary}</span>
+      </div>
+      <div className={styles.legend}>
+        <span><i style={{ background: 'color-mix(in srgb, #2d62c6 42%, white)', border: '1px solid #2d62c6' }} />共享前缀（ref_cnt≥2）</span>
+        <span><i style={{ background: 'color-mix(in srgb, #2d62c6 18%, white)', border: '1px solid #93c5fd' }} />独占使用（ref_cnt=1）</span>
+        <span><i style={{ background: 'color-mix(in srgb, #2d62c6 6%, white)', border: '1px dashed #64748b' }} />可驱逐，也可随时被复用（ref_cnt=0）</span>
+        <span><i style={{ background: '#ffffff', border: '1px solid #cbd5e1' }} />Free Queue（ref_cnt=0）</span>
+      </div>
+    </div>
+  )
+}
+
+function KvFormulaStrip({ snap }: { snap: KvManagerSnapshot }) {
+  return (
+    <div className={styles.formulaStrip}>
+      <code className={styles.formulaChip}>{snap.logicalBlocksFormula}</code>
+      {snap.numStatesFormula && (
+        <FormulaTip tip={snap.numStatesTooltip}>
+          <code className={styles.formulaChip}>{snap.numStatesFormula}</code>
+        </FormulaTip>
+      )}
+      {snap.indexerMergeFormula && (
+        <FormulaTip tip={snap.indexerMergeTooltip}>
+          <code className={styles.formulaChip}>{snap.indexerMergeFormula}</code>
+        </FormulaTip>
+      )}
+    </div>
+  )
+}
+
+function WalkthroughStepBanner({
+  walkthroughStep,
+  walkthroughFrame,
+}: {
+  walkthroughStep: number
+  walkthroughFrame: ReturnType<typeof buildWalkthroughFrame>
+}) {
+  if (walkthroughStep <= 0) return null
+  return (
+    <div className={styles.wtBanner}>
+      <span className={styles.wtStepTag}>
+        {walkthroughFrame.meta.l1Label} › {walkthroughFrame.meta.l2Label} ({walkthroughStep}/
+        {WALKTHROUGH_TOTAL_STEPS - 1})
+      </span>
+      <code className={styles.wtApiBadge}>{walkthroughFrame.apiBadge}</code>
+      <span className={styles.wtSummary}>{walkthroughFrame.summary}</span>
+    </div>
+  )
 }
 
 export function KvManagerPage({ state, dispatch }: { state: State; dispatch: Dispatch }) {
   const c = state.config
   const change = (changes: Partial<Config>) => dispatch({ type: 'configure', changes })
 
-  const [mode, setMode] = useState<KvManagerMode>('glm53')
+  const [baseModel, setBaseModel] = useState<BaseKvModel>('glm53')
+  const [hisparseEnabled, setHisparseEnabled] = useState<boolean>(false)
   const [hisparseProfile, setHisparseProfile] = useState<HisparseProfile>('fp8_950dt')
   const [indexerPackMode, setIndexerPackMode] = useState<IndexerPackMode>('packed')
   const [mainKvFormat, setMainKvFormat] = useState<MainKvFormat | null>(null)
+  const [indexerFormat, setIndexerFormat] = useState<IndexerKvFormat | null>(null)
   const [kernelBlockSize, setKernelBlockSize] = useState<number | null>(null)
   const [kvCacheLayout, setKvCacheLayout] = useState<KVCacheLayoutName | null>(null)
   const [selectedSpecId, setSelectedSpecId] = useState<string | null>(null)
@@ -608,6 +811,20 @@ export function KvManagerPage({ state, dispatch }: { state: State; dispatch: Dis
   const [walkthroughStep, setWalkthroughStep] = useState<number>(0)
   const [isFlowVisible, setIsFlowVisible] = useState<boolean>(true)
   const flowGridRef = useRef<HTMLDivElement | null>(null)
+
+  const [pdConfig, setPdConfig] = useState<PdConfig>(DEFAULT_PD_CONFIG)
+  const [inspectedSide, setInspectedSide] = useState<PdInspectedSide>('decode')
+  const [pLayout, setPLayout] = useState<KVCacheLayoutName | null>(null)
+  const [pMainKvFormat, setPMainKvFormat] = useState<MainKvFormat | null>(null)
+  const [pIndexerFormat, setPIndexerFormat] = useState<IndexerKvFormat | null>(null)
+  const [pPacking, setPPacking] = useState<ComponentPackingId | null>(null)
+  const [pSpecId, setPSpecId] = useState<string | null>(null)
+
+  const mode = resolveModeFromBaseModel(baseModel, hisparseEnabled)
+  const activePdConfig = useMemo<PdConfig>(
+    () => ({ ...pdConfig, dHiSparse: hisparseEnabled && baseModel !== 'paged' }),
+    [pdConfig, hisparseEnabled, baseModel],
+  )
 
   useEffect(() => {
     const el = flowGridRef.current
@@ -622,22 +839,133 @@ export function KvManagerPage({ state, dispatch }: { state: State; dispatch: Dis
     return () => observer.disconnect()
   }, [])
 
-  const baseSnap = useMemo(
-    () => buildKvManagerSnapshot(mode, c, hisparseProfile, indexerPackMode, mainKvFormat),
-    [mode, c, hisparseProfile, indexerPackMode, mainKvFormat],
+  const pdSideModes = useMemo(
+    () => resolvePdSideModes(baseModel, activePdConfig.dHiSparse),
+    [baseModel, activePdConfig.dHiSparse],
   )
-  const walkthroughFrame = useMemo(() => buildWalkthroughFrame(baseSnap, walkthroughStep), [baseSnap, walkthroughStep])
+
+  const effectivePInputs = useMemo(
+    () =>
+      resolveEffectivePdPrefillInputs({
+        sideModes: pdSideModes,
+        pdConfig: activePdConfig,
+        requestedPMain: pMainKvFormat ?? mainKvFormat,
+        requestedPIndexer: pIndexerFormat ?? indexerFormat,
+        requestedPLayout: pLayout,
+      }),
+    [pdSideModes, activePdConfig, pMainKvFormat, mainKvFormat, pIndexerFormat, indexerFormat, pLayout],
+  )
+
+  const pSnap = useMemo(
+    () =>
+      buildKvManagerSnapshot(
+        pdSideModes.pMode,
+        c,
+        hisparseProfile,
+        indexerPackMode,
+        effectivePInputs.pMainFormat,
+        effectivePInputs.pIndexerFormat,
+      ),
+    [pdSideModes.pMode, c, hisparseProfile, indexerPackMode, effectivePInputs],
+  )
+  const pAnatomy = useMemo(
+    () =>
+      buildMemoryAnatomyView(
+        pSnap,
+        inspectedSide === 'prefill' ? selectedPhysId : null,
+        kernelBlockSize,
+        effectivePInputs.pLayout,
+        pSpecId,
+        pPacking,
+      ),
+    [pSnap, inspectedSide, selectedPhysId, kernelBlockSize, effectivePInputs.pLayout, pSpecId, pPacking],
+  )
+
+  const effectiveDInputs = useMemo(
+    () =>
+      resolveEffectivePdDecodeInputs({
+        sideModes: pdSideModes,
+        pdConfig: activePdConfig,
+        pSnap,
+        requestedDMain: mainKvFormat,
+        requestedDIndexer: indexerFormat,
+        requestedDLayout: kvCacheLayout,
+        pActiveLayout: pAnatomy.activeLayout.name,
+      }),
+    [pdSideModes, activePdConfig, pSnap, mainKvFormat, indexerFormat, kvCacheLayout, pAnatomy.activeLayout.name],
+  )
+
+  const baseSnap = useMemo(
+    () =>
+      buildKvManagerSnapshot(
+        mode,
+        c,
+        hisparseProfile,
+        indexerPackMode,
+        effectiveDInputs.dMainFormat,
+        effectiveDInputs.dIndexerFormat,
+      ),
+    [mode, c, hisparseProfile, indexerPackMode, effectiveDInputs],
+  )
+  const walkthroughFrame = useMemo(
+    () => buildWalkthroughFrame(baseSnap, activePdConfig.enabled ? 0 : walkthroughStep),
+    [baseSnap, activePdConfig.enabled, walkthroughStep],
+  )
   const snap = walkthroughFrame.snapshot
   const effectiveSelectedPhysId = selectedPhysId ?? walkthroughFrame.focusBlockId
   const memoryAnatomy = useMemo(
     () =>
-      buildMemoryAnatomyView(snap, effectiveSelectedPhysId, kernelBlockSize, kvCacheLayout, selectedSpecId, componentPacking),
-    [snap, effectiveSelectedPhysId, kernelBlockSize, kvCacheLayout, selectedSpecId, componentPacking],
+      buildMemoryAnatomyView(
+        snap,
+        effectiveSelectedPhysId,
+        kernelBlockSize,
+        effectiveDInputs.dLayout,
+        selectedSpecId,
+        componentPacking,
+      ),
+    [snap, effectiveSelectedPhysId, kernelBlockSize, effectiveDInputs.dLayout, selectedSpecId, componentPacking],
   )
 
-  const switchMode = (next: KvManagerMode) => {
-    setMode(next)
-    setMainKvFormat(null)
+  const pdConstraints = useMemo(
+    () =>
+      resolvePdUiConstraints({
+        sideModes: pdSideModes,
+        pdConfig: activePdConfig,
+        pMainFormat: pSnap.mainKvFormat,
+        pIndexerFormat: pSnap.indexerFormat,
+        pLayoutName: pAnatomy.activeLayout.name,
+      }),
+    [pdSideModes, activePdConfig, pSnap.mainKvFormat, pSnap.indexerFormat, pAnatomy.activeLayout.name],
+  )
+  const pdBridge = useMemo(
+    () =>
+      buildPdTransferBridge({
+        pSnap,
+        pAnatomy,
+        dSnap: snap,
+        dAnatomy: memoryAnatomy,
+        sideModes: pdSideModes,
+        pdConfig: activePdConfig,
+        inspectedSide,
+        selectedPhysId,
+      }),
+    [pSnap, pAnatomy, snap, memoryAnatomy, pdSideModes, activePdConfig, inspectedSide, selectedPhysId],
+  )
+
+  const isInspectingPrefill = activePdConfig.enabled && inspectedSide === 'prefill'
+  const activeAnatomy = isInspectingPrefill ? pAnatomy : memoryAnatomy
+  const zoomAnchorPrefix = isInspectingPrefill ? 'p-' : ''
+
+  const resetPdOverrides = () => {
+    setPLayout(null)
+    setPMainKvFormat(null)
+    setPIndexerFormat(null)
+    setPPacking(null)
+    setPSpecId(null)
+    setInspectedSide('decode')
+  }
+
+  const resetViewSelections = () => {
     setWalkthroughStep(0)
     setKernelBlockSize(null)
     setKvCacheLayout(null)
@@ -648,8 +976,68 @@ export function KvManagerPage({ state, dispatch }: { state: State; dispatch: Dis
     setSelectedPhysId(null)
     setSelectedHostId(null)
     setSelectedGroupId(null)
-    change(KV_MODE_DEFAULTS[next])
   }
+
+  const switchBaseModel = (next: BaseKvModel) => {
+    const nextHiSparse = next !== 'paged' && hisparseEnabled
+    const nextMode = resolveModeFromBaseModel(next, nextHiSparse)
+    setBaseModel(next)
+    setHisparseEnabled(nextHiSparse)
+    setMainKvFormat(null)
+    setIndexerFormat(null)
+    resetViewSelections()
+    resetPdOverrides()
+    change(KV_MODE_DEFAULTS[nextMode])
+  }
+
+  const toggleHisparse = (next: boolean) => {
+    if (baseModel === 'paged' && next) return
+    const nextMode = resolveModeFromBaseModel(baseModel, next)
+    setHisparseEnabled(next)
+    resetViewSelections()
+    setPPacking(null)
+    setPSpecId(null)
+    change(KV_MODE_DEFAULTS[nextMode])
+  }
+
+  const togglePdEnabled = (nextEnabled: boolean) => {
+    setWalkthroughStep(0)
+    setSelectedPartId(null)
+    setSelectedHostId(null)
+    setSelectedGroupId(null)
+    if (nextEnabled) {
+      setPdConfig(prev => ({ ...prev, enabled: true }))
+      setPLayout(baseModel === 'paged' ? 'LBHNC' : 'LBNHC')
+      if (baseModel === 'paged') setKvCacheLayout('BLHNC')
+      setInspectedSide('prefill')
+      const firstPBlk = pSnap.physicalBlocks.find(b => b.state === 'shared' || b.state === 'active')?.blockId ?? 1
+      setSelectedPhysId(firstPBlk)
+    } else {
+      setPdConfig(prev => ({ ...prev, enabled: false }))
+      resetPdOverrides()
+      setSelectedPhysId(null)
+    }
+  }
+
+  const patchPdConfig = (patch: Partial<PdConfig>) => {
+    setPdConfig(prev => ({ ...prev, ...patch }))
+    setSelectedPartId(null)
+  }
+
+  const handleApplyPdFix = (action: PdFixAction) =>
+    dispatchPdFix(action, {
+      patchPd: patchPdConfig,
+      setPLayout,
+      setDLayout: setKvCacheLayout,
+      syncMainFormat: () => {
+        setMainKvFormat(pSnap.mainKvFormat)
+        setPMainKvFormat(pSnap.mainKvFormat)
+      },
+      syncIndexerFormat: () => {
+        setIndexerFormat(pSnap.indexerFormat)
+        setPIndexerFormat(pSnap.indexerFormat)
+      },
+    })
 
   const selectMainKvFormat = (next: MainKvFormat) => {
     setMainKvFormat(next)
@@ -671,6 +1059,44 @@ export function KvManagerPage({ state, dispatch }: { state: State; dispatch: Dis
     change({ realKvDtype: next === 'bf16' ? 'bf16' : 'fp8', ...alignPatch })
   }
 
+  const selectHisparseProfile = (next: HisparseProfile) => {
+    const nextIdx = next === 'int8_a3' ? 'int8_fp16' : 'fp8_fp32'
+    setHisparseProfile(next)
+    setIndexerFormat(nextIdx)
+    setPIndexerFormat(nextIdx)
+    setSelectedPartId(null)
+  }
+
+  const selectIndexerFormat = (next: IndexerKvFormat) => {
+    setIndexerFormat(next)
+    setPIndexerFormat(next)
+    setSelectedPartId(null)
+    if (next === 'int8_fp16') setHisparseProfile('int8_a3')
+    else if (next === 'fp8_fp32') setHisparseProfile('fp8_950dt')
+  }
+
+  const selectGlobalMainKvFormat = (next: MainKvFormat) => {
+    selectMainKvFormat(next)
+    if (activePdConfig.enabled && !canPdUseMainFormatPair(pSnap.mainKvFormat, next, pdSideModes, activePdConfig.dHiSparse)) {
+      setPMainKvFormat(next)
+    }
+  }
+
+  const selectPMainKvFormat = (next: MainKvFormat) => {
+    setPMainKvFormat(next)
+    setSelectedPartId(null)
+    if (!canPdUseMainFormatPair(next, baseSnap.mainKvFormat, pdSideModes, activePdConfig.dHiSparse)) {
+      selectMainKvFormat(next)
+    }
+  }
+
+  const selectPLayout = (next: KVCacheLayoutName) => {
+    setPLayout(next)
+    if (pdSideModes.pMode === 'paged' && activePdConfig.pTpSize === 1 && activePdConfig.dTpSize === 1) {
+      setKvCacheLayout(alignLayoutInnerOrder(kvCacheLayout, next))
+    }
+  }
+
   const stepWalkthrough = (next: number) => {
     setWalkthroughStep(Math.max(0, Math.min(WALKTHROUGH_TOTAL_STEPS - 1, next)))
     setSelectedPhysId(null)
@@ -681,8 +1107,9 @@ export function KvManagerPage({ state, dispatch }: { state: State; dispatch: Dis
   const pickPhys = (blockId: number | null) => {
     setSelectedHostId(null)
     setSelectedGroupId(null)
+    setInspectedSide('decode')
     setSelectedPhysId(prev => {
-      if (prev === blockId) return null
+      if (prev === blockId && inspectedSide === 'decode') return null
       setSelectedSpecId(null)
       setSelectedPartId(null)
       setComponentZoomOpen(true)
@@ -690,13 +1117,27 @@ export function KvManagerPage({ state, dispatch }: { state: State; dispatch: Dis
     })
   }
 
+  const pickPdSideBlock = (side: PdInspectedSide, blockId: number) => {
+    setSelectedHostId(null)
+    setSelectedGroupId(null)
+    if (selectedPhysId === blockId && inspectedSide === side) {
+      setSelectedPhysId(null)
+      return
+    }
+    setInspectedSide(side)
+    setSelectedPartId(null)
+    setComponentZoomOpen(true)
+    setSelectedPhysId(blockId)
+  }
+
   const handleClickSpecTarget = (specId: string) => {
-    if (componentZoomOpen && memoryAnatomy.activeSpecId === specId) {
+    if (componentZoomOpen && activeAnatomy.activeSpecId === specId) {
       setComponentZoomOpen(false)
       setSelectedPartId(null)
       return
     }
-    setSelectedSpecId(specId)
+    if (isInspectingPrefill) setPSpecId(specId)
+    else setSelectedSpecId(specId)
     setSelectedPartId(null)
     setComponentZoomOpen(true)
   }
@@ -729,28 +1170,45 @@ export function KvManagerPage({ state, dispatch }: { state: State; dispatch: Dis
   const primaryGroupId = diagramColumns[0].id
   const groupColorMap = new Map(snap.deviceColumns.map(col => [col.id, col.color]))
   const groupShortLabelMap = new Map(snap.deviceColumns.map(col => [col.id, col.shortLabel]))
+  const decodeSelectedPhysId = isInspectingPrefill ? pdBridge.pairedDBlockId : selectedPhysId
+  const decodeSelectedHostId = selectedHostId ?? (isInspectingPrefill ? pdBridge.pairedDHostId : null)
   const hasSelection = selectedPhysId !== null || selectedHostId !== null || selectedGroupId !== null
-  const globalSummary = buildGlobalSummary(mode, c, hisparseProfile, baseSnap.mainKvFormat)
+  const globalSummary = buildGlobalSummary(
+    baseModel,
+    hisparseEnabled,
+    mode,
+    c,
+    hisparseProfile,
+    baseSnap.mainKvFormat,
+    baseSnap.indexerFormat,
+    activePdConfig.enabled,
+  )
 
   const isInspectedAllocated =
-    memoryAnatomy.inspectedBlockState !== 'null' && memoryAnatomy.inspectedBlockState !== 'free'
-  const isSplitPlanes = memoryAnatomy.isSplitComponentPlanes
+    activeAnatomy.inspectedBlockState !== 'null' && activeAnatomy.inspectedBlockState !== 'free'
+  const isSplitPlanes = activeAnatomy.isSplitComponentPlanes
   const showComponentZoom =
     selectedPhysId !== null &&
     isInspectedAllocated &&
     componentZoomOpen &&
     !isSplitPlanes &&
-    memoryAnatomy.canInspectComponents &&
-    memoryAnatomy.activeSpecView !== null
+    activeAnatomy.canInspectComponents &&
+    activeAnatomy.activeSpecView !== null
 
-  const activePart = useMemo(() => {
-    const sv = memoryAnatomy.activeSpecView
-    if (!sv || selectedPhysId === null || !isInspectedAllocated) return null
-    if (isSplitPlanes) {
-      return componentZoomOpen ? (sv.parts.find(p => p.id === selectedPartId) ?? sv.parts[0] ?? null) : null
-    }
-    return showComponentZoom && selectedPartId !== null ? (sv.parts.find(p => p.id === selectedPartId) ?? null) : null
-  }, [memoryAnatomy.activeSpecView, selectedPhysId, isInspectedAllocated, isSplitPlanes, componentZoomOpen, showComponentZoom, selectedPartId])
+  const activeSnap = isInspectingPrefill ? pSnap : baseSnap
+  const activePart = useMemo(
+    () =>
+      resolveActivePart({
+        sv: activeAnatomy.activeSpecView,
+        selectedPhysId,
+        isInspectedAllocated,
+        isSplitPlanes,
+        componentZoomOpen,
+        showComponentZoom,
+        selectedPartId,
+      }),
+    [activeAnatomy.activeSpecView, selectedPhysId, isInspectedAllocated, isSplitPlanes, componentZoomOpen, showComponentZoom, selectedPartId],
+  )
 
   const handleClickSplitPart = (partId: string) => {
     if (componentZoomOpen && activePart?.id === partId) {
@@ -762,37 +1220,49 @@ export function KvManagerPage({ state, dispatch }: { state: State; dispatch: Dis
     setComponentZoomOpen(true)
   }
 
-  const zoomPlan = useMemo(() => {
-    const sv = memoryAnatomy.activeSpecView
-    const revision = `${mode}-${baseSnap.mainKvFormat}-${memoryAnatomy.activeLayout.name}-${
-      memoryAnatomy.activeSpecId ?? ''
-    }-${sv?.activePacking ?? ''}-${memoryAnatomy.effectiveKernelBlockSize}-${activePart?.id ?? ''}-${
-      isSplitPlanes ? 's' : 'u'
-    }`
-    return buildOpticalZoomPlan({
-      anatomy: memoryAnatomy,
-      selectedPhysId,
-      showComponentZoom,
-      activePart,
-      revision,
-    })
-  }, [mode, baseSnap.mainKvFormat, memoryAnatomy, selectedPhysId, showComponentZoom, activePart, isSplitPlanes])
+  const zoomPlan = useMemo(
+    () =>
+      buildOpticalZoomPlan({
+        anatomy: activeAnatomy,
+        selectedPhysId,
+        showComponentZoom,
+        activePart,
+        revision: buildZoomRevision({
+          mode,
+          pdEnabled: pdConfig.enabled,
+          inspectedSide,
+          snap: activeSnap,
+          anatomy: activeAnatomy,
+          activePartId: activePart?.id ?? null,
+          isSplitPlanes,
+        }),
+        anchorPrefix: zoomAnchorPrefix,
+      }),
+    [mode, pdConfig.enabled, inspectedSide, activeSnap, activeAnatomy, selectedPhysId, showComponentZoom, activePart, isSplitPlanes, zoomAnchorPrefix],
+  )
 
-  const constraintWarnings = memoryAnatomy.constraints.filter(item => item.severity === 'warning')
+  const constraintWarnings = activeAnatomy.constraints.filter(item => item.severity === 'warning')
   const globalPanelContent = (
     <GlobalSettingsPanel
+      baseModel={baseModel}
+      hisparseEnabled={hisparseEnabled}
       mode={mode}
       config={c}
+      pdConfig={activePdConfig}
+      pdBridge={pdBridge}
       hisparseProfile={hisparseProfile}
       indexerPackMode={indexerPackMode}
       mainKvFormat={baseSnap.mainKvFormat}
       warnings={constraintWarnings}
-      onSwitchMode={switchMode}
+      onSwitchBaseModel={switchBaseModel}
+      onToggleHisparse={toggleHisparse}
+      onTogglePd={togglePdEnabled}
+      onPatchPd={patchPdConfig}
       onUpdateInt={updateInt}
       onApplyConstraintFix={change}
-      onSelectHisparseProfile={setHisparseProfile}
+      onSelectHisparseProfile={selectHisparseProfile}
       onSelectPackMode={selectPackMode}
-      onSelectMainKvFormat={selectMainKvFormat}
+      onSelectMainKvFormat={selectGlobalMainKvFormat}
       onSelectDtype={dt => change({ realKvDtype: dt })}
     />
   )
@@ -802,56 +1272,24 @@ export function KvManagerPage({ state, dispatch }: { state: State; dispatch: Dis
       <KvFloatingDock
         globalSummary={globalSummary}
         globalPanelContent={globalPanelContent}
-        showStepsButton={isFlowVisible}
+        showStepsButton={isFlowVisible && !activePdConfig.enabled}
         walkthroughFrame={walkthroughFrame}
         onStepChange={stepWalkthrough}
       />
 
       <section className={`${shared.card} ${styles.card}`} aria-labelledby="kv-flow-title">
-        <div className={styles.cardHead}>
-          <div className={styles.cardTitleGroup}>
-            <h2 id="kv-flow-title">
-              KVCache 内存管理：Logical Block → BlockTable → BlockPool / Physical Block (Slab) → Kernel Block
-            </h2>
-            <span className={styles.activeConfigChip}>{globalSummary}</span>
-          </div>
-          <div className={styles.legend}>
-            <span><i style={{ background: 'color-mix(in srgb, #2d62c6 42%, white)', border: '1px solid #2d62c6' }} />共享前缀（ref_cnt≥2）</span>
-            <span><i style={{ background: 'color-mix(in srgb, #2d62c6 18%, white)', border: '1px solid #93c5fd' }} />独占使用（ref_cnt=1）</span>
-            <span><i style={{ background: 'color-mix(in srgb, #2d62c6 6%, white)', border: '1px dashed #64748b' }} />可驱逐，也可随时被复用（ref_cnt=0）</span>
-            <span><i style={{ background: '#ffffff', border: '1px solid #cbd5e1' }} />Free Queue（ref_cnt=0）</span>
-          </div>
-        </div>
+        <KvFlowCardHeader globalSummary={globalSummary} />
 
-        {walkthroughStep > 0 && (
-          <div className={styles.wtBanner}>
-            <span className={styles.wtStepTag}>
-              {walkthroughFrame.meta.l1Label} › {walkthroughFrame.meta.l2Label} ({walkthroughStep}/
-              {WALKTHROUGH_TOTAL_STEPS - 1})
-            </span>
-            <code className={styles.wtApiBadge}>{walkthroughFrame.apiBadge}</code>
-            <span className={styles.wtSummary}>{walkthroughFrame.summary}</span>
-          </div>
+        {!activePdConfig.enabled && (
+          <WalkthroughStepBanner walkthroughStep={walkthroughStep} walkthroughFrame={walkthroughFrame} />
         )}
 
-        <div className={styles.formulaStrip}>
-          <code className={styles.formulaChip}>{snap.logicalBlocksFormula}</code>
-          {snap.numStatesFormula && (
-            <FormulaTip tip={snap.numStatesTooltip}>
-              <code className={styles.formulaChip}>{snap.numStatesFormula}</code>
-            </FormulaTip>
-          )}
-          {snap.indexerMergeFormula && (
-            <FormulaTip tip={snap.indexerMergeTooltip}>
-              <code className={styles.formulaChip}>{snap.indexerMergeFormula}</code>
-            </FormulaTip>
-          )}
-        </div>
+        <KvFormulaStrip snap={snap} />
 
         <div className={styles.flowGrid} ref={flowGridRef}>
           <WalkthroughFlowOverlay
             containerRef={flowGridRef}
-            arrows={walkthroughFrame.connectorArrows}
+            arrows={pdConfig.enabled ? pdBridge.arrows : walkthroughFrame.connectorArrows}
             zoomLinks={zoomPlan.edges}
           />
 
@@ -864,25 +1302,26 @@ export function KvManagerPage({ state, dispatch }: { state: State; dispatch: Dis
                     key={req.id}
                     req={req}
                     primaryGroupId={primaryGroupId}
-                    selectedPhysId={selectedPhysId}
-                    selectedHostId={selectedHostId}
+                    selectedPhysId={decodeSelectedPhysId}
+                    selectedHostId={decodeSelectedHostId}
                     selectedGroupId={selectedGroupId}
                     hasSelection={hasSelection}
+                    pdDcpSize={pdConfig.enabled && pdSideModes.supportsDcp ? pdConfig.pDcpSize : 1}
                     onPickPhys={pickPhys}
                   />
                 ))}
               </div>
             </div>
-            {showComponentZoom && memoryAnatomy.activeSpecView && (
+            {showComponentZoom && activeAnatomy.activeSpecView && (
               <ComponentZoomBox
-                spec={memoryAnatomy.activeSpecView}
+                spec={activeAnatomy.activeSpecView}
                 activePartId={activePart?.id ?? null}
-                onSelectPacking={setComponentPacking}
+                onSelectPacking={p => (pdConfig.enabled && inspectedSide === 'prefill' ? setPPacking(p) : setComponentPacking(p))}
                 onClickPart={partId => setSelectedPartId(prev => (prev === partId ? null : partId))}
               />
             )}
-            {activePart && memoryAnatomy.activeSpecView && zoomPlan.partDetail && (
-              <PartDetailZoomBox spec={memoryAnatomy.activeSpecView} part={activePart} detail={zoomPlan.partDetail} />
+            {activePart && activeAnatomy.activeSpecView && zoomPlan.partDetail && (
+              <PartDetailZoomBox spec={activeAnatomy.activeSpecView} part={activePart} detail={zoomPlan.partDetail} />
             )}
           </div>
 
@@ -899,9 +1338,9 @@ export function KvManagerPage({ state, dispatch }: { state: State; dispatch: Dis
                     hostColumn={snap.hostColumn}
                     diagramColumns={diagramColumns}
                     primaryGroupId={primaryGroupId}
-                    walkthroughStep={walkthroughStep}
-                    selectedPhysId={selectedPhysId}
-                    selectedHostId={selectedHostId}
+                    walkthroughStep={pdConfig.enabled ? 0 : walkthroughStep}
+                    selectedPhysId={decodeSelectedPhysId}
+                    selectedHostId={decodeSelectedHostId}
                     selectedGroupId={selectedGroupId}
                     hasSelection={hasSelection}
                     onPickPhys={pickPhys}
@@ -913,9 +1352,10 @@ export function KvManagerPage({ state, dispatch }: { state: State; dispatch: Dis
             </div>
             {selectedPhysId !== null && (
               <SlabZoomBox
-                anatomy={memoryAnatomy}
+                anatomy={activeAnatomy}
                 componentZoomOpen={showComponentZoom}
                 activePartId={activePart?.id ?? null}
+                sideBadge={pdConfig.enabled ? (inspectedSide === 'prefill' ? 'Prefill' : 'Decode') : null}
                 onSelectKernelBlockSize={setKernelBlockSize}
                 onClickSpecTarget={handleClickSpecTarget}
                 onClickSplitPart={handleClickSplitPart}
@@ -925,28 +1365,65 @@ export function KvManagerPage({ state, dispatch }: { state: State; dispatch: Dis
 
           <div className={styles.arrowCol} aria-hidden="true">→</div>
 
-          <KvPoolColumn
-            mode={mode}
-            snap={snap}
-            mainKvFormat={baseSnap.mainKvFormat}
-            memoryAnatomy={memoryAnatomy}
-            walkthroughFrame={walkthroughFrame}
-            selectedPhysId={selectedPhysId}
-            effectiveSelectedPhysId={effectiveSelectedPhysId}
-            selectedHostId={selectedHostId}
-            selectedGroupId={selectedGroupId}
-            hasSelection={hasSelection}
-            isSplitPlanes={isSplitPlanes}
-            groupColorMap={groupColorMap}
-            groupShortLabelMap={groupShortLabelMap}
-            onSelectLayout={setKvCacheLayout}
-            onSelectMainKvFormat={selectMainKvFormat}
-            onSelectPacking={setComponentPacking}
-            onSelectSpec={setSelectedSpecId}
-            onApplyConstraintFix={change}
-            onPickPhys={pickPhys}
-            onPickHost={pickHost}
-          />
+          {activePdConfig.enabled ? (
+            <KvPdPoolColumn
+              pdConfig={activePdConfig}
+              pdConstraints={pdConstraints}
+              bridge={pdBridge}
+              pSnap={pSnap}
+              pAnatomy={pAnatomy}
+              dSnap={snap}
+              dAnatomy={memoryAnatomy}
+              walkthroughFrame={walkthroughFrame}
+              inspectedSide={inspectedSide}
+              selectedPhysId={selectedPhysId}
+              effectiveSelectedPhysId={effectiveSelectedPhysId}
+              selectedHostId={selectedHostId}
+              selectedGroupId={selectedGroupId}
+              dGroupColorMap={groupColorMap}
+              dGroupShortLabelMap={groupShortLabelMap}
+              onSelectPLayout={selectPLayout}
+              onSelectPMainFormat={selectPMainKvFormat}
+              onSelectPIndexerFormat={selectIndexerFormat}
+              onSelectPPacking={setPPacking}
+              onSelectPSpec={setPSpecId}
+              onSelectDLayout={setKvCacheLayout}
+              onSelectDMainFormat={selectMainKvFormat}
+              onSelectDIndexerFormat={selectIndexerFormat}
+              onSelectDPacking={setComponentPacking}
+              onSelectDSpec={setSelectedSpecId}
+              onApplyConstraintFix={change}
+              onPickSideBlock={pickPdSideBlock}
+              onPickDHost={pickHost}
+              onSelectTransferMode={transferMode => patchPdConfig({ transferMode })}
+              onApplyGuardFix={handleApplyPdFix}
+            />
+          ) : (
+            <KvPoolColumn
+              mode={mode}
+              snap={snap}
+              mainKvFormat={baseSnap.mainKvFormat}
+              indexerFormat={baseSnap.indexerFormat}
+              memoryAnatomy={memoryAnatomy}
+              walkthroughFrame={walkthroughFrame}
+              selectedPhysId={selectedPhysId}
+              effectiveSelectedPhysId={effectiveSelectedPhysId}
+              selectedHostId={selectedHostId}
+              selectedGroupId={selectedGroupId}
+              hasSelection={hasSelection}
+              isSplitPlanes={isSplitPlanes}
+              groupColorMap={groupColorMap}
+              groupShortLabelMap={groupShortLabelMap}
+              onSelectLayout={setKvCacheLayout}
+              onSelectMainKvFormat={selectMainKvFormat}
+              onSelectIndexerFormat={selectIndexerFormat}
+              onSelectPacking={setComponentPacking}
+              onSelectSpec={setSelectedSpecId}
+              onApplyConstraintFix={change}
+              onPickPhys={pickPhys}
+              onPickHost={pickHost}
+            />
+          )}
         </div>
       </section>
 

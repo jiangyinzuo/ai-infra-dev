@@ -327,6 +327,49 @@ function buildStandardTokenDetailModel(spec: SpecViewDetail, part: ComponentPart
       ? `page_offset=${formatByteSize(pageOffset)} (align ${spec.scaleAlignmentBytes} B), `
       : ''
 
+  const isIndexerC4Key = spec.contentBytes === 68 && part.id === 'key' && part.rowBytes === 64
+  const isIndexerC4Scale = spec.contentBytes === 68 && part.id === 'scale' && part.rowBytes === 4
+
+  if (isIndexerC4Key) {
+    return {
+      scopeLabel: `${n} 个连续 token 槽（FP4x2 uint8, 64 B/token）`,
+      innerTotalBytes: total,
+      totalBytes: total,
+      cells: buildCompactSeries(
+        n,
+        i => ({
+          id: `t-${i}`,
+          title: `token ${i}`,
+          sub: '64 B (FP4x2)',
+          offsetLabel: i === 0 ? '+0 B' : `+${formatByteSize(i * 64)}`,
+        }),
+        `${n - 3} token`,
+      ),
+      footerText: `${baseNote}FP4x2 uint8 (128 维 / 2), token_stride=64 B, total=${formatByteSize(total)}`,
+      footerTip: `${part.tip}\n每相邻两个 token 步长恒为 64 B（每字节打包 2 个 4-bit FP4 值），零间隙连续存放。`,
+    }
+  }
+
+  if (isIndexerC4Scale) {
+    return {
+      scopeLabel: `${n} 个连续 token 槽（4×E8M0 [2, 2], 4 B/token）`,
+      innerTotalBytes: total,
+      totalBytes: total,
+      cells: buildCompactSeries(
+        n,
+        i => ({
+          id: `t-${i}`,
+          title: `token ${i}`,
+          sub: '4×E8M0 [2, 2] (4 B)',
+          offsetLabel: i === 0 ? '+0 B' : `+${formatByteSize(i * 4)}`,
+        }),
+        `${n - 3} token`,
+      ),
+      footerText: `${baseNote}4×E8M0 [..., 2, 2] (每 32 维 1 B), token_stride=4 B, total=${formatByteSize(total)}`,
+      footerTip: `${part.tip}\n每相邻两个 token 步长恒为 4 B（4 个 E8M0 字节按 [2, 2] 视角排布），零间隙连续存放。`,
+    }
+  }
+
   return {
     scopeLabel: `${n} 个连续 token 槽（${part.dtypeLabel}）`,
     innerTotalBytes: total,
@@ -401,8 +444,9 @@ function buildUnifiedPoolZoomEdges(args: {
   selectedPhysId: number
   showComponentZoom: boolean
   revision: string
+  anchorPrefix: string
 }): OpticalZoomEdge[] {
-  const { anatomy, selectedPhysId, showComponentZoom, revision } = args
+  const { anatomy, selectedPhysId, showComponentZoom, revision, anchorPrefix } = args
   const sv = anatomy.activeSpecView
   const subCount = Math.max(1, anatomy.subBlocksPerLogicalPage)
   const isBlockOuter = anatomy.activeLayout.isBlockOutermost
@@ -420,7 +464,7 @@ function buildUnifiedPoolZoomEdges(args: {
     {
       id: `slab-zoom-${revision}`,
       stage: 'pool_to_slab',
-      fromAnchor: `slab-${selectedPhysId}`,
+      fromAnchor: `${anchorPrefix}slab-${selectedPhysId}`,
       toAnchor: 'slab-zoom-box',
       fromLabel: `${isBlockOuter ? 'Slab' : 'Block'} #${selectedPhysId}`,
       toLabel: 'SlabZoomBox',
@@ -456,8 +500,9 @@ export function buildOpticalZoomPlan(args: {
   showComponentZoom: boolean
   activePart: ComponentPart | null
   revision: string
+  anchorPrefix?: string
 }): { edges: OpticalZoomEdge[]; partDetail: PartDetailModel | null } {
-  const { anatomy, selectedPhysId, showComponentZoom, activePart, revision } = args
+  const { anatomy, selectedPhysId, showComponentZoom, activePart, revision, anchorPrefix = '' } = args
   if (selectedPhysId === null) return { edges: [], partDetail: null }
 
   const sv = anatomy.activeSpecView
@@ -467,7 +512,8 @@ export function buildOpticalZoomPlan(args: {
       ? sv.parts.map((part, pIdx) => ({
           id: `slab-zoom-p${pIdx}-${revision}`,
           stage: 'pool_to_slab',
-          fromAnchor: pIdx === 0 ? `slab-${selectedPhysId}` : `slab-p${pIdx}-${selectedPhysId}`,
+          fromAnchor:
+            pIdx === 0 ? `${anchorPrefix}slab-${selectedPhysId}` : `${anchorPrefix}slab-p${pIdx}-${selectedPhysId}`,
           toAnchor: `slab-zoom-p${pIdx}`,
           fromLabel: `${part.label} Block #${selectedPhysId}`,
           toLabel: `${part.label} Kernel Blocks (${anatomy.kernelBlocks.length})`,
@@ -475,7 +521,7 @@ export function buildOpticalZoomPlan(args: {
           targetBytes: anatomy.kernelBlocks.length * part.pageBytes,
           color: part.color,
         }))
-      : buildUnifiedPoolZoomEdges({ anatomy, selectedPhysId, showComponentZoom, revision })
+      : buildUnifiedPoolZoomEdges({ anatomy, selectedPhysId, showComponentZoom, revision, anchorPrefix })
 
   let partDetail: PartDetailModel | null = null
   if (activePart && sv) {

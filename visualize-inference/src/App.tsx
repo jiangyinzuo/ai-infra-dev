@@ -86,15 +86,17 @@ function App() {
 
   return <>
     <SiteNav page={page} onChange={setPage}/>
-    {page === 'hisparse'
-      ? <HiSparsePage state={state} dispatch={dispatch}/>
-      : page === 'architecture-main'
-        ? <ModelArchitecturePage state={state} dispatch={dispatch}/>
-        : page === 'architecture-sparse'
-          ? <SparseAttentionPage state={state} dispatch={dispatch}/>
-          : page === 'kvcache-manager'
-            ? <KvManagerPage state={state} dispatch={dispatch}/>
-            : <ParallelismPage state={state} dispatch={dispatch}/>}
+    <main>
+      {page === 'hisparse'
+        ? <HiSparsePage state={state} dispatch={dispatch}/>
+        : page === 'architecture-main'
+          ? <ModelArchitecturePage state={state} dispatch={dispatch}/>
+          : page === 'architecture-sparse'
+            ? <SparseAttentionPage state={state} dispatch={dispatch}/>
+            : page === 'kvcache-manager'
+              ? <KvManagerPage state={state} dispatch={dispatch}/>
+              : <ParallelismPage state={state} dispatch={dispatch}/>}
+    </main>
   </>
 }
 

@@ -3,11 +3,13 @@
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 10px 18px;
-  margin-top: 14px;
+  width: 100%;
+  min-width: 1120px;
+  padding: 10px 32px;
+  margin: 0;
   background: #ffffff;
-  border: 1px solid var(--line);
-  border-radius: 10px;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
 }
 
 .brand {

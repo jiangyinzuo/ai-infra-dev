@@ -9,6 +9,7 @@ interface Props {
   anatomy: MemoryAnatomyView
   componentZoomOpen: boolean
   activePartId: string | null
+  sideBadge?: 'Prefill' | 'Decode' | null
   onSelectKernelBlockSize: (size: number) => void
   onClickSpecTarget: (specId: string) => void
   onClickSplitPart: (partId: string) => void
@@ -464,10 +465,22 @@ function ZoomBody({
   )
 }
 
+function formatSlabStrideFooter(anatomy: MemoryAnatomyView): string {
+  const { activeLayout, specViews, activeSpecView } = anatomy
+  if (anatomy.isSplitComponentPlanes && activeSpecView && activeSpecView.parts.length >= 2) {
+    return activeSpecView.parts.map(p => `${p.label} block_stride=${formatByteSize(p.pageBytes)}`).join(', ')
+  }
+  if (activeLayout.isBlockOutermost && specViews.length > 1) {
+    return `${specViews.map(v => `${v.label.split(' ')[0]} layer_stride=${formatByteSize(v.layerStrideBytes)}`).join(', ')}, block_stride=${formatByteSize(anatomy.layoutBlockStrideBytes)}`
+  }
+  return `layer_stride=${formatByteSize(anatomy.layoutLayerStrideBytes)}, block_stride=${formatByteSize(anatomy.layoutBlockStrideBytes)}`
+}
+
 export function SlabZoomBox({
   anatomy,
   componentZoomOpen,
   activePartId,
+  sideBadge = null,
   onSelectKernelBlockSize,
   onClickSpecTarget,
   onClickSplitPart,
@@ -490,19 +503,22 @@ export function SlabZoomBox({
       ? `${anatomy.packedPagesCount}×${anatomy.groupLogicalBlockSize} tokens, `
       : `${anatomy.groupLogicalBlockSize} tokens, `
     : ''
-
-  const strideFooterText =
-    anatomy.isSplitComponentPlanes && activeSpecView && activeSpecView.parts.length >= 2
-      ? activeSpecView.parts.map(p => `${p.label} block_stride=${formatByteSize(p.pageBytes)}`).join(', ')
-      : isBlockOuter && isMultiSpec
-        ? `${specViews.map(v => `${v.label.split(' ')[0]} layer_stride=${formatByteSize(v.layerStrideBytes)}`).join(', ')}, block_stride=${formatByteSize(anatomy.layoutBlockStrideBytes)}`
-        : `layer_stride=${formatByteSize(anatomy.layoutLayerStrideBytes)}, block_stride=${formatByteSize(anatomy.layoutBlockStrideBytes)}`
+  const strideFooterText = formatSlabStrideFooter(anatomy)
 
   return (
     <div className={styles.wrap} aria-label={`${unitLabel} 放大视图与 5D Layout 切分`}>
       {/* Top Bar: Unit title + tiny kernel_block_size option box */}
       <div className={styles.bar}>
         <div className={styles.title}>
+          {sideBadge && (
+            <span
+              className={`${styles.sideBadge}${
+                sideBadge === 'Prefill' ? ` ${styles.sideBadgePrefill}` : ` ${styles.sideBadgeDecode}`
+              }`}
+            >
+              {sideBadge}
+            </span>
+          )}
           <b style={{ color: accent }}>{unitLabel}</b>
           {!isBlockOuter && isMultiSpec && activeSpecView && (
             <span className={styles.specBadge} style={{ borderColor: activeSpecView.color, color: activeSpecView.color }}>
@@ -567,9 +583,20 @@ export function SlabZoomBox({
             <FormulaTip
               tip={ax.detailTip ?? `${ax.axis} (${ax.name}), ${ax.sizeLabel}\nstride = ${formatByteSize(ax.strideBytes)}`}
             >
-              <span className={styles.axisChip} style={{ borderColor: ax.color, color: ax.color }}>
+              <span
+                className={`${styles.axisChip}${ax.sizeLines && ax.sizeLines.length > 1 ? ` ${styles.axisChipMulti}` : ''}`}
+                style={{ borderColor: ax.color, color: ax.color }}
+              >
                 <b>{ax.axis}</b>
-                <small>{ax.sizeLabel.split(' / ').map(s => s.replace(/\s+/g, '')).join(' / ')}</small>
+                {ax.sizeLines && ax.sizeLines.length > 1 ? (
+                  <span className={styles.axisChipLines}>
+                    {ax.sizeLines.map(line => (
+                      <small key={line}>{line}</small>
+                    ))}
+                  </span>
+                ) : (
+                  <small>{ax.sizeLabel.replace(/(\d+)\s+(层|块|头|B)/g, '$1$2')}</small>
+                )}
               </span>
             </FormulaTip>
           </Fragment>

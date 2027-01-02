@@ -210,6 +210,8 @@ export interface LayoutAxisDetail {
   name: string
   size: number
   sizeLabel: string
+  /** Optional multi-line breakdown for heterogeneous multi-spec axes (e.g. C for MLA + Indexer). */
+  sizeLines?: string[]
   strideBytes: number
   color: string
   /** Optional multi-view breakdown shown on hover (e.g. BLNHC Slab holding MLA + Indexer). */
@@ -257,7 +259,7 @@ export function computeLayoutAxisDetails(
     L: `${sizes.L} 层`,
     B: `${sizes.B} 块`,
     H: `${sizes.H} 头`,
-    N: `${sizes.N} 槽`,
+    N: `${sizes.N} tokens`,
     C: `${sizes.C} B`,
   }
 

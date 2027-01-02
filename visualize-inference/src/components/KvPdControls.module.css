@@ -1,0 +1,262 @@
+.archWrap {
+  display: grid;
+  gap: 6px;
+}
+
+.subBar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  padding: 7px 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid #d5e0ec;
+  background: #fbfdff;
+}
+
+.subGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.subLabel {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text-subtle);
+  white-space: nowrap;
+}
+
+.pillRow {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-wrap: wrap;
+  padding: 2px;
+  border-radius: 6px;
+  background: #eef2f7;
+}
+
+.pillBtn {
+  padding: 2px 6px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.pillBtnDisabled {
+  opacity: 0.4;
+  text-decoration: line-through;
+  cursor: not-allowed;
+}
+
+.pillBtn:hover:not(.pillBtnDisabled) {
+  background: var(--surface);
+  color: #1e40af;
+}
+
+.pillBtnActive {
+  background: #1d4ed8;
+  color: var(--surface);
+}
+
+.pillBtnActive:hover:not(.pillBtnDisabled) {
+  background: #1d4ed8;
+  color: var(--surface);
+}
+
+.rejectBanner {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 5px;
+  background: #fffbeb;
+  border: 1px solid #f59e0b;
+  color: #92400e;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.rejectText {
+  min-width: 0;
+}
+
+.rejectText code {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  color: #78350f;
+}
+
+.rejectClose {
+  flex: 0 0 auto;
+  padding: 0 4px;
+  border: none;
+  background: transparent;
+  color: #b45309;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.rejectClose:hover {
+  color: #78350f;
+}
+
+.bridgeBox {
+  display: grid;
+  gap: 7px;
+  padding: 10px;
+  border-radius: var(--radius-md);
+  border: 1px dashed #94a3b8;
+  background: var(--surface);
+}
+
+.bridgeHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.bridgeHead strong {
+  font-size: 12px;
+  color: var(--navy);
+}
+
+.bridgeSub {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.errList {
+  display: grid;
+  gap: 5px;
+}
+
+.errCard {
+  display: grid;
+  gap: 4px;
+  padding: 6px 8px;
+  border-radius: 5px;
+  background: #fffbeb;
+  border: 1px solid #f59e0b;
+  color: #92400e;
+}
+
+.errTitle {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.errFoot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.errFoot code {
+  font-size: 9.5px;
+  color: #78350f;
+}
+
+.errFixBtn {
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid #d97706;
+  background: #ffffff;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  color: #b45309;
+  cursor: pointer;
+}
+
+.errFixBtn:hover {
+  background: #fef3c7;
+}
+
+.channelList {
+  display: grid;
+  gap: 5px;
+}
+
+.channelRow {
+  display: grid;
+  gap: 2px;
+  padding: 6px 8px;
+  border-radius: 5px;
+  border: 1px solid #d5e0ec;
+  background: #fbfdff;
+  font-family: var(--font-mono);
+}
+
+.channelTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 10.5px;
+}
+
+.channelTop b {
+  color: var(--navy);
+}
+
+.channelTop em {
+  font-style: normal;
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #eef2f7;
+  color: var(--text-secondary);
+}
+
+.channelDetail {
+  font-size: 9.5px;
+  color: var(--text-subtle);
+  line-height: 1.35;
+}
+
+.tone_d2h {
+  border-color: #96bde2;
+  background: #f3f8fe;
+}
+
+.tone_d2d {
+  border-color: #d5e0ec;
+  background: #fbfdff;
+}
+
+.tone_transform {
+  border-color: #cbd5e1;
+  background: #f8fafc;
+}
+
+.tone_local {
+  border-color: #cbd5e1;
+  background: #f8fafc;
+}
+
+.tone_warn {
+  border-color: #f59e0b;
+  background: #fffbeb;
+}

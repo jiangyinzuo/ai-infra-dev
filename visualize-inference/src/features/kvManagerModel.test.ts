@@ -2,10 +2,14 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { defaultExample, preset, update } from '../state.ts'
 import {
+  INDEXER_FORMAT_SPECS,
   KV_MODE_DEFAULTS,
   PR_28665_URL,
   buildKvManagerSnapshot,
   formatByteSize,
+  getModeIndexerFormats,
+  getModeMainKvFormats,
+  type IndexerKvFormat,
   type KvManagerMode,
   type KvManagerSnapshot,
 } from './kvManagerModel.ts'
@@ -340,6 +344,124 @@ describe('kvManagerModel real-formula snapshot invariants', () => {
     assert.equal(snapTp4.strideBytes, 1640 * 1024)
     assert.equal(snapTp4.indexerPackingComparison!.maxFeasiblePagesPerSlab, 4)
     assert.equal(snapTp4.indexerPackingComparison!.packed.padBytes, (1640 - 4 * 396) * 1024)
+  })
+
+  it('exposes exact real vLLM-Ascend Indexer format specs and per-mode eligibility', () => {
+    assert.equal(INDEXER_FORMAT_SPECS.fp8_fp32.rowBytes, 132)
+    assert.equal(INDEXER_FORMAT_SPECS.int8_fp16.rowBytes, 130)
+    assert.equal(INDEXER_FORMAT_SPECS.mxfp4_e8m0.rowBytes, 68)
+    assert.equal(INDEXER_FORMAT_SPECS.bf16.rowBytes, 256)
+    assert.equal(INDEXER_FORMAT_SPECS.mxfp4_e8m0.isC4Quant, true)
+    assert.equal(INDEXER_FORMAT_SPECS.mxfp4_e8m0.isC8Quant, false)
+
+    assert.deepEqual(getModeIndexerFormats('paged'), [])
+    assert.deepEqual(
+      getModeIndexerFormats('glm53').map(o => o.id),
+      ['fp8_fp32', 'int8_fp16', 'mxfp4_e8m0', 'bf16'],
+    )
+    assert.deepEqual(
+      getModeIndexerFormats('kimi_k31').map(o => o.id),
+      ['fp8_fp32', 'int8_fp16', 'mxfp4_e8m0', 'bf16'],
+    )
+    assert.deepEqual(
+      getModeIndexerFormats('glm53_c8_hisparse').map(o => o.id),
+      ['fp8_fp32', 'int8_fp16', 'bf16'],
+    )
+    assert.deepEqual(
+      getModeIndexerFormats('kimi_k31_hisparse').map(o => o.id),
+      ['fp8_fp32', 'int8_fp16', 'bf16'],
+    )
+    assert.deepEqual(
+      getModeIndexerFormats('glm53_flash').map(o => o.id),
+      ['fp8_fp32', 'int8_fp16', 'bf16'],
+    )
+    assert.deepEqual(
+      getModeIndexerFormats('hisparse').map(o => o.id),
+      ['fp8_fp32', 'int8_fp16'],
+    )
+
+    // GLM-5.3 + HiSparse main format tips should describe only MLA without hardcoding Indexer bytes
+    for (const opt of getModeMainKvFormats('glm53_c8_hisparse')) {
+      assert.ok(!opt.tip.includes('Indexer'), `Main format tip "${opt.id}" should not hardcode Indexer`)
+    }
+  })
+
+  it('switches Indexer KV format independently across GLM-5.3, Flash, Kimi, and HiSparse modes', () => {
+    const base = preset(defaultExample)
+
+    // 1) GLM-5.3: MXFP4+E8M0 (68 B), INT8+FP16 (130 B), BF16 (256 B)
+    const stGlm = update(base, { type: 'configure', changes: KV_MODE_DEFAULTS.glm53 })
+    const glmC4 = buildKvManagerSnapshot('glm53', stGlm.config, 'fp8_950dt', 'packed', 'hif8', 'mxfp4_e8m0')
+    assert.equal(glmC4.indexerFormat, 'mxfp4_e8m0')
+    assert.equal(glmC4.deviceColumns[0].regions[1].layerBytes, 128 * 68)
+    assert.equal(glmC4.strideBytes, 78 * 72 * 1024 + 21 * 128 * 68)
+    assertColumnsAndRegions(glmC4)
+
+    const glmInt8 = buildKvManagerSnapshot('glm53', stGlm.config, 'fp8_950dt', 'packed', 'hif8', 'int8_fp16')
+    assert.equal(glmInt8.deviceColumns[0].regions[1].layerBytes, 128 * 130)
+
+    // 2) GLM-5.3 + HiSparse: C8 main + INT8+FP16 / BF16 indexer; unsupported mxfp4_e8m0 falls back
+    const stGlmHs = update(base, { type: 'configure', changes: KV_MODE_DEFAULTS.glm53_c8_hisparse })
+    const glmHsInt8 = buildKvManagerSnapshot('glm53_c8_hisparse', stGlmHs.config, 'fp8_950dt', 'packed', 'c8', 'int8_fp16')
+    assert.equal(glmHsInt8.indexerFormat, 'int8_fp16')
+    assert.equal(glmHsInt8.strideBytes, 21 * 128 * 130)
+    const glmHsRejectC4 = buildKvManagerSnapshot(
+      'glm53_c8_hisparse',
+      stGlmHs.config,
+      'fp8_950dt',
+      'packed',
+      'c8',
+      'mxfp4_e8m0',
+    )
+    assert.equal(glmHsRejectC4.indexerFormat, 'fp8_fp32')
+
+    // 3) GLM-5.3-Flash: KPool Indexer supports int8_fp16 (32 * 130) and bf16 (32 * 256)
+    const stFlash = update(base, { type: 'configure', changes: KV_MODE_DEFAULTS.glm53_flash })
+    const flashInt8 = buildKvManagerSnapshot('glm53_flash', stFlash.config, 'fp8_950dt', 'packed', 'hif8', 'int8_fp16')
+    assert.equal(flashInt8.compressedRowsPerBlock, 32)
+    assert.equal(flashInt8.deviceColumns[0].regions[1].layerBytes, 32 * 130)
+    const flashBf16 = buildKvManagerSnapshot('glm53_flash', stFlash.config, 'fp8_950dt', 'packed', 'hif8', 'bf16')
+    assert.equal(flashBf16.deviceColumns[0].regions[1].layerBytes, 32 * 256)
+
+    // 4) GLM-5.3-Flash + HiSparse: explicit requestedIndexerFormat overrides hisparseProfile
+    const stHs = update(base, { type: 'configure', changes: KV_MODE_DEFAULTS.hisparse })
+    const hsInt8 = buildKvManagerSnapshot('hisparse', stHs.config, 'fp8_950dt', 'packed', null, 'int8_fp16')
+    assert.equal(hsInt8.indexerFormat, 'int8_fp16')
+    assert.equal(hsInt8.deviceColumns.find(c => c.id === 'indexer')!.payloadBytes, 11 * 512 * 130)
+
+    // 5) Kimi K3.1 without HiSparse: MXFP4+E8M0 uses 1536 * 68 B per Indexer layer
+    const stKimi = update(base, { type: 'configure', changes: KV_MODE_DEFAULTS.kimi_k31 })
+    const kimiC4 = buildKvManagerSnapshot('kimi_k31', stKimi.config, 'fp8_950dt', 'packed', 'c8', 'mxfp4_e8m0')
+    assert.equal(kimiC4.indexerFormat, 'mxfp4_e8m0')
+    assert.equal(kimiC4.deviceColumns[0].regions[1].layerBytes, 1536 * 68)
+    assertColumnsAndRegions(kimiC4)
+
+    // 6) Kimi K3.1 + HiSparse with BF16 Indexer disables PR #28665 packing even at TP4 (stride=1640 KiB > 2 * 768 KiB)
+    const stKimiHsTp4 = update(base, {
+      type: 'configure',
+      changes: { ...KV_MODE_DEFAULTS.kimi_k31_hisparse, realContextLen: 130048, realTpSize: 4 },
+    })
+    const kimiBf16Tp4 = buildKvManagerSnapshot(
+      'kimi_k31_hisparse',
+      stKimiHsTp4.config,
+      'fp8_950dt',
+      'packed',
+      null,
+      'bf16',
+    )
+    assert.equal(kimiBf16Tp4.indexerFormat, 'bf16')
+    assert.equal(kimiBf16Tp4.strideBytes, 1640 * 1024)
+    assert.equal(kimiBf16Tp4.indexerPackingComparison!.indexerRowBytes, 256)
+    assert.equal(kimiBf16Tp4.indexerPackingComparison!.baseline.nativePageBytes, 24 * 128 * 256)
+    assert.equal(kimiBf16Tp4.indexerPackingComparison!.maxFeasiblePagesPerSlab, 1)
+    assert.equal(kimiBf16Tp4.indexerPackingComparison!.savedIndexerBlocksPerReq, 0)
+    assertColumnsAndRegions(kimiBf16Tp4)
+    assertPhysicalRefCounts(kimiBf16Tp4)
+
+    // Verify paged mode reports null indexerFormat even if one is requested
+    const stPaged = update(base, { type: 'configure', changes: KV_MODE_DEFAULTS.paged })
+    const pagedSnap = buildKvManagerSnapshot('paged', stPaged.config, 'fp8_950dt', 'packed', 'bf16', 'fp8_fp32' as IndexerKvFormat)
+    assert.equal(pagedSnap.indexerFormat, null)
   })
 
   it('formats byte sizes cleanly', () => {

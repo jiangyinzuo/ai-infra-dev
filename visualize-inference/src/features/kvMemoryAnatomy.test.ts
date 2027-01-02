@@ -119,9 +119,12 @@ describe('kvMemoryAnatomy physical slab, FreeQueue, 5D Layout, and Kernel Block 
     assert.equal(viewBl.slabSegments.reduce((sum, s) => sum + s.bytes, 0), snap.strideBytes)
 
     const axisL = viewBl.layoutAxes.find(a => a.axis === 'L')!
+    const axisN = viewBl.layoutAxes.find(a => a.axis === 'N')!
     const axisC = viewBl.layoutAxes.find(a => a.axis === 'C')!
-    assert.equal(axisL.sizeLabel, `${snap.attnLayers}+${snap.indexerLayers} 层`)
-    assert.equal(axisC.sizeLabel, '512+64=576 B / 128+4=132 B')
+    assert.equal(axisL.sizeLabel, `${snap.attnLayers}层MLA + ${snap.indexerLayers}层Indexer`)
+    assert.equal(axisN.sizeLabel, `${snap.blockSize} tokens`)
+    assert.deepEqual(axisC.sizeLines, ['MLA: 512+64=576B', 'Indexer: 128+4=132B'])
+    assert.equal(axisC.sizeLabel, 'MLA: 512+64=576B\nIndexer: 128+4=132B')
     assert.ok(axisC.detailTip?.includes('kv_lora_rank'))
     assert.ok(axisC.detailTip?.includes('index_head_dim'))
 
@@ -329,5 +332,84 @@ describe('kvMemoryAnatomy physical slab, FreeQueue, 5D Layout, and Kernel Block 
     const badMxfpIds = badMxfpView.constraints.filter(c => c.severity === 'warning').map(c => c.id)
     assert.ok(badMxfpIds.includes('mxfp-block-size'))
     assert.ok(badMxfpIds.includes('mxfp-head-dim'))
+  })
+
+  it('models MXFP4+E8M0 Indexer, fixes Flash KPool non-132B row geometry, and enforces contiguous_cache_components locks', () => {
+    const base = preset(defaultExample)
+
+    // 1) GLM-5.3 + MXFP4+E8M0 Indexer (68 B = 64 B FP4x2 + 4 B 4×E8M0 [2, 2])
+    const stGlm = update(base, { type: 'configure', changes: KV_MODE_DEFAULTS.glm53 })
+    const snapC4 = buildKvManagerSnapshot('glm53', stGlm.config, 'fp8_950dt', 'packed', 'hif8', 'mxfp4_e8m0')
+    const physGlm = snapC4.requests[0].tables['mla-indexer'][0].physicalBlockId
+    const viewC4Bl = buildMemoryAnatomyView(snapC4, physGlm, null, 'BLNHC', 'glm53-indexer')
+    const idxC4Bl = viewC4Bl.activeSpecView!
+    assert.equal(idxC4Bl.contentBytes, 68)
+    assert.equal(idxC4Bl.scaleAlignmentBytes, 4)
+    assert.equal(idxC4Bl.contentFormulaInline, '64+4=68 B')
+    assert.equal(idxC4Bl.activePacking, 'page_local')
+    assert.equal(idxC4Bl.intraBlockChoices.find(c => c.id === 'token_interleaved')?.allowed, false)
+    assert.deepEqual(
+      idxC4Bl.parts.map(p => [p.id, p.rowBytes, p.dtypeLabel]),
+      [
+        ['key', 64, 'FP4x2 (64 B)'],
+        ['scale', 4, '4×E8M0 [2, 2] (4 B)'],
+      ],
+    )
+    assert.deepEqual(viewC4Bl.layoutAxes.find(a => a.axis === 'C')?.sizeLines, ['MLA: 512+64=576B', 'Indexer: 64+4=68B'])
+    assert.ok(viewC4Bl.constraints.some(c => c.id === 'indexer-c4-a5-only' && c.severity === 'info'))
+
+    // Under LBNHC with 0 PAD, GLM-5.3 MXFP4+E8M0 supports contiguous_cache_components=True
+    const viewC4Lb = buildMemoryAnatomyView(snapC4, physGlm, null, 'LBNHC', 'glm53-indexer', 'block_planar')
+    assert.equal(viewC4Lb.isSplitComponentPlanes, true)
+    assert.equal(viewC4Lb.activeSpecView?.canSetContiguousTrue, true)
+    assert.equal(viewC4Lb.activeSpecView?.activePacking, 'block_planar')
+
+    // 2) GLM-5.3-Flash: non-132B KPool formats (INT8+FP16 130 B, BF16 256 B) preserve exact 32 compressed rows
+    //    AND AscendIndexerKPoolBackend always disables contiguous_cache_components=True
+    const stFlash = update(base, { type: 'configure', changes: KV_MODE_DEFAULTS.glm53_flash })
+    const snapFlashInt8 = buildKvManagerSnapshot('glm53_flash', stFlash.config, 'fp8_950dt', 'packed', 'hif8', 'int8_fp16')
+    const physFlash = snapFlashInt8.requests[0].tables['mla-kpool'][0].physicalBlockId
+    const viewFlashInt8 = buildMemoryAnatomyView(snapFlashInt8, physFlash, null, 'LBNHC', 'flash-kpool', 'block_planar')
+    assert.equal(viewFlashInt8.activeSpecView?.tokenSlots, 32)
+    assert.equal(viewFlashInt8.activeSpecView?.contentBytes, 130)
+    assert.equal(viewFlashInt8.activeSpecView?.pageBytes, 32 * 130)
+    assert.equal(viewFlashInt8.activeSpecView?.scaleAlignmentBytes, 2)
+    assert.equal(viewFlashInt8.activeSpecView?.canSetContiguousTrue, false)
+    assert.equal(viewFlashInt8.activeSpecView?.activePacking, 'page_local')
+    assert.equal(viewFlashInt8.isSplitComponentPlanes, false)
+
+    const snapFlashBf16 = buildKvManagerSnapshot('glm53_flash', stFlash.config, 'fp8_950dt', 'packed', 'hif8', 'bf16')
+    const viewFlashBf16 = buildMemoryAnatomyView(snapFlashBf16, physFlash, null, 'LBNHC', 'flash-kpool', 'block_planar')
+    assert.equal(viewFlashBf16.activeSpecView?.tokenSlots, 32)
+    assert.equal(viewFlashBf16.activeSpecView?.contentBytes, 256)
+    assert.equal(viewFlashBf16.activeSpecView?.pageBytes, 32 * 256)
+    assert.equal(viewFlashBf16.activeSpecView?.parts.length, 1)
+    assert.equal(viewFlashBf16.activeSpecView?.scaleAlignmentBytes, 2)
+
+    // 3) Kimi K3.1 (paired_sfa_cache.py:139-144): overrides contiguous_cache_components=False on both MLA & Indexer
+    const stKimi = update(base, { type: 'configure', changes: KV_MODE_DEFAULTS.kimi_k31 })
+    const snapKimi = buildKvManagerSnapshot('kimi_k31', stKimi.config, 'fp8_950dt', 'packed', 'bf16', 'mxfp4_e8m0')
+    const physKimi = snapKimi.requests[0].tables['mla-indexer'][0].physicalBlockId
+    const viewKimiMla = buildMemoryAnatomyView(snapKimi, physKimi, null, 'LBNHC', 'kimi-mla', 'block_planar')
+    assert.equal(viewKimiMla.activeSpecView?.canSetContiguousTrue, false)
+    assert.equal(viewKimiMla.activeSpecView?.activePacking, 'page_local')
+    assert.equal(viewKimiMla.isSplitComponentPlanes, false)
+
+    const viewKimiIdx = buildMemoryAnatomyView(snapKimi, physKimi, null, 'LBNHC', 'indexer-kimi', 'block_planar')
+    assert.equal(viewKimiIdx.activeSpecView?.contentBytes, 68)
+    assert.equal(viewKimiIdx.activeSpecView?.canSetContiguousTrue, false)
+    assert.equal(viewKimiIdx.activeSpecView?.activePacking, 'page_local')
+    assert.equal(viewKimiIdx.isSplitComponentPlanes, false)
+
+    // 4) Kimi K3.1 + HiSparse + BF16 Indexer emits info constraint and disables PR #28665 packing
+    const stKimiHs = update(base, { type: 'configure', changes: KV_MODE_DEFAULTS.kimi_k31_hisparse })
+    const snapKimiBf16 = buildKvManagerSnapshot('kimi_k31_hisparse', stKimiHs.config, 'fp8_950dt', 'packed', null, 'bf16')
+    const physKimiIdx = snapKimiBf16.requests[0].tables.indexer[0].physicalBlockId
+    const viewKimiBf16 = buildMemoryAnatomyView(snapKimiBf16, physKimiIdx, null, 'BLHNC')
+    assert.equal(viewKimiBf16.isPackedSlab, false)
+    assert.equal(viewKimiBf16.packedPagesCount, 1)
+    assert.equal(viewKimiBf16.activeSpecView?.contentBytes, 256)
+    assert.equal(viewKimiBf16.activeSpecView?.parts.length, 1)
+    assert.ok(viewKimiBf16.constraints.some(c => c.id === 'kimi-hisparse-bf16-no-pack' && c.severity === 'info'))
   })
 })
