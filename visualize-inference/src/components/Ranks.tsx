@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { Fragment, useEffect, useState, type CSSProperties, type ReactNode } from 'react'
 import { copiesPerKV, countInRange, hasInput, inputStage, kvHeadForQuery, rankLayout, spSize, trace, type Group, type Rank, type Side, type Stage } from '../core/layout.ts'
 import { buildTpHeadFormulaExamples, compareRankKvCache, type CoordTone } from '../features/kvCompare.ts'
 import { sequenceLayout } from '../features/sequence.ts'
@@ -846,8 +846,8 @@ function PoolLane({
   )
 }
 
-export function Ranks(props: View & { resetNonce?: number }) {
-  const { stages, state, dispatch, resetNonce = 0 } = props
+export function Ranks(props: View) {
+  const { stages, state, dispatch } = props
   const { tokens, model, recompute, kvPool, layerwise, hisparse, layers } = state.config
   const [choice,setChoice] = useState<TransferMode | 'off'>('push')
   const [initialUI] = useState(loadSavedRanksUI)
@@ -858,32 +858,21 @@ export function Ranks(props: View & { resetNonce?: number }) {
   const [hisparseDetailsOpen,setHisparseDetailsOpen] = useState(initialUI.hisparseDetailsOpen)
   const [kvCompare,setKvCompare] = useState(initialUI.kvCompare)
   const [compareRefs,setCompareRefs] = useState<Record<Side, number>>(initialUI.compareRefs)
-  const prevExampleRef = useRef(state.example)
-  const prevResetRef = useRef(resetNonce)
-  const prevHisparseRef = useRef(hisparse)
+  const [prevTriggers,setPrevTriggers] = useState({ example: state.example, hisparse })
   const steps = buildForwardSteps(stages,state.input,kvPool,layerwise,hisparse)
-  useEffect(() => {
-    const exampleChanged = prevExampleRef.current !== state.example
-    const resetTriggered = prevResetRef.current !== resetNonce
-    const hisparseTurnedOn = !prevHisparseRef.current && hisparse
-    prevExampleRef.current = state.example
-    prevResetRef.current = resetNonce
-    prevHisparseRef.current = hisparse
+  if (prevTriggers.example !== state.example || prevTriggers.hisparse !== hisparse) {
+    const exampleChanged = prevTriggers.example !== state.example
+    const hisparseTurnedOn = !prevTriggers.hisparse && hisparse
+    setPrevTriggers({ example: state.example, hisparse })
     if (hisparseTurnedOn || (exampleChanged && state.example === 'hisparse')) {
       setPoolDetailsOpen(false)
       setHisparseDetailsOpen(true)
     }
-    if (resetTriggered || (exampleChanged && state.example)) {
+    if (exampleChanged && state.example) {
       setPlayback({ index:0, id:'init', overview:false })
-      if (resetTriggered) {
-        setPoolDetailsOpen(true)
-        setHisparseDetailsOpen(true)
-        setKvCompare(false)
-        setCompareRefs({ P: 0, D: 0, R: 0 })
-      }
       setAnimNonce(n => n + 1)
     }
-  }, [state.example, resetNonce, hisparse])
+  }
   useEffect(() => {
     saveRanksUI({ playback, poolDetailsOpen, hisparseDetailsOpen, kvCompare, compareRefs })
   }, [playback, poolDetailsOpen, hisparseDetailsOpen, kvCompare, compareRefs])

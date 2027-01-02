@@ -152,12 +152,12 @@ export function ArchCellMatrix({
   const svgH = gridY + gridH + padBottom
 
   // Precompute column block offsets
+  const placedCols: (MatrixColGroup & { startCol: number; x: number; w: number })[] = []
   let cursor = 0
-  const placedCols = colGroups.map(group => {
-    const startCol = cursor
+  for (const group of colGroups) {
+    placedCols.push({ ...group, startCol: cursor, x: gridX + cursor * cellPx, w: group.cols * cellPx })
     cursor += group.cols
-    return { ...group, startCol, x: gridX + startCol * cellPx, w: group.cols * cellPx }
-  })
+  }
 
   // Vertical gridlines (fine inside a head, bold between heads/segments)
   const boundaryCols = new Set<number>()
@@ -632,16 +632,26 @@ export function MatrixZoomDialog({
   payload: ZoomPayload | null
   onClose: () => void
 }) {
+  if (!payload) return null
+  return <MatrixZoomDialogOpen payload={payload} onClose={onClose} />
+}
+
+function MatrixZoomDialogOpen({
+  payload,
+  onClose,
+}: {
+  payload: ZoomPayload
+  onClose: () => void
+}) {
   const ref = useRef<HTMLDialogElement>(null)
 
   useEffect(() => {
     const dialog = ref.current
-    if (!dialog) return
-    if (payload && !dialog.open) dialog.showModal()
-    if (!payload && dialog.open) dialog.close()
-  }, [payload])
-
-  if (!payload) return null
+    if (dialog && !dialog.open) dialog.showModal()
+    return () => {
+      if (dialog?.open) dialog.close()
+    }
+  }, [])
 
   return (
     <dialog

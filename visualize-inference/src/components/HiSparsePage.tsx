@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { limits, validate, type Config, type Model } from '../core/layout.ts'
 import { corpusLength } from '../core/tokens.ts'
 import type { Dispatch, State } from '../state.ts'
@@ -44,10 +44,36 @@ export function HiSparsePage({ state, dispatch }: { state: State; dispatch: Disp
     change(dcpValid ? changes : { ...changes, dcp: 1 })
   }
 
-  const [stepCount, setStepCount] = useState<number>(5)
-  const [activeStepIdx, setActiveStepIdx] = useState<number>(0)
-  const [activeLayerIdx, setActiveLayerIdx] = useState<number>(0)
-  const [customGroupSteps, setCustomGroupSteps] = useState<Record<number, SparseSequenceStep[]>>({})
+  const seqKey = [
+    c.tokens,
+    c.blockSize,
+    c.split,
+    c.hisparseIndexGroupSize,
+    c.hisparseGpuSpareBlocks,
+    c.hisparseHostPrefixBlocks,
+    c.hisparseTopK,
+    c.hisparseHotCapacity,
+  ].join(':')
+  interface SeqUiState {
+    key: string
+    stepCount: number
+    activeStepIdx: number
+    activeLayerIdx: number
+    customGroupSteps: Record<number, SparseSequenceStep[]>
+  }
+  const makeDefaultSeq = (key: string): SeqUiState => ({
+    key,
+    stepCount: 5,
+    activeStepIdx: 0,
+    activeLayerIdx: 0,
+    customGroupSteps: {},
+  })
+  const [seqState, setSeqState] = useState<SeqUiState>(() => makeDefaultSeq(seqKey))
+  const activeSeq = seqState.key === seqKey ? seqState : makeDefaultSeq(seqKey)
+  const { stepCount, activeStepIdx, activeLayerIdx, customGroupSteps } = activeSeq
+  const updateSeq = (updater: (cur: SeqUiState) => SeqUiState) => {
+    setSeqState(prev => updater(prev.key === seqKey ? prev : makeDefaultSeq(seqKey)))
+  }
 
   const topo = buildHiSparseTopology(c, {
     stepCount,
@@ -61,75 +87,63 @@ export function HiSparsePage({ state, dispatch }: { state: State; dispatch: Disp
 
   const [selectedNodeId, setSelectedNodeId] = useState<DiagramNodeId>('host_source')
   const [activeFlowId, setActiveFlowId] = useState<CoreFlowId>('decode')
-  const [stepIdx, setStepIdx] = useState<number>(0)
+  const flowKey = `${topo.split}:${topo.pdTransport}:${activeFlowId}`
+  const [flowStep, setFlowStep] = useState<{ key: string; idx: number }>(() => ({ key: flowKey, idx: 0 }))
+  const stepIdx = flowStep.key === flowKey ? flowStep.idx : 0
+  const setStepIdx = (next: number | ((prev: number) => number)) => {
+    setFlowStep(prev => {
+      const cur = prev.key === flowKey ? prev.idx : 0
+      return { key: flowKey, idx: typeof next === 'function' ? next(cur) : next }
+    })
+  }
   const [opKindFilter, setOpKindFilter] = useState<'all' | OperatorKind>('all')
   const [presetId, setPresetId] = useState<string>(SIM_PRESETS[0].id)
   const [customTopK, setCustomTopK] = useState<number[] | null>(null)
 
-  useEffect(() => {
-    void [
-      c.tokens,
-      c.blockSize,
-      c.split,
-      c.hisparseIndexGroupSize,
-      c.hisparseGpuSpareBlocks,
-      c.hisparseHostPrefixBlocks,
-      c.hisparseTopK,
-      c.hisparseHotCapacity,
-    ]
-    setCustomGroupSteps({})
-    setStepCount(5)
-    setActiveStepIdx(0)
-    setActiveLayerIdx(0)
-  }, [
-    c.tokens,
-    c.blockSize,
-    c.split,
-    c.hisparseIndexGroupSize,
-    c.hisparseGpuSpareBlocks,
-    c.hisparseHostPrefixBlocks,
-    c.hisparseTopK,
-    c.hisparseHotCapacity,
-  ])
-
-  useEffect(() => {
-    setActiveLayerIdx(prev => Math.max(0, Math.min(topo.numLayers - 1, prev)))
-  }, [topo.numLayers])
-
   const selectMatrixCell = (layerIdx: number, decodeStepIdx: number) => {
-    setActiveLayerIdx(Math.max(0, Math.min(topo.numLayers - 1, layerIdx)))
-    setActiveStepIdx(Math.max(0, Math.min(stepCount - 1, decodeStepIdx)))
+    updateSeq(cur => ({
+      ...cur,
+      activeLayerIdx: Math.max(0, Math.min(topo.numLayers - 1, layerIdx)),
+      activeStepIdx: Math.max(0, Math.min(cur.stepCount - 1, decodeStepIdx)),
+    }))
   }
 
   const stepByLayer = (delta: -1 | 1) => {
     const total = stepCount * topo.numLayers
-    const cur = topo.sparseTrajectory.activeStepIndex * topo.numLayers + topo.layerIndex
-    const next = Math.max(0, Math.min(total - 1, cur + delta))
-    setActiveStepIdx(Math.floor(next / topo.numLayers))
-    setActiveLayerIdx(next % topo.numLayers)
+    const curPos = topo.sparseTrajectory.activeStepIndex * topo.numLayers + topo.layerIndex
+    const next = Math.max(0, Math.min(total - 1, curPos + delta))
+    updateSeq(cur => ({
+      ...cur,
+      activeStepIdx: Math.floor(next / topo.numLayers),
+      activeLayerIdx: next % topo.numLayers,
+    }))
   }
 
   const stepByToken = (delta: -1 | 1) => {
-    setActiveStepIdx(prev => Math.max(0, Math.min(stepCount - 1, prev + delta)))
+    updateSeq(cur => ({
+      ...cur,
+      activeStepIdx: Math.max(0, Math.min(cur.stepCount - 1, cur.activeStepIdx + delta)),
+    }))
   }
 
   const addDecodeToken = () => {
-    const nextCount = stepCount + 1
-    setStepCount(nextCount)
-    setActiveStepIdx(nextCount - 1)
+    updateSeq(cur => {
+      const nextCount = cur.stepCount + 1
+      return { ...cur, stepCount: nextCount, activeStepIdx: nextCount - 1 }
+    })
   }
 
   const toggleDiagramToken = (tok: number) => {
     const groupId = topo.groupId
     const stepIdxNow = topo.sparseTrajectory.activeStepIndex
-    const curStepCount = stepCount
     const promptTokens = topo.numTokens
     const blkSize = topo.blockSize
     const maxK = topo.topK
     const queryTok = topo.sparseStep.queryToken
     const gpuCopies = Array.from({ length: topo.gpuSpareBlocks }, (_, i) => i)
-    setCustomGroupSteps(prev => {
-      const existing = prev[groupId]
+    updateSeq(curSeq => {
+      const curStepCount = curSeq.stepCount
+      const existing = curSeq.customGroupSteps[groupId]
       const base =
         existing && existing.length >= curStepCount
           ? existing.slice(0, curStepCount)
@@ -149,35 +163,21 @@ export function HiSparsePage({ state, dispatch }: { state: State; dispatch: Disp
         const trimmed = cur.filter((_, i) => i !== (dropIdx >= 0 ? dropIdx : 0))
         list[idx].tokens = [...trimmed, tok].sort((a, b) => a - b)
       }
-      return { ...prev, [groupId]: list }
+      return { ...curSeq, customGroupSteps: { ...curSeq.customGroupSteps, [groupId]: list } }
     })
   }
 
   const resetSequence = () => {
-    setCustomGroupSteps({})
-    setStepCount(5)
-    setActiveStepIdx(0)
-    setActiveLayerIdx(0)
+    setSeqState(makeDefaultSeq(seqKey))
   }
 
   const isCustomSequence = Object.keys(customGroupSteps).length > 0 || stepCount !== 5
 
-  useEffect(() => {
-    setSelectedNodeId(prev => {
-      if (!topo.split && (prev === 'prefill_kv' || prev === 'memfabric_link')) {
-        return 'host_source'
-      }
-      if (!topo.hasExternalStore && prev === 'ascend_store') {
-        return 'host_source'
-      }
-      return prev
-    })
-  }, [topo.split, topo.hasExternalStore])
-
-  useEffect(() => {
-    void [topo.split, topo.pdTransport, activeFlowId]
-    setStepIdx(0)
-  }, [topo.split, topo.pdTransport, activeFlowId])
+  const effectiveSelectedNodeId: DiagramNodeId =
+    (!topo.split && (selectedNodeId === 'prefill_kv' || selectedNodeId === 'memfabric_link')) ||
+    (!topo.hasExternalStore && selectedNodeId === 'ascend_store')
+      ? 'host_source'
+      : selectedNodeId
 
   const activeFlow = flows.find(f => f.id === activeFlowId) ?? flows[0]
   const clampedStepIdx = Math.min(stepIdx, activeFlow.steps.length - 1)
@@ -576,7 +576,7 @@ export function HiSparsePage({ state, dispatch }: { state: State; dispatch: Disp
         <HiSparseDiagram
           topo={topo}
           nodeMap={nodeMap}
-          selectedId={selectedNodeId}
+          selectedId={effectiveSelectedNodeId}
           onSelect={setSelectedNodeId}
           onToggleToken={toggleDiagramToken}
           onSelectCell={selectMatrixCell}

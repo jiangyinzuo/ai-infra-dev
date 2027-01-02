@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { limits, type Config } from '../core/layout.ts'
 import { corpusLength, type Corpus } from '../core/tokens.ts'
 import type { Dispatch, State } from '../state.ts'
@@ -53,7 +53,7 @@ export function ModelArchitecturePage({ state, dispatch }: { state: State; dispa
   const [phase, setPhase] = useState<InferencePhase>('prefill')
   const [deepDiveMode, setDeepDiveMode] = useState<DeepDiveMode>('csa')
   const [showDimTweaks, setShowDimTweaks] = useState(false)
-  const [customCsaSelected, setCustomCsaSelected] = useState<number[] | null>(null)
+  const [customCsaOverride, setCustomCsaOverride] = useState<{ key: string; slots: number[] } | null>(null)
   const [zoomPayload, setZoomPayload] = useState<ZoomPayload | null>(null)
 
   // Real-scale parameters synced with global Config (shared with KV Cache Manager)
@@ -86,12 +86,8 @@ export function ModelArchitecturePage({ state, dispatch }: { state: State; dispa
   )
 
   const csaCompressedCount = bundle.specs.csa.csaSlots.length
-
-  // Reset custom sparse selection when sequence length, compress ratio, or Top-K changes
-  useEffect(() => {
-    void [bundle.displayedTokens, bundle.csaCompressRatio, bundle.csaTopK]
-    setCustomCsaSelected(null)
-  }, [bundle.displayedTokens, bundle.csaCompressRatio, bundle.csaTopK])
+  const csaSelectionKey = `${bundle.displayedTokens}:${bundle.csaCompressRatio}:${bundle.csaTopK}`
+  const customCsaSelected = customCsaOverride?.key === csaSelectionKey ? customCsaOverride.slots : null
 
   const csaSelectedSlots = useMemo(() => {
     if (customCsaSelected !== null) {
@@ -105,19 +101,20 @@ export function ModelArchitecturePage({ state, dispatch }: { state: State; dispa
   const toggleCsaSlot = (slotIdx: number) => {
     if (slotIdx < 0 || slotIdx >= csaCompressedCount) return
     const budget = Math.max(1, Math.min(csaCompressedCount, bundle.csaTopK))
-    setCustomCsaSelected(prev => {
+    setCustomCsaOverride(prev => {
+      const prevSlots = prev?.key === csaSelectionKey ? prev.slots : null
       const current =
-        prev !== null
-          ? prev.filter(i => i >= 0 && i < csaCompressedCount)
+        prevSlots !== null
+          ? prevSlots.filter(i => i >= 0 && i < csaCompressedCount)
           : defaultCsaSelectedSlots(csaCompressedCount, bundle.csaTopK, bundle.activeCsaSlot)
       if (current.includes(slotIdx)) {
-        if (current.length <= 1) return current
-        return current.filter(i => i !== slotIdx)
+        if (current.length <= 1) return { key: csaSelectionKey, slots: current }
+        return { key: csaSelectionKey, slots: current.filter(i => i !== slotIdx) }
       }
       if (current.length < budget) {
-        return [...current, slotIdx].sort((a, b) => a - b)
+        return { key: csaSelectionKey, slots: [...current, slotIdx].sort((a, b) => a - b) }
       }
-      return [...current.slice(1), slotIdx].sort((a, b) => a - b)
+      return { key: csaSelectionKey, slots: [...current.slice(1), slotIdx].sort((a, b) => a - b) }
     })
   }
 

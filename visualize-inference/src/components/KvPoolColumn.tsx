@@ -326,19 +326,22 @@ function SplitPoolPlanes({
   if (!sv || sv.parts.length < 2) return null
   const subCount = Math.max(1, memoryAnatomy.subBlocksPerLogicalPage)
   const totalBlocks = snap.physicalBlocks.length
+  const planes: { part: (typeof sv.parts)[number]; blockBytes: number; planeBytes: number; baseText: string }[] = []
   let cumPlaneOffset = 0
+  for (let pIdx = 0; pIdx < sv.parts.length; pIdx++) {
+    const part = sv.parts[pIdx]
+    const blockBytes = subCount * part.pageBytes
+    const planeBytes = totalBlocks * blockBytes
+    const baseText =
+      pIdx === 0 ? `${part.id}_base` : `${part.id}_base = ${sv.parts[0].id}_base + ${formatByteSize(cumPlaneOffset)}`
+    planes.push({ part, blockBytes, planeBytes, baseText })
+    cumPlaneOffset += planeBytes
+  }
 
   return (
     <div className={styles.splitPoolStack}>
-      {sv.parts.map((part, pIdx) => {
-        const blockBytes = subCount * part.pageBytes
-        const planeBytes = totalBlocks * blockBytes
-        const offsetHere = cumPlaneOffset
-        cumPlaneOffset += planeBytes
-        const baseText =
-          pIdx === 0 ? `${part.id}_base` : `${part.id}_base = ${sv.parts[0].id}_base + ${formatByteSize(offsetHere)}`
-        return (
-          <div key={part.id} className={styles.splitPoolPlane}>
+      {planes.map(({ part, blockBytes, planeBytes, baseText }, pIdx) => (
+        <div key={part.id} className={styles.splitPoolPlane}>
             <div className={styles.splitPoolHead}>
               <b style={{ color: part.color }}>{part.label} 连续平面</b>
               <span>
@@ -367,8 +370,7 @@ function SplitPoolPlanes({
               })}
             </div>
           </div>
-        )
-      })}
+      ))}
     </div>
   )
 }

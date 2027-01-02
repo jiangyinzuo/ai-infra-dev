@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { limits, type Config } from '../core/layout.ts'
 import { corpusLength } from '../core/tokens.ts'
 import type { Dispatch, State } from '../state.ts'
@@ -23,18 +23,15 @@ export function SparseAttentionPage({ state, dispatch }: { state: State; dispatc
 
   const [dsaModel, setDsaModel] = useState<DsaRepresentativeModel>('glm53')
   const [realTopK, setRealTopK] = useState<number>(2048)
-  const [customCsa2Blocks, setCustomCsa2Blocks] = useState<number[] | undefined>(undefined)
+  const csa2Key = `${c.tokens}:${c.csaCompressRatio}:${c.csaCandidateTopKBlocks}:${c.csaCandidateBlockSize}`
+  const [customCsa2Override, setCustomCsa2Override] = useState<{ key: string; blocks: number[] } | null>(null)
+  const customCsa2Blocks = customCsa2Override?.key === csa2Key ? customCsa2Override.blocks : undefined
   const [activeLayerByArch, setActiveLayerByArch] = useState<Partial<Record<SparseArchId, number>>>({})
 
   const bundle = useMemo(
     () => buildSparseAllLayersBundle(c, state.input.characters, customCsa2Blocks, dsaModel),
     [c, state.input.characters, customCsa2Blocks, dsaModel],
   )
-
-  useEffect(() => {
-    void [bundle.tokens, bundle.compressRatio, bundle.candidateTopKBlocks, bundle.candidateBlockSize, bundle.qsliLayers]
-    setCustomCsa2Blocks(undefined)
-  }, [bundle.tokens, bundle.compressRatio, bundle.candidateTopKBlocks, bundle.candidateBlockSize, bundle.qsliLayers])
 
   const realSnap = useMemo(() => buildSparseRealScaleMetrics(c, realTopK, dsaModel), [c, realTopK, dsaModel])
   const maxIndexerBytes = Math.max(...realSnap.chartItems.map(item => item.totalIndexerBytes))
@@ -51,9 +48,9 @@ export function SparseAttentionPage({ state, dispatch }: { state: State; dispatc
     const current = mat.selectedBlockIds
     if (current.includes(blockIndex)) {
       if (current.length <= 1) return
-      setCustomCsa2Blocks(current.filter(b => b !== blockIndex))
+      setCustomCsa2Override({ key: csa2Key, blocks: current.filter(b => b !== blockIndex) })
     } else {
-      setCustomCsa2Blocks([...current, blockIndex].sort((a, b) => a - b))
+      setCustomCsa2Override({ key: csa2Key, blocks: [...current, blockIndex].sort((a, b) => a - b) })
     }
   }
 

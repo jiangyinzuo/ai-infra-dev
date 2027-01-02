@@ -52,7 +52,7 @@ function ParallelismPage({ state, dispatch }: { state: State; dispatch: Dispatch
     <MatrixViewer>
       <div id="visual">
         <Follow {...props} pickRank={!shown.includes('ranks') && (shown.includes('weights') || shown.includes('attention'))}/>
-        {shown.includes('ranks') && <Ranks {...props} resetNonce={resetNonce}/>}
+        {shown.includes('ranks') && <Ranks key={resetNonce} {...props}/>}
         {shown.includes('dcpBounds') && <DcpStripeBoundsDetail stages={sides} state={state} dispatch={dispatch}/>}
         {shown.includes('kvPool') && (!config.kvPool || !shown.includes('ranks')) && <KvPoolDetail stages={sides} state={state} dispatch={dispatch}/>}
         {shown.includes('studyNotes') && <MarkdownNotes/>}

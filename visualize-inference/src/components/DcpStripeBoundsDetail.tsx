@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import type { Config, Stage } from '../core/layout.ts'
 import { cachePosition, limits, validate } from '../core/layout.ts'
 import { corpusLength } from '../core/tokens.ts'
@@ -68,27 +68,19 @@ export function DcpStripeBoundsDetail({
   const visibleBlocks = Math.min(totalVirtualBlocks, maxVisibleBlocks)
   const visibleTokenLimit = Math.min(totalTokens, visibleBlocks * virtualBlockSize)
 
-  const [draft, setDraft] = useState<DraftInputs>({
+  const propsKey = `${dcpSize}:${blockSize}:${interleave}:${c.tokens}`
+  const propsDraft: DraftInputs = {
     dcp: String(dcpSize),
     blockSize: String(blockSize),
     interleave: String(interleave),
     tokens: String(c.tokens),
-  })
-  const [inputHint, setInputHint] = useState('')
-
-  useEffect(() => {
-    setDraft({
-      dcp: String(dcpSize),
-      blockSize: String(blockSize),
-      interleave: String(interleave),
-      tokens: String(c.tokens),
-    })
-    setInputHint('')
-  }, [dcpSize, blockSize, interleave, c.tokens])
+  }
+  const [editState, setEditState] = useState<{ key: string; draft: DraftInputs; hint: string } | null>(null)
+  const draft = editState?.key === propsKey ? editState.draft : propsDraft
+  const inputHint = editState?.key === propsKey ? editState.hint : ''
 
   const onFieldChange = (field: keyof DraftInputs, raw: string) => {
     const nextDraft = { ...draft, [field]: raw }
-    setDraft(nextDraft)
 
     const parsedDcp = Number(nextDraft.dcp)
     const parsedBs = Number(nextDraft.blockSize)
@@ -104,7 +96,7 @@ export function DcpStripeBoundsDetail({
       !Number.isInteger(parsedIv) ||
       !Number.isInteger(parsedTok)
     ) {
-      setInputHint('请输入正整数')
+      setEditState({ key: propsKey, draft: nextDraft, hint: '请输入正整数' })
       return
     }
 
@@ -120,13 +112,15 @@ export function DcpStripeBoundsDetail({
     const candidate: Config = { ...c, ...changes }
     const err = validate(candidate)
     if (err) {
-      setInputHint(err)
+      setEditState({ key: propsKey, draft: nextDraft, hint: err })
       return
     }
 
-    setInputHint('')
     if (Object.keys(changes).length > 0) {
+      setEditState(null)
       dispatch({ type: 'configure', changes })
+    } else {
+      setEditState({ key: propsKey, draft: nextDraft, hint: '' })
     }
   }
 

@@ -1,4 +1,4 @@
-import { type PointerEvent as ReactPointerEvent, type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
+import { type PointerEvent as ReactPointerEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   type Level1Id,
   WALKTHROUGH_STEPS,
@@ -195,27 +195,22 @@ export function KvFloatingDock({
   const globalPopRef = useRef<HTMLDivElement | null>(null)
   const stepsPopRef = useRef<HTMLDivElement | null>(null)
 
-  // Auto-collapse local steps popover once scrolled past its section
-  useEffect(() => {
-    if (!showStepsButton && openPanel === 'steps') {
-      setOpenPanel(null)
-    }
-  }, [showStepsButton, openPanel])
+  const effectiveOpenPanel: OpenPanel = !showStepsButton && openPanel === 'steps' ? null : openPanel
 
   // Close open popover on Escape
   useEffect(() => {
-    if (openPanel === null) return
+    if (effectiveOpenPanel === null) return
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setOpenPanel(null)
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [openPanel])
+  }, [effectiveOpenPanel])
 
-  // Keep opened popover safely inside viewport if ball was dragged near the right/bottom edge
-  useEffect(() => {
-    if (openPanel === null) return
-    const popEl = openPanel === 'global' ? globalPopRef.current : stepsPopRef.current
+  // Keep opened popover safely inside viewport before paint if ball was dragged near the right/bottom edge
+  useLayoutEffect(() => {
+    if (effectiveOpenPanel === null) return
+    const popEl = effectiveOpenPanel === 'global' ? globalPopRef.current : stepsPopRef.current
     if (!popEl) return
     const rect = popEl.getBoundingClientRect()
     const margin = 8
@@ -228,10 +223,13 @@ export function KvFloatingDock({
     if (Math.abs(dx) > 1 || Math.abs(dy) > 1) {
       setOffsets(prev => ({
         ...prev,
-        [openPanel]: { x: Math.round(prev[openPanel].x + dx), y: Math.round(prev[openPanel].y + dy) },
+        [effectiveOpenPanel]: {
+          x: Math.round(prev[effectiveOpenPanel].x + dx),
+          y: Math.round(prev[effectiveOpenPanel].y + dy),
+        },
       }))
     }
-  }, [openPanel])
+  }, [effectiveOpenPanel])
 
   const openFromFab = (panel: PanelKind) => {
     if (suppressClickRef.current === panel) {
@@ -322,7 +320,7 @@ export function KvFloatingDock({
     <aside className={styles.dock} aria-label="悬浮控制面板">
       {/* Global Settings Draggable FAB / Popover */}
       <div className={styles.fabSlot}>
-        {openPanel !== 'global' ? (
+        {effectiveOpenPanel !== 'global' ? (
           <button
             ref={globalFabRef}
             type="button"
@@ -403,7 +401,7 @@ export function KvFloatingDock({
         className={`${styles.fabSlot} ${styles.localSlot}${showStepsButton ? '' : ` ${styles.localHidden}`}`}
         aria-hidden={!showStepsButton}
       >
-        {openPanel !== 'steps' || !showStepsButton ? (
+        {effectiveOpenPanel !== 'steps' ? (
           <button
             ref={stepsFabRef}
             type="button"
