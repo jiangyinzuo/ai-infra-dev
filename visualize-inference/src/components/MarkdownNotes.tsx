@@ -24,6 +24,14 @@ const discoveredNotes: NoteEntry[] = Object.entries(rawNoteModules)
   })
   .sort((a, b) => a.filename.localeCompare(b.filename, undefined, { numeric: true }))
 
+const alertClasses: Record<NonNullable<Extract<BlockNode, { kind: 'blockquote' }>['alert']>, string> = {
+  NOTE: styles.alertNOTE,
+  TIP: styles.alertTIP,
+  IMPORTANT: styles.alertIMPORTANT,
+  WARNING: styles.alertWARNING,
+  CAUTION: styles.alertCAUTION,
+}
+
 const alertTitles: Record<NonNullable<Extract<BlockNode, { kind: 'blockquote' }>['alert']>, string> = {
   NOTE: 'NOTE · 说明',
   TIP: 'TIP · 提示',
@@ -119,7 +127,7 @@ function renderBlocks(blocks: BlockNode[], keyPrefix: string): ReactNode {
       case 'hr':
         return <hr key={key} />
       case 'blockquote': {
-        const alertCls = block.alert ? styles[`alert${block.alert}` as keyof typeof styles] : ''
+        const alertCls = block.alert ? alertClasses[block.alert] : ''
         return (
           <blockquote key={key} className={alertCls || undefined}>
             {block.alert && <span className={styles.alertLabel}>{alertTitles[block.alert]}</span>}

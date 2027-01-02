@@ -289,33 +289,6 @@
 }
 
 /* Live global_indices token strip — same 3-tone system (ink / blue / amber) */
-.tokenLiveRow {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
-  font-size: 11px;
-  font-weight: 700;
-}
-
-.tokRes,
-.tokHit,
-.tokMiss,
-.tokOver {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 22px;
-  height: 20px;
-  padding: 0 5px;
-  border-radius: 2px;
-  border: 1px solid;
-}
-
-.tokRes { background: #1e293b; border-color: #0f172a; color: #ffffff; }
-.tokHit { background: #eff6ff; border-color: #1d4ed8; color: #1e40af; }
-.tokMiss { background: #fef3c7; border-color: #b45309; color: #92400e; }
-.tokOver { background: #ffffff; border: 1.5px dashed #991b1b; color: #991b1b; }
 
 /* Live UB Open-Addressing Linear-Probing Hash Table */
 .ubHashScroll {

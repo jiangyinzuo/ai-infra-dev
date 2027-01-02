@@ -13,6 +13,8 @@ import {
   type PoolStoreSummary,
   type PutStepTarget,
 } from '../features/kvPool.ts'
+import leaderStyles from './MemcacheLeaderMatrix.module.css'
+import summaryStyles from './MemcacheLeaderSummary.module.css'
 import styles from './MemcacheKeyTable.module.css'
 
 const STACKED_GROUP_TABS: { kind: LayerwiseGroupKind; label: string; mode: 'TP_STEP' | 'TP_RANK'; hint: string }[] = [
@@ -171,7 +173,7 @@ function SummaryNodesList({
   currentPutStep: number
   onConfigure?: (changes: Partial<Config>) => void
 }) {
-  const listCls = depth === 0 ? styles.leaderSummarySubList : styles.leaderSummaryLeafList
+  const listCls = depth === 0 ? summaryStyles.leaderSummarySubList : summaryStyles.leaderSummaryLeafList
   return (
     <ul className={listCls}>
       {nodes.map(node => {
@@ -185,7 +187,7 @@ function SummaryNodesList({
         return (
           <li key={node.id}>
             <span>{node.text}</span>
-            {node.highlight && <span className={styles.summaryHighlight}>{node.highlight}</span>}
+            {node.highlight && <span className={summaryStyles.summaryHighlight}>{node.highlight}</span>}
             {node.code && (
               <>
                 {' → '}
@@ -193,7 +195,7 @@ function SummaryNodesList({
                   <button
                     type="button"
                     disabled={isCurrentTarget || !patch}
-                    className={`${styles.summaryActionBtn}${isCurrentTarget ? ` ${styles.summaryActionBtnActive}` : ''}`}
+                    className={`${summaryStyles.summaryActionBtn}${isCurrentTarget ? ` ${summaryStyles.summaryActionBtnActive}` : ''}`}
                     title={
                       isCurrentTarget
                         ? `当前配置已满足（put_step = ${currentPutStep}）`
@@ -204,12 +206,12 @@ function SummaryNodesList({
                     onClick={() => patch && onConfigure(patch.changes)}
                   >
                     <span>{node.code}</span>
-                    <span className={styles.summaryActionCue} aria-hidden="true">
+                    <span className={summaryStyles.summaryActionCue} aria-hidden="true">
                       {isCurrentTarget ? '✓' : '↗'}
                     </span>
                   </button>
                 ) : (
-                  <code className={styles.leaderFormulaCode}>{node.code}</code>
+                  <code className={leaderStyles.leaderFormulaCode}>{node.code}</code>
                 )}
               </>
             )}
@@ -353,27 +355,27 @@ export function MemcacheKeyTable({
       </div>
 
       {leaderMatrix && (
-        <div className={styles.leaderPanel} aria-label="Layerwise 写池分工与写主矩阵">
-          <div className={styles.leaderHeader}>
-            <span className={styles.leaderTag}>两级写池分工 · _is_layerwise_save_owner/leader + _layerwise_save_mask</span>
-            <span className={styles.leaderRule}>
+        <div className={leaderStyles.leaderPanel} aria-label="Layerwise 写池分工与写主矩阵">
+          <div className={leaderStyles.leaderHeader}>
+            <span className={leaderStyles.leaderTag}>两级写池分工 · _is_layerwise_save_owner/leader + _layerwise_save_mask</span>
+            <span className={leaderStyles.leaderRule}>
               <b>{leaderMatrix.branchTitle}</b>
               {' ⇒ '}
               <code>{leaderMatrix.formulaText}</code>
             </span>
-            <span className={styles.leaderStats}>
+            <span className={leaderStyles.leaderStats}>
               <b>{leaderMatrix.statsSummary}</b>
               {leaderMatrix.isBalanced && leaderMatrix.regime === 'stacked-dcp-eq-pcp' && (
-                <em className={styles.balancedChip}>TP 均衡：每列 {leaderMatrix.tpLeaderCounts[0]} 次</em>
+                <em className={leaderStyles.balancedChip}>TP 均衡：每列 {leaderMatrix.tpLeaderCounts[0]} 次</em>
               )}
               {leaderMatrix.usesBlockMask && (
-                <em className={styles.balancedChip}>按 Block 哈希轮换（_layerwise_save_mask）</em>
+                <em className={leaderStyles.balancedChip}>按 Block 哈希轮换（_layerwise_save_mask）</em>
               )}
             </span>
           </div>
           {leaderMatrix.isStackedPcpDcp && (
-            <div className={styles.groupTabs} role="tablist" aria-label="Stacked PCP+DCP 下的 Cache Group 类型">
-              <span className={styles.groupTabsLabel}>Cache Group 分支：</span>
+            <div className={leaderStyles.groupTabs} role="tablist" aria-label="Stacked PCP+DCP 下的 Cache Group 类型">
+              <span className={leaderStyles.groupTabsLabel}>Cache Group 分支：</span>
               {STACKED_GROUP_TABS.map(tab => (
                 <button
                   key={tab.kind}
@@ -381,117 +383,117 @@ export function MemcacheKeyTable({
                   role="tab"
                   aria-selected={leaderMatrix.groupKind === tab.kind}
                   title={tab.hint}
-                  className={`${styles.groupTab}${leaderMatrix.groupKind === tab.kind ? ` ${styles.groupTabOn}` : ''}`}
+                  className={`${leaderStyles.groupTab}${leaderMatrix.groupKind === tab.kind ? ` ${leaderStyles.groupTabOn}` : ''}`}
                   onClick={() => setGroupKind(tab.kind)}
                 >
                   <span>{tab.label}</span>
-                  <code className={`${styles.groupTabMode} ${tab.mode === 'TP_RANK' ? styles.modeRank : styles.modeStep}`}>
+                  <code className={`${leaderStyles.groupTabMode} ${tab.mode === 'TP_RANK' ? leaderStyles.modeRank : leaderStyles.modeStep}`}>
                     {tab.mode}
                   </code>
                 </button>
               ))}
             </div>
           )}
-          <div className={styles.pipelineStrip} aria-label="两级写池决策流">
+          <div className={summaryStyles.pipelineStrip} aria-label="两级写池决策流">
             <div
-              className={`${styles.pipelineCard} ${
+              className={`${summaryStyles.pipelineCard} ${
                 leaderMatrix.savePipeline.ownerStage.state === 'active'
-                  ? styles.pipelineCardOwnerActive
-                  : styles.pipelineCardPass
+                  ? summaryStyles.pipelineCardOwnerActive
+                  : summaryStyles.pipelineCardPass
               }`}
             >
-              <div className={styles.pipelineCardHead}>
-                <span className={styles.pipelineStepNum}>Stage 1 · 卡级筛选</span>
-                <code className={styles.pipelineFn}>{leaderMatrix.savePipeline.ownerStage.fn}</code>
+              <div className={summaryStyles.pipelineCardHead}>
+                <span className={summaryStyles.pipelineStepNum}>Stage 1 · 卡级筛选</span>
+                <code className={summaryStyles.pipelineFn}>{leaderMatrix.savePipeline.ownerStage.fn}</code>
                 <span
-                  className={`${styles.pipelineStatePill} ${
+                  className={`${summaryStyles.pipelineStatePill} ${
                     leaderMatrix.savePipeline.ownerStage.state === 'active'
-                      ? styles.pillOwnerActive
-                      : styles.pillPass
+                      ? summaryStyles.pillOwnerActive
+                      : summaryStyles.pillPass
                   }`}
                 >
                   {leaderMatrix.savePipeline.ownerStage.role}
                 </span>
               </div>
-              <code className={styles.pipelineExpr}>{leaderMatrix.savePipeline.ownerStage.expr}</code>
-              <div className={styles.pipelineDetail}>{leaderMatrix.savePipeline.ownerStage.detail}</div>
+              <code className={summaryStyles.pipelineExpr}>{leaderMatrix.savePipeline.ownerStage.expr}</code>
+              <div className={summaryStyles.pipelineDetail}>{leaderMatrix.savePipeline.ownerStage.detail}</div>
             </div>
-            <div className={styles.pipelineArrow} aria-hidden="true">→</div>
+            <div className={summaryStyles.pipelineArrow} aria-hidden="true">→</div>
             <div
-              className={`${styles.pipelineCard} ${
+              className={`${summaryStyles.pipelineCard} ${
                 leaderMatrix.savePipeline.maskStage.state === 'active'
-                  ? styles.pipelineCardMaskActive
-                  : styles.pipelineCardBypass
+                  ? summaryStyles.pipelineCardMaskActive
+                  : summaryStyles.pipelineCardBypass
               }`}
             >
-              <div className={styles.pipelineCardHead}>
-                <span className={styles.pipelineStepNum}>Stage 2 · 块级分摊</span>
-                <code className={styles.pipelineFn}>{leaderMatrix.savePipeline.maskStage.fn}</code>
+              <div className={summaryStyles.pipelineCardHead}>
+                <span className={summaryStyles.pipelineStepNum}>Stage 2 · 块级分摊</span>
+                <code className={summaryStyles.pipelineFn}>{leaderMatrix.savePipeline.maskStage.fn}</code>
                 <span
-                  className={`${styles.pipelineStatePill} ${
+                  className={`${summaryStyles.pipelineStatePill} ${
                     leaderMatrix.savePipeline.maskStage.state === 'active'
-                      ? styles.pillMaskActive
-                      : styles.pillBypass
+                      ? summaryStyles.pillMaskActive
+                      : summaryStyles.pillBypass
                   }`}
                 >
                   {leaderMatrix.savePipeline.maskStage.role}
                 </span>
               </div>
-              <code className={styles.pipelineExpr}>{leaderMatrix.savePipeline.maskStage.expr}</code>
-              <div className={styles.pipelineDetail}>{leaderMatrix.savePipeline.maskStage.detail}</div>
+              <code className={summaryStyles.pipelineExpr}>{leaderMatrix.savePipeline.maskStage.expr}</code>
+              <div className={summaryStyles.pipelineDetail}>{leaderMatrix.savePipeline.maskStage.detail}</div>
             </div>
           </div>
-          <div className={styles.leaderExample}>
-            <div className={styles.leaderMetaRow}>
-              <span className={styles.leaderMetaItem}>
-                <span className={styles.leaderMetaLabel}>唯一 PoolKey</span>
-                <code className={styles.leaderCoordCode}>{leaderMatrix.keyCoord}</code>
+          <div className={leaderStyles.leaderExample}>
+            <div className={leaderStyles.leaderMetaRow}>
+              <span className={leaderStyles.leaderMetaItem}>
+                <span className={leaderStyles.leaderMetaLabel}>唯一 PoolKey</span>
+                <code className={leaderStyles.leaderCoordCode}>{leaderMatrix.keyCoord}</code>
                 {leaderMatrix.keyCoordNote && (
-                  <span className={styles.leaderMetaSub}>{leaderMatrix.keyCoordNote}</span>
+                  <span className={leaderStyles.leaderMetaSub}>{leaderMatrix.keyCoordNote}</span>
                 )}
               </span>
               {leaderMatrix.isHybridPreview && activeTabLabel && (
-                <em className={styles.previewNotice}>下方 Key 明细表已联动切换为 Group 1 · {activeTabLabel}</em>
+                <em className={leaderStyles.previewNotice}>下方 Key 明细表已联动切换为 Group 1 · {activeTabLabel}</em>
               )}
             </div>
-            <div className={styles.leaderMetaRow}>
-              <span className={styles.leaderMetaItem}>
-                <span className={styles.leaderMetaLabel}>KeyHeadMode</span>
+            <div className={leaderStyles.leaderMetaRow}>
+              <span className={leaderStyles.leaderMetaItem}>
+                <span className={leaderStyles.leaderMetaLabel}>KeyHeadMode</span>
                 <code
-                  className={`${styles.keyHeadModeBadge} ${
-                    leaderMatrix.keyHeadMode.mode === 'TP_RANK' ? styles.modeRank : styles.modeStep
+                  className={`${leaderStyles.keyHeadModeBadge} ${
+                    leaderMatrix.keyHeadMode.mode === 'TP_RANK' ? leaderStyles.modeRank : leaderStyles.modeStep
                   }`}
                 >
                   {leaderMatrix.keyHeadMode.code}
                 </code>
-                <code className={styles.leaderFormulaCode}>{leaderMatrix.keyHeadMode.formula}</code>
-                <span className={styles.leaderReplicaRule}>· {leaderMatrix.keyHeadMode.tpReplicaNote}</span>
+                <code className={leaderStyles.leaderFormulaCode}>{leaderMatrix.keyHeadMode.formula}</code>
+                <span className={leaderStyles.leaderReplicaRule}>· {leaderMatrix.keyHeadMode.tpReplicaNote}</span>
               </span>
             </div>
-            <div className={styles.leaderMetaRow}>
-              <span className={styles.leaderMetaItem}>
-                <span className={styles.leaderMetaLabel}>典型例子</span>
-                <span className={styles.leaderScenarioText}>{leaderMatrix.exampleNote}</span>
+            <div className={leaderStyles.leaderMetaRow}>
+              <span className={leaderStyles.leaderMetaItem}>
+                <span className={leaderStyles.leaderMetaLabel}>典型例子</span>
+                <span className={leaderStyles.leaderScenarioText}>{leaderMatrix.exampleNote}</span>
               </span>
             </div>
-            <ul className={styles.leaderBullets}>
+            <ul className={leaderStyles.leaderBullets}>
               {leaderMatrix.exampleBullets.map(item => (
                 <li key={item.label}>
-                  <span className={styles.leaderBulletDot} aria-hidden="true">•</span>
-                  <span className={styles.leaderBulletAxis}>{item.label}</span>
-                  <span className={styles.leaderBulletText}>{item.text}</span>
+                  <span className={leaderStyles.leaderBulletDot} aria-hidden="true">•</span>
+                  <span className={leaderStyles.leaderBulletAxis}>{item.label}</span>
+                  <span className={leaderStyles.leaderBulletText}>{item.text}</span>
                 </li>
               ))}
             </ul>
           </div>
           {leaderMatrix.showModExplain && (
-            <div className={styles.leaderExplain}>
-              <span className={styles.leaderExplainItem}>
+            <div className={leaderStyles.leaderExplain}>
+              <span className={leaderStyles.leaderExplainItem}>
                 <code>tp_rank % put_step</code>
                 <span>我是这组相同 KVCache 里的第几号 TP 副本？</span>
               </span>
-              <span className={styles.leaderExplainEq} aria-hidden="true">==</span>
-              <span className={styles.leaderExplainItem}>
+              <span className={leaderStyles.leaderExplainEq} aria-hidden="true">==</span>
+              <span className={leaderStyles.leaderExplainItem}>
                 <code>dcp_rank % put_step</code>
                 <span>当前这个 <code>dcp_rank</code> 分片，轮到第几号 TP 副本负责写池？</span>
               </span>
@@ -531,11 +533,11 @@ export function MemcacheKeyTable({
               <span>未染色块 = 本卡本地持有但跳过写入</span>
             </div>
           </div>
-          <div className={styles.leaderGridWrap}>
-            <table className={styles.leaderGrid}>
+          <div className={leaderStyles.leaderGridWrap}>
+            <table className={leaderStyles.leaderGrid}>
               <thead>
                 <tr>
-                  <th className={styles.leaderCorner}>PCP \ TP</th>
+                  <th className={leaderStyles.leaderCorner}>PCP \ TP</th>
                   {Array.from({ length: writerStage.tp }, (_, t) => (
                     <th key={t}>
                       <span>tp_rank={t}</span>
@@ -551,7 +553,7 @@ export function MemcacheKeyTable({
               <tbody>
                 {leaderMatrix.rows.map(row => (
                   <tr key={row.pcpRank}>
-                    <th scope="row" className={styles.leaderRowHead}>
+                    <th scope="row" className={leaderStyles.leaderRowHead}>
                       <span>pcp={row.pcpRank}</span>
                       {row.rowSub && <small>{row.rowSub}</small>}
                     </th>
@@ -559,15 +561,15 @@ export function MemcacheKeyTable({
                       const isFocused = focusedRankId === cell.rank.id
                       const hasBlockSlots = Boolean(cell.blockSlots?.length)
                       const cls = [
-                        styles.leaderCell,
+                        leaderStyles.leaderCell,
                         hasBlockSlots
                           ? cell.isLeader
-                            ? styles.leaderCellMask
-                            : styles.leaderCellSkip
+                            ? leaderStyles.leaderCellMask
+                            : leaderStyles.leaderCellSkip
                           : cell.isLeader
-                            ? styles.leaderCellOn
-                            : styles.leaderCellSkip,
-                        isFocused ? styles.leaderCellFocus : '',
+                            ? leaderStyles.leaderCellOn
+                            : leaderStyles.leaderCellSkip,
+                        isFocused ? leaderStyles.leaderCellFocus : '',
                       ].filter(Boolean).join(' ')
                       return (
                         <td key={cell.rank.id}>
@@ -577,11 +579,11 @@ export function MemcacheKeyTable({
                             title={cell.tooltip}
                             onClick={() => onSelectRank?.(writerStage.side, cell.rank.id)}
                           >
-                            <span className={styles.leaderCellTop}>
-                              <span className={styles.leaderCellName}>
+                            <span className={leaderStyles.leaderCellTop}>
+                              <span className={leaderStyles.leaderCellName}>
                                 {!leaderMatrix.usesBlockMask && cell.isLeader ? '★ ' : ''}{writerStage.side}{cell.rank.id}
                               </span>
-                              <code className={styles.leaderCellExpr}>
+                              <code className={leaderStyles.leaderCellExpr}>
                                 {cell.writeShareBadge ?? cell.cellExpr}
                               </code>
                             </span>
@@ -646,7 +648,7 @@ export function MemcacheKeyTable({
                                 })}
                               </span>
                             ) : null}
-                            <span className={styles.leaderCellKey}>
+                            <span className={leaderStyles.leaderCellKey}>
                               (<span className={styles.segHead}>{cell.keyPrimary}</span>
                               {cell.keySecondary && (
                                 <>, <span className={styles.segDcp}>{cell.keySecondary}</span></>
@@ -661,11 +663,11 @@ export function MemcacheKeyTable({
               </tbody>
               <tfoot>
                 <tr>
-                  <th scope="row" className={styles.leaderFootHead}>
+                  <th scope="row" className={leaderStyles.leaderFootHead}>
                     {leaderMatrix.usesBlockMask ? '写块数' : '写主次数'}
                   </th>
                   {leaderMatrix.tpLeaderCounts.map((count, t) => (
-                    <td key={t} className={leaderMatrix.isBalanced ? styles.leaderCountBalanced : styles.leaderCount}>
+                    <td key={t} className={leaderMatrix.isBalanced ? leaderStyles.leaderCountBalanced : leaderStyles.leaderCount}>
                       {count} {leaderMatrix.footUnit}
                     </td>
                   ))}
@@ -673,24 +675,24 @@ export function MemcacheKeyTable({
               </tfoot>
             </table>
           </div>
-          <div className={styles.leaderSummary} aria-label="KVCache 选主总结">
-            <div className={styles.leaderSummaryTitle}>总结</div>
-            <ul className={styles.leaderSummaryList}>
+          <div className={summaryStyles.leaderSummary} aria-label="KVCache 选主总结">
+            <div className={summaryStyles.leaderSummaryTitle}>总结</div>
+            <ul className={summaryStyles.leaderSummaryList}>
               {LEADER_SUMMARY_GROUPS.map(group => (
-                <li key={group.title} className={styles.leaderSummaryGroup}>
-                  <div className={styles.leaderSummaryGroupHead}>
+                <li key={group.title}>
+                  <div className={summaryStyles.leaderSummaryGroupHead}>
                     <strong>{group.title}</strong>
                     <code
-                      className={`${styles.keyHeadModeBadge} ${
-                        group.modeBadge === 'TP_RANK' ? styles.modeRank : styles.modeStep
+                      className={`${leaderStyles.keyHeadModeBadge} ${
+                        group.modeBadge === 'TP_RANK' ? leaderStyles.modeRank : leaderStyles.modeStep
                       }`}
                     >
                       {group.modeText}
                     </code>
                     {group.modeFormula && (
-                      <code className={styles.leaderFormulaCode}>{group.modeFormula}</code>
+                      <code className={leaderStyles.leaderFormulaCode}>{group.modeFormula}</code>
                     )}
-                    {group.modeNote && <span className={styles.leaderMetaSub}>，{group.modeNote}</span>}
+                    {group.modeNote && <span className={leaderStyles.leaderMetaSub}>，{group.modeNote}</span>}
                   </div>
                   <SummaryNodesList
                     nodes={group.points}

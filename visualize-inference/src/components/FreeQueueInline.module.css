@@ -25,12 +25,6 @@
   color: var(--navy);
 }
 
-.headSub {
-  font-size: 10px;
-  font-weight: 600;
-  color: #64748b;
-}
-
 .headChips {
   display: inline-flex;
   align-items: center;

@@ -1,7 +1,4 @@
 :root {
-  --embed:#087d93; --x:#b26219; --y:#48617c; --out:#62778a; --o:#bf4b6a;
-  --ink:#172a3d; --muted:#54677a; --line:#dce4ec;
-  --q:#2d62c6; --kv:#8353bb; --cache:#008368; --pool:#a36c00; --host:#1a5b94; --indexer:#6d3fb3; --navy:#183752;
   color:var(--ink);
   background:#f5f7fa;
   font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Arial,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;
@@ -106,14 +103,13 @@ select,input[type=number] {height:36px;font-size:16px;line-height:34px;color:#14
 .recompute-switch input {margin:0;accent-color:var(--cache)}
 .recompute-switch label:has(input:checked) {border-color:#83b6a9;background:#edf7f4;color:#075c49}
 .pagebar,.guide {color:var(--muted);font-size:13px}
-.pagebar {gap:5px}
+.pagebar {gap:5px;margin-left:auto}
 .pagebar button {height:28px;padding:0 6px}
 .canvas {position:relative;--rank:184px;--vocab:98px;--weights:clamp(220px,19vw,264px);--label:158px;--count:60px;--next:62px;--gutter:16px;--flight-dur:1.35s}
 .canvas.kv-compare-on {--rank:276px}
 .stage-top {background:#f1f5f9;border-block:1px solid #e1e8ee;padding:8px var(--gutter);min-height:42px;gap:6px 12px;flex-wrap:wrap;font-size:13px;color:#53677a}
 .stage-top>div {gap:10px;flex-wrap:wrap}
 .stage-top strong {font-size:15px;color:var(--navy)}
-.pagebar {margin-left:auto}
 .stage-badge {background:#294e7e;color:white;border-radius:4px;justify-content:center;min-width:24px;height:24px;font-weight:700}
 .stage-badge.D {background:#046958}
 .stage-badge.POOL {background:var(--pool);font-size:11px;padding:0 7px;letter-spacing:.35px}

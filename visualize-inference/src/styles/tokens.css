@@ -1,0 +1,41 @@
+:root {
+  /* Domain semantic accents */
+  --embed: #087d93;
+  --x: #b26219;
+  --y: #48617c;
+  --out: #62778a;
+  --o: #bf4b6a;
+  --q: #2d62c6;
+  --kv: #8353bb;
+  --cache: #008368;
+  --pool: #a36c00;
+  --host: #1a5b94;
+  --indexer: #6d3fb3;
+  --navy: #183752;
+
+  /* Core neutral ink, surfaces, and borders */
+  --ink: #172a3d;
+  --muted: #54677a;
+  --line: #dce4ec;
+  --surface: #ffffff;
+  --surface-subtle: #f8fafc;
+  --surface-muted: #f1f5f9;
+  --surface-switch: #ebf0f6;
+  --border-subtle: #e2e8f0;
+  --border-strong: #cbd5e1;
+  --text-strong: #0f172a;
+  --text-body: #1e293b;
+  --text-secondary: #334155;
+  --text-muted: #475569;
+  --text-subtle: #64748b;
+  --text-faint: #94a3b8;
+  --accent-active: #16499e;
+
+  /* Typography & geometry */
+  --font-mono: ui-monospace, Consolas, 'Liberation Mono', monospace;
+  --radius-sm: 5px;
+  --radius-md: 7px;
+  --radius-lg: 10px;
+  --shadow-switch: 0 1px 3px rgba(24, 57, 76, 0.13);
+  --shadow-sticky: 0 4px 14px rgba(15, 23, 42, 0.08);
+}

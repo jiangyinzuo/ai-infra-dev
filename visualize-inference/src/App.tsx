@@ -28,6 +28,7 @@ import { Proof, Notes } from './components/Formulas.tsx'
 import { MarkdownNotes } from './components/MarkdownNotes.tsx'
 import { KvPoolDetail } from './components/KvPoolDetail.tsx'
 import { DcpStripeBoundsDetail } from './components/DcpStripeBoundsDetail.tsx'
+import './styles/tokens.css'
 import './style.css'
 
 function ParallelismPage({ state, dispatch }: { state: State; dispatch: Dispatch }) {

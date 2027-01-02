@@ -74,12 +74,12 @@
   background: #f8fafd;
 }
 
-.inputWide {
-  width: 92px !important;
+.numField input.inputWide {
+  width: 92px;
 }
 
-.inputMid {
-  width: 72px !important;
+.numField input.inputMid {
+  width: 72px;
 }
 
 /* Local model-specific inputs (global data, local placement) */

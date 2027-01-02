@@ -32,6 +32,8 @@ import {
 } from './AttentionMatrixGrid.tsx'
 import { InlineMath, MathFormula, MathText } from './MathFormula.tsx'
 import { FormulaTip } from './FormulaTip.tsx'
+import shared from '../styles/sharedControls.module.css'
+import deepStyles from './ModelArchDeepDive.module.css'
 import styles from './ModelArchitecturePage.module.css'
 
 const Q_HEAD_QUICK_OPTIONS = [4, 6, 8, 12, 16] as const
@@ -685,8 +687,8 @@ export function ModelArchitecturePage({ state, dispatch }: { state: State; dispa
     const meta = ATTENTION_ARCH_META[arch]
     const f = llmFormulas[arch]
     return (
-      <div key={arch} className={styles.deepDiveInner}>
-        <div className={styles.deepDiveHeader}>
+      <div key={arch} className={deepStyles.deepDiveInner}>
+        <div className={deepStyles.deepDiveHeader}>
           <span className={`${styles.archBadge} ${styles[`badge_${meta.accentToken}`]}`}>
             {meta.shortName}
           </span>
@@ -708,21 +710,21 @@ export function ModelArchitecturePage({ state, dispatch }: { state: State; dispa
           onZoom={setZoomPayload}
         />
 
-        <div className={styles.formulaGrid}>
-          <div className={styles.formulaCard}>
-            <span className={styles.formulaLabel}>单 Token 等效 KV Cache 占用</span>
+        <div className={deepStyles.formulaGrid}>
+          <div className={deepStyles.formulaCard}>
+            <span className={deepStyles.formulaLabel}>单 Token 等效 KV Cache 占用</span>
             <FormulaTip tip={f.constantsTooltip} block>
-              <div className={styles.codeFormulaBox}>
+              <div className={deepStyles.codeFormulaBox}>
                 <code>{f.kvPerTokenSymbolic}</code>
-                <code className={styles.codeFormulaNum}>{f.kvPerTokenNumeric}</code>
+                <code className={deepStyles.codeFormulaNum}>{f.kvPerTokenNumeric}</code>
               </div>
             </FormulaTip>
           </div>
-          <div className={styles.formulaCard}>
-            <span className={styles.formulaLabel}>
+          <div className={deepStyles.formulaCard}>
+            <span className={deepStyles.formulaLabel}>
               {phase === 'decode' ? 'Decode 单步核心计算公式' : 'Prefill 并行核心计算公式'}
             </span>
-            <div className={styles.formulaBox}>
+            <div className={deepStyles.formulaBox}>
               <MathFormula
                 expression={phase === 'decode' ? meta.attentionFormulaDecodeTex : meta.attentionFormulaPrefillTex}
               />
@@ -730,16 +732,16 @@ export function ModelArchitecturePage({ state, dispatch }: { state: State; dispa
           </div>
         </div>
 
-        <div className={styles.insightGrid}>
-          <div className={styles.insightCard}>
+        <div className={deepStyles.insightGrid}>
+          <div className={deepStyles.insightCard}>
             <b>压缩本质</b>
             <p><MathText text={meta.highlights.essence} /></p>
           </div>
-          <div className={styles.insightCard}>
+          <div className={deepStyles.insightCard}>
             <b>Prefill vs Decode 行为</b>
             <p><MathText text={meta.highlights.phaseBehavior} /></p>
           </div>
-          <div className={styles.insightCard}>
+          <div className={deepStyles.insightCard}>
             <b>推理系统与显存影响</b>
             <p><MathText text={meta.highlights.systemImpact} /></p>
           </div>
@@ -749,15 +751,15 @@ export function ModelArchitecturePage({ state, dispatch }: { state: State; dispa
   }
 
   return (
-    <div className={styles.page}>
+    <div className={shared.page}>
       {/* Global Shared Config Card (Synced with Parallelism & HiSparse tabs!) */}
-      <section className={styles.configCard} aria-label="全局共享模型配置">
+      <section className={`${shared.card} ${styles.configCard}`} aria-label="全局共享模型配置">
         <div className={styles.configTopBar}>
           <div className={styles.configLead}>
             <span className={styles.globalTag}>全局共享配置</span>
             <strong>Token 序列与注意力头数</strong>
           </div>
-          <div className={styles.segSwitch} role="radiogroup" aria-label="推理阶段">
+          <div className={shared.segSwitch} role="radiogroup" aria-label="推理阶段">
             <label>
               <input
                 type="radio"
@@ -780,9 +782,9 @@ export function ModelArchitecturePage({ state, dispatch }: { state: State; dispa
         </div>
 
         <div className={styles.configControlsRow}>
-          <div className={styles.cfgGroup}>
+          <div className={shared.cfgGroup}>
             <span>语料</span>
-            <div className={styles.segSwitch} role="radiogroup" aria-label="全局语料">
+            <div className={shared.segSwitch} role="radiogroup" aria-label="全局语料">
               {([
                 ['yue', '《岳阳楼记》'],
                 ['tao', '《桃花源记》'],
@@ -800,7 +802,7 @@ export function ModelArchitecturePage({ state, dispatch }: { state: State; dispa
             </div>
           </div>
 
-          <label className={styles.numField} title="全局共享序列长度（与并行页 Num Tokens 同步）">
+          <label className={shared.numField} title="全局共享序列长度（与并行页 Num Tokens 同步）">
             <span>Token 数 <InlineMath expression="T" /></span>
             <input
               type="number"
@@ -828,9 +830,9 @@ export function ModelArchitecturePage({ state, dispatch }: { state: State; dispa
             ))}
           </div>
 
-          <span className={styles.divider} />
+          <span className={shared.divider} />
 
-          <label className={styles.numField} title="全局共享 Q 头数（与并行页 Q heads 同步）">
+          <label className={shared.numField} title="全局共享 Q 头数（与并行页 Q heads 同步）">
             <span>Q 头数 <InlineMath expression="H_q" /></span>
             <input
               type="number"
@@ -856,7 +858,7 @@ export function ModelArchitecturePage({ state, dispatch }: { state: State; dispa
             ))}
           </div>
 
-          <div className={styles.cfgGroup}>
+          <div className={shared.cfgGroup}>
             <span>GQA KV 头 <InlineMath expression="H_{kv}" /></span>
             <div className={styles.quickPills}>
               {validGqaOptions.map(kv => (
@@ -872,9 +874,9 @@ export function ModelArchitecturePage({ state, dispatch }: { state: State; dispa
             </div>
           </div>
 
-          <span className={styles.divider} />
+          <span className={shared.divider} />
 
-          <div className={styles.cfgGroup}>
+          <div className={shared.cfgGroup}>
             <span>CSA 压缩比 <InlineMath expression="r" /></span>
             <div className={styles.quickPills}>
               {CSA_RATIO_OPTIONS.map(r => (
@@ -890,7 +892,7 @@ export function ModelArchitecturePage({ state, dispatch }: { state: State; dispa
             </div>
           </div>
 
-          <label className={styles.numField} title="CSA Decode 阶段 QLI 索引挑出的压缩槽数量 Top-K">
+          <label className={shared.numField} title="CSA Decode 阶段 QLI 索引挑出的压缩槽数量 Top-K">
             <span>CSA Top-K</span>
             <input
               type="number"
@@ -918,7 +920,7 @@ export function ModelArchitecturePage({ state, dispatch }: { state: State; dispa
         {showDimTweaks && (
           <div className={styles.dimTweakRow}>
             <span>教学矩阵单头列数（全局同步）：</span>
-            <label className={styles.numField}>
+            <label className={shared.numField}>
               <span><InlineMath expression="d_k" /> (headDim)</span>
               <input
                 type="number"
@@ -928,7 +930,7 @@ export function ModelArchitecturePage({ state, dispatch }: { state: State; dispa
                 onChange={e => Number.isFinite(e.target.valueAsNumber) && change({ headDim: e.target.valueAsNumber })}
               />
             </label>
-            <label className={styles.numField}>
+            <label className={shared.numField}>
               <span><InlineMath expression="d_v" /> (valueDim)</span>
               <input
                 type="number"
@@ -938,7 +940,7 @@ export function ModelArchitecturePage({ state, dispatch }: { state: State; dispa
                 onChange={e => Number.isFinite(e.target.valueAsNumber) && change({ valueDim: e.target.valueAsNumber })}
               />
             </label>
-            <label className={styles.numField}>
+            <label className={shared.numField}>
               <span>MLA <InlineMath expression="C^{KV}" /> / CSA <InlineMath expression="\widetilde{KV}" /></span>
               <input
                 type="number"
@@ -948,7 +950,7 @@ export function ModelArchitecturePage({ state, dispatch }: { state: State; dispa
                 onChange={e => Number.isFinite(e.target.valueAsNumber) && change({ kvRank: e.target.valueAsNumber })}
               />
             </label>
-            <label className={styles.numField}>
+            <label className={shared.numField}>
               <span>MLA <InlineMath expression="k^R" /> / CSA <InlineMath expression="k_{\text{idx}}" /></span>
               <input
                 type="number"
@@ -1069,8 +1071,8 @@ export function ModelArchitecturePage({ state, dispatch }: { state: State; dispa
       </section>
 
         {/* Section 1: Side-by-side Same-Scale Cell-Matrix Board */}
-      <section className={styles.section} aria-labelledby="matrix-board-title">
-        <div className={styles.sectionHead}>
+      <section className={shared.card} aria-labelledby="matrix-board-title">
+        <div className={shared.sectionHead}>
           <h2 id="matrix-board-title">注意力的QKV对比</h2>
           <div className={styles.legendStrip}>
             <span>
@@ -1112,17 +1114,17 @@ export function ModelArchitecturePage({ state, dispatch }: { state: State; dispa
       </section>
 
       {/* Section 2: Attention Computation Process & MLA vs CSA Split Comparison */}
-      <section id="arch-deep-dive" className={styles.section} aria-labelledby="deep-dive-title">
-        <div className={styles.sectionHead}>
+      <section id="arch-deep-dive" className={shared.card} aria-labelledby="deep-dive-title">
+        <div className={shared.sectionHead}>
           <h2 id="deep-dive-title">Attention计算过程</h2>
-          <div className={styles.modeTabs} role="tablist" aria-label="深挖架构选择">
+          <div className={deepStyles.modeTabs} role="tablist" aria-label="深挖架构选择">
             {ARCH_ORDER.map(id => (
               <button
                 key={id}
                 type="button"
                 role="tab"
                 aria-selected={deepDiveMode === id}
-                className={`${styles.modeTab}${deepDiveMode === id ? ` ${styles.modeTabActive}` : ''}`}
+                className={`${deepStyles.modeTab}${deepDiveMode === id ? ` ${deepStyles.modeTabActive}` : ''}`}
                 onClick={() => setDeepDiveMode(id)}
               >
                 {ATTENTION_ARCH_META[id].shortName}
@@ -1132,8 +1134,8 @@ export function ModelArchitecturePage({ state, dispatch }: { state: State; dispa
               type="button"
               role="tab"
               aria-selected={deepDiveMode === 'mla_vs_csa'}
-              className={`${styles.modeTab} ${styles.modeTabSpecial}${
-                deepDiveMode === 'mla_vs_csa' ? ` ${styles.modeTabActive}` : ''
+              className={`${deepStyles.modeTab} ${deepStyles.modeTabSpecial}${
+                deepDiveMode === 'mla_vs_csa' ? ` ${deepStyles.modeTabActive}` : ''
               }`}
               onClick={() => setDeepDiveMode('mla_vs_csa')}
             >
@@ -1143,8 +1145,8 @@ export function ModelArchitecturePage({ state, dispatch }: { state: State; dispa
               type="button"
               role="tab"
               aria-selected={deepDiveMode === 'csa_vs_csa2'}
-              className={`${styles.modeTab} ${styles.modeTabSpecial}${
-                deepDiveMode === 'csa_vs_csa2' ? ` ${styles.modeTabActive}` : ''
+              className={`${deepStyles.modeTab} ${deepStyles.modeTabSpecial}${
+                deepDiveMode === 'csa_vs_csa2' ? ` ${deepStyles.modeTabActive}` : ''
               }`}
               onClick={() => setDeepDiveMode('csa_vs_csa2')}
             >
@@ -1154,14 +1156,14 @@ export function ModelArchitecturePage({ state, dispatch }: { state: State; dispa
         </div>
 
         {deepDiveMode === 'mla_vs_csa' ? (
-          <div className={styles.splitCompareGrid}>
-            <div className={styles.splitComparePane}>{renderDeepDiveCard('mla')}</div>
-            <div className={styles.splitComparePane}>{renderDeepDiveCard('csa')}</div>
+          <div className={deepStyles.splitCompareGrid}>
+            <div className={deepStyles.splitComparePane}>{renderDeepDiveCard('mla')}</div>
+            <div className={deepStyles.splitComparePane}>{renderDeepDiveCard('csa')}</div>
           </div>
         ) : deepDiveMode === 'csa_vs_csa2' ? (
-          <div className={styles.splitCompareGrid}>
-            <div className={styles.splitComparePane}>{renderDeepDiveCard('csa')}</div>
-            <div className={styles.splitComparePane}>{renderDeepDiveCard('csa2')}</div>
+          <div className={deepStyles.splitCompareGrid}>
+            <div className={deepStyles.splitComparePane}>{renderDeepDiveCard('csa')}</div>
+            <div className={deepStyles.splitComparePane}>{renderDeepDiveCard('csa2')}</div>
           </div>
         ) : (
           renderDeepDiveCard(deepDiveMode)
@@ -1169,17 +1171,17 @@ export function ModelArchitecturePage({ state, dispatch }: { state: State; dispa
       </section>
 
       {/* Section 3: Realistic LLM-Scale KV Memory & Decode Bandwidth Comparison */}
-      <section className={styles.section} aria-labelledby="scale-calc-title">
-        <div className={styles.sectionHead}>
+      <section className={shared.card} aria-labelledby="scale-calc-title">
+        <div className={shared.sectionHead}>
           <h2 id="scale-calc-title">真实大模型尺度：单层 KV 显存与 Decode HBM 读取量</h2>
         </div>
 
-        <div className={styles.llmControlStrip}>
-          <label className={styles.numField}>
-            <code className={styles.varName}>num_tokens</code>
+        <div className={deepStyles.llmControlStrip}>
+          <label className={shared.numField}>
+            <code className={deepStyles.varName}>num_tokens</code>
             <input
               type="number"
-              className={styles.inputWide}
+              className={shared.inputWide}
               min={64}
               max={limits.realContextLen}
               step={1024}
@@ -1187,8 +1189,8 @@ export function ModelArchitecturePage({ state, dispatch }: { state: State; dispa
               onChange={e => updateRealInt('realContextLen', 64, limits.realContextLen, e.target.valueAsNumber)}
             />
           </label>
-          <label className={styles.numField}>
-            <code className={styles.varName}>num_heads</code>
+          <label className={shared.numField}>
+            <code className={deepStyles.varName}>num_heads</code>
             <input
               type="number"
               min={2}
@@ -1198,8 +1200,8 @@ export function ModelArchitecturePage({ state, dispatch }: { state: State; dispa
               onChange={e => updateRealInt('realQHeads', 2, limits.realQHeads, e.target.valueAsNumber)}
             />
           </label>
-          <label className={styles.numField}>
-            <code className={styles.varName}>num_kv_heads</code>
+          <label className={shared.numField}>
+            <code className={deepStyles.varName}>num_kv_heads</code>
             <input
               type="number"
               min={1}
@@ -1209,8 +1211,8 @@ export function ModelArchitecturePage({ state, dispatch }: { state: State; dispa
               onChange={e => updateRealInt('realGqaKvHeads', 1, limits.realGqaKvHeads, e.target.valueAsNumber)}
             />
           </label>
-          <label className={styles.numField}>
-            <code className={styles.varName}>head_size</code>
+          <label className={shared.numField}>
+            <code className={deepStyles.varName}>head_size</code>
             <input
               type="number"
               min={32}
@@ -1220,8 +1222,8 @@ export function ModelArchitecturePage({ state, dispatch }: { state: State; dispa
               onChange={e => updateRealInt('realHeadDim', 32, limits.realHeadDim, e.target.valueAsNumber)}
             />
           </label>
-          <label className={styles.numField}>
-            <code className={styles.varName}>tokens_per_state</code>
+          <label className={shared.numField}>
+            <code className={deepStyles.varName}>tokens_per_state</code>
             <input
               type="number"
               min={2}
@@ -1230,8 +1232,8 @@ export function ModelArchitecturePage({ state, dispatch }: { state: State; dispa
               onChange={e => updateRealInt('csaCompressRatio', 2, limits.csaCompressRatio, e.target.valueAsNumber)}
             />
           </label>
-          <label className={styles.numField}>
-            <code className={styles.varName}>index_topk</code>
+          <label className={shared.numField}>
+            <code className={deepStyles.varName}>index_topk</code>
             <input
               type="number"
               min={64}
@@ -1246,9 +1248,9 @@ export function ModelArchitecturePage({ state, dispatch }: { state: State; dispa
             />
           </label>
 
-          <div className={styles.cfgGroup}>
-            <code className={styles.varName}>dtype</code>
-            <div className={styles.segSwitch}>
+          <div className={shared.cfgGroup}>
+            <code className={deepStyles.varName}>dtype</code>
+            <div className={shared.segSwitch}>
               {(['bf16', 'fp8'] as KvDtype[]).map(dt => (
                 <label key={dt}>
                   <input
@@ -1264,29 +1266,29 @@ export function ModelArchitecturePage({ state, dispatch }: { state: State; dispa
           </div>
         </div>
 
-        <div className={styles.chartsGrid}>
-          <div className={styles.chartCard}>
+        <div className={deepStyles.chartsGrid}>
+          <div className={deepStyles.chartCard}>
             <h3>
-              单层 KV Cache 显存占用（<code className={styles.varName}>num_tokens = {formatContextLen(llmParams.contextLen)}</code>）
+              单层 KV Cache 显存占用（<code className={deepStyles.varName}>num_tokens = {formatContextLen(llmParams.contextLen)}</code>）
             </h3>
-            <div className={styles.barList}>
+            <div className={deepStyles.barList}>
               {ARCH_ORDER.map(id => {
                 const m = llmMetrics[id]
                 const f = llmFormulas[id]
                 const meta = ATTENTION_ARCH_META[id]
                 const pct = Math.max(1.5, (m.totalKvBytesPerLayer / Math.max(1, maxLlmKvBytes)) * 100)
                 return (
-                  <div key={id} className={styles.barRow}>
-                    <span className={`${styles.barLabel} ${styles[`text_${meta.accentToken}`]}`}>
+                  <div key={id} className={deepStyles.barRow}>
+                    <span className={`${deepStyles.barLabel} ${deepStyles[`text_${meta.accentToken}`]}`}>
                       {meta.shortName}
                     </span>
-                    <div className={styles.barTrack}>
+                    <div className={deepStyles.barTrack}>
                       <div
-                        className={`${styles.barFill} ${styles[`fill_${meta.accentToken}`]}`}
+                        className={`${deepStyles.barFill} ${deepStyles[`fill_${meta.accentToken}`]}`}
                         style={{ width: `${pct}%` }}
                       />
                     </div>
-                    <span className={styles.barValue}>
+                    <span className={deepStyles.barValue}>
                       <b>
                         {formatBytes(m.totalKvBytesPerLayer)}
                         <FormulaTip
@@ -1296,9 +1298,9 @@ export function ModelArchitecturePage({ state, dispatch }: { state: State; dispa
                         </FormulaTip>
                       </b>
                     </span>
-                    <FormulaTip tip={f.constantsTooltip} block className={styles.barFormulaLines}>
-                      <code className={styles.barCode}>{f.totalKvSymbolic}</code>
-                      <code className={styles.barCodeNum}>{f.totalKvNumeric}</code>
+                    <FormulaTip tip={f.constantsTooltip} block className={deepStyles.barFormulaLines}>
+                      <code className={deepStyles.barCode}>{f.totalKvSymbolic}</code>
+                      <code className={deepStyles.barCodeNum}>{f.totalKvNumeric}</code>
                     </FormulaTip>
                   </div>
                 )
@@ -1306,9 +1308,9 @@ export function ModelArchitecturePage({ state, dispatch }: { state: State; dispa
             </div>
           </div>
 
-          <div className={styles.chartCard}>
+          <div className={deepStyles.chartCard}>
             <h3>单步 Decode KV 读取量（每层 HBM 带宽）</h3>
-            <div className={styles.barList}>
+            <div className={deepStyles.barList}>
               {ARCH_ORDER.map(id => {
                 const m = llmMetrics[id]
                 const f = llmFormulas[id]
@@ -1317,15 +1319,15 @@ export function ModelArchitecturePage({ state, dispatch }: { state: State; dispa
                 const isCsa = id === 'csa' || id === 'csa2'
                 const mainPct = isCsa ? (m.decodeMainReadBytes / Math.max(1, m.decodeReadBytesPerLayer)) * 100 : 100
                 return (
-                  <div key={id} className={styles.barRow}>
-                    <span className={`${styles.barLabel} ${styles[`text_${meta.accentToken}`]}`}>
+                  <div key={id} className={deepStyles.barRow}>
+                    <span className={`${deepStyles.barLabel} ${deepStyles[`text_${meta.accentToken}`]}`}>
                       {meta.shortName}
                     </span>
-                    <div className={styles.barTrack}>
+                    <div className={deepStyles.barTrack}>
                       {isCsa ? (
-                        <div className={styles.barFillSplit} style={{ width: `${pct}%` }}>
+                        <div className={deepStyles.barFillSplit} style={{ width: `${pct}%` }}>
                           <span
-                            className={id === 'csa2' ? styles.fill_o : styles.fill_cache}
+                            className={id === 'csa2' ? deepStyles.fill_o : deepStyles.fill_cache}
                             style={{ width: `${mainPct}%` }}
                             title={
                               id === 'csa2'
@@ -1334,7 +1336,7 @@ export function ModelArchitecturePage({ state, dispatch }: { state: State; dispa
                             }
                           />
                           <span
-                            className={styles.fill_indexer}
+                            className={deepStyles.fill_indexer}
                             style={{ width: `${100 - mainPct}%` }}
                             title={
                               id === 'csa2'
@@ -1345,12 +1347,12 @@ export function ModelArchitecturePage({ state, dispatch }: { state: State; dispa
                         </div>
                       ) : (
                         <div
-                          className={`${styles.barFill} ${styles[`fill_${meta.accentToken}`]}`}
+                          className={`${deepStyles.barFill} ${deepStyles[`fill_${meta.accentToken}`]}`}
                           style={{ width: `${pct}%` }}
                         />
                       )}
                     </div>
-                    <span className={styles.barValue}>
+                    <span className={deepStyles.barValue}>
                       <b>
                         {formatBytes(m.decodeReadBytesPerLayer)}
                         <FormulaTip
@@ -1360,9 +1362,9 @@ export function ModelArchitecturePage({ state, dispatch }: { state: State; dispa
                         </FormulaTip>
                       </b>
                     </span>
-                    <FormulaTip tip={f.decodeTooltip} block className={styles.barFormulaLines}>
-                      <code className={styles.barCode}>{f.decodeReadSymbolic}</code>
-                      <code className={styles.barCodeNum}>{f.decodeReadNumeric}</code>
+                    <FormulaTip tip={f.decodeTooltip} block className={deepStyles.barFormulaLines}>
+                      <code className={deepStyles.barCode}>{f.decodeReadSymbolic}</code>
+                      <code className={deepStyles.barCodeNum}>{f.decodeReadNumeric}</code>
                     </FormulaTip>
                   </div>
                 )
@@ -1373,13 +1375,13 @@ export function ModelArchitecturePage({ state, dispatch }: { state: State; dispa
       </section>
 
       {/* Section 4: Comprehensive 6-Architecture Comparison Table */}
-      <section className={styles.section} aria-labelledby="compare-table-title">
-        <div className={styles.sectionHead}>
+      <section className={shared.card} aria-labelledby="compare-table-title">
+        <div className={shared.sectionHead}>
           <h2 id="compare-table-title">七大注意力架构核心差异总表</h2>
         </div>
 
-        <div className={styles.tableWrap}>
-          <table className={styles.compareTable}>
+        <div className={deepStyles.tableWrap}>
+          <table className={deepStyles.compareTable}>
             <thead>
               <tr>
                 <th>架构</th>
@@ -1400,18 +1402,18 @@ export function ModelArchitecturePage({ state, dispatch }: { state: State; dispa
                 return (
                   <tr
                     key={id}
-                    className={selected ? styles.tableRowActive : undefined}
+                    className={selected ? deepStyles.tableRowActive : undefined}
                     onClick={() => setDeepDiveMode(id)}
                   >
                     <td>
                       <span className={`${styles.archBadge} ${styles[`badge_${meta.accentToken}`]}`}>
                         {meta.shortName}
                       </span>
-                      <div className={styles.tableSubName}>{meta.zhName}</div>
+                      <div className={deepStyles.tableSubName}>{meta.zhName}</div>
                     </td>
                     <td>
                       <b><MathText text={spec.trace.ratioLabel} /></b>
-                      <div className={styles.tableMuted}><MathText text={meta.headMappingSummary} /></div>
+                      <div className={deepStyles.tableMuted}><MathText text={meta.headMappingSummary} /></div>
                     </td>
                     <td>
                       <span className={spec.trace.kvMerged ? styles.pillYesPurple : styles.pillNo}>

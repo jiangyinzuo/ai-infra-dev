@@ -1,0 +1,389 @@
+/* Deep Dive Section */
+.modeTabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 8px;
+  background: #ebf0f6;
+  flex-wrap: wrap;
+}
+
+.modeTab {
+  height: 31px;
+  padding: 0 11px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: #4b5f73;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.modeTab:hover {
+  background: rgba(255, 255, 255, 0.72);
+  color: var(--ink);
+}
+
+.modeTabSpecial {
+  color: #5b2ca0;
+}
+
+.modeTabActive {
+  background: #ffffff;
+  color: #16489c;
+  border-color: #d3e0f0;
+  box-shadow: 0 1px 3px rgba(24, 57, 76, 0.12);
+}
+
+.splitCompareGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.splitComparePane {
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: #fcfdff;
+  min-width: 0;
+}
+
+.deepDiveInner {
+  display: grid;
+  gap: 14px;
+}
+
+.deepDiveHeader {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.deepDiveHeader h3 {
+  font-size: 15.5px;
+  color: var(--navy);
+}
+
+.deepDiveHeader p {
+  font-size: 13px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+
+.formulaGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.formulaCard {
+  padding: 10px 14px;
+  background: #f5f8fc;
+  border: 1px solid #e1e9f2;
+  border-radius: 8px;
+  min-width: 0;
+}
+
+.formulaLabel {
+  display: block;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+
+.formulaBox {
+  overflow-x: auto;
+}
+
+.formulaBox math {
+  font-size: 16.5px;
+  margin: 2px 0;
+}
+
+.codeFormulaBox {
+  display: grid;
+  gap: 3px;
+  overflow-x: auto;
+  padding: 6px 9px;
+  border-radius: 5px;
+  background: #ffffff;
+  border: 1px solid #dce6f2;
+}
+
+.codeFormulaBox code {
+  font-family: ui-monospace, Consolas, 'Liberation Mono', monospace;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--navy);
+  word-break: break-word;
+}
+
+.codeFormulaNum {
+  color: #16499e !important;
+}
+
+.varName {
+  font-family: ui-monospace, Consolas, 'Liberation Mono', monospace;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--navy);
+}
+
+.insightGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.insightCard {
+  padding: 11px 13px;
+  border: 1px solid #e3eaf2;
+  border-radius: 8px;
+  background: #ffffff;
+}
+
+.insightCard b {
+  display: block;
+  font-size: 13px;
+  color: var(--navy);
+  margin-bottom: 4px;
+}
+
+.insightCard p {
+  font-size: 12.5px;
+  color: var(--muted);
+  line-height: 1.55;
+}
+
+/* Realistic LLM-Scale Charts */
+
+.llmControlStrip {
+  display: flex;
+  align-items: center;
+  gap: 10px 14px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  background: #f8fafc;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  margin-bottom: 14px;
+}
+
+.chartsGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.chartCard {
+  padding: 14px 16px;
+  border: 1px solid #e1e8f0;
+  border-radius: 9px;
+  background: #fbfdff;
+}
+
+.chartCard h3 {
+  font-size: 14.5px;
+  color: var(--navy);
+  margin-bottom: 12px;
+}
+
+.barList {
+  display: grid;
+  gap: 11px;
+}
+
+.barRow {
+  display: grid;
+  grid-template-columns: 46px minmax(110px, 1fr) 150px;
+  align-items: center;
+  gap: 3px 10px;
+}
+
+.barFormulaLines {
+  grid-column: 2 / -1;
+  display: grid;
+  gap: 1px;
+}
+
+.barLabel {
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.text_q {
+  color: var(--q);
+}
+.text_host {
+  color: var(--host);
+}
+.text_cache {
+  color: var(--cache);
+}
+.text_kv {
+  color: var(--kv);
+}
+.text_indexer {
+  color: var(--indexer);
+}
+.text_o {
+  color: var(--o);
+}
+.text_x {
+  color: var(--x);
+}
+
+.barTrack {
+  height: 16px;
+  border-radius: 5px;
+  background: #ebf0f6;
+  overflow: hidden;
+}
+
+.barFill {
+  height: 100%;
+  border-radius: 5px;
+  transition: width 180ms ease;
+}
+
+.barFillSplit {
+  height: 100%;
+  display: flex;
+  border-radius: 5px;
+  overflow: hidden;
+  transition: width 180ms ease;
+}
+
+.fill_q {
+  background: var(--q);
+}
+.fill_host {
+  background: var(--host);
+}
+.fill_cache {
+  background: var(--cache);
+}
+.fill_kv {
+  background: var(--kv);
+}
+.fill_indexer {
+  background: var(--indexer);
+}
+.fill_o {
+  background: var(--o);
+}
+.fill_x {
+  background: var(--x);
+}
+
+.barValue {
+  display: grid;
+  gap: 2px;
+  line-height: 1.25;
+  font-size: 12.5px;
+}
+
+.barValue b {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  color: var(--ink);
+}
+
+.barValue b i {
+  font-style: normal;
+  font-size: 11px;
+  font-weight: 700;
+  color: #25528c;
+  background: #edf3fa;
+  padding: 0 6px;
+  border-radius: 999px;
+}
+
+.barValue small {
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow-x: auto;
+}
+
+.barCode {
+  display: block;
+  font-family: ui-monospace, Consolas, 'Liberation Mono', monospace;
+  font-size: 10.5px;
+  color: var(--muted);
+  word-break: break-word;
+}
+
+.barCodeNum {
+  display: block;
+  font-family: ui-monospace, Consolas, 'Liberation Mono', monospace;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #16499e;
+  word-break: break-word;
+}
+
+/* Comparison Table */
+.tableWrap {
+  overflow-x: auto;
+}
+
+.compareTable {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.compareTable th,
+.compareTable td {
+  padding: 9px 10px;
+  text-align: left;
+  border-bottom: 1px solid #e5ecf2;
+  vertical-align: top;
+}
+
+.compareTable th {
+  background: #f3f7fb;
+  color: var(--navy);
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.compareTable tbody tr {
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.compareTable tbody tr:hover {
+  background: #f6faff;
+}
+
+.tableRowActive {
+  background: #eef5ff;
+}
+
+.tableSubName {
+  margin-top: 3px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.tableMuted {
+  font-size: 11.5px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+
+@media (max-width: 1220px) {
+  .splitCompareGrid,
+  .chartsGrid,
+  .formulaGrid,
+  .insightGrid {
+    grid-template-columns: 1fr;
+  }
+}

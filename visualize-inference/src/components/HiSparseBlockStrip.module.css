@@ -1,0 +1,426 @@
+/* Block Strip & Individual Blocks */
+.blockStrip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: stretch;
+}
+
+.blockBox {
+  display: inline-grid;
+  gap: 3px;
+  padding: 3px 5px 4px;
+  border-radius: 3px;
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+}
+
+.block_prefill,
+.block_indexer,
+.block_resident,
+.block_host {
+  border-color: #cbd5e1;
+}
+
+.blockPinned {
+  border: 1.5px solid #334155;
+  background: #f8fafc;
+}
+
+.blockGpuCopy {
+  border: 1.5px dashed #475569;
+  background: #ffffff;
+}
+
+.blockTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.1;
+  color: #64748b;
+}
+
+.blkStateTag,
+.blkStateTagCopy,
+.blkStateTagPre {
+  font-style: normal;
+  padding: 0 3px;
+  border-radius: 2px;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+.blkStateTag {
+  background: #1e293b;
+  color: #ffffff;
+}
+
+.blkStateTagCopy {
+  background: #e2e8f0;
+  color: #334155;
+}
+
+.blkStateTagPre {
+  background: #ffffff;
+  color: #1e293b;
+  border: 1px solid #64748b;
+}
+
+.tokNewQuery {
+  outline: 1.5px solid #0f172a;
+  outline-offset: 1px;
+}
+
+.blockReleased {
+  display: inline-grid;
+  justify-items: center;
+  gap: 2px;
+  padding: 3px 6px 4px;
+  border-radius: 3px;
+  background: #ffffff;
+  border: 1px dashed #cbd5e1;
+  color: #94a3b8;
+}
+
+.blockTitleMuted {
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.1;
+}
+
+.nullTag {
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 10px;
+  line-height: 18px;
+}
+
+.blockEllipsis {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #64748b;
+}
+
+/* Token Cells inside Blocks — STRICT 3-TONE SEMANTIC LANGUAGE:
+   Unselected = white/gray | Resident Hit = ink (#1e293b) | Hot Hit = blue (#1d4ed8) | Host Miss = amber (#b45309) */
+.tokenRow {
+  display: flex;
+  gap: 2px;
+  align-items: center;
+}
+
+.tokCell,
+.tokPad {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 19px;
+  height: 18px;
+  padding: 0 3px;
+  border-radius: 2px;
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.tokCell {
+  cursor: pointer;
+  user-select: none;
+  background: #ffffff;
+  color: #94a3b8;
+  border: 1px solid #d5dde7;
+}
+
+.tok_prefill,
+.tok_indexer,
+.tok_resident,
+.tok_host {
+  /* neutral base; semantic state below controls color */
+}
+
+.tokDim {
+  background: #ffffff;
+  color: #94a3b8;
+  border-color: #d5dde7;
+}
+
+.tokSelRes {
+  background: #1e293b;
+  color: #ffffff;
+  border-color: #0f172a;
+}
+
+.tokSelHit {
+  background: #1d4ed8;
+  color: #ffffff;
+  border-color: #1e40af;
+}
+
+.tokSelMiss {
+  background: #b45309;
+  color: #ffffff;
+  border-color: #92400e;
+}
+
+.tokOverflow {
+  background: #ffffff;
+  color: #991b1b;
+  border: 1.5px dashed #991b1b;
+}
+
+.tokHostMiss {
+  background: #b45309;
+  color: #ffffff;
+  border-color: #92400e;
+}
+
+.tokHostInHot {
+  background: #1d4ed8;
+  color: #ffffff;
+  border-color: #1e40af;
+}
+
+.tokHostCachedDim {
+  background: #eff6ff;
+  color: #1e40af;
+  border-color: #bfdbfe;
+}
+
+.tokHostInRes {
+  background: #1e293b;
+  color: #ffffff;
+  border-color: #0f172a;
+}
+
+.tokHostResDim {
+  background: #f1f5f9;
+  color: #475569;
+  border-color: #cbd5e1;
+}
+
+.tokPad {
+  background: #f8fafc;
+  border: 1px dashed #cbd5e1;
+  color: #cbd5e1;
+}
+
+.tokEllipsis {
+  font-size: 11px;
+  font-weight: 700;
+  color: #64748b;
+  padding: 0 2px;
+}
+
+/* Hot KV Paper-Style Tag Directory & LRU Strip */
+.hotPaperWrap {
+  display: grid;
+  gap: 5px;
+}
+
+.hotMiniTable {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 10.5px;
+  text-align: center;
+  background: #ffffff;
+}
+
+.hotMiniTable th,
+.hotMiniTable td {
+  border: 1px solid #94a3b8;
+  padding: 2px 4px;
+  line-height: 1.3;
+}
+
+.hotMiniTable th {
+  background: #f1f5f9;
+  color: #334155;
+  font-weight: 600;
+  text-align: left;
+  width: 58px;
+}
+
+.hotMiniHead {
+  background: #f8fafc;
+  color: #475569;
+  font-weight: 600;
+}
+
+.hotMiniVal {
+  background: #eff6ff;
+  color: #1e40af;
+  font-weight: 700;
+}
+
+.hotMiniRefill {
+  background: #fef3c7;
+  color: #92400e;
+  font-weight: 700;
+}
+
+.hotMiniIdle {
+  background: #ffffff;
+  color: #475569;
+  font-weight: 600;
+}
+
+.hotMiniEmpty {
+  background: #f8fafc;
+  color: #94a3b8;
+}
+
+.hotLruRow {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 10px;
+  color: #334155;
+}
+
+.hotLruEnd {
+  font-weight: 700;
+  color: #475569;
+}
+
+.hotLruCells {
+  display: inline-flex;
+  border: 1px solid #64748b;
+  background: #ffffff;
+}
+
+.hotLruHead,
+.hotLruMid,
+.hotLruMiss,
+.hotLruTail {
+  padding: 1px 5px;
+  border-right: 1px solid #cbd5e1;
+  font-weight: 600;
+}
+
+.hotLruCells > span:last-child {
+  border-right: none;
+}
+
+.hotLruTail {
+  background: #eff6ff;
+  color: #1e40af;
+}
+
+.hotLruMiss {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.hotLruHead {
+  background: #f1f5f9;
+  color: #0f172a;
+  text-decoration: underline;
+}
+
+.hotLruMid {
+  color: #475569;
+}
+
+.hotBackingNote {
+  margin-left: auto;
+  color: #64748b;
+  font-size: 10px;
+}
+
+
+/* Compact Inspector */
+.inspector {
+  padding: 11px 14px;
+  border-radius: 6px;
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+}
+
+.inspectorTop {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.inspectorTop strong {
+  font-size: 14px;
+  color: #0f172a;
+}
+
+.scopeBadge,
+.granularityBadge {
+  padding: 1px 7px;
+  border-radius: 3px;
+  font-size: 11px;
+  font-weight: 600;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  color: #334155;
+}
+
+.inspectorGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.inspectorGrid span {
+  display: block;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #64748b;
+  margin-bottom: 2px;
+}
+
+.inspectorGrid p {
+  font-size: 12.5px;
+  color: #1e293b;
+  line-height: 1.5;
+}
+
+.moreDetails {
+  margin-top: 8px;
+  padding-top: 7px;
+  border-top: 1px dashed #cbd5e1;
+}
+
+.moreDetails summary {
+  font-size: 12px;
+  font-weight: 600;
+  color: #334155;
+}
+
+.detailBody {
+  margin-top: 6px;
+  font-size: 12.5px;
+  color: #475569;
+  line-height: 1.55;
+}
+
+.sourceList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.sourceList code {
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 11px;
+  color: #334155;
+}

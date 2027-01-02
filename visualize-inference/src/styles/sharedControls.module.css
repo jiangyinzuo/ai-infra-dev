@@ -1,0 +1,141 @@
+.page {
+  display: grid;
+  gap: 16px;
+  margin-top: 14px;
+}
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  padding: 16px 20px;
+}
+
+.segSwitch {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-wrap: wrap;
+  padding: 3px;
+  border-radius: var(--radius-md);
+  background: var(--surface-switch);
+}
+
+.segSwitch label {
+  position: relative;
+  cursor: pointer;
+}
+
+.segSwitch input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  margin: 0;
+}
+
+.segSwitch span {
+  display: block;
+  padding: 4px 10px;
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+  font-weight: 600;
+  color: #4f6375;
+  white-space: nowrap;
+}
+
+.segSwitch input:checked + span {
+  background: var(--surface);
+  color: var(--accent-active);
+  box-shadow: var(--shadow-switch);
+}
+
+.segSwitchCompact {
+  gap: 2px;
+  padding: 2px;
+  border-radius: 6px;
+}
+
+.segSwitchCompact span {
+  padding: 3px 9px;
+  border-radius: 4px;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.cfgGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.paramRow {
+  display: flex;
+  align-items: center;
+  gap: 10px 12px;
+  flex-wrap: wrap;
+}
+
+.numField {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.numField code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--navy);
+}
+
+.numField input[type='number'] {
+  width: 58px;
+  height: 30px;
+  padding: 0 6px;
+  font-size: 13.5px;
+}
+
+.numField input.inputWide {
+  width: 90px;
+}
+
+.numField input.inputMid {
+  width: 74px;
+}
+
+.numField input.inputNarrow {
+  width: 48px;
+}
+
+.unitTag {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-subtle);
+}
+
+.divider {
+  width: 1px;
+  height: 22px;
+  background: var(--line);
+}
+
+.sectionHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.sectionHead h2 {
+  font-size: 18px;
+  color: var(--navy);
+}

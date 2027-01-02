@@ -1,0 +1,416 @@
+/* Calm, systems-paper palette: white/slate base + ink/blue (hit) + muted amber (miss/refill) */
+.wrap {
+  display: grid;
+  gap: 10px;
+}
+
+/* Sequential Decode Step Timeline + Editable Top-K Bar */
+.timelinePanel {
+  display: grid;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 6px;
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+}
+
+.coordHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-bottom: 7px;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.coordText {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.coordText strong {
+  font-size: 13px;
+  color: #0f172a;
+}
+
+.coordMeta {
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 11px;
+  color: #475569;
+}
+
+/* Full Layers x Decode Tokens 2D Execution Matrix */
+.matrixWrap {
+  overflow-x: auto;
+  border: 1px solid #94a3b8;
+  border-radius: 4px;
+  background: #ffffff;
+}
+
+.matrixTable {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11px;
+  line-height: 1.25;
+}
+
+.matrixTable th,
+.matrixTable td {
+  border-right: 1px solid #e2e8f0;
+  border-bottom: 1px solid #e2e8f0;
+  white-space: nowrap;
+}
+
+.matrixTable th:last-child,
+.matrixTable td:last-child {
+  border-right: none;
+}
+
+.matrixTable tbody tr:last-child th,
+.matrixTable tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.mxCorner {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  background: #f1f5f9;
+  color: #334155;
+  font-weight: 700;
+  text-align: left;
+  padding: 5px 8px;
+  border-right: 1.5px solid #94a3b8;
+  border-bottom: 1.5px solid #94a3b8;
+  min-width: 138px;
+}
+
+.mxColHead {
+  background: #f8fafc;
+  color: #334155;
+  font-weight: 700;
+  text-align: left;
+  padding: 4px 8px;
+  border-bottom: 1.5px solid #94a3b8;
+  cursor: pointer;
+  user-select: none;
+}
+
+.mxColHead span {
+  display: inline-block;
+  margin-right: 6px;
+}
+
+.mxColHead small {
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 10px;
+  font-weight: 500;
+  color: #64748b;
+}
+
+.mxColHeadActive {
+  background: #e2e8f0;
+  color: #0f172a;
+}
+
+.mxColHeadActive small {
+  color: #334155;
+}
+
+.mxGroupStart th,
+.mxGroupStart td {
+  border-top: 2px solid #64748b;
+}
+
+.mxRowHead {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: #ffffff;
+  color: #0f172a;
+  font-weight: 600;
+  text-align: left;
+  padding: 3px 8px;
+  border-right: 1.5px solid #94a3b8;
+  cursor: pointer;
+  user-select: none;
+}
+
+.mxRowHeadActive {
+  background: #e2e8f0;
+}
+
+.mxLayerName {
+  display: inline-block;
+  min-width: 56px;
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.mxTagLeader,
+.mxTagFollower {
+  display: inline-block;
+  padding: 0 4px;
+  border-radius: 2px;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1.45;
+}
+
+.mxTagLeader {
+  background: #1e293b;
+  color: #ffffff;
+}
+
+.mxTagFollower {
+  background: #f1f5f9;
+  color: #64748b;
+  border: 1px solid #cbd5e1;
+}
+
+.mxCell {
+  padding: 3px 7px;
+  cursor: pointer;
+  user-select: none;
+  vertical-align: middle;
+}
+
+.mxCellLeader {
+  background: #ffffff;
+  color: #1e293b;
+}
+
+.mxCellEvict {
+  background: #fffbeb;
+  color: #1e293b;
+}
+
+.mxCellAllHit {
+  background: #eff6ff;
+  color: #1e293b;
+}
+
+.mxCellFollower {
+  background: #f8fafc;
+  color: #64748b;
+}
+
+.mxCellPeer {
+  background: #f1f5f9;
+  color: #334155;
+}
+
+.mxCellPeerLeader {
+  box-shadow: inset 2px 0 0 #475569;
+}
+
+.mxCellActive {
+  background: #1e293b;
+  color: #ffffff;
+}
+
+.mxLeaderLine,
+.mxFollowerLine {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.mxMono {
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.mxFollowerLine {
+  font-size: 10.5px;
+}
+
+.mxBadgeMiss,
+.mxBadgeHit,
+.mxBadgeMuted,
+.mxBadgeActive {
+  flex: none;
+  padding: 0 4px;
+  border-radius: 2px;
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1.45;
+}
+
+.mxBadgeMiss {
+  background: #fef3c7;
+  color: #92400e;
+  border: 1px solid #f59e0b;
+}
+
+.mxBadgeHit {
+  background: #eff6ff;
+  color: #1d4ed8;
+  border: 1px solid #93c5fd;
+}
+
+.mxBadgeMuted {
+  color: #64748b;
+}
+
+.mxBadgeActive {
+  background: #ffffff;
+  color: #0f172a;
+}
+
+.spTokWrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.promptDecodeSep {
+  color: #64748b;
+  font-weight: 700;
+  font-size: 12px;
+  padding: 0 2px;
+}
+
+.spTokQuery {
+  outline: 1.5px solid #0f172a;
+  outline-offset: 1px;
+}
+
+.stepActions {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.navAction {
+  padding: 3px 9px;
+  border-radius: 4px;
+  border: 1px solid #94a3b8;
+  background: #ffffff;
+  color: #0f172a;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  user-select: none;
+}
+
+.navActionDisabled {
+  border-color: #cbd5e1;
+  background: #f1f5f9;
+  color: #94a3b8;
+  cursor: default;
+}
+
+.sparseBar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.statOcc {
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: #f1f5f9;
+  border: 1px solid #cbd5e1;
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  color: #0f172a;
+}
+
+.sparseBarTitle {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #0f172a;
+  white-space: nowrap;
+}
+
+.sparseTokenList {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.spTok {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 22px;
+  padding: 0 5px;
+  border-radius: 3px;
+  border: 1px solid #cbd5e1;
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  user-select: none;
+}
+
+.spTokOff { background: #ffffff; color: #94a3b8; border-color: #cbd5e1; }
+.spTokRes { background: #1e293b; color: #ffffff; border-color: #0f172a; }
+.spTokHit { background: #1d4ed8; color: #ffffff; border-color: #1e40af; }
+.spTokMiss { background: #b45309; color: #ffffff; border-color: #92400e; }
+.spTokOver { background: #ffffff; color: #991b1b; border: 1.5px dashed #991b1b; }
+
+.spTokMore {
+  font-size: 11px;
+  color: #64748b;
+  margin-left: 4px;
+}
+
+.sparseStats {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #334155;
+}
+
+.statRes,
+.statHit,
+.statMiss,
+.statOver {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+}
+
+.statRes::before,
+.statHit::before,
+.statMiss::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+}
+
+.statRes::before { background: #1e293b; }
+.statHit::before { background: #1d4ed8; }
+.statMiss::before { background: #b45309; }
+.statOver { border-style: dashed; border-color: #991b1b; color: #991b1b; }
+
+.resetLink {
+  padding: 1px 7px;
+  border-radius: 3px;
+  border: 1px solid #94a3b8;
+  background: #ffffff;
+  color: #1e293b;
+  cursor: pointer;
+}

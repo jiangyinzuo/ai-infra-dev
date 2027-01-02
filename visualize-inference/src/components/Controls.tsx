@@ -3,6 +3,7 @@ import { corpusLength, defaultVocabSize, minVocabSize } from '../core/tokens.ts'
 import { defaultExample, examples, type Dispatch, type State } from '../state.ts'
 import { clearSavedSession } from '../features/storage.ts'
 import { MarkdownNotes } from './MarkdownNotes.tsx'
+import cardStyles from './ControlsCards.module.css'
 import styles from './Controls.module.css'
 
 type NumberKey = Exclude<keyof Config,'model'|'corpus'|'realKvDtype'|'split'|'kvPool'|'layerwise'|'hisparse'|'hisparseSharedHost'|'layers'|'sp'|'decodeSP'|'recompute'>
@@ -20,17 +21,17 @@ function Frac({
   ceil?: boolean
 }) {
   const body = (
-    <span className={styles.frac}>
-      <span className={styles.fracNum}>{num}</span>
-      <span className={styles.fracDen}>{den}</span>
+    <span className={cardStyles.frac}>
+      <span className={cardStyles.fracNum}>{num}</span>
+      <span className={cardStyles.fracDen}>{den}</span>
     </span>
   )
   if (!floor && !ceil) return body
   return (
-    <span className={styles.floorWrap}>
-      <span className={styles.floorBrace} aria-hidden="true">{ceil ? '⌈' : '⌊'}</span>
+    <span className={cardStyles.floorWrap}>
+      <span className={cardStyles.floorBrace} aria-hidden="true">{ceil ? '⌈' : '⌊'}</span>
       {body}
-      <span className={styles.floorBrace} aria-hidden="true">{ceil ? '⌉' : '⌋'}</span>
+      <span className={cardStyles.floorBrace} aria-hidden="true">{ceil ? '⌉' : '⌋'}</span>
     </span>
   )
 }
@@ -132,65 +133,65 @@ export function Controls({ state, dispatch, error, explain, onReset, children }:
         {field(decode ? 'decodeInterleave' : 'interleave','cp_kv_cache_interleave_size','ParallelConfig.cp_kv_cache_interleave_size：连续分给同一 dcp_rank 的 token 条带长度（=1 为 token 级轮询，=block_size 为块级对齐）')}
       </div>
       {putStep !== null && (
-        <div className={styles.metricCards}>
-          <div className={styles.putStepCard}>
-            <div className={styles.cardTop}>
-              <span className={styles.cardExpr}>
-                <strong className={styles.putStepTitle}>put_step</strong>
-                <span className={styles.formulaInline}>
+        <div className={cardStyles.metricCards}>
+          <div className={cardStyles.putStepCard}>
+            <div className={cardStyles.cardTop}>
+              <span className={cardStyles.cardExpr}>
+                <strong className={cardStyles.putStepTitle}>put_step</strong>
+                <span className={cardStyles.formulaInline}>
                   = max(1, <Frac num="tp_size" den="num_kv_head" floor />)
                   = max(1, <Frac num={tp} den={kvHeads} floor />)
                 </span>
               </span>
-              <code className={styles.putStepVal}>= {putStep}</code>
+              <code className={cardStyles.putStepVal}>= {putStep}</code>
             </div>
-            <p className={styles.cardSub}>
-              同一 tp_group（同 pcp_rank）内，每个<mark className={styles.termKvHead}>KV head</mark>（头维度）的副本数
-              {putStep === 1 && <strong className={styles.noTpDup}>（TP 卡之间没有重复 KV）</strong>}
+            <p className={cardStyles.cardSub}>
+              同一 tp_group（同 pcp_rank）内，每个<mark className={cardStyles.termKvHead}>KV head</mark>（头维度）的副本数
+              {putStep === 1 && <strong className={cardStyles.noTpDup}>（TP 卡之间没有重复 KV）</strong>}
             </p>
-            <p className={styles.cardFootnote}>注：MLA 时 num_kv_head = 1；开 KVPP 时强制为 1</p>
+            <p className={cardStyles.cardFootnote}>注：MLA 时 num_kv_head = 1；开 KVPP 时强制为 1</p>
           </div>
 
           {dcpGroups !== null && (
-            <div className={styles.dcpGroupCard}>
-              <div className={styles.cardTop}>
-                <span className={styles.cardExpr}>
-                  <strong className={styles.dcpGroupTitle}>
+            <div className={cardStyles.dcpGroupCard}>
+              <div className={cardStyles.cardTop}>
+                <span className={cardStyles.cardExpr}>
+                  <strong className={cardStyles.dcpGroupTitle}>
                     dcp_group 数量（相同 <code>dcp_rank</code> 的卡数）
                   </strong>
-                  <span className={styles.formulaInline}>
+                  <span className={cardStyles.formulaInline}>
                     = <Frac num="PCP × TP" den="DCP" />
                     {pcpEqDcp ? (
                       <>
                         =
                         <Frac
-                          num={<><del className={styles.cancelTerm}>PCP</del> × <strong className={styles.keptTp}>TP</strong></>}
-                          den={<del className={styles.cancelTerm}>DCP</del>}
+                          num={<><del className={cardStyles.cancelTerm}>PCP</del> × <strong className={cardStyles.keptTp}>TP</strong></>}
+                          den={<del className={cardStyles.cancelTerm}>DCP</del>}
                         />
-                        = <strong className={styles.keptTp}>TP</strong>
-                        <em className={styles.caseTag}>PCP = DCP</em>
+                        = <strong className={cardStyles.keptTp}>TP</strong>
+                        <em className={cardStyles.caseTag}>PCP = DCP</em>
                       </>
                     ) : fullDcpNoReplica ? (
                       <>
                         =
                         <Frac
-                          num={<del className={styles.cancelTerm}>{pcp === 1 ? 'TP' : 'PCP × TP'}</del>}
-                          den={<del className={styles.cancelTerm}>DCP</del>}
+                          num={<del className={cardStyles.cancelTerm}>{pcp === 1 ? 'TP' : 'PCP × TP'}</del>}
+                          den={<del className={cardStyles.cancelTerm}>DCP</del>}
                         />
-                        = <strong className={styles.keptTp}>1</strong>
-                        <em className={styles.caseTag}>{pcp === 1 ? 'DCP = TP' : 'DCP = PCP × TP'}</em>
+                        = <strong className={cardStyles.keptTp}>1</strong>
+                        <em className={cardStyles.caseTag}>{pcp === 1 ? 'DCP = TP' : 'DCP = PCP × TP'}</em>
                       </>
                     ) : dcp === 1 ? (
                       <>
-                        = <strong className={styles.keptTp}>{pcp === 1 ? 'TP' : 'PCP × TP'}</strong>
+                        = <strong className={cardStyles.keptTp}>{pcp === 1 ? 'TP' : 'PCP × TP'}</strong>
                         = {pcp === 1 ? tp : `${pcp} × ${tp}`}
-                        <em className={styles.caseTag}>DCP = 1</em>
+                        <em className={cardStyles.caseTag}>DCP = 1</em>
                       </>
                     ) : pcp === 1 ? (
                       <>
                         = <Frac num="TP" den="DCP" />
                         = <Frac num={tp} den={dcp} />
-                        <em className={styles.caseTag}>PCP = 1</em>
+                        <em className={cardStyles.caseTag}>PCP = 1</em>
                       </>
                     ) : (
                       <>
@@ -199,21 +200,21 @@ export function Controls({ state, dispatch, error, explain, onReset, children }:
                     )}
                   </span>
                 </span>
-                <code className={styles.dcpGroupVal}>= {dcpGroups}</code>
+                <code className={cardStyles.dcpGroupVal}>= {dcpGroups}</code>
               </div>
-              <p className={styles.cardSub}>
+              <p className={cardStyles.cardSub}>
                 共 {dcpGroups} 个 <code>dcp_group</code>（每组含 DCP = {dcp} 张卡），因此每个 <code>dcp_rank</code> 在本端恰好出现 <b>{dcpGroups}</b> 张卡
                 {(mla || c.model === 'mqa') && (
                   <>
-                    ；<span className={styles.sameKvSpecial}>
-                      {c.model.toUpperCase()} 下 <code>put_step = TP</code>，等于相同<mark className={styles.termKvCache}>KVCache</mark>副本数
+                    ；<span className={cardStyles.sameKvSpecial}>
+                      {c.model.toUpperCase()} 下 <code>put_step = TP</code>，等于相同<mark className={cardStyles.termKvCache}>KVCache</mark>副本数
                     </span>
                   </>
                 )}
               </p>
               {dcp > 1 && (
-                <p className={styles.dcpOwnerFormula}>
-                  <span className={styles.dcpOwnerBadge}>token 归属</span>
+                <p className={cardStyles.dcpOwnerFormula}>
+                  <span className={cardStyles.dcpOwnerBadge}>token 归属</span>
                   <code>(pos // cp_kv_cache_interleave_size) % dcp_size</code>
                   <span>：全局第 <code>pos</code> 个 token 的 KV Cache 存放在哪个 <code>dcp_rank</code> 上</span>
                 </p>
@@ -222,100 +223,100 @@ export function Controls({ state, dispatch, error, explain, onReset, children }:
           )}
 
           {kvCopies !== null && (
-            <div className={`${styles.copiesCard}${fullDcpNoReplica ? ` ${styles.copiesCardUnique}` : ''}`}>
-              <div className={styles.cardTop}>
-                <span className={styles.cardExpr}>
-                  <strong className={styles.copiesLabel}>
-                    每份<mark className={styles.termKvCache}>KVCache</mark>（单 DCP 分片）副本数
+            <div className={`${cardStyles.copiesCard}${fullDcpNoReplica ? ` ${cardStyles.copiesCardUnique}` : ''}`}>
+              <div className={cardStyles.cardTop}>
+                <span className={cardStyles.cardExpr}>
+                  <strong className={cardStyles.copiesLabel}>
+                    每份<mark className={cardStyles.termKvCache}>KVCache</mark>（单 DCP 分片）副本数
                   </strong>
-                  <span className={styles.formulaInline}>
+                  <span className={cardStyles.formulaInline}>
                     {cancelPcpDcp ? (
                       <>
                         =
                         <Frac
-                          num={<><del className={styles.cancelTerm}>PCP</del> × <strong className={styles.keptPutStep}>put_step</strong></>}
-                          den={<del className={styles.cancelTerm}>DCP</del>}
+                          num={<><del className={cardStyles.cancelTerm}>PCP</del> × <strong className={cardStyles.keptPutStep}>put_step</strong></>}
+                          den={<del className={cardStyles.cancelTerm}>DCP</del>}
                         />
-                        = <strong className={styles.keptPutStep}>put_step</strong>
-                        {mla && <> = TP<em className={styles.mlaTag}>MLA</em></>}
+                        = <strong className={cardStyles.keptPutStep}>put_step</strong>
+                        {mla && <> = TP<em className={cardStyles.mlaTag}>MLA</em></>}
                       </>
                     ) : (
                       <>
                         = <Frac num="PCP × put_step" den="DCP" />
-                        {mla && <>= <Frac num="PCP × TP" den="DCP" /><em className={styles.mlaTag}>MLA</em></>}
+                        {mla && <>= <Frac num="PCP × TP" den="DCP" /><em className={cardStyles.mlaTag}>MLA</em></>}
                         = <Frac num={`${pcp} × ${mla ? tp : putStep}`} den={dcp} />
                       </>
                     )}
                   </span>
                 </span>
-                <code className={styles.copiesVal}>= {kvCopies}</code>
+                <code className={cardStyles.copiesVal}>= {kvCopies}</code>
               </div>
               {fullDcpNoReplica && (
-                <div className={`${styles.topologyCallout} ${styles.topologyFull}`}>
-                  <div className={styles.topologyHead}>
-                    <span className={styles.topologyBadge}>
+                <div className={`${cardStyles.topologyCallout} ${cardStyles.topologyFull}`}>
+                  <div className={cardStyles.topologyHead}>
+                    <span className={cardStyles.topologyBadge}>
                       当前拓扑 · {pcp > 1 && tp === 1 ? 'DCP = PCP = PCP × TP' : 'DCP = PCP × TP'}
                     </span>
                   </div>
-                  <p className={styles.topologyText}>
-                    没有冗余副本，每张卡手里的 DCP 分片 / <mark className={styles.termKvCache}>KVCache</mark> 都是独一份。
+                  <p className={cardStyles.topologyText}>
+                    没有冗余副本，每张卡手里的 DCP 分片 / <mark className={cardStyles.termKvCache}>KVCache</mark> 都是独一份。
                   </p>
                 </div>
               )}
               {pcpEqDcp && (
-                <div className={`${styles.topologyCallout} ${styles.topologyPcpDcp}`}>
-                  <div className={styles.topologyHead}>
-                    <span className={styles.topologyBadge}>当前拓扑 · DCP = PCP</span>
-                    <span className={styles.topologyModeTag}>
+                <div className={`${cardStyles.topologyCallout} ${cardStyles.topologyPcpDcp}`}>
+                  <div className={cardStyles.topologyHead}>
+                    <span className={cardStyles.topologyBadge}>当前拓扑 · DCP = PCP</span>
+                    <span className={cardStyles.topologyModeTag}>
                       {mla ? 'MLA' : `${c.model.toUpperCase()} · put_step=${putStep}`}
                     </span>
-                    <span className={styles.cancelPill}>
+                    <span className={cardStyles.cancelPill}>
                       约掉 PCP、DCP ⇒ 共 <b>put_step = {putStep}</b> 份相同 KVCache
                     </span>
                   </div>
-                  <ul className={styles.topologyList}>
+                  <ul className={cardStyles.topologyList}>
                     {mla ? (
                       <>
                         <li>
-                          <span className={styles.topologyAxis}>同 PCP group（跨 TP group）</span>
+                          <span className={cardStyles.topologyAxis}>同 PCP group（跨 TP group）</span>
                           <span>
-                            不同 <code>pcp_rank</code> 持有不同的<mark className={styles.termKvCache}>KVCache</mark>（DCP 分片）
+                            不同 <code>pcp_rank</code> 持有不同的<mark className={cardStyles.termKvCache}>KVCache</mark>（DCP 分片）
                           </span>
                         </li>
                         <li>
-                          <span className={styles.topologyAxis}>跨 PCP group（同 TP group）</span>
+                          <span className={cardStyles.topologyAxis}>跨 PCP group（同 TP group）</span>
                           <span>
-                            不同 <code>tp_rank</code> 持有相同的<mark className={styles.termKvCache}>KVCache</mark>（共 <strong className={styles.keptPutStep}>put_step = {putStep}</strong> 份相同<mark className={styles.termKvCache}>KVCache</mark>）
+                            不同 <code>tp_rank</code> 持有相同的<mark className={cardStyles.termKvCache}>KVCache</mark>（共 <strong className={cardStyles.keptPutStep}>put_step = {putStep}</strong> 份相同<mark className={cardStyles.termKvCache}>KVCache</mark>）
                           </span>
                         </li>
                       </>
                     ) : putStep > 1 ? (
                       <>
                         <li>
-                          <span className={styles.topologyAxis}>同 PCP group（跨 TP group）</span>
+                          <span className={cardStyles.topologyAxis}>同 PCP group（跨 TP group）</span>
                           <span>
-                            不同 <code>pcp_rank</code> 持有不同的<mark className={styles.termKvCache}>KVCache</mark>（DCP 分片）
+                            不同 <code>pcp_rank</code> 持有不同的<mark className={cardStyles.termKvCache}>KVCache</mark>（DCP 分片）
                           </span>
                         </li>
                         <li>
-                          <span className={styles.topologyAxis}>跨 PCP group（同 TP group）</span>
+                          <span className={cardStyles.topologyAxis}>跨 PCP group（同 TP group）</span>
                           <span>
-                            共享同一<mark className={styles.termKvHead}>KV head</mark>组（<code>head_or_tp_rank = tp_rank // put_step</code> 相同）的 <strong className={styles.keptPutStep}>put_step = {putStep}</strong> 个 <code>tp_rank</code> 持有相同的<mark className={styles.termKvCache}>KVCache</mark>
+                            共享同一<mark className={cardStyles.termKvHead}>KV head</mark>组（<code>head_or_tp_rank = tp_rank // put_step</code> 相同）的 <strong className={cardStyles.keptPutStep}>put_step = {putStep}</strong> 个 <code>tp_rank</code> 持有相同的<mark className={cardStyles.termKvCache}>KVCache</mark>
                           </span>
                         </li>
                       </>
                     ) : (
                       <>
                         <li>
-                          <span className={styles.topologyAxis}>同 PCP group（跨 TP group）</span>
+                          <span className={cardStyles.topologyAxis}>同 PCP group（跨 TP group）</span>
                           <span>
-                            不同 <code>pcp_rank</code> 持有不同的<mark className={styles.termKvCache}>KVCache</mark>（DCP 分片）
+                            不同 <code>pcp_rank</code> 持有不同的<mark className={cardStyles.termKvCache}>KVCache</mark>（DCP 分片）
                           </span>
                         </li>
                         <li>
-                          <span className={styles.topologyAxis}>跨 PCP group（同 TP group）</span>
+                          <span className={cardStyles.topologyAxis}>跨 PCP group（同 TP group）</span>
                           <span>
-                            <strong className={styles.keptPutStep}>put_step = 1</strong>，各 <code>tp_rank</code> 持有不同的<mark className={styles.termKvHead}>KV head</mark>（无重复<mark className={styles.termKvCache}>KVCache</mark>）
+                            <strong className={cardStyles.keptPutStep}>put_step = 1</strong>，各 <code>tp_rank</code> 持有不同的<mark className={cardStyles.termKvHead}>KV head</mark>（无重复<mark className={cardStyles.termKvCache}>KVCache</mark>）
                           </span>
                         </li>
                       </>
@@ -324,14 +325,14 @@ export function Controls({ state, dispatch, error, explain, onReset, children }:
                 </div>
               )}
               {dcpOptions && (
-                <div className={styles.pcpDcpRule}>
-                  <span className={styles.ruleBadge}>DCP 取值规则</span>
+                <div className={cardStyles.pcpDcpRule}>
+                  <span className={cardStyles.ruleBadge}>DCP 取值规则</span>
                   <span>{dcpRuleText}</span>
                   {dcpOptions.map(opt => (
                     <button
                       key={opt.value}
                       type="button"
-                      className={`${styles.dcpChoice}${dcp === opt.value ? ` ${styles.dcpChoiceOn}` : ''}`}
+                      className={`${cardStyles.dcpChoice}${dcp === opt.value ? ` ${cardStyles.dcpChoiceOn}` : ''}`}
                       onClick={() => change({ [dcpKey]: opt.value })}
                     >
                       {opt.label}
@@ -343,44 +344,44 @@ export function Controls({ state, dispatch, error, explain, onReset, children }:
           )}
 
           {effBlockDcp !== null && effBlockNonDcp !== null && numBlocksDcp !== null && numBlocksNonDcp !== null && (
-            <div className={styles.blockFormulaCard}>
-              <div className={styles.blockFormulaRow}>
-                <span className={styles.cardExpr}>
-                  <strong className={styles.blockFormulaTitle}>effective_block_size</strong>
-                  <span className={styles.formulaInline}>
+            <div className={cardStyles.blockFormulaCard}>
+              <div className={cardStyles.blockFormulaRow}>
+                <span className={cardStyles.cardExpr}>
+                  <strong className={cardStyles.blockFormulaTitle}>effective_block_size</strong>
+                  <span className={cardStyles.formulaInline}>
                     {dcp > 1 ? (
                       <>
                         = block_size × dcp_size = {blockSize} × {dcp}
-                        <em className={styles.caseTag}>1 个 Logical Block（dcp_sharded=True）</em>
+                        <em className={cardStyles.caseTag}>1 个 Logical Block（dcp_sharded=True）</em>
                       </>
                     ) : (
                       <>
                         = block_size = {blockSize}
-                        <em className={styles.caseTag}>1 个 Logical Block = Physical Block（DCP=1）</em>
+                        <em className={cardStyles.caseTag}>1 个 Logical Block = Physical Block（DCP=1）</em>
                       </>
                     )}
                   </span>
                 </span>
-                <code className={styles.blockFormulaVal}>= {effBlockDcp} tokens</code>
+                <code className={cardStyles.blockFormulaVal}>= {effBlockDcp} tokens</code>
               </div>
-              <div className={styles.blockFormulaRow}>
-                <span className={styles.cardExpr}>
-                  <strong className={styles.blockFormulaTitle}>num_blocks</strong>
-                  <span className={styles.formulaInline}>
+              <div className={cardStyles.blockFormulaRow}>
+                <span className={cardStyles.cardExpr}>
+                  <strong className={cardStyles.blockFormulaTitle}>num_blocks</strong>
+                  <span className={cardStyles.formulaInline}>
                     = <Frac num="num_tokens" den="effective_block_size" ceil />
                     = <Frac num={c.tokens} den={effBlockDcp} ceil />
                   </span>
                 </span>
-                <code className={styles.blockFormulaVal}>= {numBlocksDcp} 块</code>
+                <code className={cardStyles.blockFormulaVal}>= {numBlocksDcp} 块</code>
               </div>
               {dcp > 1 && (
-                <p className={styles.cardSub}>
+                <p className={cardStyles.cardSub}>
                   单卡 <b>Physical Block</b> 大小 = <code>block_size = {blockSize} tokens</code>（即 1 个 Logical Block 的单个 <code>dcp_rank</code> 分片）；非 DCP 组（<code>dcp_sharded=False</code>，如 Draft / Mamba）：
                   <code>effective_block_size = block_size = {effBlockNonDcp}</code>，
                   <code>num_blocks = ⌈{c.tokens} / {effBlockNonDcp}⌉ = {numBlocksNonDcp} 块</code>
                 </p>
               )}
-              <p className={styles.cardFootnote}>
+              <p className={cardStyles.cardFootnote}>
                 {dcp > 1 ? (
                   <>
                     约束（DCP &gt; 1）：<code>block_size ({blockSize}) ≥ cp_kv_cache_interleave_size ({interleave})</code> 且整除

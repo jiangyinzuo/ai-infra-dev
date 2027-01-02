@@ -1,0 +1,290 @@
+.simBox {
+  margin-top: 14px;
+  padding: 13px 15px;
+  border-radius: 9px;
+  background: #fbfcfe;
+  border: 1px solid #d3e0ec;
+}
+
+.simHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.simHead h3 {
+  font-size: 14.5px;
+  color: var(--navy);
+}
+
+.simPresets {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.presetBtn {
+  height: 28px;
+  padding: 0 9px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.presetBtnOn {
+  background: #e9f2fe;
+  border-color: #8cb2e6;
+  color: #144799;
+}
+
+.simExplain {
+  margin-top: 7px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.tokenGrid {
+  margin-top: 8px;
+  display: grid;
+  grid-template-columns: repeat(16, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.tokChip,
+.tokChip:hover {
+  display: grid;
+  justify-items: center;
+  gap: 1px;
+  padding: 4px 2px;
+  border-radius: 6px;
+  border: 1px solid #d4dfe9;
+  background: #ffffff;
+  color: #55687a;
+}
+
+.tokChip b { font-size: 12px; }
+.tokChip small { font-size: 10px; line-height: 1.15; }
+
+.tokResidentIdle, .tokResidentIdle:hover { background: #f2faf7; border-color: #c2e3d7; color: #55687a; }
+.tok_resident_hit, .tok_resident_hit:hover { background: #dff5ec; border-color: #36a382; color: #055942; }
+.tok_hot_hit, .tok_hot_hit:hover { background: #e5effd; border-color: #467dd4; color: #13418f; }
+.tok_host_miss, .tok_host_miss:hover { background: #fff0dc; border-color: #d9872b; color: #8a4400; }
+
+.simResultGrid {
+  display: grid;
+  grid-template-columns: 1fr 1.25fr 1.15fr;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.simPanel {
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: #ffffff;
+  border: 1px solid #dde6f0;
+}
+
+.simPanelHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 7px;
+  font-size: 12px;
+}
+
+.badgeGreen,
+.badgeBlue,
+.badgeOrange {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.badgeGreen { background: #dff5ec; color: #055942; }
+.badgeBlue { background: #e5effd; color: #13418f; }
+.badgeOrange { background: #fff0dc; color: #8a4400; }
+
+.slotRow {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.slotBox {
+  display: grid;
+  justify-items: center;
+  gap: 1px;
+  padding: 5px 3px;
+  border-radius: 6px;
+  background: #f5f8fb;
+  border: 1px solid #dce5ee;
+  font-size: 11.5px;
+}
+
+.slotBox small { font-size: 10px; color: var(--muted); }
+.slotBox del { font-size: 10.5px; color: #8a99a8; }
+.slotBox em { font-style: normal; font-size: 10px; color: var(--muted); }
+
+.slotGreen { background: #e2f6ee; border-color: #6cc2a5; color: #065740; }
+.slotBlue { background: #e8f1fe; border-color: #7ea7e6; color: #14428f; }
+.slotBlue em { color: #14428f; font-weight: 700; }
+.slotOrange { background: #fff2e0; border-color: #e4a154; color: #8a4400; }
+
+.swapList { display: grid; gap: 5px; }
+
+.swapItem {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 4px 7px;
+  border-radius: 5px;
+  background: #fff7eb;
+  border: 1px solid #eed0a1;
+  font-size: 11.5px;
+}
+
+.swapItem code {
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  font-weight: 700;
+  color: #7a3e00;
+}
+
+.swapItem small { color: #7d5b2d; }
+.simEmpty { font-size: 12px; color: #08634c; padding: 5px 0; }
+.simWarn { margin-top: 5px; font-size: 11.5px; color: #9c4215; }
+
+.qaGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.qaCard {
+  padding: 9px 11px;
+  border-radius: 7px;
+  background: #ffffff;
+  border: 1px solid var(--line);
+}
+
+.qaCard strong {
+  display: block;
+  font-size: 13px;
+  color: var(--navy);
+  margin-bottom: 3px;
+}
+
+.qaCard p {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+/* Section 3: Core Operators */
+.kindFilter {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.filterPill {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.filterPillOn {
+  background: var(--navy);
+  border-color: var(--navy);
+  color: #ffffff;
+}
+
+.filterPillOn:hover {
+  background: #23496b;
+  color: #ffffff;
+}
+
+.opGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.opCard {
+  padding: 12px 14px;
+  border-radius: 9px;
+  background: #fbfcfe;
+  border: 1px solid #d4e0ec;
+}
+
+.opCardInactive {
+  opacity: 0.58;
+  background: #f6f8fa;
+}
+
+.opCardTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.opStepTag {
+  font-size: 12px;
+  font-weight: 700;
+  color: #2f4b66;
+}
+
+.opBadges {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.kindBadge {
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.kind_AscendC { background: #e8f0fe; color: #16499e; }
+.kind_Triton { background: #f1eafc; color: #5c2d9c; }
+.kind_ACLDMA { background: #e4f5ef; color: #05634b; }
+.kind_MemFabric { background: #fdf3dc; color: #7a4f00; }
+
+.statusOn,
+.statusOff {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.statusOn { background: #dff5ec; color: #066149; }
+.statusOff { background: #eaeff5; color: #67798a; }
+
+.opName {
+  margin-top: 6px;
+  font-size: 14px;
+}
+
+.opName code {
+  font-family: ui-monospace, Consolas, "Liberation Mono", monospace;
+  color: #133c69;
+  font-weight: 700;
+}
+
+.opOneLiner {
+  margin-top: 4px;
+  font-size: 13px;
+  color: var(--ink);
+  line-height: 1.5;
+}

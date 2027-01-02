@@ -41,7 +41,8 @@
       },
       "suspicious": {
         "noArrayIndexKey": "off",
-        "noCommentText": "off"
+        "noCommentText": "off",
+        "noDuplicateSelectors": "error"
       },
       "a11y": {
         "noSvgWithoutTitle": "off",
@@ -57,6 +58,25 @@
       }
     }
   },
+  "overrides": [
+    {
+      "includes": ["src/**/*.css"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noDescendingSpecificity": "off",
+            "noExcessiveLinesPerFile": {
+              "level": "error",
+              "options": {
+                "maxLines": 600,
+                "skipBlankLines": true
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
   "css": {
     "parser": {
       "cssModules": true

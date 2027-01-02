@@ -7,6 +7,8 @@ import type {
   MemoryBlock,
 } from '../features/hisparseOverview.ts'
 import { HotLruPaperFigure } from './HotLruPaperFigure.tsx'
+import matrixStyles from './HiSparseExecMatrix.module.css'
+import blockStyles from './HiSparseBlockStrip.module.css'
 import styles from './HiSparseDiagram.module.css'
 
 interface Props {
@@ -60,11 +62,11 @@ function BlockStrip({
 }) {
   const items = visibleBlocks(blocks)
   return (
-    <div className={styles.blockStrip}>
+    <div className={blockStyles.blockStrip}>
       {items.map((item, idx) => {
         if ('ellipsis' in item) {
           return (
-            <span key={`el-${idx}`} className={styles.blockEllipsis}>
+            <span key={`el-${idx}`} className={blockStyles.blockEllipsis}>
               … +{item.ellipsis} Blocks …
             </span>
           )
@@ -72,9 +74,9 @@ function BlockStrip({
         const b = item
         if (b.state === 'released') {
           return (
-            <div key={b.blockId} className={styles.blockReleased} title={`Block ${b.blockId}：已被 BlockPool 驱逐（null_block=0），需走 Hot / Host`}>
-              <span className={styles.blockTitleMuted}>Block {b.blockId}</span>
-              <span className={styles.nullTag}>null</span>
+            <div key={b.blockId} className={blockStyles.blockReleased} title={`Block ${b.blockId}：已被 BlockPool 驱逐（null_block=0），需走 Hot / Host`}>
+              <span className={blockStyles.blockTitleMuted}>Block {b.blockId}</span>
+              <span className={blockStyles.nullTag}>null</span>
             </div>
           )
         }
@@ -87,14 +89,14 @@ function BlockStrip({
         const isRevived = isGpuCopy && Boolean(b.isRevivedCopy)
         const isHostPrefix = tone === 'host' && Boolean(b.isPrefixHit)
         const boxClass = isGpuCopy
-          ? `${styles.blockBox} ${styles.blockGpuCopy}`
+          ? `${blockStyles.blockBox} ${blockStyles.blockGpuCopy}`
           : isPinned
-            ? `${styles.blockBox} ${styles.blockPinned}`
-            : `${styles.blockBox} ${styles[`block_${tone}`]}`
+            ? `${blockStyles.blockBox} ${blockStyles.blockPinned}`
+            : `${blockStyles.blockBox} ${blockStyles[`block_${tone}`]}`
         return (
           <div key={b.blockId} className={boxClass}>
             <span
-              className={styles.blockTitle}
+              className={blockStyles.blockTitle}
               title={
                 isRevived
                   ? `Block ${b.blockId}：Host 前缀命中并经 _revive_gpu_copies 复活的存活 GPU Copy`
@@ -108,38 +110,38 @@ function BlockStrip({
               }
             >
               Block {b.blockId}
-              {isPinned && <i className={styles.blkStateTag}>Pin</i>}
-              {isRevived && <i className={styles.blkStateTagCopy}>Revive</i>}
-              {isGpuCopy && !isRevived && <i className={styles.blkStateTagCopy}>Copy</i>}
-              {isHostPrefix && <i className={styles.blkStateTagPre}>Pre</i>}
+              {isPinned && <i className={blockStyles.blkStateTag}>Pin</i>}
+              {isRevived && <i className={blockStyles.blkStateTagCopy}>Revive</i>}
+              {isGpuCopy && !isRevived && <i className={blockStyles.blkStateTagCopy}>Copy</i>}
+              {isHostPrefix && <i className={blockStyles.blkStateTagPre}>Pre</i>}
             </span>
-            <div className={styles.tokenRow}>
+            <div className={blockStyles.tokenRow}>
               {shownSlots.map((slot, sIdx) => {
                 if (slot === null) {
-                  return <span key={`ts-${sIdx}`} className={styles.tokEllipsis}>…</span>
+                  return <span key={`ts-${sIdx}`} className={blockStyles.tokEllipsis}>…</span>
                 }
                 if (slot.token === null) {
-                  return <span key={`pad-${sIdx}`} className={styles.tokPad} title="未填满槽位">·</span>
+                  return <span key={`pad-${sIdx}`} className={blockStyles.tokPad} title="未填满槽位">·</span>
                 }
                 const tok = slot.token
                 const res = slot.resolution ?? 'unselected'
                 let stateClass = ''
                 if (tone === 'host') {
-                  if (res === 'host_miss') stateClass = ` ${styles.tokHostMiss}`
-                  else if (res === 'overflow') stateClass = ` ${styles.tokOverflow}`
-                  else if (res === 'hot_hit') stateClass = ` ${styles.tokHostInHot}`
-                  else if (res === 'resident_hit') stateClass = ` ${styles.tokHostInRes}`
-                  else if (slot.inHot) stateClass = ` ${styles.tokHostCachedDim}`
-                  else if (slot.inResident) stateClass = ` ${styles.tokHostResDim}`
-                  else stateClass = ` ${styles.tokDim}`
+                  if (res === 'host_miss') stateClass = ` ${blockStyles.tokHostMiss}`
+                  else if (res === 'overflow') stateClass = ` ${blockStyles.tokOverflow}`
+                  else if (res === 'hot_hit') stateClass = ` ${blockStyles.tokHostInHot}`
+                  else if (res === 'resident_hit') stateClass = ` ${blockStyles.tokHostInRes}`
+                  else if (slot.inHot) stateClass = ` ${blockStyles.tokHostCachedDim}`
+                  else if (slot.inResident) stateClass = ` ${blockStyles.tokHostResDim}`
+                  else stateClass = ` ${blockStyles.tokDim}`
                 } else {
-                  if (res === 'host_miss') stateClass = ` ${styles.tokSelMiss}`
-                  else if (res === 'overflow') stateClass = ` ${styles.tokOverflow}`
-                  else if (res === 'resident_hit') stateClass = ` ${styles.tokSelRes}`
-                  else if (res === 'hot_hit') stateClass = ` ${styles.tokSelHit}`
-                  else stateClass = ` ${styles.tokDim}`
+                  if (res === 'host_miss') stateClass = ` ${blockStyles.tokSelMiss}`
+                  else if (res === 'overflow') stateClass = ` ${blockStyles.tokOverflow}`
+                  else if (res === 'resident_hit') stateClass = ` ${blockStyles.tokSelRes}`
+                  else if (res === 'hot_hit') stateClass = ` ${blockStyles.tokSelHit}`
+                  else stateClass = ` ${blockStyles.tokDim}`
                 }
-                const newClass = slot.isNewDecodeToken ? ` ${styles.tokNewQuery}` : ''
+                const newClass = slot.isNewDecodeToken ? ` ${blockStyles.tokNewQuery}` : ''
                 const statusLabel =
                   res === 'resident_hit'
                     ? 'Resident Hit'
@@ -156,7 +158,7 @@ function BlockStrip({
                     role="button"
                     tabIndex={0}
                     aria-pressed={slot.selected}
-                    className={`${styles.tokCell} ${styles[`tok_${tone}`]}${stateClass}${newClass}`}
+                    className={`${blockStyles.tokCell} ${blockStyles[`tok_${tone}`]}${stateClass}${newClass}`}
                     title={`Token ${tok}${slot.isNewDecodeToken ? '（本步新写 Query）' : ''} · ${statusLabel}（点击切换稀疏注意力选中）`}
                     onClick={e => {
                       e.stopPropagation()
@@ -195,13 +197,13 @@ function HotTokenStrip({
 }) {
   const hotPages = Math.max(1, Math.ceil(slots.length / blockSize))
   return (
-    <div className={styles.hotPaperWrap}>
-      <table className={styles.hotMiniTable}>
+    <div className={blockStyles.hotPaperWrap}>
+      <table className={blockStyles.hotMiniTable}>
         <tbody>
           <tr>
             <th scope="row" title="1D 稠密数组下标 [0..C-1]（device_global_indices 非哈希表）">[slot]</th>
             {slots.map(s => (
-              <td key={`si-${s.slotIndex}`} className={styles.hotMiniHead}>[{s.slotIndex}]</td>
+              <td key={`si-${s.slotIndex}`} className={blockStyles.hotMiniHead}>[{s.slotIndex}]</td>
             ))}
           </tr>
           <tr>
@@ -209,12 +211,12 @@ function HotTokenStrip({
             {slots.map(s => {
               const cls =
                 s.token === null
-                  ? styles.hotMiniEmpty
+                  ? blockStyles.hotMiniEmpty
                   : s.status === 'refilled'
-                    ? styles.hotMiniRefill
+                    ? blockStyles.hotMiniRefill
                     : s.status === 'hit'
-                      ? styles.hotMiniVal
-                      : styles.hotMiniIdle
+                      ? blockStyles.hotMiniVal
+                      : blockStyles.hotMiniIdle
               const tip =
                 s.token === null
                   ? `Slot ${s.slotIndex}：-1 (空)`
@@ -232,21 +234,21 @@ function HotTokenStrip({
           </tr>
         </tbody>
       </table>
-      <div className={styles.hotLruRow} title="lru_slots[0..C-1] (int16)：pos 0 为 LRU 优先淘汰队头，末尾为 MRU">
-        <span className={styles.hotLruEnd}>LRU→</span>
-        <span className={styles.hotLruCells}>
+      <div className={blockStyles.hotLruRow} title="lru_slots[0..C-1] (int16)：pos 0 为 LRU 优先淘汰队头，末尾为 MRU">
+        <span className={blockStyles.hotLruEnd}>LRU→</span>
+        <span className={blockStyles.hotLruCells}>
           {lruSlots.map((slotId, idx) => {
             const isUntouched = idx < lruSegmentCounts.untouched
             const isRefilled =
               idx >= lruSegmentCounts.untouched &&
               idx < lruSegmentCounts.untouched + lruSegmentCounts.refilled
             const cls = isRefilled
-              ? styles.hotLruMiss
+              ? blockStyles.hotLruMiss
               : !isUntouched
-                ? styles.hotLruTail
+                ? blockStyles.hotLruTail
                 : idx === 0
-                  ? styles.hotLruHead
-                  : styles.hotLruMid
+                  ? blockStyles.hotLruHead
+                  : blockStyles.hotLruMid
             return (
               <span key={`lr-${idx}-${slotId}`} className={cls}>
                 {slotId}
@@ -254,8 +256,8 @@ function HotTokenStrip({
             )
           })}
         </span>
-        <span className={styles.hotLruEnd}>←MRU</span>
-        <span className={styles.hotBackingNote}>
+        <span className={blockStyles.hotLruEnd}>←MRU</span>
+        <span className={blockStyles.hotBackingNote}>
           hot_block_table → {hotPages} HMA {hotPages > 1 ? 'pages' : 'page'}
         </span>
       </div>
@@ -745,25 +747,25 @@ export function HiSparseDiagram({
   )
 
   return (
-    <div className={styles.wrap}>
+    <div className={matrixStyles.wrap}>
       {/* Full Layers x Decode Tokens Execution Matrix + Editable Top-K Bar */}
-      <div className={styles.timelinePanel}>
-        <div className={styles.coordHeader}>
-          <div className={styles.coordText}>
+      <div className={matrixStyles.timelinePanel}>
+        <div className={matrixStyles.coordHeader}>
+          <div className={matrixStyles.coordText}>
             <strong>
               Decode 第 {sparseStep.decodeStepNum} 步（Query = Token {sparseStep.queryToken} → 预测 Token {sparseStep.predictedToken}，seq_len = {sparseStep.seqLen}）· Layer {layerIndex}（IndexGroup {groupId}{' '}
               {layerRole === 'leader' ? 'Leader' : `Follower ← 复用 Layer ${leaderLayerIndex}`}）
             </strong>
-            <span className={styles.coordMeta}>
+            <span className={matrixStyles.coordMeta}>
               Prompt: 0..{topo.numTokens - 1} · Decode 已写入: {topo.numTokens}..{sparseStep.queryToken} · 展开 {numLayers} Layers × {steps.length} Tokens（{numGroups} 个 IndexGroup）
             </span>
           </div>
-          <div className={styles.stepActions}>
+          <div className={matrixStyles.stepActions}>
             <span
               role="button"
               tabIndex={canPrevLayer ? 0 : -1}
               aria-disabled={!canPrevLayer}
-              className={`${styles.navAction}${!canPrevLayer ? ` ${styles.navActionDisabled}` : ''}`}
+              className={`${matrixStyles.navAction}${!canPrevLayer ? ` ${matrixStyles.navActionDisabled}` : ''}`}
               title="按真实执行顺序退回上一 Layer（Layer 0 退至上一步末层）"
               onClick={() => canPrevLayer && onStepLayer(-1)}
               onKeyDown={e => {
@@ -779,7 +781,7 @@ export function HiSparseDiagram({
               role="button"
               tabIndex={canNextLayer ? 0 : -1}
               aria-disabled={!canNextLayer}
-              className={`${styles.navAction}${!canNextLayer ? ` ${styles.navActionDisabled}` : ''}`}
+              className={`${matrixStyles.navAction}${!canNextLayer ? ` ${matrixStyles.navActionDisabled}` : ''}`}
               title="按真实执行顺序前进到下一 Layer（末层进入下一个 Decode Token 的 Layer 0）"
               onClick={() => canNextLayer && onStepLayer(1)}
               onKeyDown={e => {
@@ -795,7 +797,7 @@ export function HiSparseDiagram({
               role="button"
               tabIndex={canPrevToken ? 0 : -1}
               aria-disabled={!canPrevToken}
-              className={`${styles.navAction}${!canPrevToken ? ` ${styles.navActionDisabled}` : ''}`}
+              className={`${matrixStyles.navAction}${!canPrevToken ? ` ${matrixStyles.navActionDisabled}` : ''}`}
               title="同一 Layer 退回上一个 Decode Token"
               onClick={() => canPrevToken && onStepToken(-1)}
               onKeyDown={e => {
@@ -811,7 +813,7 @@ export function HiSparseDiagram({
               role="button"
               tabIndex={canNextToken ? 0 : -1}
               aria-disabled={!canNextToken}
-              className={`${styles.navAction}${!canNextToken ? ` ${styles.navActionDisabled}` : ''}`}
+              className={`${matrixStyles.navAction}${!canNextToken ? ` ${matrixStyles.navActionDisabled}` : ''}`}
               title="同一 Layer 前进到下一个 Decode Token"
               onClick={() => canNextToken && onStepToken(1)}
               onKeyDown={e => {
@@ -826,7 +828,7 @@ export function HiSparseDiagram({
             <span
               role="button"
               tabIndex={0}
-              className={styles.navAction}
+              className={matrixStyles.navAction}
               title="无上限追加下一个 Decode Token 列"
               onClick={onAddToken}
               onKeyDown={e => {
@@ -842,7 +844,7 @@ export function HiSparseDiagram({
               <span
                 role="button"
                 tabIndex={0}
-                className={styles.resetLink}
+                className={matrixStyles.resetLink}
                 onClick={onResetSequence}
                 onKeyDown={e => {
                   if (e.key === 'Enter' || e.key === ' ') {
@@ -857,34 +859,34 @@ export function HiSparseDiagram({
           </div>
         </div>
 
-        <div className={styles.sparseBar}>
-          <span className={styles.sparseBarTitle}>
+        <div className={matrixStyles.sparseBar}>
+          <span className={matrixStyles.sparseBarTitle}>
             Decode #{sparseStep.decodeStepNum} · IndexGroup {groupId}（Layer {leaderLayerIndex}
             {groupEndLayer > leaderLayerIndex ? `..${groupEndLayer}` : ''}）Top-K {sparseStep.selectedTokens.length}/{topo.topK}
           </span>
-          <div className={styles.sparseTokenList}>
+          <div className={matrixStyles.sparseTokenList}>
             {Array.from({ length: visibleTokenLimit }, (_, tok) => {
               const st = sparseStep.tokenStatusMap[tok] ?? 'unselected'
               const cls =
                 st === 'resident_hit'
-                  ? styles.spTokRes
+                  ? matrixStyles.spTokRes
                   : st === 'hot_hit'
-                    ? styles.spTokHit
+                    ? matrixStyles.spTokHit
                     : st === 'host_miss'
-                      ? styles.spTokMiss
+                      ? matrixStyles.spTokMiss
                       : st === 'overflow'
-                        ? styles.spTokOver
-                        : styles.spTokOff
+                        ? matrixStyles.spTokOver
+                        : matrixStyles.spTokOff
               const isBoundary = tok === topo.numTokens
               const isQuery = tok === sparseStep.queryToken
               return (
-                <span key={tok} className={styles.spTokWrap}>
-                  {isBoundary && <span className={styles.promptDecodeSep} title="左侧为 Prompt，右侧为 Decode 生成 Token">|</span>}
+                <span key={tok} className={matrixStyles.spTokWrap}>
+                  {isBoundary && <span className={matrixStyles.promptDecodeSep} title="左侧为 Prompt，右侧为 Decode 生成 Token">|</span>}
                   <span
                     role="button"
                     tabIndex={0}
                     aria-pressed={st !== 'unselected'}
-                    className={`${styles.spTok} ${cls}${isQuery ? ` ${styles.spTokQuery}` : ''}`}
+                    className={`${matrixStyles.spTok} ${cls}${isQuery ? ` ${matrixStyles.spTokQuery}` : ''}`}
                     title={isQuery ? `Token ${tok}（本步新写入 Query Token）` : `Token ${tok}`}
                     onClick={() => onToggleToken(tok)}
                     onKeyDown={e => {
@@ -900,39 +902,39 @@ export function HiSparseDiagram({
               )
             })}
             {sparseStep.seqLen > visibleTokenLimit && (
-              <span className={styles.spTokMore}>
+              <span className={matrixStyles.spTokMore}>
                 … 至 Token {sparseStep.seqLen - 1}（图中 Token 均可直接点选）
               </span>
             )}
           </div>
-          <div className={styles.sparseStats}>
-            <span className={styles.statOcc}>
+          <div className={matrixStyles.sparseStats}>
+            <span className={matrixStyles.statOcc}>
               Hot {sparseStep.occupiedBefore}→{sparseStep.occupiedAfter}/{sparseStep.capacity}
             </span>
-            <span className={styles.statRes}>Resident {sparseStep.residentHits.length}</span>
-            <span className={styles.statHit}>Hot {sparseStep.hotHits.length}</span>
-            <span className={styles.statMiss}>
+            <span className={matrixStyles.statRes}>Resident {sparseStep.residentHits.length}</span>
+            <span className={matrixStyles.statHit}>Hot {sparseStep.hotHits.length}</span>
+            <span className={matrixStyles.statMiss}>
               Miss {sparseStep.hostMisses.length}
               {sparseStep.evictionCount > 0 ? `（踢${sparseStep.evictionCount}）` : ''}
             </span>
             {sparseStep.overflowTokens.length > 0 && (
-              <span className={styles.statOver}>溢出 {sparseStep.overflowTokens.length}</span>
+              <span className={matrixStyles.statOver}>溢出 {sparseStep.overflowTokens.length}</span>
             )}
           </div>
         </div>
 
-        <div className={styles.matrixWrap}>
-          <table className={styles.matrixTable} aria-label={`${numLayers} Layers × ${steps.length} Decode Tokens 执行矩阵`}>
+        <div className={matrixStyles.matrixWrap}>
+          <table className={matrixStyles.matrixTable} aria-label={`${numLayers} Layers × ${steps.length} Decode Tokens 执行矩阵`}>
             <thead>
               <tr>
-                <th scope="col" className={styles.mxCorner}>
+                <th scope="col" className={matrixStyles.mxCorner}>
                   Layer \ Decode
                 </th>
                 {stepResults.map((colRes, colIdx) => (
                   <th
                     key={`col-${colIdx}`}
                     scope="col"
-                    className={`${styles.mxColHead}${colIdx === activeStepIndex ? ` ${styles.mxColHeadActive}` : ''}`}
+                    className={`${matrixStyles.mxColHead}${colIdx === activeStepIndex ? ` ${matrixStyles.mxColHeadActive}` : ''}`}
                     onClick={() => onSelectCell(layerIndex, colIdx)}
                   >
                     <span>Decode #{colRes.decodeStepNum}</span>
@@ -948,15 +950,15 @@ export function HiSparseDiagram({
                 return (
                   <tr
                     key={`layer-${row.layerIndex}`}
-                    className={`${isGroupBoundary ? styles.mxGroupStart : ''}${isActiveRow ? ` ${styles.mxRowActive}` : ''}`}
+                    className={`${isGroupBoundary ? matrixStyles.mxGroupStart : ''}${isActiveRow ? ` ${styles.mxRowActive}` : ''}`}
                   >
                     <th
                       scope="row"
-                      className={`${styles.mxRowHead}${isActiveRow ? ` ${styles.mxRowHeadActive}` : ''}`}
+                      className={`${matrixStyles.mxRowHead}${isActiveRow ? ` ${matrixStyles.mxRowHeadActive}` : ''}`}
                       onClick={() => onSelectCell(row.layerIndex, activeStepIndex)}
                     >
-                      <span className={styles.mxLayerName}>Layer {row.layerIndex}</span>
-                      <span className={row.role === 'leader' ? styles.mxTagLeader : styles.mxTagFollower}>
+                      <span className={matrixStyles.mxLayerName}>Layer {row.layerIndex}</span>
+                      <span className={row.role === 'leader' ? matrixStyles.mxTagLeader : matrixStyles.mxTagFollower}>
                         G{row.groupId} {row.role === 'leader' ? 'Leader' : 'Follower'}
                       </span>
                     </th>
@@ -965,18 +967,18 @@ export function HiSparseDiagram({
                       const isSharedPeer =
                         !isActive && row.groupId === groupId && colIdx === activeStepIndex
                       const isLeader = row.role === 'leader'
-                      let cellStateClass = styles.mxCellFollower
+                      let cellStateClass = matrixStyles.mxCellFollower
                       if (isActive) {
-                        cellStateClass = styles.mxCellActive
+                        cellStateClass = matrixStyles.mxCellActive
                       } else if (isLeader) {
                         cellStateClass =
                           cellRes.evictionCount > 0
-                            ? styles.mxCellEvict
+                            ? matrixStyles.mxCellEvict
                             : cellRes.hostMisses.length === 0
-                              ? styles.mxCellAllHit
-                              : styles.mxCellLeader
+                              ? matrixStyles.mxCellAllHit
+                              : matrixStyles.mxCellLeader
                       } else if (isSharedPeer) {
-                        cellStateClass = styles.mxCellPeer
+                        cellStateClass = matrixStyles.mxCellPeer
                       }
 
                       const tagsText = cellRes.finalHotTags.map(t => (t === null ? '-' : String(t))).join(',')
@@ -991,7 +993,7 @@ export function HiSparseDiagram({
                           role="button"
                           tabIndex={0}
                           aria-pressed={isActive}
-                          className={`${styles.mxCell} ${cellStateClass}${isSharedPeer && isLeader ? ` ${styles.mxCellPeerLeader}` : ''}`}
+                          className={`${matrixStyles.mxCell} ${cellStateClass}${isSharedPeer && isLeader ? ` ${matrixStyles.mxCellPeerLeader}` : ''}`}
                           title={cellTip}
                           onClick={() => onSelectCell(row.layerIndex, colIdx)}
                           onKeyDown={e => {
@@ -1002,17 +1004,17 @@ export function HiSparseDiagram({
                           }}
                         >
                           {isLeader ? (
-                            <div className={styles.mxLeaderLine}>
-                              <span className={styles.mxMono}>
+                            <div className={matrixStyles.mxLeaderLine}>
+                              <span className={matrixStyles.mxMono}>
                                 tag:[{tagsText}] lru:[{lruText}]
                               </span>
                               <span
                                 className={
                                   isActive
-                                    ? styles.mxBadgeActive
+                                    ? matrixStyles.mxBadgeActive
                                     : cellRes.evictionCount > 0 || cellRes.hostMisses.length > 0
-                                      ? styles.mxBadgeMiss
-                                      : styles.mxBadgeHit
+                                      ? matrixStyles.mxBadgeMiss
+                                      : matrixStyles.mxBadgeHit
                                 }
                               >
                                 {cellRes.evictionCount > 0
@@ -1023,9 +1025,9 @@ export function HiSparseDiagram({
                               </span>
                             </div>
                           ) : (
-                            <div className={styles.mxFollowerLine}>
+                            <div className={matrixStyles.mxFollowerLine}>
                               <span>↑ 复用 Layer {row.leaderLayerIndex}</span>
-                              <span className={isActive ? styles.mxBadgeActive : styles.mxBadgeMuted}>
+                              <span className={isActive ? matrixStyles.mxBadgeActive : matrixStyles.mxBadgeMuted}>
                                 {cellRes.swapEntries.length > 0 ? `搬 ${cellRes.swapEntries.length} 行` : '0 miss'}
                               </span>
                             </div>
@@ -1110,21 +1112,21 @@ export function HiSparseDiagram({
       )}
 
       {/* Compact Click Inspector */}
-      <div className={styles.inspector}>
-        <div className={styles.inspectorTop}>
+      <div className={blockStyles.inspector}>
+        <div className={blockStyles.inspectorTop}>
           <strong>{info.name}</strong>
-          <span className={styles.scopeBadge}>{info.scopeBadge}</span>
-          <span className={styles.granularityBadge}>{info.granularityBadge}</span>
+          <span className={blockStyles.scopeBadge}>{info.scopeBadge}</span>
+          <span className={blockStyles.granularityBadge}>{info.granularityBadge}</span>
         </div>
-        <div className={styles.inspectorGrid}>
+        <div className={blockStyles.inspectorGrid}>
           <div><span>作用</span><p>{info.shortDesc}</p></div>
           <div><span>范围</span><p>{info.where}</p></div>
           <div><span>管理方式</span><p>{info.owner}</p></div>
         </div>
-        <details className={styles.moreDetails}>
+        <details className={blockStyles.moreDetails}>
           <summary>源码与细节</summary>
-          <p className={styles.detailBody}>{info.detail}</p>
-          <div className={styles.sourceList}>
+          <p className={blockStyles.detailBody}>{info.detail}</p>
+          <div className={blockStyles.sourceList}>
             {info.sourceFiles.map(src => <code key={src}>{src}</code>)}
           </div>
         </details>

@@ -25,6 +25,7 @@ import { KvStrideSection } from './KvStrideSection.tsx'
 import { PartDetailZoomBox } from './PartDetailZoomBox.tsx'
 import { SlabZoomBox } from './SlabZoomBox.tsx'
 import { WalkthroughFlowOverlay } from './WalkthroughFlowOverlay.tsx'
+import shared from '../styles/sharedControls.module.css'
 import styles from './KvManagerPage.module.css'
 
 const MODES: readonly { id: KvManagerMode; label: string }[] = [
@@ -81,7 +82,7 @@ function GlobalSettingsPanel({
 
   return (
     <>
-      <div className={styles.segSwitch} role="radiogroup" aria-label="池化模式">
+      <div className={shared.segSwitch} role="radiogroup" aria-label="池化模式">
         {MODES.map(m => (
           <label key={m.id}>
             <input type="radio" name="kv-mgr-mode" checked={mode === m.id} onChange={() => onSwitchMode(m.id)} />
@@ -90,12 +91,12 @@ function GlobalSettingsPanel({
         ))}
       </div>
 
-      <div className={styles.paramRow}>
-        <label className={styles.numField}>
+      <div className={shared.paramRow}>
+        <label className={shared.numField}>
           <code>num_tokens</code>
           <input
             type="number"
-            className={styles.inputWide}
+            className={shared.inputWide}
             min={64}
             max={limits.realContextLen}
             step={1024}
@@ -103,20 +104,20 @@ function GlobalSettingsPanel({
             onChange={e => onUpdateInt('realContextLen', 64, limits.realContextLen, e.target.valueAsNumber)}
           />
         </label>
-        <label className={styles.numField}>
+        <label className={shared.numField}>
           <code>block_size</code>
           <input
             type="number"
-            className={styles.inputMid}
+            className={shared.inputMid}
             min={16}
             max={limits.realBlockSize}
             step={16}
             value={config.realBlockSize}
             onChange={e => onUpdateInt('realBlockSize', 16, limits.realBlockSize, e.target.valueAsNumber)}
           />
-          <span className={styles.unitTag}>tokens</span>
+          <span className={shared.unitTag}>tokens</span>
         </label>
-        <label className={styles.numField}>
+        <label className={shared.numField}>
           <code>num_attention_layers</code>
           <input
             type="number"
@@ -127,7 +128,7 @@ function GlobalSettingsPanel({
           />
         </label>
         {usesIndexerCount && (
-          <label className={styles.numField}>
+          <label className={shared.numField}>
             <code>num_indexer_layers</code>
             <input
               type="number"
@@ -142,7 +143,7 @@ function GlobalSettingsPanel({
         )}
         {mode === 'paged' && (
           <>
-            <label className={styles.numField}>
+            <label className={shared.numField}>
               <code>num_kv_heads</code>
               <input
                 type="number"
@@ -152,7 +153,7 @@ function GlobalSettingsPanel({
                 onChange={e => onUpdateInt('realGqaKvHeads', 1, limits.realGqaKvHeads, e.target.valueAsNumber)}
               />
             </label>
-            <label className={styles.numField}>
+            <label className={shared.numField}>
               <code>head_size</code>
               <input
                 type="number"
@@ -167,7 +168,7 @@ function GlobalSettingsPanel({
         )}
         {usesKda && (
           <>
-            <label className={styles.numField}>
+            <label className={shared.numField}>
               <code>num_kda_layers</code>
               <input
                 type="number"
@@ -177,7 +178,7 @@ function GlobalSettingsPanel({
                 onChange={e => onUpdateInt('realKdaLayers', 0, limits.realKdaLayers, e.target.valueAsNumber)}
               />
             </label>
-            <label className={styles.numField}>
+            <label className={shared.numField}>
               <code>num_heads</code>
               <input
                 type="number"
@@ -188,18 +189,18 @@ function GlobalSettingsPanel({
                 onChange={e => onUpdateInt('realQHeads', 2, limits.realQHeads, e.target.valueAsNumber)}
               />
             </label>
-            <label className={styles.numField}>
+            <label className={shared.numField}>
               <code>tp_size</code>
               <input
                 type="number"
-                className={styles.inputNarrow}
+                className={shared.inputNarrow}
                 min={1}
                 max={limits.realTpSize}
                 value={config.realTpSize}
                 onChange={e => onUpdateInt('realTpSize', 1, limits.realTpSize, e.target.valueAsNumber)}
               />
             </label>
-            <label className={styles.numField}>
+            <label className={shared.numField}>
               <code>head_size</code>
               <input
                 type="number"
@@ -211,11 +212,11 @@ function GlobalSettingsPanel({
               />
             </label>
             {usesKpoolRatio && (
-              <label className={styles.numField}>
+              <label className={shared.numField}>
                 <code>tokens_per_state</code>
                 <input
                   type="number"
-                  className={styles.inputNarrow}
+                  className={shared.inputNarrow}
                   min={2}
                   max={limits.csaCompressRatio}
                   value={config.csaCompressRatio}
@@ -227,7 +228,7 @@ function GlobalSettingsPanel({
         )}
         {mode === 'hisparse' || mode === 'kimi_k31_hisparse' ? (
           <>
-            <div className={styles.dtypeSwitch} role="radiogroup" aria-label="HiSparse 硬件精度配置">
+            <div className={`${shared.segSwitch} ${shared.segSwitchCompact}`} role="radiogroup" aria-label="HiSparse 硬件精度配置">
               {profileChoices.map(([id, label]) => (
                 <label key={id}>
                   <input
@@ -273,7 +274,7 @@ function GlobalSettingsPanel({
             )}
           </>
         ) : modeFormatOptions.length > 0 ? (
-          <div className={styles.dtypeSwitch} role="radiogroup" aria-label="主缓存量化格式">
+          <div className={`${shared.segSwitch} ${shared.segSwitchCompact}`} role="radiogroup" aria-label="主缓存量化格式">
             {modeFormatOptions.map(opt => (
               <label key={opt.id} title={opt.tip}>
                 <input
@@ -287,7 +288,7 @@ function GlobalSettingsPanel({
             ))}
           </div>
         ) : (
-          <div className={styles.dtypeSwitch} role="radiogroup" aria-label="KV 精度">
+          <div className={`${shared.segSwitch} ${shared.segSwitchCompact}`} role="radiogroup" aria-label="KV 精度">
             {(['bf16', 'fp8'] as const).map(dt => (
               <label key={dt}>
                 <input
@@ -748,7 +749,7 @@ export function KvManagerPage({ state, dispatch }: { state: State; dispatch: Dis
   )
 
   return (
-    <div className={styles.page}>
+    <div className={shared.page}>
       <KvFloatingDock
         globalSummary={globalSummary}
         globalPanelContent={globalPanelContent}
@@ -757,7 +758,7 @@ export function KvManagerPage({ state, dispatch }: { state: State; dispatch: Dis
         onStepChange={stepWalkthrough}
       />
 
-      <section className={styles.card} aria-labelledby="kv-flow-title">
+      <section className={`${shared.card} ${styles.card}`} aria-labelledby="kv-flow-title">
         <div className={styles.cardHead}>
           <div className={styles.cardTitleGroup}>
             <h2 id="kv-flow-title">

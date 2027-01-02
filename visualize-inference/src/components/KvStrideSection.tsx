@@ -1,7 +1,8 @@
 import { formatByteSize, type IndexerPackMode, type KvManagerSnapshot } from '../features/kvManagerModel.ts'
 import { FormulaTip } from './FormulaTip.tsx'
 import { IndexerPackComparison } from './IndexerPackComparison.tsx'
-import styles from './KvManagerPage.module.css'
+import shared from '../styles/sharedControls.module.css'
+import styles from './KvStrideSection.module.css'
 
 type GroupColumn = KvManagerSnapshot['deviceColumns'][number]
 type GroupRegion = GroupColumn['regions'][number]
@@ -169,7 +170,7 @@ function StrideGroupCard({
 
 export function KvStrideSection({ snap, selectedGroupId, hasSelection, onPickGroup, onSelectPackMode }: Props) {
   return (
-    <section className={styles.card} aria-labelledby="kv-stride-title">
+    <section className={`${shared.card} ${styles.card}`} aria-labelledby="kv-stride-title">
       <div className={styles.cardHead}>
         <h2 id="kv-stride-title">统一池物理块步长与分组布局</h2>
         <div className={styles.strideSummary}>

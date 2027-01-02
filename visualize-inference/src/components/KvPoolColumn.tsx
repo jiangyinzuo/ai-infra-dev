@@ -11,7 +11,7 @@ import type { MemoryAnatomyView } from '../features/kvMemoryAnatomy.ts'
 import type { WalkthroughFrame } from '../features/kvWalkthrough.ts'
 import { FormulaTip } from './FormulaTip.tsx'
 import { FreeQueueInline } from './FreeQueueInline.tsx'
-import styles from './KvManagerPage.module.css'
+import styles from './KvPoolColumn.module.css'
 
 type PhysBlk = KvManagerSnapshot['physicalBlocks'][number]
 

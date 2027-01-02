@@ -18,6 +18,8 @@ import {
   type SparseSequenceStep,
 } from '../features/hisparseOverview.ts'
 import { HiSparseDiagram } from './HiSparseDiagram.tsx'
+import shared from '../styles/sharedControls.module.css'
+import panelStyles from './HiSparsePanels.module.css'
 import styles from './HiSparsePage.module.css'
 
 const MODELS: readonly Model[] = ['mla', 'gqa', 'mqa', 'mha']
@@ -207,13 +209,13 @@ export function HiSparsePage({ state, dispatch }: { state: State; dispatch: Disp
   const advancedOps = operators.filter(o => o.tier === 'advanced' && (opKindFilter === 'all' || o.kind === opKindFilter))
 
   return (
-    <div className={styles.page}>
+    <div className={shared.page}>
       {/* Shared Global Config Card */}
-      <section className={styles.configCard}>
+      <section className={`${shared.card} ${styles.configCard}`}>
         <div className={styles.configRowPrimary}>
-          <div className={styles.cfgGroup}>
+          <div className={shared.cfgGroup}>
             <span>部署</span>
-            <div className={styles.segSwitch} role="radiogroup" aria-label="部署方式">
+            <div className={shared.segSwitch} role="radiogroup" aria-label="部署方式">
               <label>
                 <input type="radio" name="hs-split" checked={!c.split} onChange={() => change({ split: false, dcp: 1 })} />
                 <span>PD 混部</span>
@@ -230,9 +232,9 @@ export function HiSparsePage({ state, dispatch }: { state: State; dispatch: Disp
             </div>
           </div>
 
-          <div className={styles.cfgGroup}>
+          <div className={shared.cfgGroup}>
             <span>模型</span>
-            <div className={styles.segSwitch} role="radiogroup" aria-label="注意力模型">
+            <div className={shared.segSwitch} role="radiogroup" aria-label="注意力模型">
               {MODELS.map(m => (
                 <label key={m}>
                   <input type="radio" name="hs-model" checked={c.model === m} onChange={() => change({ model: m })} />
@@ -243,9 +245,9 @@ export function HiSparsePage({ state, dispatch }: { state: State; dispatch: Disp
           </div>
 
           {c.split && (
-            <div className={styles.cfgGroup}>
+            <div className={shared.cfgGroup}>
               <span>传输</span>
-              <div className={styles.segSwitch} role="radiogroup" aria-label="P 到 D 传输协议">
+              <div className={shared.segSwitch} role="radiogroup" aria-label="P 到 D 传输协议">
                 <label>
                   <input type="radio" name="hs-lw" checked={c.layerwise} onChange={() => change({ layerwise: true })} />
                   <span>Push</span>
@@ -259,9 +261,9 @@ export function HiSparsePage({ state, dispatch }: { state: State; dispatch: Disp
           )}
 
           {topo.canToggleSharedHost && (
-            <div className={styles.cfgGroup}>
+            <div className={shared.cfgGroup}>
               <span>Host 池</span>
-              <div className={styles.segSwitch} role="radiogroup" aria-label="混部 Host 池模式">
+              <div className={shared.segSwitch} role="radiogroup" aria-label="混部 Host 池模式">
                 <label>
                   <input
                     type="radio"
@@ -284,9 +286,9 @@ export function HiSparsePage({ state, dispatch }: { state: State; dispatch: Disp
             </div>
           )}
 
-          <div className={styles.cfgGroup}>
+          <div className={shared.cfgGroup}>
             <span>外部池</span>
-            <div className={styles.segSwitch} role="radiogroup" aria-label="AscendStore 全局共池">
+            <div className={shared.segSwitch} role="radiogroup" aria-label="AscendStore 全局共池">
               <label>
                 <input type="radio" name="hs-pool" checked={!c.kvPool} onChange={() => change({ kvPool: false })} />
                 <span>关</span>
@@ -298,7 +300,7 @@ export function HiSparsePage({ state, dispatch }: { state: State; dispatch: Disp
             </div>
           </div>
 
-          <label className={styles.numField} title="Prefill 输入 Prompt 长度（Token 0 .. P-1）；Decode Token 可无限续写">
+          <label className={shared.numField} title="Prefill 输入 Prompt 长度（Token 0 .. P-1）；Decode Token 可无限续写">
             <span>Prompt Tokens</span>
             <input
               type="number"
@@ -309,7 +311,7 @@ export function HiSparsePage({ state, dispatch }: { state: State; dispatch: Disp
             />
           </label>
 
-          <label className={styles.numField} title="P 与 D 的 kernel block_size 必须一致">
+          <label className={shared.numField} title="P 与 D 的 kernel block_size 必须一致">
             <span>block_size</span>
             <input
               type="number"
@@ -319,7 +321,7 @@ export function HiSparsePage({ state, dispatch }: { state: State; dispatch: Disp
             />
           </label>
 
-          <label className={styles.numField} title="模型层数（1..30），下方执行矩阵全量铺开 Layers × Decode Tokens">
+          <label className={shared.numField} title="模型层数（1..30），下方执行矩阵全量铺开 Layers × Decode Tokens">
             <span>Layers</span>
             <input
               type="number"
@@ -330,9 +332,9 @@ export function HiSparsePage({ state, dispatch }: { state: State; dispatch: Disp
             />
           </label>
 
-          <div className={styles.cfgGroup}>
+          <div className={shared.cfgGroup}>
             <span>IndexGroup</span>
-            <div className={styles.segSwitch} role="radiogroup" aria-label="索引共享分组">
+            <div className={shared.segSwitch} role="radiogroup" aria-label="索引共享分组">
               <label>
                 <input
                   type="radio"
@@ -410,7 +412,7 @@ export function HiSparsePage({ state, dispatch }: { state: State; dispatch: Disp
                   />
                 </label>
               </div>
-              <div className={styles.parallelDivider} />
+              <div className={shared.divider} />
               <div className={styles.parallelSide}>
                 <b className={styles.sideDecode}>Decode · HiSparse</b>
                 <label>
@@ -568,8 +570,8 @@ export function HiSparsePage({ state, dispatch }: { state: State; dispatch: Disp
       </section>
 
       {/* Section 1: Core Architecture Diagram */}
-      <section id="hisparse-arch" className={styles.section}>
-        <div className={styles.sectionHead}>
+      <section id="hisparse-arch" className={shared.card}>
+        <div className={shared.sectionHead}>
           <h2>核心结构</h2>
         </div>
 
@@ -624,8 +626,8 @@ export function HiSparsePage({ state, dispatch }: { state: State; dispatch: Disp
       </section>
 
       {/* Section 2: Core Flows */}
-      <section id="hisparse-flow" className={styles.section}>
-        <div className={styles.sectionHead}>
+      <section id="hisparse-flow" className={shared.card}>
+        <div className={shared.sectionHead}>
           <h2>核心流程</h2>
           <div className={styles.flowTabs} role="tablist" aria-label="核心流程选择">
             {flows.map(f => (
@@ -709,15 +711,15 @@ export function HiSparsePage({ state, dispatch }: { state: State; dispatch: Disp
         </div>
 
         {/* Residency & LRU Simulator */}
-        <div className={styles.simBox}>
-          <div className={styles.simHead}>
+        <div className={panelStyles.simBox}>
+          <div className={panelStyles.simHead}>
             <h3>Decode 命中与 LRU 回填演示</h3>
-            <div className={styles.simPresets}>
+            <div className={panelStyles.simPresets}>
               {SIM_PRESETS.map(p => (
                 <button
                   key={p.id}
                   type="button"
-                  className={`${styles.presetBtn}${presetId === p.id && !customTopK ? ` ${styles.presetBtnOn}` : ''}`}
+                  className={`${panelStyles.presetBtn}${presetId === p.id && !customTopK ? ` ${panelStyles.presetBtnOn}` : ''}`}
                   onClick={() => { setPresetId(p.id); setCustomTopK(null) }}
                 >
                   {p.title}
@@ -726,11 +728,11 @@ export function HiSparsePage({ state, dispatch }: { state: State; dispatch: Disp
             </div>
           </div>
 
-          <p className={styles.simExplain}>
+          <p className={panelStyles.simExplain}>
             {customTopK ? '自定义 Top-K（点击 Token 增删）' : activePreset.summary}
           </p>
 
-          <div className={styles.tokenGrid}>
+          <div className={panelStyles.tokenGrid}>
             {SIM_ALL_TOKENS.map(tok => {
               const res = resolutionByToken.get(tok)
               const isSelected = selectedTokenSet.has(tok)
@@ -739,8 +741,8 @@ export function HiSparsePage({ state, dispatch }: { state: State; dispatch: Disp
                 <button
                   key={tok}
                   type="button"
-                  className={`${styles.tokChip}${
-                    res ? ` ${styles[`tok_${res.status}`]}` : isResident ? ` ${styles.tokResidentIdle}` : ''
+                  className={`${panelStyles.tokChip}${
+                    res ? ` ${panelStyles[`tok_${res.status}`]}` : isResident ? ` ${panelStyles.tokResidentIdle}` : ''
                   }`}
                   aria-pressed={isSelected}
                   onClick={() => toggleSimToken(tok)}
@@ -752,17 +754,17 @@ export function HiSparsePage({ state, dispatch }: { state: State; dispatch: Disp
             })}
           </div>
 
-          <div className={styles.simResultGrid}>
-            <div className={styles.simPanel}>
-              <div className={styles.simPanelHead}>
+          <div className={panelStyles.simResultGrid}>
+            <div className={panelStyles.simPanel}>
+              <div className={panelStyles.simPanelHead}>
                 <strong>NPU Resident</strong>
-                <span className={styles.badgeGreen}>命中 {simResult.hitStats.residentHits}</span>
+                <span className={panelStyles.badgeGreen}>命中 {simResult.hitStats.residentHits}</span>
               </div>
-              <div className={styles.slotRow}>
+              <div className={panelStyles.slotRow}>
                 {simInput.residentTokens.map((tok, i) => {
                   const hit = resolutionByToken.get(tok)?.status === 'resident_hit'
                   return (
-                    <div key={tok} className={`${styles.slotBox}${hit ? ` ${styles.slotGreen}` : ''}`}>
+                    <div key={tok} className={`${panelStyles.slotBox}${hit ? ` ${panelStyles.slotGreen}` : ''}`}>
                       <small>Res[{i}]</small>
                       <b>t{tok}</b>
                     </div>
@@ -771,12 +773,12 @@ export function HiSparsePage({ state, dispatch }: { state: State; dispatch: Disp
               </div>
             </div>
 
-            <div className={styles.simPanel}>
-              <div className={styles.simPanelHead}>
+            <div className={panelStyles.simPanel}>
+              <div className={panelStyles.simPanelHead}>
                 <strong>NPU Hot（MRU → LRU）</strong>
-                <span className={styles.badgeBlue}>命中 {simResult.hitStats.hotHits}</span>
+                <span className={panelStyles.badgeBlue}>命中 {simResult.hitStats.hotHits}</span>
               </div>
-              <div className={styles.slotRow}>
+              <div className={panelStyles.slotRow}>
                 {simInput.initialHotSlots.map((beforeTok, slot) => {
                   const isProtected = protectedSlotSet.has(slot)
                   const swap = swapBySlot.get(slot)
@@ -784,7 +786,7 @@ export function HiSparsePage({ state, dispatch }: { state: State; dispatch: Disp
                   return (
                     <div
                       key={slot}
-                      className={`${styles.slotBox}${isProtected ? ` ${styles.slotBlue}` : swap ? ` ${styles.slotOrange}` : ''}`}
+                      className={`${panelStyles.slotBox}${isProtected ? ` ${panelStyles.slotBlue}` : swap ? ` ${panelStyles.slotOrange}` : ''}`}
                     >
                       <small>Hot[{slot}]</small>
                       {swap ? (
@@ -804,17 +806,17 @@ export function HiSparsePage({ state, dispatch }: { state: State; dispatch: Disp
               </div>
             </div>
 
-            <div className={styles.simPanel}>
-              <div className={styles.simPanelHead}>
+            <div className={panelStyles.simPanel}>
+              <div className={panelStyles.simPanelHead}>
                 <strong>Host 回填</strong>
-                <span className={styles.badgeOrange}>{simResult.compactSwapList.length} 行</span>
+                <span className={panelStyles.badgeOrange}>{simResult.compactSwapList.length} 行</span>
               </div>
               {simResult.compactSwapList.length === 0 ? (
-                <p className={styles.simEmpty}>全命中，<code>swap_counts = 0</code></p>
+                <p className={panelStyles.simEmpty}>全命中，<code>swap_counts = 0</code></p>
               ) : (
-                <div className={styles.swapList}>
+                <div className={panelStyles.swapList}>
                   {simResult.compactSwapList.map(item => (
-                    <div key={`${item.hostRow}-${item.hotSlot}`} className={styles.swapItem}>
+                    <div key={`${item.hostRow}-${item.hotSlot}`} className={panelStyles.swapItem}>
                       <code>Host[t{item.hostRow}]</code>
                       <span>→</span>
                       <code>Hot[{item.hotSlot}]</code>
@@ -824,7 +826,7 @@ export function HiSparsePage({ state, dispatch }: { state: State; dispatch: Disp
                 </div>
               )}
               {simResult.overflowCount > 0 && (
-                <p className={styles.simWarn}>演示 Hot 4 槽，另有 {simResult.overflowCount} 行溢出。</p>
+                <p className={panelStyles.simWarn}>演示 Hot 4 槽，另有 {simResult.overflowCount} 行溢出。</p>
               )}
             </div>
           </div>
@@ -832,9 +834,9 @@ export function HiSparsePage({ state, dispatch }: { state: State; dispatch: Disp
 
         <details className={styles.progressiveBox}>
           <summary>进阶机制（投机保护 / Mirror 重叠 / Tag 失效 / A3 vs A5）</summary>
-          <div className={styles.qaGrid}>
+          <div className={panelStyles.qaGrid}>
             {ADVANCED_FLOW_NOTES.map(note => (
-              <div key={note.title} className={styles.qaCard}>
+              <div key={note.title} className={panelStyles.qaCard}>
                 <strong>{note.title}</strong>
                 <p>{note.body}</p>
               </div>
@@ -844,15 +846,15 @@ export function HiSparsePage({ state, dispatch }: { state: State; dispatch: Disp
       </section>
 
       {/* Section 3: Core Operators */}
-      <section id="hisparse-ops" className={styles.section}>
-        <div className={styles.sectionHead}>
+      <section id="hisparse-ops" className={shared.card}>
+        <div className={shared.sectionHead}>
           <h2>核心算子</h2>
-          <div className={styles.kindFilter} role="group" aria-label="按实现类型筛选算子">
+          <div className={panelStyles.kindFilter} role="group" aria-label="按实现类型筛选算子">
             {KIND_FILTERS.map(kind => (
               <button
                 key={kind}
                 type="button"
-                className={`${styles.filterPill}${opKindFilter === kind ? ` ${styles.filterPillOn}` : ''}`}
+                className={`${panelStyles.filterPill}${opKindFilter === kind ? ` ${panelStyles.filterPillOn}` : ''}`}
                 onClick={() => setOpKindFilter(kind)}
               >
                 {kind === 'all' ? '全部' : kind}
@@ -861,20 +863,20 @@ export function HiSparsePage({ state, dispatch }: { state: State; dispatch: Disp
           </div>
         </div>
 
-        <div className={styles.opGrid}>
+        <div className={panelStyles.opGrid}>
           {coreOps.map(op => (
-            <article key={op.id} className={`${styles.opCard}${op.active ? '' : ` ${styles.opCardInactive}`}`}>
-              <div className={styles.opCardTop}>
-                <span className={styles.opStepTag}>{op.stepTag}</span>
-                <div className={styles.opBadges}>
-                  <span className={`${styles.kindBadge} ${styles[`kind_${op.kind.replace(/\s+/g, '')}`]}`}>{op.kind}</span>
-                  <span className={op.active ? styles.statusOn : styles.statusOff}>
+            <article key={op.id} className={`${panelStyles.opCard}${op.active ? '' : ` ${panelStyles.opCardInactive}`}`}>
+              <div className={panelStyles.opCardTop}>
+                <span className={panelStyles.opStepTag}>{op.stepTag}</span>
+                <div className={panelStyles.opBadges}>
+                  <span className={`${panelStyles.kindBadge} ${panelStyles[`kind_${op.kind.replace(/\s+/g, '')}`]}`}>{op.kind}</span>
+                  <span className={op.active ? panelStyles.statusOn : panelStyles.statusOff}>
                     {op.active ? '启用' : '未启用'}
                   </span>
                 </div>
               </div>
-              <h3 className={styles.opName}><code>{op.shortName}</code></h3>
-              <p className={styles.opOneLiner}>{op.oneLiner}</p>
+              <h3 className={panelStyles.opName}><code>{op.shortName}</code></h3>
+              <p className={panelStyles.opOneLiner}>{op.oneLiner}</p>
               <details className={styles.moreDetails}>
                 <summary>详情与源码</summary>
                 <p className={styles.detailBody}><code>{op.name}</code></p>
@@ -887,15 +889,15 @@ export function HiSparsePage({ state, dispatch }: { state: State; dispatch: Disp
 
         <details className={styles.progressiveBox}>
           <summary>进阶算子（{advancedOps.length} 项）</summary>
-          <div className={styles.opGrid} style={{ marginTop: 12 }}>
+          <div className={panelStyles.opGrid} style={{ marginTop: 12 }}>
             {advancedOps.map(op => (
-              <article key={op.id} className={styles.opCard}>
-                <div className={styles.opCardTop}>
-                  <span className={styles.opStepTag}>{op.stepTag}</span>
-                  <span className={`${styles.kindBadge} ${styles[`kind_${op.kind.replace(/\s+/g, '')}`]}`}>{op.kind}</span>
+              <article key={op.id} className={panelStyles.opCard}>
+                <div className={panelStyles.opCardTop}>
+                  <span className={panelStyles.opStepTag}>{op.stepTag}</span>
+                  <span className={`${panelStyles.kindBadge} ${panelStyles[`kind_${op.kind.replace(/\s+/g, '')}`]}`}>{op.kind}</span>
                 </div>
-                <h3 className={styles.opName}><code>{op.shortName}</code></h3>
-                <p className={styles.opOneLiner}>{op.oneLiner}</p>
+                <h3 className={panelStyles.opName}><code>{op.shortName}</code></h3>
+                <p className={panelStyles.opOneLiner}>{op.oneLiner}</p>
                 <details className={styles.moreDetails}>
                   <summary>详情与源码</summary>
                   <p className={styles.detailBody}>{op.detail}</p>
