@@ -10,7 +10,7 @@ type WalkthroughBadgeTone =
   | 'pending'
   | 'survived'
 
-interface WalkthroughBlockBadge {
+export interface WalkthroughBlockBadge {
   label: string
   tone: WalkthroughBadgeTone
 }
@@ -30,7 +30,7 @@ export interface WalkthroughConnectorArrow {
   labelDy?: number
 }
 
-export type Level1Id = 'init' | 'req_c' | 'req_d'
+export type Level1Id = 'init' | 'req_c' | 'req_d' | 'pd_req_c'
 
 export interface WalkthroughStepMeta {
   index: number

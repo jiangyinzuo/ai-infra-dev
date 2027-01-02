@@ -1742,7 +1742,7 @@ function describeKimiIndexerMerge(args: {
     `qsfa_tile_align = ${SFA_QSFA_TILE_SIZE} × ${C8_ROW_BYTES} B = ${formatExactBytes(qsfaTileAlign)}\n` +
     `indexer_align = lcm(${INDEXER_HEAD_DIM}, ${idxSpec.scaleAlignBytes}) = ${indexerAlignBytes} B\n` +
     `最大可行页数 = max n ∈ [1, ⌊${formatExactBytes(strideBytes)} / ${formatExactBytes(nativeIndexerPageBytes)}⌋] 使 stride % (n × ${indexerAlignBytes} B) == 0 → n = ${maxFeasiblePagesPerSlab}\n` +
-    `不放大逻辑 block_size，完整保留 ${blockSize}-token APC 前缀命中粒度`
+    `不放大逻辑 block_size，完整保留 ${blockSize}-token Automatic Prefix Caching 前缀命中粒度`
   return { formula, tooltip }
 }
 
@@ -1801,8 +1801,8 @@ function buildKimiHisparseModePlan(ctx: ModeBuildContext): ModePlanResult {
     layerFormulaTooltip: ctx.kdaFormulaTooltip,
     strideBytes,
     blocksPerGroupPerReq: 2,
-    blocksPerGroupReason: '2（1 活跃态 + 1 APC 检查点）',
-    blocksFormulaTooltip: 'HybridSFAHiSparseLayout + MambaManager align APC：\n每组 KDA 保留 1 块运行态 + 1 块 128-token 前缀对齐检查点（如 TP8 下 69 组 × 2 = 138 块，对应 PR #28665 实测）',
+    blocksPerGroupReason: '2（1 活跃态 + 1 Automatic Prefix Caching 检查点）',
+    blocksFormulaTooltip: 'HybridSFAHiSparseLayout + MambaManager align Automatic Prefix Caching：\n每组 KDA 保留 1 块运行态 + 1 块 128-token 前缀对齐检查点（如 tp_size=8 下 69 组 × 2 = 138 块，对应 PR #28665 实测）',
   })
 
   const otherBlocksPerReq = [...residentHotCols, ...kdaCols].reduce((s, c) => s + c.blocksPerRequest, 0)
@@ -1967,8 +1967,8 @@ function buildBalancedKimiKdaColumns(ctx: ModeBuildContext, strideBytes: number)
         },
       ],
       packFormulaNumeric: `group_payload_bytes = ${layers} × ${formatExactBytes(kdaLayerBytes)} = ${formatExactBytes(payload)}`,
-      blocksFormulaNumeric: `blocks_per_request = ${count} 组 × 2 = ${count * 2}（1 活跃态 + 1 APC 检查点）`,
-      blocksFormulaTooltip: `make_kimi_cache_groups（recurrent_group_size = ${attnLayers}）：\n${kdaLayers} 层 KDA 均分到 ${groupCount} 组（每组 ${layers} 层），每组保留 1 块运行态 + 1 块对齐 APC 检查点，复用 MLA 物理槽位`,
+      blocksFormulaNumeric: `blocks_per_request = ${count} 组 × 2 = ${count * 2}（1 活跃态 + 1 Automatic Prefix Caching 检查点）`,
+      blocksFormulaTooltip: `make_kimi_cache_groups（recurrent_group_size = ${attnLayers}）：\n${kdaLayers} 层 KDA 均分到 ${groupCount} 组（每组 ${layers} 层），每组保留 1 块运行态 + 1 块对齐 Automatic Prefix Caching 检查点，复用 MLA 物理槽位`,
       padFormulaNumeric: `pad_bytes = ${formatExactBytes(strideBytes)} − ${formatExactBytes(payload)} = ${formatExactBytes(pad)}`,
       payloadBytes: payload,
       padBytes: pad,
@@ -2517,7 +2517,7 @@ function buildLayoutSections(ctx: ModeBuildContext, plan: ModePlanResult): KvLay
   const idxTag = ctx.indexerFormat && INDEXER_FORMAT_SPECS[ctx.indexerFormat].isC8Quant ? 'C8' : 'BF16'
   pushIfNonEmpty(out, { id: 'mla_indexer', title: `${idxTag} Indexer 打包优化对比（PR #28665，${Math.max(1, indexerLayers)} 层原生 ${blockSize}-token 页，常驻 NPU）`, accentColor: '#6d3fb3', columns: deviceColumns.filter(c => c.id === 'indexer') })
   pushIfNonEmpty(out, { id: 'hisparse', title: `HiSparse 稀疏卸载与热缓存（Sparse MLA 主 KV，${attnLayers} 层 8-bit C8 含 RoPE，656 B/token）`, accentColor: '#008368', columns: hisparseCols, hostColumn, hostFormula }, true)
-  pushIfNonEmpty(out, { id: 'kda', title: `KDA 线性注意力状态（${kdaLayers} 层，与 DSA 呈 ${ratioLabel} 混合，常驻 NPU，对齐 APC 检查点）`, accentColor: '#b26219', columns: kdaCols })
+  pushIfNonEmpty(out, { id: 'kda', title: `KDA 线性注意力状态（${kdaLayers} 层，与 DSA 呈 ${ratioLabel} 混合，常驻 NPU，对齐 Automatic Prefix Caching 检查点）`, accentColor: '#b26219', columns: kdaCols })
   return out
 }
 

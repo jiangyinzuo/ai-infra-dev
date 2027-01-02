@@ -19,7 +19,7 @@ import {
   type PdInspectedSide,
   type PdUiConstraints,
 } from '../features/kvPdBridge.ts'
-import type { WalkthroughFrame } from '../features/kvWalkthrough.ts'
+import type { WalkthroughBlockBadge, WalkthroughFrame } from '../features/kvWalkthrough.ts'
 import { FormulaTip } from './FormulaTip.tsx'
 import { FreeQueueInline } from './FreeQueueInline.tsx'
 import { PdBridgeStrip } from './KvPdControls.tsx'
@@ -34,6 +34,8 @@ interface PoolPanelProps {
   indexerFormat?: IndexerKvFormat | null
   memoryAnatomy: MemoryAnatomyView
   walkthroughFrame?: WalkthroughFrame
+  blockBadges?: Record<number, WalkthroughBlockBadge>
+  hostBadges?: Record<number, WalkthroughBlockBadge>
   selectedPhysId: number | null
   effectiveSelectedPhysId: number | null
   selectedHostId: number | null
@@ -72,6 +74,9 @@ interface KvPdPoolColumnProps {
   dSnap: KvManagerSnapshot
   dAnatomy: MemoryAnatomyView
   walkthroughFrame: WalkthroughFrame
+  pBlockBadges?: Record<number, WalkthroughBlockBadge>
+  dBlockBadges?: Record<number, WalkthroughBlockBadge>
+  dHostBadges?: Record<number, WalkthroughBlockBadge>
   inspectedSide: PdInspectedSide
   selectedPhysId: number | null
   effectiveSelectedPhysId: number | null
@@ -150,6 +155,49 @@ function buildPhysDcpRankMap(snap: KvManagerSnapshot, dcpSize: number): Map<numb
   return map
 }
 
+function HostPoolCell({
+  hb,
+  hostColor,
+  hostAnchorPrefix,
+  wtBadge,
+  hit,
+  paired,
+  dim,
+  onPickHost,
+}: {
+  hb: KvManagerSnapshot['hostBlocks'][number]
+  hostColor: string
+  hostAnchorPrefix: string
+  wtBadge: WalkthroughBlockBadge | undefined
+  hit: boolean
+  paired: boolean
+  dim: boolean
+  onPickHost: (blockId: number) => void
+}) {
+  const bg =
+    hb.state === 'shared'
+      ? { background: `color-mix(in srgb, ${hostColor} ${hb.refCount >= 3 ? '50%' : '38%'}, white)` }
+      : hb.state === 'active'
+        ? { background: `color-mix(in srgb, ${hostColor} 18%, white)` }
+        : undefined
+  const refText = hb.state === 'null' ? '全0' : hb.state === 'free' ? 'ref_cnt=0' : `ref_cnt=${hb.refCount}`
+
+  return (
+    <div
+      data-wt-anchor={hostAnchorPrefix ? `${hostAnchorPrefix}${hb.blockId}` : undefined}
+      className={`${styles.physCell} ${styles[`p_${hb.state}`]}${
+        wtBadge ? ` ${styles[`wtRing_${wtBadge.tone}`]}` : ''
+      }${hit ? ` ${styles.cellSelected}` : ''}${paired ? ` ${styles.cellPaired}` : ''}${dim ? ` ${styles.cellDim}` : ''}`}
+      style={bg}
+      onClick={() => hb.state !== 'null' && onPickHost(hb.blockId)}
+    >
+      {wtBadge && <em className={`${styles.physWtRibbon} ${styles[`wtBg_${wtBadge.tone}`]}`}>{wtBadge.label}</em>}
+      <b>Host #{hb.blockId}</b>
+      <span className={`${styles.hostRef} ${getRefClassName(hb.state)}`}>{refText}</span>
+    </div>
+  )
+}
+
 function HostPoolSection({
   snap,
   selectedHostId,
@@ -158,6 +206,7 @@ function HostPoolSection({
   hasSelection,
   hostAnchorPrefix = '',
   hostSubNote = null,
+  hostBadges,
   onPickHost,
 }: {
   snap: KvManagerSnapshot
@@ -167,6 +216,7 @@ function HostPoolSection({
   hasSelection: boolean
   hostAnchorPrefix?: string
   hostSubNote?: string | null
+  hostBadges?: Record<number, WalkthroughBlockBadge>
   onPickHost: (blockId: number | null) => void
 }) {
   const hostCol = snap.hostColumn
@@ -183,29 +233,18 @@ function HostPoolSection({
       <div className={styles.physGridHost}>
         {snap.hostBlocks.map(hb => {
           const hit = selectedHostId === hb.blockId || selectedGroupId === hostCol.id
-          const paired = !hit && pairedHostId === hb.blockId
-          const dim = hasSelection && !hit
-          const bg =
-            hb.state === 'shared'
-              ? { background: `color-mix(in srgb, ${hostCol.color} ${hb.refCount >= 3 ? '50%' : '38%'}, white)` }
-              : hb.state === 'active'
-                ? { background: `color-mix(in srgb, ${hostCol.color} 18%, white)` }
-                : undefined
           return (
-            <div
+            <HostPoolCell
               key={`hb-${hb.blockId}`}
-              data-wt-anchor={hostAnchorPrefix ? `${hostAnchorPrefix}${hb.blockId}` : undefined}
-              className={`${styles.physCell} ${styles[`p_${hb.state}`]}${hit ? ` ${styles.cellSelected}` : ''}${
-                paired ? ` ${styles.cellPaired}` : ''
-              }${dim ? ` ${styles.cellDim}` : ''}`}
-              style={bg}
-              onClick={() => hb.state !== 'null' && onPickHost(hb.blockId)}
-            >
-              <b>Host #{hb.blockId}</b>
-              <span className={`${styles.hostRef} ${getRefClassName(hb.state)}`}>
-                {hb.state === 'null' ? '全0' : hb.state === 'free' ? 'ref_cnt=0' : `ref_cnt=${hb.refCount}`}
-              </span>
-            </div>
+              hb={hb}
+              hostColor={hostCol.color}
+              hostAnchorPrefix={hostAnchorPrefix}
+              wtBadge={hostBadges?.[hb.blockId]}
+              hit={hit}
+              paired={!hit && pairedHostId === hb.blockId}
+              dim={hasSelection && !hit}
+              onPickHost={onPickHost}
+            />
           )
         })}
       </div>
@@ -611,7 +650,7 @@ function PoolControlStrips({
 function SplitPoolPlanes({
   snap,
   memoryAnatomy,
-  walkthroughFrame,
+  blockBadges,
   anchorPrefix,
   dcpRankMap,
   selectedPhysId,
@@ -622,7 +661,7 @@ function SplitPoolPlanes({
 }: {
   snap: KvManagerSnapshot
   memoryAnatomy: MemoryAnatomyView
-  walkthroughFrame?: WalkthroughFrame
+  blockBadges?: Record<number, WalkthroughBlockBadge>
   anchorPrefix: string
   dcpRankMap: Map<number, number>
   selectedPhysId: number | null
@@ -671,7 +710,7 @@ function SplitPoolPlanes({
                   partColor={part.color}
                   planeIdx={pIdx}
                   blockBytes={blockBytes}
-                  wtBadge={pIdx === 0 ? walkthroughFrame?.blockBadges[blk.blockId] : undefined}
+                  wtBadge={pIdx === 0 ? blockBadges?.[blk.blockId] : undefined}
                   anchorPrefix={anchorPrefix}
                   dcpRank={dcpRankMap.get(blk.blockId) ?? null}
                   hit={hit}
@@ -695,6 +734,8 @@ function PoolInstancePanel({
   indexerFormat,
   memoryAnatomy,
   walkthroughFrame,
+  blockBadges,
+  hostBadges,
   selectedPhysId,
   effectiveSelectedPhysId,
   selectedHostId,
@@ -724,6 +765,7 @@ function PoolInstancePanel({
   onPickHost,
 }: PoolPanelProps) {
   const isBlockOuter = memoryAnatomy.activeLayout.isBlockOutermost
+  const activeBlockBadges = blockBadges ?? walkthroughFrame?.blockBadges
   const dcpRankMap = buildPhysDcpRankMap(snap, dcpSize)
   const scopeKey = `${mode}-${mainKvFormat}-${indexerFormat ?? ''}-${memoryAnatomy.activeLayout.name}-${
     memoryAnatomy.activeSpecView?.activePacking ?? ''
@@ -750,6 +792,7 @@ function PoolInstancePanel({
         hasSelection={hasSelection}
         hostAnchorPrefix={hostAnchorPrefix}
         hostSubNote={hostSubNote}
+        hostBadges={hostBadges}
         onPickHost={onPickHost}
       />
 
@@ -837,7 +880,7 @@ function PoolInstancePanel({
           <SplitPoolPlanes
             snap={snap}
             memoryAnatomy={memoryAnatomy}
-            walkthroughFrame={walkthroughFrame}
+            blockBadges={activeBlockBadges}
             anchorPrefix={anchorPrefix}
             dcpRankMap={dcpRankMap}
             selectedPhysId={selectedPhysId}
@@ -865,7 +908,7 @@ function PoolInstancePanel({
                   isBlockOuter={isBlockOuter}
                   gColor={gColor}
                   groupLabel={groupLabel}
-                  wtBadge={walkthroughFrame?.blockBadges[blk.blockId]}
+                  wtBadge={activeBlockBadges?.[blk.blockId]}
                   anchorPrefix={anchorPrefix}
                   dcpRank={dcpRankMap.get(blk.blockId) ?? null}
                   hit={hit}
@@ -882,7 +925,9 @@ function PoolInstancePanel({
           <FreeQueueInline
             anatomy={memoryAnatomy}
             selectedPhysId={effectiveSelectedPhysId}
-            walkthroughFrame={walkthroughFrame}
+            walkthroughFrame={
+              activeBlockBadges ? { ...walkthroughFrame, blockBadges: activeBlockBadges } : walkthroughFrame
+            }
             onSelectPhys={id => onPickPhys(id)}
           />
         )}
@@ -911,6 +956,9 @@ export function KvPdPoolColumn({
   dSnap,
   dAnatomy,
   walkthroughFrame,
+  pBlockBadges,
+  dBlockBadges,
+  dHostBadges,
   inspectedSide,
   selectedPhysId,
   effectiveSelectedPhysId,
@@ -964,6 +1012,7 @@ export function KvPdPoolColumn({
         mainKvFormat={pSnap.mainKvFormat}
         indexerFormat={pSnap.indexerFormat}
         memoryAnatomy={pAnatomy}
+        blockBadges={pBlockBadges}
         selectedPhysId={pSelectedPhysId}
         effectiveSelectedPhysId={pSelectedPhysId}
         selectedHostId={null}
@@ -1004,6 +1053,8 @@ export function KvPdPoolColumn({
         indexerFormat={dSnap.indexerFormat}
         memoryAnatomy={dAnatomy}
         walkthroughFrame={walkthroughFrame}
+        blockBadges={dBlockBadges}
+        hostBadges={dHostBadges}
         selectedPhysId={dSelectedPhysId}
         effectiveSelectedPhysId={inspectedSide === 'decode' ? effectiveSelectedPhysId : null}
         selectedHostId={selectedHostId}

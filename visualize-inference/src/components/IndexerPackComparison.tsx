@@ -212,7 +212,7 @@ export function IndexerPackComparison({ comparison: cmp, onSelectMode }: Props) 
               <code>_pack_indexer_group()</code>：既有步长内按 <code>stride % (n × {cmp.indexerAlignBytes}B) == 0</code> 打包多页
             </div>
             <div>
-              <code>IndexerManager</code>：保持逻辑 <code>block_size={cmp.blockSize}</code> 不变，完整保留 {cmp.blockSize}-token APC 前缀复用
+              <code>IndexerManager</code>：保持逻辑 <code>block_size={cmp.blockSize}</code> 不变，完整保留 {cmp.blockSize}-token Automatic Prefix Caching 前缀复用
             </div>
             <div>
               <code>_split_packed_pages()</code>：将 1 个物理 Slab 零拷贝切回 {cmp.maxFeasiblePagesPerSlab} 个连续原生页视图

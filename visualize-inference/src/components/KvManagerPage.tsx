@@ -36,13 +36,14 @@ import {
   type PdFixAction,
   type PdInspectedSide,
 } from '../features/kvPdBridge.ts'
-import { WALKTHROUGH_TOTAL_STEPS, buildWalkthroughFrame } from '../features/kvWalkthrough.ts'
+import { buildPdWalkthroughFrame } from '../features/kvPdWalkthrough.ts'
+import { buildWalkthroughFrame } from '../features/kvWalkthrough.ts'
 import { buildOpticalZoomPlan } from '../features/kvZoomContract.ts'
 import type { Dispatch, State } from '../state.ts'
 import { ComponentZoomBox } from './ComponentZoomBox.tsx'
 import { FormulaTip } from './FormulaTip.tsx'
-import { KvFloatingDock } from './KvFloatingDock.tsx'
-import { GlobalArchControls } from './KvPdControls.tsx'
+import { type DockWalkthroughView, KvFloatingDock } from './KvFloatingDock.tsx'
+import { GlobalArchControls, PdCoordinatorBox } from './KvPdControls.tsx'
 import { KvPdPoolColumn, KvPoolColumn } from './KvPoolColumn.tsx'
 import { KvStrideSection } from './KvStrideSection.tsx'
 import { PartDetailZoomBox } from './PartDetailZoomBox.tsx'
@@ -485,7 +486,7 @@ function BlockTableGroupRow({
   req,
   col,
   primaryGroupId,
-  walkthroughStep,
+  isReleasedStep,
   selectedPhysId,
   selectedHostId,
   selectedGroupId,
@@ -496,7 +497,7 @@ function BlockTableGroupRow({
   req: KvManagerSnapshot['requests'][number]
   col: KvManagerSnapshot['deviceColumns'][number]
   primaryGroupId: string
-  walkthroughStep: number
+  isReleasedStep: boolean
   selectedPhysId: number | null
   selectedHostId: number | null
   selectedGroupId: string | null
@@ -508,7 +509,7 @@ function BlockTableGroupRow({
   if (entries.length === 0) return null
   const isSeq =
     col.id.startsWith('full-attn') || col.id === 'mla-indexer' || col.id === 'mla-kpool' || col.id === 'indexer'
-  const unmappedText = walkthroughStep === 10 || walkthroughStep === 11 ? '已释放' : '待映射'
+  const unmappedText = isReleasedStep ? '已释放' : '待映射'
 
   return (
     <div className={styles.btRow}>
@@ -556,7 +557,7 @@ function BlockTableRequestCard({
   hostColumn,
   diagramColumns,
   primaryGroupId,
-  walkthroughStep,
+  isReleasedStep,
   selectedPhysId,
   selectedHostId,
   selectedGroupId,
@@ -569,7 +570,7 @@ function BlockTableRequestCard({
   hostColumn: KvManagerSnapshot['hostColumn']
   diagramColumns: KvManagerSnapshot['deviceColumns']
   primaryGroupId: string
-  walkthroughStep: number
+  isReleasedStep: boolean
   selectedPhysId: number | null
   selectedHostId: number | null
   selectedGroupId: string | null
@@ -628,7 +629,7 @@ function BlockTableRequestCard({
           req={req}
           col={col}
           primaryGroupId={primaryGroupId}
-          walkthroughStep={walkthroughStep}
+          isReleasedStep={isReleasedStep}
           selectedPhysId={selectedPhysId}
           selectedHostId={selectedHostId}
           selectedGroupId={selectedGroupId}
@@ -769,19 +770,33 @@ function KvFormulaStrip({ snap }: { snap: KvManagerSnapshot }) {
   )
 }
 
-function WalkthroughStepBanner({
-  walkthroughStep,
-  walkthroughFrame,
-}: {
+function resolveOverlayState(args: {
+  pdEnabled: boolean
   walkthroughStep: number
-  walkthroughFrame: ReturnType<typeof buildWalkthroughFrame>
+  pdWalkthroughFrame: ReturnType<typeof buildPdWalkthroughFrame>
+  pdBridge: PdBridgeSummary
+  colocWalkthroughFrame: ReturnType<typeof buildWalkthroughFrame>
 }) {
-  if (walkthroughStep <= 0) return null
+  const { pdEnabled, walkthroughStep, pdWalkthroughFrame, pdBridge, colocWalkthroughFrame } = args
+  if (!pdEnabled) {
+    return {
+      isReleasedStep: walkthroughStep === 10 || walkthroughStep === 11,
+      overlayArrows: colocWalkthroughFrame.connectorArrows,
+    }
+  }
+  return {
+    isReleasedStep: pdWalkthroughFrame.step === pdWalkthroughFrame.totalSteps - 1,
+    overlayArrows: pdWalkthroughFrame.step > 0 ? pdWalkthroughFrame.connectorArrows : pdBridge.arrows,
+  }
+}
+
+function WalkthroughStepBanner({ walkthroughFrame }: { walkthroughFrame: DockWalkthroughView }) {
+  if (walkthroughFrame.step <= 0) return null
   return (
     <div className={styles.wtBanner}>
       <span className={styles.wtStepTag}>
-        {walkthroughFrame.meta.l1Label} › {walkthroughFrame.meta.l2Label} ({walkthroughStep}/
-        {WALKTHROUGH_TOTAL_STEPS - 1})
+        {walkthroughFrame.meta.l1Label} › {walkthroughFrame.meta.l2Label} ({walkthroughFrame.step}/
+        {walkthroughFrame.totalSteps - 1})
       </span>
       <code className={styles.wtApiBadge}>{walkthroughFrame.apiBadge}</code>
       <span className={styles.wtSummary}>{walkthroughFrame.summary}</span>
@@ -856,7 +871,7 @@ export function KvManagerPage({ state, dispatch }: { state: State; dispatch: Dis
     [pdSideModes, activePdConfig, pMainKvFormat, mainKvFormat, pIndexerFormat, indexerFormat, pLayout],
   )
 
-  const pSnap = useMemo(
+  const basePSnap = useMemo(
     () =>
       buildKvManagerSnapshot(
         pdSideModes.pMode,
@@ -868,31 +883,18 @@ export function KvManagerPage({ state, dispatch }: { state: State; dispatch: Dis
       ),
     [pdSideModes.pMode, c, hisparseProfile, indexerPackMode, effectivePInputs],
   )
-  const pAnatomy = useMemo(
-    () =>
-      buildMemoryAnatomyView(
-        pSnap,
-        inspectedSide === 'prefill' ? selectedPhysId : null,
-        kernelBlockSize,
-        effectivePInputs.pLayout,
-        pSpecId,
-        pPacking,
-      ),
-    [pSnap, inspectedSide, selectedPhysId, kernelBlockSize, effectivePInputs.pLayout, pSpecId, pPacking],
-  )
-
   const effectiveDInputs = useMemo(
     () =>
       resolveEffectivePdDecodeInputs({
         sideModes: pdSideModes,
         pdConfig: activePdConfig,
-        pSnap,
+        pSnap: basePSnap,
         requestedDMain: mainKvFormat,
         requestedDIndexer: indexerFormat,
         requestedDLayout: kvCacheLayout,
-        pActiveLayout: pAnatomy.activeLayout.name,
+        pActiveLayout: effectivePInputs.pLayout ?? 'LBNHC',
       }),
-    [pdSideModes, activePdConfig, pSnap, mainKvFormat, indexerFormat, kvCacheLayout, pAnatomy.activeLayout.name],
+    [pdSideModes, activePdConfig, basePSnap, mainKvFormat, indexerFormat, kvCacheLayout, effectivePInputs.pLayout],
   )
 
   const baseSnap = useMemo(
@@ -911,8 +913,34 @@ export function KvManagerPage({ state, dispatch }: { state: State; dispatch: Dis
     () => buildWalkthroughFrame(baseSnap, activePdConfig.enabled ? 0 : walkthroughStep),
     [baseSnap, activePdConfig.enabled, walkthroughStep],
   )
-  const snap = walkthroughFrame.snapshot
+  const pdWalkthroughFrame = useMemo(
+    () =>
+      buildPdWalkthroughFrame({
+        pSnap: basePSnap,
+        dSnap: baseSnap,
+        sideModes: pdSideModes,
+        pdConfig: activePdConfig,
+        step: activePdConfig.enabled ? walkthroughStep : 0,
+      }),
+    [basePSnap, baseSnap, pdSideModes, activePdConfig, walkthroughStep],
+  )
+
+  const pSnap = activePdConfig.enabled ? pdWalkthroughFrame.pSnap : basePSnap
+  const snap = activePdConfig.enabled ? pdWalkthroughFrame.dSnap : walkthroughFrame.snapshot
+  const activeDockWalkthrough: DockWalkthroughView = activePdConfig.enabled ? pdWalkthroughFrame : walkthroughFrame
   const effectiveSelectedPhysId = selectedPhysId ?? walkthroughFrame.focusBlockId
+  const pAnatomy = useMemo(
+    () =>
+      buildMemoryAnatomyView(
+        pSnap,
+        inspectedSide === 'prefill' ? selectedPhysId : null,
+        kernelBlockSize,
+        effectivePInputs.pLayout,
+        pSpecId,
+        pPacking,
+      ),
+    [pSnap, inspectedSide, selectedPhysId, kernelBlockSize, effectivePInputs.pLayout, pSpecId, pPacking],
+  )
   const memoryAnatomy = useMemo(
     () =>
       buildMemoryAnatomyView(
@@ -1098,7 +1126,7 @@ export function KvManagerPage({ state, dispatch }: { state: State; dispatch: Dis
   }
 
   const stepWalkthrough = (next: number) => {
-    setWalkthroughStep(Math.max(0, Math.min(WALKTHROUGH_TOTAL_STEPS - 1, next)))
+    setWalkthroughStep(Math.max(0, Math.min(activeDockWalkthrough.totalSteps - 1, next)))
     setSelectedPhysId(null)
     setSelectedHostId(null)
     setSelectedGroupId(null)
@@ -1267,33 +1295,38 @@ export function KvManagerPage({ state, dispatch }: { state: State; dispatch: Dis
     />
   )
 
+  const { isReleasedStep, overlayArrows } = resolveOverlayState({
+    pdEnabled: activePdConfig.enabled,
+    walkthroughStep,
+    pdWalkthroughFrame,
+    pdBridge,
+    colocWalkthroughFrame: walkthroughFrame,
+  })
+
   return (
     <div className={shared.page}>
       <KvFloatingDock
         globalSummary={globalSummary}
         globalPanelContent={globalPanelContent}
-        showStepsButton={isFlowVisible && !activePdConfig.enabled}
-        walkthroughFrame={walkthroughFrame}
+        showStepsButton={isFlowVisible}
+        walkthroughFrame={activeDockWalkthrough}
         onStepChange={stepWalkthrough}
       />
 
       <section className={`${shared.card} ${styles.card}`} aria-labelledby="kv-flow-title">
         <KvFlowCardHeader globalSummary={globalSummary} />
 
-        {!activePdConfig.enabled && (
-          <WalkthroughStepBanner walkthroughStep={walkthroughStep} walkthroughFrame={walkthroughFrame} />
-        )}
+        <WalkthroughStepBanner walkthroughFrame={activeDockWalkthrough} />
 
         <KvFormulaStrip snap={snap} />
 
         <div className={styles.flowGrid} ref={flowGridRef}>
-          <WalkthroughFlowOverlay
-            containerRef={flowGridRef}
-            arrows={pdConfig.enabled ? pdBridge.arrows : walkthroughFrame.connectorArrows}
-            zoomLinks={zoomPlan.edges}
-          />
+          <WalkthroughFlowOverlay containerRef={flowGridRef} arrows={overlayArrows} zoomLinks={zoomPlan.edges} />
 
           <div className={styles.colLeftStack}>
+            {activePdConfig.enabled && (
+              <PdCoordinatorBox transferMode={activePdConfig.transferMode} activeStep={pdWalkthroughFrame.step} />
+            )}
             <div className={styles.column}>
               <div className={styles.colTitle}>1. Logical Block（逻辑块，调度视角）</div>
               <div className={styles.reqList}>
@@ -1338,7 +1371,7 @@ export function KvManagerPage({ state, dispatch }: { state: State; dispatch: Dis
                     hostColumn={snap.hostColumn}
                     diagramColumns={diagramColumns}
                     primaryGroupId={primaryGroupId}
-                    walkthroughStep={pdConfig.enabled ? 0 : walkthroughStep}
+                    isReleasedStep={isReleasedStep}
                     selectedPhysId={decodeSelectedPhysId}
                     selectedHostId={decodeSelectedHostId}
                     selectedGroupId={selectedGroupId}
@@ -1375,6 +1408,9 @@ export function KvManagerPage({ state, dispatch }: { state: State; dispatch: Dis
               dSnap={snap}
               dAnatomy={memoryAnatomy}
               walkthroughFrame={walkthroughFrame}
+              pBlockBadges={pdWalkthroughFrame.pBlockBadges}
+              dBlockBadges={pdWalkthroughFrame.dBlockBadges}
+              dHostBadges={pdWalkthroughFrame.dHostBadges}
               inspectedSide={inspectedSide}
               selectedPhysId={selectedPhysId}
               effectiveSelectedPhysId={effectiveSelectedPhysId}

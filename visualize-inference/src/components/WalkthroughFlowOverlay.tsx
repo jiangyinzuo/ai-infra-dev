@@ -50,11 +50,20 @@ function anchorPoint(rect: DOMRect, base: DOMRect, side: 'left' | 'right' | 'top
   return [lx + rect.width / 2, ty + rect.height]
 }
 
+function estimatePillWidth(label: string): number {
+  let width = 18
+  for (const ch of label) {
+    width += ch.charCodeAt(0) > 127 ? 10.4 : 6.4
+  }
+  return Math.max(118, Math.ceil(width))
+}
+
 function buildCurveGeometry(
   arrow: WalkthroughConnectorArrow,
   p0: [number, number],
   p3: [number, number],
   containerWidth: number,
+  pillWidth: number,
 ): Omit<ComputedPath, 'id' | 'label' | 'color' | 'dashed' | 'pillWidth'> {
   const [x0, y0] = p0
   const [x3, y3] = p3
@@ -91,7 +100,7 @@ function buildCurveGeometry(
 
   const mx = 0.125 * x0 + 0.375 * cx1 + 0.375 * cx2 + 0.125 * x3
   const my = 0.125 * y0 + 0.375 * cy1 + 0.375 * cy2 + 0.125 * y3 + (arrow.labelDy ?? 0)
-  const pillHalf = Math.min(138, Math.max(66, arrow.label.length * 3.3 + 12))
+  const pillHalf = pillWidth / 2
   const labelX = Math.max(pillHalf + 6, Math.min(containerWidth - pillHalf - 6, mx))
 
   return {
@@ -151,8 +160,8 @@ export function WalkthroughFlowOverlay({ containerRef, arrows, zoomLinks = [] }:
         if (!fromEl || !toEl) continue
         const p0 = anchorPoint(fromEl.getBoundingClientRect(), base, arrow.fromSide)
         const p3 = anchorPoint(toEl.getBoundingClientRect(), base, arrow.toSide)
-        const pillWidth = Math.max(118, arrow.label.length * 6.4 + 16)
-        const geom = buildCurveGeometry(arrow, p0, p3, base.width)
+        const pillWidth = estimatePillWidth(arrow.label)
+        const geom = buildCurveGeometry(arrow, p0, p3, base.width, pillWidth)
         next.push({
           id: arrow.id,
           ...geom,

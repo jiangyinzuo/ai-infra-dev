@@ -2,10 +2,19 @@ import { type PointerEvent as ReactPointerEvent, type ReactNode, useEffect, useL
 import {
   type Level1Id,
   WALKTHROUGH_STEPS,
-  WALKTHROUGH_TOTAL_STEPS,
-  type WalkthroughFrame,
+  type WalkthroughStepMeta,
 } from '../features/kvWalkthrough.ts'
 import styles from './KvFloatingDock.module.css'
+
+export interface DockWalkthroughView {
+  step: number
+  totalSteps: number
+  steps?: readonly WalkthroughStepMeta[]
+  meta: WalkthroughStepMeta
+  shortTitle: string
+  apiBadge: string
+  summary: string
+}
 
 type PanelKind = 'global' | 'steps'
 type OpenPanel = PanelKind | null
@@ -33,7 +42,7 @@ interface Props {
   globalSummary: string
   globalPanelContent: ReactNode
   showStepsButton: boolean
-  walkthroughFrame: WalkthroughFrame
+  walkthroughFrame: DockWalkthroughView
   onStepChange: (nextStep: number) => void
 }
 
@@ -56,35 +65,36 @@ function StepHierarchyControls({
   walkthroughFrame,
   onStepChange,
 }: {
-  walkthroughFrame: WalkthroughFrame
+  walkthroughFrame: DockWalkthroughView
   onStepChange: (nextStep: number) => void
 }) {
-  const { meta, step } = walkthroughFrame
+  const { meta, step, totalSteps } = walkthroughFrame
+  const allSteps = walkthroughFrame.steps ?? WALKTHROUGH_STEPS
 
   const level1Groups = useMemo(() => {
     const groups: { id: Level1Id; label: string; firstStep: number }[] = []
-    for (const s of WALKTHROUGH_STEPS) {
+    for (const s of allSteps) {
       if (!groups.some(g => g.id === s.l1Id)) {
         groups.push({ id: s.l1Id, label: s.l1Label, firstStep: s.index })
       }
     }
     return groups
-  }, [])
+  }, [allSteps])
 
   const level2Groups = useMemo(() => {
     const groups: { id: string; label: string; firstStep: number }[] = []
-    for (const s of WALKTHROUGH_STEPS) {
+    for (const s of allSteps) {
       if (s.l1Id !== meta.l1Id) continue
       if (!groups.some(g => g.id === s.l2Id)) {
         groups.push({ id: s.l2Id, label: s.l2Label, firstStep: s.index })
       }
     }
     return groups
-  }, [meta.l1Id])
+  }, [allSteps, meta.l1Id])
 
   const level3Steps = useMemo(
-    () => WALKTHROUGH_STEPS.filter(s => s.l1Id === meta.l1Id && s.l2Id === meta.l2Id),
-    [meta.l1Id, meta.l2Id],
+    () => allSteps.filter(s => s.l1Id === meta.l1Id && s.l2Id === meta.l2Id),
+    [allSteps, meta.l1Id, meta.l2Id],
   )
 
   return (
@@ -102,7 +112,7 @@ function StepHierarchyControls({
         <button
           type="button"
           className={styles.stepNavBtn}
-          disabled={step >= WALKTHROUGH_TOTAL_STEPS - 1}
+          disabled={step >= totalSteps - 1}
           onClick={() => onStepChange(step + 1)}
         >
           下一步 ▶
@@ -419,7 +429,7 @@ export function KvFloatingDock({
           >
             {walkthroughFrame.step > 0 && (
               <em className={styles.stepBadge}>
-                {walkthroughFrame.step}/{WALKTHROUGH_TOTAL_STEPS - 1}
+                {walkthroughFrame.step}/{walkthroughFrame.totalSteps - 1}
               </em>
             )}
             <svg className={styles.fabIcon} viewBox="0 0 20 20" fill="none" aria-hidden="true">
@@ -453,7 +463,7 @@ export function KvFloatingDock({
                 <DragGripIcon />
                 <strong>请求步骤</strong>
                 <span className={styles.popSub}>
-                  {walkthroughFrame.step}/{WALKTHROUGH_TOTAL_STEPS - 1}
+                  {walkthroughFrame.step}/{walkthroughFrame.totalSteps - 1}
                 </span>
               </div>
               <div className={styles.popActions}>

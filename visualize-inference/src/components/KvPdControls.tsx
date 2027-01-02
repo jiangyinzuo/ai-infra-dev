@@ -201,6 +201,51 @@ export function GlobalArchControls({
   )
 }
 
+export function PdCoordinatorBox({
+  transferMode,
+  activeStep,
+}: {
+  transferMode: PdConfig['transferMode']
+  activeStep: number
+}) {
+  const isPush = transferMode === 'push'
+  const hops = isPush
+    ? [
+        { id: 'c-d', label: '1. 路由 → D', tip: 'Client → MindIE-Motor Coordinator → Decode (do_remote_prefill=True)', active: activeStep === 1 },
+        { id: 'd-m', label: '2. D 上报 Metaserver', tip: 'Decode 预占位后 POST remote_block_ids 至 Coordinator Metaserver', active: activeStep === 2 },
+        { id: 'm-p', label: '3. 派发 → P', tip: 'Coordinator 转发 D 目标地址表至 Prefill (do_remote_decode=True)', active: activeStep === 2 },
+      ]
+    : [
+        { id: 'c-p', label: '1. 路由 → P', tip: 'Client → MindIE-Motor Coordinator → Prefill (do_remote_decode=True)', active: activeStep === 1 },
+        { id: 'p-c', label: '2. P 回传 params', tip: 'Prefill 锁块并返回 kv_transfer_params (remote_block_ids / host / port)', active: activeStep === 2 },
+        { id: 'c-d', label: '3. 转发 → D', tip: 'Coordinator 携带 remote_block_ids 转发请求至 Decode (do_remote_prefill=True)', active: activeStep === 3 },
+      ]
+  const isActive = hops.some(h => h.active)
+
+  return (
+    <div
+      data-wt-anchor="pd-coord"
+      className={`${styles.coordBox}${isActive ? ` ${styles.coordBoxActive}` : ''}`}
+      aria-label="MindIE-Motor Coordinator 控制面路由"
+    >
+      <div className={styles.coordHead}>
+        <strong>MindIE-Motor Coordinator</strong>
+        <span className={styles.coordBadge}>控制面（KV 数据不经过）</span>
+      </div>
+      <div className={styles.coordHops}>
+        {hops.map((hop, idx) => (
+          <FormulaTip key={hop.id} tip={hop.tip}>
+            <span className={`${styles.coordHop}${hop.active ? ` ${styles.coordHopActive}` : ''}`}>
+              {idx > 0 && <i className={styles.coordSep}>›</i>}
+              {hop.label}
+            </span>
+          </FormulaTip>
+        ))}
+      </div>
+    </div>
+  )
+}
+
 export function PdBridgeStrip({
   transferMode,
   bridge,
