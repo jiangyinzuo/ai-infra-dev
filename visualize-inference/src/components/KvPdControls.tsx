@@ -1,40 +1,198 @@
 import { useState } from 'react'
+import {
+  DCP_SIZE_OPTIONS,
+  PCP_SIZE_OPTIONS,
+  PP_SIZE_OPTIONS,
+  TP_SIZE_OPTIONS,
+  type KvParallelConfig,
+  type ParallelUiConstraints,
+} from '../features/kvParallelism.ts'
 import type { PdBridgeSummary, PdConfig, PdFixAction } from '../features/kvPdBridge.ts'
 import { FormulaTip } from './FormulaTip.tsx'
 import styles from './KvPdControls.module.css'
+
+function ParallelOptionGroup<T extends number>({
+  label,
+  tip,
+  options,
+  activeValue,
+  disabledMap,
+  onSelect,
+  onReject,
+}: {
+  label: string
+  tip: string
+  options: readonly T[]
+  activeValue: T
+  disabledMap: Partial<Record<T, string>>
+  onSelect: (val: T) => void
+  onReject: (label: string, reason: string) => void
+}) {
+  return (
+    <div className={styles.subGroup}>
+      <FormulaTip tip={tip}>
+        <span className={styles.subLabel}>{label}</span>
+      </FormulaTip>
+      <div className={styles.pillRow} role="radiogroup" aria-label={label}>
+        {options.map(val => {
+          const reason = disabledMap[val] ?? null
+          const active = activeValue === val
+          return (
+            <FormulaTip key={val} tip={reason ?? `${label}=${val}`}>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={active}
+                aria-disabled={reason !== null}
+                className={`${styles.pillBtn}${active ? ` ${styles.pillBtnActive}` : ''}${
+                  reason ? ` ${styles.pillBtnDisabled}` : ''
+                }`}
+                onClick={() => {
+                  if (reason) {
+                    onReject(`${label}=${val}`, reason)
+                    return
+                  }
+                  onSelect(val)
+                }}
+              >
+                {val}
+              </button>
+            </FormulaTip>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
+function ParallelAxisRow({
+  rowTag,
+  parallel,
+  constraints,
+  onPatch,
+  onReject,
+  onClearReject,
+}: {
+  rowTag: string
+  parallel: KvParallelConfig
+  constraints: ParallelUiConstraints
+  onPatch: (patch: Partial<KvParallelConfig>) => void
+  onReject: (label: string, reason: string) => void
+  onClearReject: () => void
+}) {
+  const worldSize = parallel.tpSize * parallel.pcpSize * parallel.ppSize
+  return (
+    <div className={styles.subBar} aria-label={`${rowTag}并行策略`}>
+      <span className={styles.parallelRowTag}>{rowTag}</span>
+      <ParallelOptionGroup
+        label="tp_size"
+        tip="Tensor Parallelism：GQA / KDA 沿 KV 头维切分 H；MLA 无 DCP 时各 TP rank 持副本"
+        options={TP_SIZE_OPTIONS}
+        activeValue={parallel.tpSize}
+        disabledMap={constraints.tpDisabled}
+        onSelect={tpSize => {
+          onClearReject()
+          onPatch({ tpSize })
+        }}
+        onReject={onReject}
+      />
+      <ParallelOptionGroup
+        label="pcp_size"
+        tip="Prefill Context Parallelism：扩进程数切 Prefill 计算序列（不单独切 KV，需联动 DCP 才切 N，parallel.py:314）"
+        options={PCP_SIZE_OPTIONS}
+        activeValue={parallel.pcpSize}
+        disabledMap={constraints.pcpDisabled}
+        onSelect={pcpSize => {
+          onClearReject()
+          onPatch({ pcpSize })
+        }}
+        onReject={onReject}
+      />
+      <ParallelOptionGroup
+        label="dcp_size"
+        tip="Decode Context Parallelism：不扩进程数，沿 token 槽维 N 切分 KV；logical_block_size = block_size × dcp_size（single_type_kv_cache_manager.py:221）"
+        options={DCP_SIZE_OPTIONS}
+        activeValue={parallel.dcpSize}
+        disabledMap={constraints.dcpDisabled}
+        onSelect={dcpSize => {
+          onClearReject()
+          onPatch({ dcpSize })
+        }}
+        onReject={onReject}
+      />
+      <ParallelOptionGroup
+        label="pp_size"
+        tip="Pipeline Parallelism：沿层维 L 切分模型到不同 Stage（各 pp_rank 独立持本 Stage 的层，全组共享 1 个 BlockPool）"
+        options={PP_SIZE_OPTIONS}
+        activeValue={parallel.ppSize}
+        disabledMap={constraints.ppDisabled}
+        onSelect={ppSize => {
+          onClearReject()
+          onPatch({ ppSize })
+        }}
+        onReject={onReject}
+      />
+      <FormulaTip
+        tip={`world_size = tp_size × pcp_size × pp_size = ${parallel.tpSize} × ${parallel.pcpSize} × ${parallel.ppSize} = ${worldSize} 张 NPU\nDCP 不增加进程数；EngineCore (CPU) 仅 1 个逻辑 BlockPool 分配同号 block_id，每张 NPU 各自独立分配本地 HBM（并非跨卡共享物理显存）`}
+      >
+        <span className={styles.worldChip}>world_size={worldSize} 卡</span>
+      </FormulaTip>
+    </div>
+  )
+}
 
 export function GlobalArchControls({
   modelKey,
   modelLabel,
   supportsHiSparse,
+  extraHiSparseDisabledReason = null,
+  pdDisabledReason = null,
   hisparseEnabled,
-  pdConfig,
-  bridge,
+  pdEnabled,
+  colocParallel,
+  colocConstraints,
+  pParallel,
+  pConstraints,
+  dParallel,
+  dConstraints,
   onToggleHisparse,
   onTogglePd,
-  onPatchPd,
+  onPatchColocParallel,
+  onPatchPParallel,
+  onPatchDParallel,
 }: {
   modelKey: string
   modelLabel: string
   supportsHiSparse: boolean
+  extraHiSparseDisabledReason?: string | null
+  pdDisabledReason?: string | null
   hisparseEnabled: boolean
-  pdConfig: PdConfig
-  bridge: PdBridgeSummary
+  pdEnabled: boolean
+  colocParallel: KvParallelConfig
+  colocConstraints: ParallelUiConstraints
+  pParallel: KvParallelConfig
+  pConstraints: ParallelUiConstraints
+  dParallel: KvParallelConfig
+  dConstraints: ParallelUiConstraints
   onToggleHisparse: (next: boolean) => void
   onTogglePd: (next: boolean) => void
-  onPatchPd: (patch: Partial<PdConfig>) => void
+  onPatchColocParallel: (patch: Partial<KvParallelConfig>) => void
+  onPatchPParallel: (patch: Partial<KvParallelConfig>) => void
+  onPatchDParallel: (patch: Partial<KvParallelConfig>) => void
 }) {
-  const [rejected, setRejected] = useState<{ modelKey: string; label: string; reason: string } | null>(null)
-  const visibleRejected = rejected && rejected.modelKey === modelKey ? rejected : null
-  const pdEnabled = pdConfig.enabled
-  const { sideModes } = bridge
-  const hiSparseDisabledReason = supportsHiSparse
-    ? null
-    : `${modelLabel} 不支持 HiSparse：vllm-ascend 仅稀疏 MLA 架构支持 HiSparse（vllm/v1/hisparse/layout.py）`
+  const scopeKey = `${modelKey}-${hisparseEnabled ? 'hs' : 'nohs'}-${pdEnabled ? 'pd' : 'coloc'}-${colocParallel.tpSize}-${colocParallel.pcpSize}-${colocParallel.dcpSize}-${colocParallel.ppSize}-${pParallel.tpSize}-${pParallel.pcpSize}-${pParallel.dcpSize}-${dParallel.tpSize}-${dParallel.ppSize}`
+  const [rejected, setRejected] = useState<{ scopeKey: string; label: string; reason: string } | null>(null)
+  const visibleRejected = rejected && rejected.scopeKey === scopeKey ? rejected : null
+  const hiSparseDisabledReason = !supportsHiSparse
+    ? `${modelLabel} 不支持 HiSparse：vllm-ascend 仅稀疏 MLA 架构支持 HiSparse（vllm/v1/hisparse/layout.py）`
+    : extraHiSparseDisabledReason
+
+  const handleReject = (label: string, reason: string) => setRejected({ scopeKey, label, reason })
+  const clearReject = () => setRejected(null)
 
   return (
     <div className={styles.archWrap}>
-      <div className={styles.subBar} aria-label="全局架构与并行配置">
+      <div className={styles.subBar} aria-label="全局架构特性开关">
         <div className={styles.subGroup}>
           <FormulaTip
             tip={
@@ -53,7 +211,7 @@ export function GlobalArchControls({
               aria-checked={!hisparseEnabled}
               className={`${styles.pillBtn}${!hisparseEnabled ? ` ${styles.pillBtnActive}` : ''}`}
               onClick={() => {
-                setRejected(null)
+                clearReject()
                 onToggleHisparse(false)
               }}
             >
@@ -77,10 +235,10 @@ export function GlobalArchControls({
                 }`}
                 onClick={() => {
                   if (hiSparseDisabledReason) {
-                    setRejected({ modelKey, label: 'HiSparse=开', reason: hiSparseDisabledReason })
+                    handleReject('HiSparse=开', hiSparseDisabledReason)
                     return
                   }
-                  setRejected(null)
+                  clearReject()
                   onToggleHisparse(true)
                 }}
               >
@@ -99,100 +257,73 @@ export function GlobalArchControls({
               aria-checked={!pdEnabled}
               className={`${styles.pillBtn}${!pdEnabled ? ` ${styles.pillBtnActive}` : ''}`}
               onClick={() => {
-                setRejected(null)
+                clearReject()
                 onTogglePd(false)
               }}
             >
               单机混部
             </button>
-            <button
-              type="button"
-              role="radio"
-              aria-checked={pdEnabled}
-              className={`${styles.pillBtn}${pdEnabled ? ` ${styles.pillBtnActive}` : ''}`}
-              onClick={() => {
-                setRejected(null)
-                onTogglePd(true)
-              }}
-            >
-              PD 分离
-            </button>
+            <FormulaTip tip={pdDisabledReason ?? '切换到 Prefill / Decode 分离部署'}>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={pdEnabled}
+                aria-disabled={pdDisabledReason !== null}
+                className={`${styles.pillBtn}${pdEnabled ? ` ${styles.pillBtnActive}` : ''}${
+                  pdDisabledReason ? ` ${styles.pillBtnDisabled}` : ''
+                }`}
+                onClick={() => {
+                  if (pdDisabledReason) {
+                    handleReject('部署模式=PD 分离', pdDisabledReason)
+                    return
+                  }
+                  clearReject()
+                  onTogglePd(true)
+                }}
+              >
+                PD 分离
+              </button>
+            </FormulaTip>
           </div>
         </div>
-
-        {pdEnabled && sideModes.supportsDcp && (
-          <div className={styles.subGroup}>
-            <FormulaTip tip="P 端 Decode Context Parallel 分片数：dcp_rank = ⌊pos / interleave⌋ mod dcp_size">
-              <span className={styles.subLabel}>P 端 dcp_size</span>
-            </FormulaTip>
-            <div className={styles.pillRow} role="radiogroup" aria-label="P 端 dcp_size">
-              {([1, 2, 4] as const).map(d => (
-                <button
-                  key={d}
-                  type="button"
-                  role="radio"
-                  aria-checked={pdConfig.pDcpSize === d}
-                  className={`${styles.pillBtn}${pdConfig.pDcpSize === d ? ` ${styles.pillBtnActive}` : ''}`}
-                  onClick={() => onPatchPd({ pDcpSize: d })}
-                >
-                  {d}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {pdEnabled && sideModes.supportsTpSplit && (
-          <>
-            <div className={styles.subGroup}>
-              <span className={styles.subLabel}>P 端 tp_size</span>
-              <div className={styles.pillRow} role="radiogroup" aria-label="Prefill tp_size">
-                {([1, 2, 4, 8] as const).map(tp => (
-                  <button
-                    key={tp}
-                    type="button"
-                    role="radio"
-                    aria-checked={pdConfig.pTpSize === tp}
-                    className={`${styles.pillBtn}${pdConfig.pTpSize === tp ? ` ${styles.pillBtnActive}` : ''}`}
-                    onClick={() => onPatchPd({ pTpSize: tp })}
-                  >
-                    {tp}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div className={styles.subGroup}>
-              <span className={styles.subLabel}>D 端 tp_size</span>
-              <div className={styles.pillRow} role="radiogroup" aria-label="Decode tp_size">
-                {([1, 2, 4, 8] as const).map(tp => (
-                  <button
-                    key={tp}
-                    type="button"
-                    role="radio"
-                    aria-checked={pdConfig.dTpSize === tp}
-                    className={`${styles.pillBtn}${pdConfig.dTpSize === tp ? ` ${styles.pillBtnActive}` : ''}`}
-                    onClick={() => onPatchPd({ dTpSize: tp })}
-                  >
-                    {tp}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </>
-        )}
       </div>
+
+      {pdEnabled ? (
+        <>
+          <ParallelAxisRow
+            rowTag="P 端并行"
+            parallel={pParallel}
+            constraints={pConstraints}
+            onPatch={onPatchPParallel}
+            onReject={handleReject}
+            onClearReject={clearReject}
+          />
+          <ParallelAxisRow
+            rowTag="D 端并行"
+            parallel={dParallel}
+            constraints={dConstraints}
+            onPatch={onPatchDParallel}
+            onReject={handleReject}
+            onClearReject={clearReject}
+          />
+        </>
+      ) : (
+        <ParallelAxisRow
+          rowTag="并行策略"
+          parallel={colocParallel}
+          constraints={colocConstraints}
+          onPatch={onPatchColocParallel}
+          onReject={handleReject}
+          onClearReject={clearReject}
+        />
+      )}
 
       {visibleRejected && (
         <div className={styles.rejectBanner} role="alert">
           <span className={styles.rejectText}>
             已禁用 <code>{visibleRejected.label}</code>：{visibleRejected.reason}
           </span>
-          <button
-            type="button"
-            className={styles.rejectClose}
-            onClick={() => setRejected(null)}
-            aria-label="关闭禁用提示"
-          >
+          <button type="button" className={styles.rejectClose} onClick={clearReject} aria-label="关闭禁用提示">
             ×
           </button>
         </div>
@@ -248,34 +379,69 @@ export function PdCoordinatorBox({
 
 export function PdBridgeStrip({
   transferMode,
+  pushDisabledReason = null,
   bridge,
   onSelectTransferMode,
   onApplyGuardFix,
 }: {
   transferMode: PdConfig['transferMode']
+  pushDisabledReason?: string | null
   bridge: PdBridgeSummary
   onSelectTransferMode: (mode: PdConfig['transferMode']) => void
   onApplyGuardFix: (action: PdFixAction) => void
 }) {
+  const [rejectedReason, setRejectedReason] = useState<string | null>(null)
+  const visibleReject = pushDisabledReason ? rejectedReason : null
+
   return (
     <div className={styles.bridgeBox} aria-label="Mooncake P2P 传输">
       <div className={styles.bridgeHead}>
-        <strong>↓ Mooncake P2P 传输</strong>
+        <strong>→ Mooncake P2P 传输</strong>
         <div className={styles.pillRow} role="radiogroup" aria-label="Mooncake 传输模式">
-          {(['pull', 'push'] as const).map(tm => (
-            <button
-              key={tm}
-              type="button"
-              role="radio"
-              aria-checked={transferMode === tm}
-              className={`${styles.pillBtn}${transferMode === tm ? ` ${styles.pillBtnActive}` : ''}`}
-              onClick={() => onSelectTransferMode(tm)}
-            >
-              {tm === 'pull' ? 'Pull (D 端拉取)' : 'Push (P 端推送)'}
-            </button>
-          ))}
+          {(['pull', 'push'] as const).map(tm => {
+            const disabledReason = tm === 'push' ? pushDisabledReason : null
+            const active = transferMode === tm
+            return (
+              <FormulaTip key={tm} tip={disabledReason ?? (tm === 'pull' ? 'D 端发起单边 RDMA READ' : 'P 端逐层发起单边 RDMA WRITE')}>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  aria-disabled={disabledReason !== null}
+                  className={`${styles.pillBtn}${active ? ` ${styles.pillBtnActive}` : ''}${
+                    disabledReason ? ` ${styles.pillBtnDisabled}` : ''
+                  }`}
+                  onClick={() => {
+                    if (disabledReason) {
+                      setRejectedReason(disabledReason)
+                      return
+                    }
+                    setRejectedReason(null)
+                    onSelectTransferMode(tm)
+                  }}
+                >
+                  {tm === 'pull' ? 'Pull (D 端拉取)' : 'Push (P 端推送)'}
+                </button>
+              </FormulaTip>
+            )
+          })}
         </div>
       </div>
+      {visibleReject && (
+        <div className={styles.rejectBanner} role="alert">
+          <span className={styles.rejectText}>
+            已禁用 <code>Push (P 端推送)</code>：{visibleReject}
+          </span>
+          <button
+            type="button"
+            className={styles.rejectClose}
+            onClick={() => setRejectedReason(null)}
+            aria-label="关闭禁用提示"
+          >
+            ×
+          </button>
+        </div>
+      )}
       <div className={styles.bridgeSub}>{bridge.bridgeHeadline}</div>
 
       {bridge.errors.length > 0 && (

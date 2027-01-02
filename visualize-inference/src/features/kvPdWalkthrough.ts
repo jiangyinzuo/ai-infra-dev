@@ -527,20 +527,22 @@ function buildTransferStepVisuals(ctx: PdWalkthroughCtx, isPush: boolean): {
       fromAnchor: `p-slab-${ctx.p1}`,
       toAnchor: `d-host-${ctx.h1}`,
       fromSide: 'right',
-      toSide: 'right',
+      toSide: 'left',
       label: `Mooncake D2H ${op}`,
       color: '#1a5b94',
-      curveStyle: 'col3_right_arc',
+      curveStyle: 'cross_col',
+      labelDy: -14,
     })
     arrows.push({
       id: `pd-wt-idx-${ctx.p1}-${ctx.d1}`,
       fromAnchor: `p-slab-${ctx.p1}`,
       toAnchor: `slab-${ctx.d1}`,
-      fromSide: 'left',
+      fromSide: 'right',
       toSide: 'left',
       label: `Mooncake Indexer D2D`,
       color: '#2d62c6',
-      curveStyle: 'col3_left_arc',
+      curveStyle: 'cross_col',
+      labelDy: 14,
     })
     return {
       apiBadge: isPush
@@ -558,11 +560,11 @@ function buildTransferStepVisuals(ctx: PdWalkthroughCtx, isPush: boolean): {
       id: `pd-wt-tf-${ctx.p1}-${ctx.d1}`,
       fromAnchor: `p-slab-${ctx.p1}`,
       toAnchor: `slab-${ctx.d1}`,
-      fromSide: 'left',
+      fromSide: 'right',
       toSide: 'left',
       label: isPush ? `P 端 ${ctx.transformLabel} + WRITE` : `Mooncake READ + ${ctx.transformLabel}`,
       color: '#b26219',
-      curveStyle: 'col3_left_arc',
+      curveStyle: 'cross_col',
     })
     return {
       apiBadge: isPush
@@ -577,19 +579,19 @@ function buildTransferStepVisuals(ctx: PdWalkthroughCtx, isPush: boolean): {
 
   const gqaNote =
     ctx.sideModes.pMode === 'paged'
-      ? `（Mooncake 按 head 切段，tp_size=${ctx.pdConfig.pTpSize} → ${ctx.pdConfig.dTpSize}）`
-      : ctx.pdConfig.pDcpSize > 1
-        ? `（Mooncake 汇聚 P 端 dcp_size=${ctx.pdConfig.pDcpSize} 分片）`
+      ? `（Mooncake 按 head 切段，tp_size=${ctx.pdConfig.pParallel.tpSize} → ${ctx.pdConfig.dParallel.tpSize}）`
+      : ctx.pdConfig.pParallel.dcpSize > 1
+        ? `（Mooncake 汇聚 P 端 dcp_size=${ctx.pdConfig.pParallel.dcpSize} 分片）`
         : ''
   arrows.push({
     id: `pd-wt-d2d-${ctx.p1}-${ctx.d1}`,
     fromAnchor: `p-slab-${ctx.p1}`,
     toAnchor: `slab-${ctx.d1}`,
-    fromSide: 'left',
+    fromSide: 'right',
     toSide: 'left',
     label: `Mooncake D2D ${op}`,
     color: '#2d62c6',
-    curveStyle: 'col3_left_arc',
+    curveStyle: 'cross_col',
   })
   return {
     apiBadge: isPush ? 'P: save_kv_layer() → batch_transfer_sync(WRITE)' : 'D: start_load_kv() → batch_transfer_sync(READ)',
@@ -769,8 +771,8 @@ function buildPullStep3DecodeAlloc(ctx: PdWalkthroughCtx): PdWalkthroughFrame {
         id: `pd-wt-d-hit-${ctx.d0}`,
         fromAnchor: 'bt-req-c-0',
         toAnchor: `slab-${ctx.d0}`,
-        fromSide: 'right',
-        toSide: 'left',
+        fromSide: 'bottom',
+        toSide: 'top',
         label: 'Automatic Prefix Caching 命中（免传输）',
         color: '#047857',
         curveStyle: 'cross_col',
@@ -832,7 +834,10 @@ function buildPullStep(ctx: PdWalkthroughCtx, step: number): PdWalkthroughFrame 
   if (step === 1) {
     allocatePrefillBlocks(ctx)
     ctx.dSnap.requests.push(makeReqC(ctx, [-1, -1, -1], [null, null, null], false))
-    const dcpTag = ctx.sideModes.supportsDcp && ctx.pdConfig.pDcpSize > 1 ? `（按 dcp_size=${ctx.pdConfig.pDcpSize} 分片）` : ''
+    const dcpTag =
+      ctx.sideModes.supportsDcp && ctx.pdConfig.pParallel.dcpSize > 1
+        ? `（按 dcp_size=${ctx.pdConfig.pParallel.dcpSize} 分片）`
+        : ''
     return {
       step,
       totalSteps: steps.length,
@@ -857,8 +862,8 @@ function buildPullStep(ctx: PdWalkthroughCtx, step: number): PdWalkthroughFrame 
           id: `pd-wt-coord-to-p-${ctx.p1}`,
           fromAnchor: 'pd-coord',
           toAnchor: `p-slab-${ctx.p1}`,
-          fromSide: 'right',
-          toSide: 'left',
+          fromSide: 'bottom',
+          toSide: 'top',
           label: 'coord → P (do_remote_decode)',
           color: '#334155',
           dashed: true,
@@ -895,8 +900,8 @@ function buildPullStep(ctx: PdWalkthroughCtx, step: number): PdWalkthroughFrame 
           id: `pd-wt-p-to-coord-${ctx.p1}`,
           fromAnchor: `p-slab-${ctx.p1}`,
           toAnchor: 'pd-coord',
-          fromSide: 'left',
-          toSide: 'right',
+          fromSide: 'top',
+          toSide: 'bottom',
           label: '回传 kv_transfer_params',
           color: '#7c3aed',
           dashed: true,
@@ -941,12 +946,12 @@ function buildPullStep(ctx: PdWalkthroughCtx, step: number): PdWalkthroughFrame 
           id: `pd-wt-done-${ctx.d1}-${ctx.p1}`,
           fromAnchor: `slab-${ctx.d1}`,
           toAnchor: `p-slab-${ctx.p1}`,
-          fromSide: 'right',
+          fromSide: 'left',
           toSide: 'right',
           label: 'ZMQ DONE 释放租约',
           color: '#047857',
           dashed: true,
-          curveStyle: 'col3_right_arc',
+          curveStyle: 'cross_col',
         },
       ],
     }
@@ -1000,8 +1005,8 @@ function buildPushStep1Prealloc(ctx: PdWalkthroughCtx): PdWalkthroughFrame {
         id: `pd-wt-push-hit-${ctx.d0}`,
         fromAnchor: 'bt-req-c-0',
         toAnchor: `slab-${ctx.d0}`,
-        fromSide: 'right',
-        toSide: 'left',
+        fromSide: 'bottom',
+        toSide: 'top',
         label: 'Automatic Prefix Caching 命中（免推送）',
         color: '#047857',
         curveStyle: 'cross_col',
@@ -1094,8 +1099,8 @@ function buildPushStep(ctx: PdWalkthroughCtx, step: number): PdWalkthroughFrame 
           id: `pd-wt-d-to-coord-${ctx.d1}`,
           fromAnchor: `slab-${ctx.d1}`,
           toAnchor: 'pd-coord',
-          fromSide: 'left',
-          toSide: 'right',
+          fromSide: 'top',
+          toSide: 'bottom',
           label: 'POST metaserver (D 地址)',
           color: '#7c3aed',
           dashed: true,
@@ -1106,8 +1111,8 @@ function buildPushStep(ctx: PdWalkthroughCtx, step: number): PdWalkthroughFrame 
           id: `pd-wt-coord-to-p-${ctx.p1}`,
           fromAnchor: 'pd-coord',
           toAnchor: `p-slab-${ctx.p1}`,
-          fromSide: 'right',
-          toSide: 'left',
+          fromSide: 'bottom',
+          toSide: 'top',
           label: 'coord → P (do_remote_decode)',
           color: '#334155',
           dashed: true,
@@ -1153,11 +1158,11 @@ function buildPushStep(ctx: PdWalkthroughCtx, step: number): PdWalkthroughFrame 
           fromAnchor: `p-slab-${ctx.p1}`,
           toAnchor: `slab-${ctx.d1}`,
           fromSide: 'right',
-          toSide: 'right',
+          toSide: 'left',
           label: 'P 端 DONE 通知就绪',
           color: '#047857',
           dashed: true,
-          curveStyle: 'col3_right_arc',
+          curveStyle: 'cross_col',
         },
       ],
     }

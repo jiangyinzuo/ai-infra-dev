@@ -28,6 +28,30 @@
   white-space: nowrap;
 }
 
+.parallelRowTag {
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: #e2e8f0;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--navy);
+  white-space: nowrap;
+}
+
+.worldChip {
+  margin-left: auto;
+  padding: 2px 7px;
+  border-radius: 4px;
+  border: 1px solid #bfdbfe;
+  background: #eff6ff;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  color: #1e40af;
+  white-space: nowrap;
+}
+
 .pillRow {
   display: inline-flex;
   align-items: center;

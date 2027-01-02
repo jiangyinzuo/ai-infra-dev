@@ -6,7 +6,6 @@ import { buildMemoryAnatomyView } from './kvMemoryAnatomy.ts'
 import {
   DEFAULT_PD_CONFIG,
   buildPdTransferBridge,
-  getDcpRankForLogicalBlock,
   resolveEffectivePdDecodeInputs,
   resolveEffectivePdPrefillInputs,
   resolvePdSideModes,
@@ -23,8 +22,24 @@ describe('kvPdBridge real vLLM-Ascend P/D layout bridge & button constraints', (
     assert.equal(sideModes.dMode, 'glm53_c8_hisparse')
     assert.equal(sideModes.dcpIndexerMode, 'replicated')
 
-    const pSnap = buildKvManagerSnapshot(sideModes.pMode, state.config, 'fp8_950dt', 'packed', 'c8', 'fp8_fp32')
-    const dSnap = buildKvManagerSnapshot(sideModes.dMode, state.config, 'fp8_950dt', 'packed', 'c8', 'fp8_fp32')
+    const pSnap = buildKvManagerSnapshot(
+      sideModes.pMode,
+      state.config,
+      'fp8_950dt',
+      'packed',
+      'c8',
+      'fp8_fp32',
+      { tpSize: 4, pcpSize: 1, dcpSize: 2, ppSize: 1 },
+    )
+    const dSnap = buildKvManagerSnapshot(
+      sideModes.dMode,
+      state.config,
+      'fp8_950dt',
+      'packed',
+      'c8',
+      'fp8_fp32',
+      { tpSize: 4, pcpSize: 1, dcpSize: 1, ppSize: 1 },
+    )
     const pPhysId = pSnap.requests[0].tables['mla-indexer'][0].physicalBlockId
     const pAnatomy = buildMemoryAnatomyView(pSnap, pPhysId, null, 'LBNHC')
     const dAnatomy = buildMemoryAnatomyView(dSnap, null, null, 'BLHNC')
@@ -35,7 +50,13 @@ describe('kvPdBridge real vLLM-Ascend P/D layout bridge & button constraints', (
       dSnap,
       dAnatomy,
       sideModes,
-      pdConfig: { ...DEFAULT_PD_CONFIG, enabled: true, pDcpSize: 2, dHiSparse: true },
+      pdConfig: {
+        ...DEFAULT_PD_CONFIG,
+        enabled: true,
+        dHiSparse: true,
+        pParallel: { tpSize: 4, pcpSize: 1, dcpSize: 2, ppSize: 1 },
+        dParallel: { tpSize: 4, pcpSize: 1, dcpSize: 1, ppSize: 1 },
+      },
       inspectedSide: 'prefill',
       selectedPhysId: pPhysId,
     })
@@ -45,9 +66,8 @@ describe('kvPdBridge real vLLM-Ascend P/D layout bridge & button constraints', (
     assert.ok(bridge.channels.some(c => c.id === 'hisparse-idx-d2d' && c.detail.includes('Mooncake') && c.detail.includes('remote_scale=2')))
     assert.ok(bridge.channels.some(c => c.id === 'hisparse-res-hot' && c.pathTag.includes('HiSparse') && c.pathTag.includes('0 B')))
     assert.ok(bridge.arrows.some(a => a.fromAnchor === `p-slab-${pPhysId}` && a.toAnchor.startsWith('d-host-')))
-    assert.equal(getDcpRankForLogicalBlock(0, 2), 0)
-    assert.equal(getDcpRankForLogicalBlock(1, 2), 1)
-    assert.equal(getDcpRankForLogicalBlock(2, 2), 0)
+    assert.equal(pSnap.workerSlice.logicalBlockSize, pSnap.blockSize * 2)
+    assert.equal(dSnap.workerSlice.logicalBlockSize, dSnap.blockSize)
 
     // BF16 component-major HiSparse must explicitly attribute CPU reorder to HiSparse _reorder_host_pages
     const pBf16 = buildKvManagerSnapshot(sideModes.pMode, state.config, 'fp8_950dt', 'packed', 'bf16', 'fp8_fp32')
@@ -58,7 +78,13 @@ describe('kvPdBridge real vLLM-Ascend P/D layout bridge & button constraints', (
       dSnap: dBf16,
       dAnatomy: buildMemoryAnatomyView(dBf16, null, null, 'BLHNC'),
       sideModes,
-      pdConfig: { ...DEFAULT_PD_CONFIG, enabled: true, pDcpSize: 2, dHiSparse: true },
+      pdConfig: {
+        ...DEFAULT_PD_CONFIG,
+        enabled: true,
+        dHiSparse: true,
+        pParallel: { tpSize: 4, pcpSize: 1, dcpSize: 2, ppSize: 1 },
+        dParallel: { tpSize: 4, pcpSize: 1, dcpSize: 1, ppSize: 1 },
+      },
       inspectedSide: 'prefill',
       selectedPhysId: null,
     })
@@ -113,7 +139,7 @@ describe('kvPdBridge real vLLM-Ascend P/D layout bridge & button constraints', (
     assert.equal(cFromBf16.dMainDisabled.bf16, undefined)
     assert.equal(cFromBf16.dMainDisabled.c8, undefined)
     assert.equal(cFromBf16.dMainDisabled.tq4, undefined)
-    assert.ok(cFromBf16.dMainDisabled.hif8?.includes('TRANSFORMS'))
+    assert.ok(cFromBf16.dMainDisabled.hif8?.includes('sfa_v1.py:1255'))
     // Indexer: D disables every format different from P
     assert.equal(cFromBf16.dIndexerDisabled.fp8_fp32, undefined)
     assert.ok(cFromBf16.dIndexerDisabled.int8_fp16?.includes('kv_converters.py:30'))
@@ -131,7 +157,8 @@ describe('kvPdBridge real vLLM-Ascend P/D layout bridge & button constraints', (
     assert.ok(cFromTq4.dMainDisabled.hif8)
     assert.equal(cFromTq4.dMainDisabled.tq4, undefined)
 
-    // With D HiSparse enabled: P disables HIF8 & MXFP4+E8M0; D disables all cross-format main_kv_format
+    // With D HiSparse enabled: P disables HIF8 (intrinsic NoPE rule) & TQ4 (HiSparse rule) & MXFP4+E8M0;
+    // D disables all cross-format main_kv_format
     const hsModes = resolvePdSideModes('glm53', true)
     const cHiSparse = resolvePdUiConstraints({
       sideModes: hsModes,
@@ -140,10 +167,27 @@ describe('kvPdBridge real vLLM-Ascend P/D layout bridge & button constraints', (
       pIndexerFormat: 'fp8_fp32',
       pLayoutName: 'LBNHC',
     })
-    assert.ok(cHiSparse.pMainDisabled.hif8?.includes('HiSparse'))
+    assert.ok(cHiSparse.pMainDisabled.hif8?.includes('sfa_v1.py:1255'))
+    assert.ok(cHiSparse.pMainDisabled.tq4?.includes('HiSparse'))
     assert.ok(cHiSparse.pIndexerDisabled.mxfp4_e8m0?.includes('hisparse/binding.py:289'))
     assert.ok(cHiSparse.dMainDisabled.c8?.includes('store_on_host=True'))
-    assert.ok(cHiSparse.dMainDisabled.tq4?.includes('store_on_host=True'))
+    assert.ok(cHiSparse.dMainDisabled.tq4?.includes('sfa_hisparse.py:252'))
+    assert.equal(cHiSparse.pushDisabledReason, null)
+
+    // With D HiSparse + D PP>1, Push button is disabled (hisparse_pd.py:1130)
+    const cHiSparsePp = resolvePdUiConstraints({
+      sideModes: hsModes,
+      pdConfig: {
+        ...DEFAULT_PD_CONFIG,
+        enabled: true,
+        dHiSparse: true,
+        dParallel: { tpSize: 4, pcpSize: 1, dcpSize: 1, ppSize: 2 },
+      },
+      pMainFormat: 'c8',
+      pIndexerFormat: 'fp8_fp32',
+      pLayoutName: 'LBNHC',
+    })
+    assert.ok(cHiSparsePp.pushDisabledReason?.includes('hisparse_pd.py:1130'))
 
     // Effective input sanitization prevents landing on disabled combinations
     const sanP = resolveEffectivePdPrefillInputs({
@@ -164,13 +208,29 @@ describe('kvPdBridge real vLLM-Ascend P/D layout bridge & button constraints', (
       changes: { ...KV_MODE_DEFAULTS.paged, realBlockSize: 128, realGqaKvHeads: 8, realHeadDim: 128 },
     })
     const sideModes = resolvePdSideModes('paged', false)
-    const pSnap = buildKvManagerSnapshot('paged', state.config, 'fp8_950dt', 'packed', 'bf16')
-    const dSnap = buildKvManagerSnapshot('paged', state.config, 'fp8_950dt', 'packed', 'bf16')
+    const pSnap = buildKvManagerSnapshot('paged', state.config, 'fp8_950dt', 'packed', 'bf16', null, {
+      tpSize: 4,
+      pcpSize: 1,
+      dcpSize: 1,
+      ppSize: 1,
+    })
+    const dSnap = buildKvManagerSnapshot('paged', state.config, 'fp8_950dt', 'packed', 'bf16', null, {
+      tpSize: 8,
+      pcpSize: 1,
+      dcpSize: 1,
+      ppSize: 1,
+    })
+    const gqaPdCfg = {
+      ...DEFAULT_PD_CONFIG,
+      enabled: true,
+      pParallel: { tpSize: 4 as const, pcpSize: 1 as const, dcpSize: 1 as const, ppSize: 1 as const },
+      dParallel: { tpSize: 8 as const, pcpSize: 1 as const, dcpSize: 1 as const, ppSize: 1 as const },
+    }
 
     // Button-level layout constraints: unequal TP disables LBNHC/BLNHC on both P and D
     const cGqaTp = resolvePdUiConstraints({
       sideModes,
-      pdConfig: { ...DEFAULT_PD_CONFIG, enabled: true, pTpSize: 4, dTpSize: 8 },
+      pdConfig: gqaPdCfg,
       pMainFormat: 'bf16',
       pIndexerFormat: null,
       pLayoutName: 'LBHNC',
@@ -183,7 +243,7 @@ describe('kvPdBridge real vLLM-Ascend P/D layout bridge & button constraints', (
     // Sanitizer migrates NHD -> HND when tp_size > 1
     const sanGqaD = resolveEffectivePdDecodeInputs({
       sideModes,
-      pdConfig: { ...DEFAULT_PD_CONFIG, enabled: true, pTpSize: 4, dTpSize: 8 },
+      pdConfig: gqaPdCfg,
       pSnap,
       requestedDMain: 'int8_c8',
       requestedDIndexer: null,
@@ -200,7 +260,7 @@ describe('kvPdBridge real vLLM-Ascend P/D layout bridge & button constraints', (
       dSnap,
       dAnatomy: buildMemoryAnatomyView(dSnap, null, null, 'BLHNC'),
       sideModes,
-      pdConfig: { ...DEFAULT_PD_CONFIG, enabled: true, pTpSize: 4, dTpSize: 8 },
+      pdConfig: gqaPdCfg,
       inspectedSide: 'prefill',
       selectedPhysId: null,
     })
@@ -211,7 +271,7 @@ describe('kvPdBridge real vLLM-Ascend P/D layout bridge & button constraints', (
     // PA_NZ INT8 C8: outer LBNHC -> BLHNC remains enabled even under unequal TP=4 -> TP=8
     const cGqaNz = resolvePdUiConstraints({
       sideModes,
-      pdConfig: { ...DEFAULT_PD_CONFIG, enabled: true, pTpSize: 4, dTpSize: 8 },
+      pdConfig: gqaPdCfg,
       pMainFormat: 'int8_c8',
       pIndexerFormat: null,
       pLayoutName: 'LBNHC',
@@ -219,15 +279,15 @@ describe('kvPdBridge real vLLM-Ascend P/D layout bridge & button constraints', (
     assert.equal(cGqaNz.pLayoutDisabled.LBNHC, undefined)
     assert.equal(cGqaNz.dLayoutDisabled.BLNHC, undefined)
 
-    const pNz = buildKvManagerSnapshot('paged', state.config, 'fp8_950dt', 'packed', 'int8_c8')
-    const dNz = buildKvManagerSnapshot('paged', state.config, 'fp8_950dt', 'packed', 'int8_c8')
+    const pNz = buildKvManagerSnapshot('paged', state.config, 'fp8_950dt', 'packed', 'int8_c8', null, gqaPdCfg.pParallel)
+    const dNz = buildKvManagerSnapshot('paged', state.config, 'fp8_950dt', 'packed', 'int8_c8', null, gqaPdCfg.dParallel)
     const nzBridge = buildPdTransferBridge({
       pSnap: pNz,
       pAnatomy: buildMemoryAnatomyView(pNz, null, null, 'LBNHC'),
       dSnap: dNz,
       dAnatomy: buildMemoryAnatomyView(dNz, null, null, 'BLHNC'),
       sideModes,
-      pdConfig: { ...DEFAULT_PD_CONFIG, enabled: true, pTpSize: 4, dTpSize: 8 },
+      pdConfig: gqaPdCfg,
       inspectedSide: 'prefill',
       selectedPhysId: null,
     })

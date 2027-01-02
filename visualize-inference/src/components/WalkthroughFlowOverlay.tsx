@@ -90,11 +90,22 @@ function buildCurveGeometry(
     cy1 = y0 - bend * 0.8
     cx2 = x3 + bend * 0.9
     cy2 = y3 + bend * 0.85
+  } else if (
+    (arrow.fromSide === 'bottom' || arrow.fromSide === 'top') &&
+    (arrow.toSide === 'top' || arrow.toSide === 'bottom')
+  ) {
+    const dy = Math.max(36, Math.abs(y3 - y0) * 0.45)
+    cx1 = x0
+    cy1 = y0 + (arrow.fromSide === 'bottom' ? dy : -dy)
+    cx2 = x3
+    cy2 = y3 + (arrow.toSide === 'bottom' ? dy : -dy)
   } else {
     const dx = Math.max(54, Math.abs(x3 - x0) * 0.45)
-    cx1 = x0 + dx
+    const fromDir = arrow.fromSide === 'left' ? -1 : 1
+    const toDir = arrow.toSide === 'right' ? 1 : -1
+    cx1 = x0 + fromDir * dx
     cy1 = y0 - Math.sign(y0 - y3) * 18
-    cx2 = x3 - dx
+    cx2 = x3 + toDir * dx
     cy2 = y3 + Math.sign(y0 - y3) * 18
   }
 

@@ -192,13 +192,39 @@
   border-radius: 3px;
 }
 
-/* Diagram 1: 3-column flow */
+/* Diagram 1: 3-column flow (colocated) & 2-tier flow (PD disaggregated) */
 .flowGrid {
   position: relative;
   display: grid;
-  grid-template-columns: minmax(286px, 1.06fr) 18px minmax(344px, 1.24fr) 18px minmax(348px, 1.2fr);
+  grid-template-columns: minmax(272px, 1fr) 16px minmax(316px, 1.12fr) 16px minmax(410px, 1.42fr);
   gap: 8px;
   align-items: start;
+}
+
+.pdFlowLayout {
+  position: relative;
+  display: grid;
+  gap: 12px;
+}
+
+.pdTopRow {
+  display: grid;
+  grid-template-columns: minmax(320px, 1fr) 18px minmax(380px, 1.18fr);
+  gap: 8px;
+  align-items: start;
+}
+
+.pdZoomRow {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 10px;
+  align-items: start;
+}
+
+@media (max-width: 1180px) {
+  .pdTopRow {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .colLeftStack,

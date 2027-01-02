@@ -12,6 +12,14 @@ import {
   QWEN3_8B_LAYERS,
 } from '../core/modelCatalog.ts'
 import { VLLM_NONE_HASH, hashBlockTokensSha256, sha256Hex } from '../core/sha256.ts'
+import {
+  DEFAULT_RANK_CURSOR,
+  computeWorkerSlice,
+  type KvParallelConfig,
+  type KvParallelRankCursor,
+  type KvWorkerSliceView,
+  type TpSizeOption,
+} from './kvParallelism.ts'
 
 export type KvManagerMode =
   | 'paged'
@@ -233,8 +241,10 @@ function resolveMainKvFormat(
   const allowed = getModeMainKvFormats(mode)
   if (requested && allowed.some(opt => opt.id === requested)) return requested
   if (mode === 'paged') return dtype === 'fp8' ? 'fp8_per_tensor' : 'bf16'
-  if (mode === 'glm53' || mode === 'glm53_flash') return dtype === 'fp8' ? 'hif8' : 'bf16'
-  if (mode === 'glm53_c8_hisparse' || mode === 'kimi_k31') return dtype === 'fp8' ? 'c8' : 'bf16'
+  if (mode === 'glm53_flash') return dtype === 'fp8' ? 'hif8' : 'bf16'
+  if (mode === 'glm53' || mode === 'glm53_c8_hisparse' || mode === 'kimi_k31') {
+    return dtype === 'fp8' ? 'c8' : 'bf16'
+  }
   return 'c8'
 }
 
@@ -496,6 +506,8 @@ export interface KvManagerSnapshot {
   padPercent: number
   /** Present in `kimi_k31_hisparse` mode to drive PR #28665 before/after comparison UI. */
   indexerPackingComparison: IndexerPackingComparison | null
+  /** Per-worker 5D slice derived from global TP / PCP / DCP / PP parallel topology. */
+  workerSlice: KvWorkerSliceView
 }
 
 const INDEXER_HEAD_DIM = 128
@@ -961,6 +973,7 @@ interface ModeBuildContext {
   dtype: 'bf16' | 'fp8'
   contextLen: number
   blockSize: number
+  logicalBlockSize: number
   qHeads: number
   tpSize: number
   localQHeads: number
@@ -1053,8 +1066,21 @@ function buildGqaLayerFormula(
   }
 }
 
+function formatSeqBlocksFormulaNumeric(
+  contextLen: number,
+  blockSize: number,
+  logicalBlockSize: number,
+  totalLogicalBlocks: number,
+): string {
+  const dcpSize = Math.max(1, Math.round(logicalBlockSize / blockSize))
+  if (dcpSize > 1) {
+    return `blocks_per_request = ⌈num_tokens / (block_size × dcp_size)⌉ = ⌈${contextLen} / (${blockSize} × ${dcpSize})⌉ = ${totalLogicalBlocks}`
+  }
+  return `blocks_per_request = ⌈num_tokens / block_size⌉ = ⌈${contextLen} / ${blockSize}⌉ = ${totalLogicalBlocks}`
+}
+
 function buildPagedModePlan(ctx: ModeBuildContext): ModePlanResult {
-  const { attnLayers, gqaLayerBytes, contextLen, blockSize, totalLogicalBlocksA } = ctx
+  const { attnLayers, gqaLayerBytes, contextLen, blockSize, logicalBlockSize, totalLogicalBlocksA } = ctx
   const strideBytes = attnLayers * gqaLayerBytes
   return {
     numStatesFormula: null,
@@ -1097,7 +1123,12 @@ function buildPagedModePlan(ctx: ModeBuildContext): ModePlanResult {
           },
         ],
         packFormulaNumeric: null,
-        blocksFormulaNumeric: `blocks_per_request = ⌈num_tokens / block_size⌉ = ⌈${contextLen} / ${blockSize}⌉ = ${totalLogicalBlocksA}`,
+        blocksFormulaNumeric: formatSeqBlocksFormulaNumeric(
+          contextLen,
+          blockSize,
+          logicalBlockSize,
+          totalLogicalBlocksA,
+        ),
         blocksFormulaTooltip: null,
         padFormulaNumeric: `pad_bytes = ${formatExactBytes(strideBytes)} − ${attnLayers} × ${formatExactBytes(gqaLayerBytes)} = 0 B`,
         payloadBytes: strideBytes,
@@ -1195,9 +1226,16 @@ function describeIndexerRow(
 }
 
 function buildGlm53ModePlan(ctx: ModeBuildContext): ModePlanResult {
-  const { attnLayers, indexerLayers, blockSize, contextLen, totalLogicalBlocksA, mainKvFormat } = ctx
+  const { attnLayers, indexerLayers, blockSize, logicalBlockSize, contextLen, totalLogicalBlocksA, mainKvFormat } = ctx
+  const dcpSize = Math.max(1, Math.round(logicalBlockSize / blockSize))
   const mla = describeGlm53MlaRow(mainKvFormat, blockSize)
-  const idx = describeIndexerRow(ctx.indexerFormat ?? 'fp8_fp32', blockSize, 'block_size')
+  const idxSlots = blockSize * dcpSize
+  const idxSlotVar = dcpSize > 1 ? '(block_size × dcp_size)' : 'block_size'
+  const idxExtra =
+    dcpSize > 1
+      ? `sfa_dcp_replicated_indexer_size = dcp_size = ${dcpSize}（GLM-5.3 复制型 Indexer 在每张 DCP 卡上完整保留全量 ${idxSlots} tokens 索引以共享单张 BlockTable，kv_cache_interface.py:463）`
+      : undefined
+  const idx = describeIndexerRow(ctx.indexerFormat ?? 'fp8_fp32', idxSlots, idxSlotVar, idxExtra)
   const mlaRegionBytes = attnLayers * mla.layerBytes
   const idxRegionBytes = indexerLayers * idx.layerBytes
   const strideBytes = mlaRegionBytes + idxRegionBytes
@@ -1264,7 +1302,12 @@ function buildGlm53ModePlan(ctx: ModeBuildContext): ModePlanResult {
         layerBytes: mla.layerBytes,
         regions,
         packFormulaNumeric: null,
-        blocksFormulaNumeric: `blocks_per_request = ⌈num_tokens / block_size⌉ = ⌈${contextLen} / ${blockSize}⌉ = ${totalLogicalBlocksA}`,
+        blocksFormulaNumeric: formatSeqBlocksFormulaNumeric(
+          contextLen,
+          blockSize,
+          logicalBlockSize,
+          totalLogicalBlocksA,
+        ),
         blocksFormulaTooltip: null,
         padFormulaNumeric: `pad_bytes = ${formatExactBytes(strideBytes)} − ${formatExactBytes(strideBytes)} = 0 B`,
         payloadBytes: strideBytes,
@@ -1410,7 +1453,7 @@ function describeFlashMlaRow(mainKvFormat: MainKvFormat, blockSize: number): {
 }
 
 function buildGlm53FlashModePlan(ctx: ModeBuildContext): ModePlanResult {
-  const { attnLayers, kdaLayers, blockSize, contextLen, totalLogicalBlocksA, baseCompressedRows, r } = ctx
+  const { attnLayers, kdaLayers, blockSize, logicalBlockSize, contextLen, totalLogicalBlocksA, baseCompressedRows, r } = ctx
   const mla = describeFlashMlaRow(ctx.mainKvFormat, blockSize)
   const idx = describeIndexerRow(
     ctx.indexerFormat ?? 'fp8_fp32',
@@ -1479,7 +1522,12 @@ function buildGlm53FlashModePlan(ctx: ModeBuildContext): ModePlanResult {
           },
         ],
         packFormulaNumeric: `group_payload_bytes = ${attnLayers} × ${formatExactBytes(mla.layerBytes)} + ${attnLayers} × ${formatExactBytes(idx.layerBytes)} = ${formatExactBytes(mlaIndexerGroupBytes)}`,
-        blocksFormulaNumeric: `blocks_per_request = ⌈num_tokens / block_size⌉ = ⌈${contextLen} / ${blockSize}⌉ = ${totalLogicalBlocksA}`,
+        blocksFormulaNumeric: formatSeqBlocksFormulaNumeric(
+          contextLen,
+          blockSize,
+          logicalBlockSize,
+          totalLogicalBlocksA,
+        ),
         blocksFormulaTooltip: null,
         padFormulaNumeric: `pad_bytes = ${formatExactBytes(strideBytes)} − ${formatExactBytes(mlaIndexerGroupBytes)} = ${formatExactBytes(mlaIndexerPad)}`,
         payloadBytes: mlaIndexerGroupBytes,
@@ -1994,7 +2042,7 @@ function buildKimiK31ModePlan(ctx: ModeBuildContext): ModePlanResult {
   // - Group 0 (FullAttentionManager): 24 Sparse MLA + 24 paired DSA Indexer (1 shared BlockTable)
   // - Groups 1..G (MambaManager): 69 KDA layers balanced into ceil(69/24)=3 groups of 23 layers each
   // - Real 950DT config uses block_size=1536 so 1 MLA page (984 KiB in C8 / 864 KiB in HIF8) >= 795 KiB KDA page
-  const { attnLayers, indexerLayers, kdaLayers, blockSize, contextLen, totalLogicalBlocksA, mainKvFormat } = ctx
+  const { attnLayers, indexerLayers, kdaLayers, blockSize, logicalBlockSize, contextLen, totalLogicalBlocksA, mainKvFormat } = ctx
   const mla = describeGlm53MlaRow(mainKvFormat, blockSize)
   const idx = describeIndexerRow(ctx.indexerFormat ?? 'fp8_fp32', blockSize, 'block_size')
   const mlaRegionBytes = attnLayers * mla.layerBytes
@@ -2078,7 +2126,12 @@ function buildKimiK31ModePlan(ctx: ModeBuildContext): ModePlanResult {
           indexerLayers > 0
             ? `group_payload_bytes = ${attnLayers} × ${formatExactBytes(mla.layerBytes)} + ${indexerLayers} × ${formatExactBytes(idx.layerBytes)} = ${formatExactBytes(mlaIndexerGroupBytes)}`
             : `group_payload_bytes = ${attnLayers} × ${formatExactBytes(mla.layerBytes)} = ${formatExactBytes(mlaIndexerGroupBytes)}`,
-        blocksFormulaNumeric: `blocks_per_request = ⌈num_tokens / block_size⌉ = ⌈${contextLen} / ${blockSize}⌉ = ${totalLogicalBlocksA}`,
+        blocksFormulaNumeric: formatSeqBlocksFormulaNumeric(
+          contextLen,
+          blockSize,
+          logicalBlockSize,
+          totalLogicalBlocksA,
+        ),
         blocksFormulaTooltip: `paired_sfa_cache.py：${attnLayers} 层 Sparse MLA 与 ${indexerLayers} 层 DSA Indexer 1:1 配对共享 1 张 FullAttention BlockTable`,
         padFormulaNumeric: `pad_bytes = ${formatExactBytes(strideBytes)} − ${formatExactBytes(mlaIndexerGroupBytes)} = ${formatExactBytes(mlaIndexerPad)}`,
         payloadBytes: mlaIndexerGroupBytes,
@@ -2266,7 +2319,7 @@ function populateUnpackedSeqColumn(args: {
     hostIds: Map<number, number>,
   ): LogicalBlockEntry[] =>
     indices.map(logicalIdx => {
-      const start = logicalIdx * ctx.blockSize
+      const start = logicalIdx * ctx.logicalBlockSize
       const sharedPid = sharedPidByLogical.get(logicalIdx)
       const d = digests.get(logicalIdx)!
       const pid =
@@ -2292,7 +2345,7 @@ function populateUnpackedSeqColumn(args: {
         groupId: col.id,
         logicalIndex: logicalIdx,
         tokenStart: start,
-        tokenEnd: Math.min(maxTok, start + ctx.blockSize),
+        tokenEnd: Math.min(maxTok, start + ctx.logicalBlockSize),
         physicalBlockId: pid,
         packedSlotIndex: null,
         sharedPrefix: sharedPid !== undefined,
@@ -2376,7 +2429,7 @@ function buildSamplePoolAndRequests(ctx: ModeBuildContext, plan: ModePlanResult)
   const sampleB = sampleLogicalIndices(ctx.totalLogicalBlocksB)
   const sharedCount = Math.min(2, Math.min(sampleA.indices.length, sampleB.indices.length) - 1)
   const sharedLogicalSet = new Set(sampleA.indices.slice(0, Math.max(1, sharedCount)))
-  const hashBook = buildChainedHashBook(sampleA.indices, sampleB.indices, sharedLogicalSet, ctx.blockSize)
+  const hashBook = buildChainedHashBook(sampleA.indices, sampleB.indices, sharedLogicalSet, ctx.logicalBlockSize)
 
   const physicalBlocks: PhysicalBlockSlot[] = [
     { blockId: 0, state: 'null', groupId: null, color: '#94a3b8', refCount: 0, owners: ['保留空块'], blockHash: null, blockHashFull: null },
@@ -2447,7 +2500,7 @@ function buildSamplePoolAndRequests(ctx: ModeBuildContext, plan: ModePlanResult)
       id: 'A',
       label: '请求 A',
       tokens: ctx.contextLen,
-      tokensTooltip: `取自全局输入 num_tokens = ${ctx.contextLen}\nblocks_per_request = ⌈${ctx.contextLen} / ${ctx.blockSize}⌉ = ${ctx.totalLogicalBlocksA}`,
+      tokensTooltip: `取自全局输入 num_tokens = ${ctx.contextLen}\nblocks_per_request = ⌈${ctx.contextLen} / ${ctx.logicalBlockSize}⌉ = ${ctx.totalLogicalBlocksA}`,
       totalLogicalBlocks: ctx.totalLogicalBlocksA,
       omittedMiddleBlocks: sampleA.omitted,
       tables: reqATables,
@@ -2456,7 +2509,7 @@ function buildSamplePoolAndRequests(ctx: ModeBuildContext, plan: ModePlanResult)
       id: 'B',
       label: '请求 B',
       tokens: ctx.reqBTokens,
-      tokensTooltip: `示例短请求（取约 0.75 × num_tokens 且末块留半块以演示非满尾块）：\nnum_tokens_B = ${ctx.totalLogicalBlocksB} × ${ctx.blockSize} − ⌊${ctx.blockSize} / 2⌋ = ${ctx.reqBTokens}\nblocks_per_request = ⌈${ctx.reqBTokens} / ${ctx.blockSize}⌉ = ${ctx.totalLogicalBlocksB}`,
+      tokensTooltip: `示例短请求（取约 0.75 × num_tokens 且末块留半块以演示非满尾块）：\nnum_tokens_B = ${ctx.totalLogicalBlocksB} × ${ctx.logicalBlockSize} − ⌊${ctx.logicalBlockSize} / 2⌋ = ${ctx.reqBTokens}\nblocks_per_request = ⌈${ctx.reqBTokens} / ${ctx.logicalBlockSize}⌉ = ${ctx.totalLogicalBlocksB}`,
       totalLogicalBlocks: ctx.totalLogicalBlocksB,
       omittedMiddleBlocks: sampleB.omitted,
       tables: reqBTables,
@@ -2525,6 +2578,13 @@ function clampConfigInt(value: number, fallback: number, min: number, max: numbe
   return Math.max(min, Math.min(max, Math.round(Number.isFinite(value) ? value : fallback)))
 }
 
+function resolveFallbackTpOption(tp: number): TpSizeOption {
+  if (tp >= 8) return 8
+  if (tp >= 4) return 4
+  if (tp >= 2) return 2
+  return 1
+}
+
 /**
  * Build a 100% real-formula vLLM / vLLM-Ascend KV Cache management snapshot directly from global shared `Config`.
  * Every byte size, group split, stride, and padding percentage is computed analytically with zero magic numbers.
@@ -2536,25 +2596,54 @@ export function buildKvManagerSnapshot(
   indexerPackMode: IndexerPackMode = 'packed',
   requestedMainKvFormat: MainKvFormat | null = null,
   requestedIndexerFormat: IndexerKvFormat | null = null,
+  parallel?: KvParallelConfig,
+  rankCursor: KvParallelRankCursor = DEFAULT_RANK_CURSOR,
 ): KvManagerSnapshot {
   const contextLen = clampConfigInt(config.realContextLen, 32768, 64, 2097152)
   const blockSize = clampConfigInt(config.realBlockSize, 128, 16, 65536)
   const qHeads = clampConfigInt(config.realQHeads, 64, 2, 256)
-  const tpSize = clampConfigInt(config.realTpSize, 8, 1, 32)
-  const localQHeads = Math.max(1, Math.ceil(qHeads / tpSize))
-  const gqaKvHeads = clampConfigInt(config.realGqaKvHeads, 8, 1, qHeads)
+  const rawTp = clampConfigInt(config.realTpSize, 8, 1, 32)
+  const totalGqaKvHeads = clampConfigInt(config.realGqaKvHeads, 8, 1, qHeads)
   const headDim = clampConfigInt(config.realHeadDim, 128, 32, 256)
-  const attnLayers = clampConfigInt(config.realAttnLayers, 78, 1, 128)
-  const indexerLayers = clampConfigInt(config.realIndexerLayers, 21, 0, attnLayers)
-  const kdaLayers = clampConfigInt(config.realKdaLayers, 34, 0, 128)
+  const totalAttnLayers = clampConfigInt(config.realAttnLayers, 78, 1, 128)
+  const totalIndexerLayers = clampConfigInt(config.realIndexerLayers, 21, 0, totalAttnLayers)
+  const totalKdaLayers = clampConfigInt(config.realKdaLayers, 34, 0, 128)
+
+  const effectiveParallel: KvParallelConfig = parallel ?? {
+    tpSize: mode === 'paged' ? 1 : resolveFallbackTpOption(rawTp),
+    pcpSize: 1,
+    dcpSize: 1,
+    ppSize: 1,
+  }
+  const workerSlice = computeWorkerSlice({
+    mode,
+    parallel: effectiveParallel,
+    cursor: rankCursor,
+    totalAttnLayers,
+    totalIndexerLayers,
+    totalKdaLayers,
+    totalGqaKvHeads,
+    physicalBlockSize: blockSize,
+  })
+
+  const tpSize = parallel ? effectiveParallel.tpSize : rawTp
+  const localQHeads = Math.max(1, Math.ceil(qHeads / tpSize))
+  const gqaKvHeads = parallel && mode === 'paged' ? workerSlice.localKvHeads : totalGqaKvHeads
+  const attnLayers = parallel ? Math.max(1, workerSlice.stageAttnLayers) : totalAttnLayers
+  const indexerLayers = parallel ? workerSlice.stageIndexerLayers : totalIndexerLayers
+  const kdaLayers = parallel ? workerSlice.stageKdaLayers : totalKdaLayers
+  const logicalBlockSize = workerSlice.logicalBlockSize
   const dtype: 'bf16' | 'fp8' = config.realKvDtype === 'fp8' ? 'fp8' : 'bf16'
   const mainKvFormat = resolveMainKvFormat(mode, dtype, requestedMainKvFormat)
   const indexerFormat = resolveIndexerFormat(mode, mainKvFormat, hisparseProfile, requestedIndexerFormat)
   const r = clampConfigInt(config.csaCompressRatio, 4, 2, 4)
 
-  const totalLogicalBlocksA = Math.max(2, Math.ceil(contextLen / blockSize))
+  const totalLogicalBlocksA = Math.max(2, Math.ceil(contextLen / logicalBlockSize))
   const totalLogicalBlocksB = Math.max(2, Math.min(totalLogicalBlocksA, Math.max(3, Math.ceil(totalLogicalBlocksA * 0.75))))
-  const reqBTokens = Math.min(contextLen, Math.max(blockSize + 1, totalLogicalBlocksB * blockSize - Math.floor(blockSize / 2)))
+  const reqBTokens = Math.min(
+    contextLen,
+    Math.max(logicalBlockSize + 1, totalLogicalBlocksB * logicalBlockSize - Math.floor(logicalBlockSize / 2)),
+  )
 
   const gqa = buildGqaLayerFormula(mainKvFormat, blockSize, gqaKvHeads, headDim)
   const kdaLayerBytes = localQHeads * headDim * headDim * 4 + 9 * localQHeads * headDim * 2
@@ -2569,6 +2658,7 @@ export function buildKvManagerSnapshot(
     dtype,
     contextLen,
     blockSize,
+    logicalBlockSize,
     qHeads,
     tpSize,
     localQHeads,
@@ -2627,7 +2717,10 @@ export function buildKvManagerSnapshot(
     totalLogicalBlocks: totalLogicalBlocksA,
     compressedRowsPerBlock: plan.compressedRowsPerBlock,
     strideBytes: plan.strideBytes,
-    logicalBlocksFormula: `blocks_per_request = ⌈num_tokens / block_size⌉ = ⌈${contextLen} / ${blockSize}⌉ = ${totalLogicalBlocksA}`,
+    logicalBlocksFormula:
+      workerSlice.parallel.dcpSize > 1
+        ? `blocks_per_request = ⌈num_tokens / (block_size × dcp_size)⌉ = ⌈${contextLen} / (${blockSize} × ${workerSlice.parallel.dcpSize})⌉ = ${totalLogicalBlocksA}`
+        : `blocks_per_request = ⌈num_tokens / block_size⌉ = ⌈${contextLen} / ${blockSize}⌉ = ${totalLogicalBlocksA}`,
     numStatesFormula: plan.numStatesFormula,
     numStatesTooltip: plan.numStatesTooltip,
     indexerMergeFormula: plan.indexerMergeFormula,
@@ -2659,6 +2752,7 @@ export function buildKvManagerSnapshot(
     totalPadBytesPerReq,
     padPercent: totalPadPct,
     indexerPackingComparison: plan.indexerPackingComparison,
+    workerSlice,
   }
 }
 

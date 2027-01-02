@@ -10,6 +10,12 @@ import {
   type MainKvFormat,
 } from './kvManagerModel.ts'
 import type { MemoryAnatomyView } from './kvMemoryAnatomy.ts'
+import {
+  resolveDcpIndexerFormatDisabled,
+  resolveModeMainFormatDisabled,
+  sanitizeModeMainFormat,
+  type KvParallelConfig,
+} from './kvParallelism.ts'
 import type { WalkthroughConnectorArrow } from './kvWalkthrough.ts'
 
 type PdTransferMode = 'pull' | 'push'
@@ -18,19 +24,17 @@ export type PdInspectedSide = 'prefill' | 'decode'
 export interface PdConfig {
   enabled: boolean
   transferMode: PdTransferMode
-  pDcpSize: 1 | 2 | 4
   dHiSparse: boolean
-  pTpSize: 1 | 2 | 4 | 8
-  dTpSize: 1 | 2 | 4 | 8
+  pParallel: KvParallelConfig
+  dParallel: KvParallelConfig
 }
 
 export const DEFAULT_PD_CONFIG: PdConfig = {
   enabled: false,
   transferMode: 'pull',
-  pDcpSize: 2,
   dHiSparse: false,
-  pTpSize: 4,
-  dTpSize: 8,
+  pParallel: { tpSize: 4, pcpSize: 1, dcpSize: 4, ppSize: 1 },
+  dParallel: { tpSize: 8, pcpSize: 1, dcpSize: 1, ppSize: 1 },
 }
 
 export interface PdSideModes {
@@ -75,6 +79,7 @@ export interface PdUiConstraints {
   dIndexerDisabled: Partial<Record<IndexerKvFormat, string>>
   pLayoutDisabled: Partial<Record<KVCacheLayoutName, string>>
   dLayoutDisabled: Partial<Record<KVCacheLayoutName, string>>
+  pushDisabledReason: string | null
 }
 
 export interface PdBridgeSummary {
@@ -129,11 +134,6 @@ export function resolvePdSideModes(mode: KvManagerMode, dHiSparse: boolean): PdS
   }
 }
 
-export function getDcpRankForLogicalBlock(logicalIndex: number, pDcpSize: number): number {
-  if (pDcpSize <= 1) return 0
-  return logicalIndex % pDcpSize
-}
-
 interface KvTransformSpec {
   className: 'BF16ToC8' | 'BF16ToTQ4' | 'C8ToTQ4'
   srcLabel: string
@@ -182,7 +182,7 @@ function resolveGqaLayoutConstraints(args: {
   const isPaNz = pMainFormat === 'int8_c8' || pMainFormat === 'c8_mxfp'
   if (isPaNz) return { pLayoutDisabled, dLayoutDisabled }
 
-  if (pdConfig.pTpSize > 1 || pdConfig.dTpSize > 1) {
+  if (pdConfig.pParallel.tpSize > 1 || pdConfig.dParallel.tpSize > 1) {
     const reason = '多头 NHD 要求 P/D tp_size=1，跨 TP 切头必须用 HND（base_worker.py::_validate_nhd_tp）'
     pLayoutDisabled.LBNHC = reason
     pLayoutDisabled.BLNHC = reason
@@ -213,30 +213,38 @@ function getDMainDisabledReason(sideModes: PdSideModes, dHiSparse: boolean): str
 
 function resolveMainFormatConstraints(args: {
   sideModes: PdSideModes
+  pdConfig: PdConfig
   dHiSparse: boolean
   pMainFormat: MainKvFormat
 }): Pick<PdUiConstraints, 'pMainDisabled' | 'dMainDisabled'> {
-  const { sideModes, dHiSparse, pMainFormat } = args
-  const pMainDisabled: Partial<Record<MainKvFormat, string>> = {}
-  const dMainDisabled: Partial<Record<MainKvFormat, string>> = {}
+  const { sideModes, pdConfig, dHiSparse, pMainFormat } = args
+  const pMainDisabled: Partial<Record<MainKvFormat, string>> = {
+    ...resolveModeMainFormatDisabled(sideModes.pMode, pdConfig.pParallel.dcpSize),
+  }
+  const dMainDisabled: Partial<Record<MainKvFormat, string>> = {
+    ...resolveModeMainFormatDisabled(sideModes.dMode, pdConfig.dParallel.dcpSize),
+  }
   const pMainOpts = getModeMainKvFormats(sideModes.pMode)
   const dMainOpts = getModeMainKvFormats(sideModes.dMode)
 
   if (dHiSparse) {
-    const dAllowed = dMainOpts.length === 0 ? new Set<MainKvFormat>(['c8']) : new Set(dMainOpts.map(o => o.id))
+    const dAllowed =
+      dMainOpts.length === 0
+        ? new Set<MainKvFormat>(['c8'])
+        : new Set(dMainOpts.map(o => o.id).filter(id => !dMainDisabled[id]))
     for (const opt of pMainOpts) {
-      if (!dAllowed.has(opt.id)) {
+      if (!dAllowed.has(opt.id) && !pMainDisabled[opt.id]) {
         pMainDisabled[opt.id] =
           dMainOpts.length === 0
             ? 'D 端 HiSparse 固定 C8 主缓存且禁用 KVTransform（kv_converters.py:34）'
-            : `D 端 HiSparse 主缓存不支持 ${opt.label} 且禁用 KVTransform（kv_converters.py:34）`
+            : `D 端 HiSparse 主缓存不支持 ${opt.label} 且禁用 KVTransform（kv_converters.py:34 / sfa_hisparse.py:252）`
       }
     }
   }
 
   const dMainReason = getDMainDisabledReason(sideModes, dHiSparse)
   for (const opt of dMainOpts) {
-    if (!canPdUseMainFormatPair(pMainFormat, opt.id, sideModes, dHiSparse)) {
+    if (!dMainDisabled[opt.id] && !canPdUseMainFormatPair(pMainFormat, opt.id, sideModes, dHiSparse)) {
       dMainDisabled[opt.id] = dMainReason
     }
   }
@@ -245,11 +253,16 @@ function resolveMainFormatConstraints(args: {
 
 function resolveIndexerFormatConstraints(args: {
   sideModes: PdSideModes
+  pdConfig: PdConfig
   pIndexerFormat: IndexerKvFormat | null
 }): Pick<PdUiConstraints, 'pIndexerDisabled' | 'dIndexerDisabled'> {
-  const { sideModes, pIndexerFormat } = args
-  const pIndexerDisabled: Partial<Record<IndexerKvFormat, string>> = {}
-  const dIndexerDisabled: Partial<Record<IndexerKvFormat, string>> = {}
+  const { sideModes, pdConfig, pIndexerFormat } = args
+  const pIndexerDisabled: Partial<Record<IndexerKvFormat, string>> = {
+    ...resolveDcpIndexerFormatDisabled(sideModes.pMode, pdConfig.pParallel.dcpSize),
+  }
+  const dIndexerDisabled: Partial<Record<IndexerKvFormat, string>> = {
+    ...resolveDcpIndexerFormatDisabled(sideModes.dMode, pdConfig.dParallel.dcpSize),
+  }
   const pIdxOpts = getModeIndexerFormats(sideModes.pMode)
   const dIdxOpts = getModeIndexerFormats(sideModes.dMode)
   const dIdxAllowed = new Set(dIdxOpts.map(o => o.id))
@@ -279,14 +292,18 @@ export function resolvePdUiConstraints(args: {
 }): PdUiConstraints {
   const { sideModes, pdConfig, pMainFormat, pIndexerFormat, pLayoutName } = args
   const dHiSparse = sideModes.supportsHiSparse && pdConfig.dHiSparse
-  const mainConstraints = resolveMainFormatConstraints({ sideModes, dHiSparse, pMainFormat })
-  const indexerConstraints = resolveIndexerFormatConstraints({ sideModes, pIndexerFormat })
+  const mainConstraints = resolveMainFormatConstraints({ sideModes, pdConfig, dHiSparse, pMainFormat })
+  const indexerConstraints = resolveIndexerFormatConstraints({ sideModes, pdConfig, pIndexerFormat })
   const layoutConstraints =
     sideModes.pMode === 'paged'
       ? resolveGqaLayoutConstraints({ pMainFormat, pLayoutName, pdConfig })
       : { pLayoutDisabled: {}, dLayoutDisabled: {} }
+  const pushDisabledReason =
+    dHiSparse && pdConfig.dParallel.ppSize > 1
+      ? `D 端开启 HiSparse 且 pp_size=${pdConfig.dParallel.ppSize}>1 时不支持 Push，Layerwise HiSparse Push 要求 D 端 PP=1（hisparse_pd.py:1130）`
+      : null
 
-  return { ...mainConstraints, ...indexerConstraints, ...layoutConstraints }
+  return { ...mainConstraints, ...indexerConstraints, ...layoutConstraints, pushDisabledReason }
 }
 
 function normalizePdGqaLayout(layout: KVCacheLayoutName | null, requireHnd: boolean): KVCacheLayoutName | null {
@@ -331,23 +348,28 @@ export function resolveEffectivePdPrefillInputs(args: {
     return { pMainFormat: requestedPMain, pIndexerFormat: requestedPIndexer, pLayout: requestedPLayout }
   }
   const dHiSparse = sideModes.supportsHiSparse && pdConfig.dHiSparse
-  let pMainFormat = requestedPMain
+  let pMainFormat = sanitizeModeMainFormat(sideModes.pMode, requestedPMain, pdConfig.pParallel.dcpSize)
   if (dHiSparse) {
+    const dDisabled = resolveModeMainFormatDisabled(sideModes.dMode, pdConfig.dParallel.dcpSize)
     const dMainOpts = getModeMainKvFormats(sideModes.dMode)
-    const allowedPMain: MainKvFormat[] = dMainOpts.length === 0 ? ['c8'] : dMainOpts.map(o => o.id)
+    const allowedPMain: MainKvFormat[] =
+      dMainOpts.length === 0 ? ['c8'] : dMainOpts.map(o => o.id).filter(id => !dDisabled[id])
     if (!pMainFormat || !allowedPMain.includes(pMainFormat)) {
       pMainFormat = allowedPMain.includes('c8') ? 'c8' : (allowedPMain[0] ?? null)
     }
   }
 
   let pIndexerFormat = requestedPIndexer
+  const pDcpIdxDisabled = resolveDcpIndexerFormatDisabled(sideModes.pMode, pdConfig.pParallel.dcpSize)
   const dIdxOpts = getModeIndexerFormats(sideModes.dMode)
-  if (dIdxOpts.length > 0 && pIndexerFormat && !dIdxOpts.some(o => o.id === pIndexerFormat)) {
+  if (pIndexerFormat && pDcpIdxDisabled[pIndexerFormat]) {
+    pIndexerFormat = 'fp8_fp32'
+  } else if (dIdxOpts.length > 0 && pIndexerFormat && !dIdxOpts.some(o => o.id === pIndexerFormat)) {
     pIndexerFormat = dIdxOpts[0].id
   }
 
   const isGqaNonNz = sideModes.pMode === 'paged' && pMainFormat !== 'int8_c8' && pMainFormat !== 'c8_mxfp'
-  const requireHnd = isGqaNonNz && (pdConfig.pTpSize > 1 || pdConfig.dTpSize > 1)
+  const requireHnd = isGqaNonNz && (pdConfig.pParallel.tpSize > 1 || pdConfig.dParallel.tpSize > 1)
   const pLayout = requireHnd ? normalizePdGqaLayout(requestedPLayout, true) : requestedPLayout
 
   return { pMainFormat, pIndexerFormat, pLayout }
@@ -380,7 +402,7 @@ export function resolveEffectivePdDecodeInputs(args: {
   const isGqaNonNz = sideModes.pMode === 'paged' && pSnap.mainKvFormat !== 'int8_c8' && pSnap.mainKvFormat !== 'c8_mxfp'
   let dLayout = requestedDLayout
   if (isGqaNonNz) {
-    if (pdConfig.pTpSize > 1 || pdConfig.dTpSize > 1) {
+    if (pdConfig.pParallel.tpSize > 1 || pdConfig.dParallel.tpSize > 1) {
       dLayout = normalizePdGqaLayout(requestedDLayout ?? 'BLHNC', true)
     } else if (pActiveLayout) {
       dLayout = alignLayoutInnerOrder(requestedDLayout, pActiveLayout)
@@ -415,8 +437,13 @@ function evaluateGqaPdChannelsAndErrors(args: {
     })
   }
 
-  const pHeadsPerRank = Math.max(1, Math.floor(pSnap.gqaKvHeads / pdConfig.pTpSize))
-  const dHeadsPerRank = Math.max(1, Math.floor(dSnap.gqaKvHeads / pdConfig.dTpSize))
+  const pTp = pdConfig.pParallel.tpSize
+  const dTp = pdConfig.dParallel.tpSize
+  const pPp = pdConfig.pParallel.ppSize
+  const dPp = pdConfig.dParallel.ppSize
+  const ppTag = pPp !== dPp ? `，PP=${pPp}→${dPp} 跨 Stage 层映射` : ''
+  const pHeadsPerRank = pSnap.workerSlice.localKvHeads
+  const dHeadsPerRank = dSnap.workerSlice.localKvHeads
 
   if (isPaNz) {
     const isInt8 = pSnap.mainKvFormat === 'int8_c8'
@@ -425,8 +452,9 @@ function evaluateGqaPdChannelsAndErrors(args: {
       label: isInt8 ? 'GQA PA_NZ (K, K_descale, V)' : 'GQA PA_NZ (K, K_scale, V, V_scale)',
       pathTag: `Mooncake D2D ${opVerb} 按头切段`,
       detail:
-        `Mooncake 桥接 ${pLayout} → ${dLayout}，内层 5D/6D 固定 H 外层按 tp_size=${pdConfig.pTpSize}(${pHeadsPerRank}头/rank) → tp_size=${pdConfig.dTpSize}(${dHeadsPerRank}头/rank) 切头` +
-        (isInt8 ? '，K_descale 锁 HND' : ''),
+        `Mooncake 桥接 ${pLayout} → ${dLayout}，内层 5D/6D 固定 H 外层按 tp_size=${pTp}(${pHeadsPerRank}头/rank) → tp_size=${dTp}(${dHeadsPerRank}头/rank) 切头` +
+        (isInt8 ? '，K_descale 锁 HND' : '') +
+        ppTag,
       tip:
         'mooncake/base_worker.py::_get_transfer_block_layout (len(shape) > 3)：\n' +
         `外层 ${pLayout} ↔ ${dLayout} 由 Mooncake 按 block_stride 映射，内层 PA_NZ 首维固定 num_kv_heads，直接按 head_len 切段`,
@@ -435,17 +463,17 @@ function evaluateGqaPdChannelsAndErrors(args: {
     return {
       channels,
       errors,
-      headline: `PA_NZ: ${pLayout} (tp_size=${pdConfig.pTpSize}) → ${dLayout} (tp_size=${pdConfig.dTpSize})`,
+      headline: `PA_NZ: ${pLayout} (tp_size=${pTp}) → ${dLayout} (tp_size=${dTp})`,
     }
   }
 
   const pNhd = pAnatomy.activeLayout.innerOrderTag === 'NHD'
   const dNhd = dAnatomy.activeLayout.innerOrderTag === 'NHD'
-  if ((pNhd || dNhd) && (pdConfig.pTpSize !== 1 || pdConfig.dTpSize !== 1)) {
+  if ((pNhd || dNhd) && (pTp !== 1 || dTp !== 1)) {
     errors.push({
       id: 'pd-nhd-tp-error',
       errorTitle: 'ValueError: Multi-head NHD requires P/D TP=1; unequal TP requires HND pages',
-      detail: `当前 P tp_size=${pdConfig.pTpSize} (${pLayout}), D tp_size=${pdConfig.dTpSize} (${dLayout})，跨 TP 切头必须用 HND`,
+      detail: `当前 P tp_size=${pTp} (${pLayout}), D tp_size=${dTp} (${dLayout})，跨 TP 切头必须用 HND`,
       sourceRef: 'mooncake/base_worker.py::_validate_nhd_tp',
       fixLabel: '切两端为 HND',
       fixAction: { kind: 'both_hnd' },
@@ -461,15 +489,15 @@ function evaluateGqaPdChannelsAndErrors(args: {
     })
   }
 
-  const isWholeNhd = pdConfig.pTpSize === 1 && pdConfig.dTpSize === 1 && pNhd && dNhd
+  const isWholeNhd = pTp === 1 && dTp === 1 && pNhd && dNhd
   const sameOuter = pLayout === dLayout
   channels.push({
     id: 'gqa-dense-d2d',
     label: isWholeNhd ? 'GQA KV (NHD)' : 'GQA KV (HND)',
     pathTag: isWholeNhd ? `Mooncake D2D ${opVerb} 整页直传` : `Mooncake D2D ${opVerb} 按头切段`,
     detail: isWholeNhd
-      ? `无格式/切头转换；Mooncake ${sameOuter ? '同布局直传' : `按 block_stride 映射 ${pLayout} → ${dLayout}`}`
-      : `Mooncake (_get_head_interval) 桥接 ${pLayout} → ${dLayout}，tp_size=${pdConfig.pTpSize}(${pHeadsPerRank}头/rank) → tp_size=${pdConfig.dTpSize}(${dHeadsPerRank}头/rank)`,
+      ? `无格式/切头转换；Mooncake ${sameOuter ? '同布局直传' : `按 block_stride 映射 ${pLayout} → ${dLayout}`}${ppTag}`
+      : `Mooncake (_get_head_interval) 桥接 ${pLayout} → ${dLayout}，tp_size=${pTp}(${pHeadsPerRank}头/rank) → tp_size=${dTp}(${dHeadsPerRank}头/rank)${ppTag}`,
     tip:
       'mooncake/pull_worker.py::_get_head_interval：\n' +
       (isWholeNhd
@@ -481,25 +509,54 @@ function evaluateGqaPdChannelsAndErrors(args: {
   return {
     channels,
     errors,
-    headline: `GQA: ${pLayout} (tp_size=${pdConfig.pTpSize}) → ${dLayout} (tp_size=${pdConfig.dTpSize})`,
+    headline: `GQA: ${pLayout} (tp_size=${pTp}) → ${dLayout} (tp_size=${dTp})`,
   }
 }
 
-function evaluateMlaHisparseChannels(args: {
-  pSnap: KvManagerSnapshot
+function buildHisparseIndexerChannel(args: {
   pAnatomy: MemoryAnatomyView
-  dSnap: KvManagerSnapshot
   dAnatomy: MemoryAnatomyView
   sideModes: PdSideModes
   pdConfig: PdConfig
-}): { channels: PdTransferChannel[]; errors: PdGuardError[]; headline: string } {
-  const { pSnap, pAnatomy, dSnap, dAnatomy, sideModes, pdConfig } = args
-  const channels: PdTransferChannel[] = []
-  const errors: PdGuardError[] = []
-  const opVerb = pdConfig.transferMode === 'push' ? 'WRITE' : 'READ'
+  opVerb: string
+}): PdTransferChannel {
+  const { pAnatomy, dAnatomy, sideModes, pdConfig, opVerb } = args
   const pLayout = pAnatomy.activeLayout.name
   const dLayout = dAnatomy.activeLayout.name
+  const pDcp = pdConfig.pParallel.dcpSize
+  const dDcp = pdConfig.dParallel.dcpSize
+  const pPp = pdConfig.pParallel.ppSize
+  const dPp = pdConfig.dParallel.ppSize
+  const idxTransforms: string[] = []
+  if (pLayout !== dLayout) idxTransforms.push(`${pLayout} → ${dLayout} 步长映射`)
+  if (pDcp > 1) {
+    idxTransforms.push(
+      sideModes.dcpIndexerMode === 'replicated'
+        ? `remote_scale=${pDcp} → local_scale=${dDcp}`
+        : `汇聚 dcp_size=${pDcp}`,
+    )
+  }
+  if (pPp !== dPp) idxTransforms.push(`PP=${pPp}→${dPp} 跨 Stage 映射`)
+  const pIdxSplit = pAnatomy.specViews.find(v => v.id.includes('indexer') || v.id === 'flash-kpool')?.contiguousComponents
+  if (pIdxSplit) idxTransforms.push('双描述符分平面 → 页内合装')
 
+  return {
+    id: 'hisparse-idx-d2d',
+    label: 'Indexer → D 端 HBM',
+    pathTag: `Mooncake D2D ${opVerb}`,
+    detail:
+      idxTransforms.length > 0
+        ? `无 dtype 转换；Mooncake 负责 ${idxTransforms.join('，')}`
+        : '无格式转换；Mooncake 1:1 裸传至 D 端 HBM',
+    tip:
+      `hisparse_pd.py::_physical_indexer_pages & base_worker.py:741\n` +
+      `P stride=${formatByteSize(pAnatomy.layoutBlockStrideBytes)} ↔ D BLHNC stride=${formatByteSize(dAnatomy.layoutBlockStrideBytes)}`,
+    tone: 'd2d',
+  }
+}
+
+function collectHisparseErrors(pSnap: KvManagerSnapshot, dSnap: KvManagerSnapshot): PdGuardError[] {
+  const errors: PdGuardError[] = []
   if (pSnap.mainKvFormat !== dSnap.mainKvFormat) {
     errors.push({
       id: 'pd-hisparse-format-mismatch',
@@ -520,23 +577,44 @@ function evaluateMlaHisparseChannels(args: {
       fixAction: { kind: 'sync_indexer_format' },
     })
   }
+  return errors
+}
 
+function evaluateMlaHisparseChannels(args: {
+  pSnap: KvManagerSnapshot
+  pAnatomy: MemoryAnatomyView
+  dSnap: KvManagerSnapshot
+  dAnatomy: MemoryAnatomyView
+  sideModes: PdSideModes
+  pdConfig: PdConfig
+}): { channels: PdTransferChannel[]; errors: PdGuardError[]; headline: string } {
+  const { pSnap, pAnatomy, dSnap, dAnatomy, sideModes, pdConfig } = args
+  const channels: PdTransferChannel[] = []
+  const errors = collectHisparseErrors(pSnap, dSnap)
+  const opVerb = pdConfig.transferMode === 'push' ? 'WRITE' : 'READ'
+  const pLayout = pAnatomy.activeLayout.name
+  const dLayout = dAnatomy.activeLayout.name
   const isComponentMajorP = pSnap.mainKvFormat === 'bf16' || pSnap.mainKvFormat === 'hif8'
   const hasKda = dSnap.deviceColumns.some(c => c.id.startsWith('kda-state'))
   const hasCompress = sideModes.pMode === 'glm53_flash'
-  const derivedNeedTruncate = hasCompress || hasKda
-  const dcpPart = pdConfig.pDcpSize > 1 ? `汇聚 dcp_size=${pdConfig.pDcpSize}` : '直写'
-  const truncateReason = derivedNeedTruncate
-    ? `need_truncate=True（由 ${hasCompress && hasKda ? 'compress_ratios + MambaSpec' : hasCompress ? 'compress_ratios' : 'MambaSpec'} 内部推导，mooncake_connector.py:1813）`
-    : 'need_truncate=False（无 MambaSpec / compress_ratios；Host 内部置 include_last_prompt_token=True 保证尾块必传）'
+  const pDcp = pdConfig.pParallel.dcpSize
+  const dDcp = pdConfig.dParallel.dcpSize
+  const pPp = pdConfig.pParallel.ppSize
+  const dPp = pdConfig.dParallel.ppSize
+  const dcpPart = pDcp > 1 ? (dDcp > 1 && dDcp !== pDcp ? `重分片 dcp_size=${pDcp}→${dDcp}` : `汇聚 dcp_size=${pDcp}`) : '直写'
+  const ppTag = pPp !== dPp ? `，PP=${pPp}→${dPp} 跨 Stage 映射` : ''
+  const truncateReason =
+    hasCompress || hasKda
+      ? `need_truncate=True（由 ${hasCompress && hasKda ? 'compress_ratios + MambaSpec' : hasCompress ? 'compress_ratios' : 'MambaSpec'} 内部推导，mooncake_connector.py:1813）`
+      : 'need_truncate=False（无 MambaSpec / compress_ratios；Host 内部置 include_last_prompt_token=True 保证尾块必传）'
 
   channels.push({
     id: 'hisparse-main-d2h',
     label: 'Main MLA → D 端 Host DRAM',
     pathTag: isComponentMajorP ? `Mooncake D2H ${opVerb} + HiSparse CPU 重排` : `Mooncake D2H ${opVerb}`,
     detail: isComponentMajorP
-      ? `Mooncake ${dcpPart} ${pLayout} → Host LBNHC（TP rank 0 导入）；HiSparse (_reorder_host_pages) CPU 重排 [NoPE|RoPE] → 逐 token`
-      : `无 dtype/重排转换；Mooncake ${dcpPart} ${pLayout} → Host LBNHC（TP rank 0 导入）`,
+      ? `Mooncake ${dcpPart} ${pLayout} → Host LBNHC（TP rank 0 导入${ppTag}）；HiSparse (_reorder_host_pages) CPU 重排 [NoPE|RoPE] → 逐 token`
+      : `无 dtype/重排转换；Mooncake ${dcpPart} ${pLayout} → Host LBNHC（TP rank 0 导入${ppTag}）`,
     tip:
       'hisparse_pd.py::_HiSparsePullThread / _reorder_host_pages\n' +
       'hisparse_shared_host_pool=True（MemFabric PD 由 uses_shared_memfabric_host_pool 自动推导，仅 TP rank 0 导入）\n' +
@@ -544,31 +622,7 @@ function evaluateMlaHisparseChannels(args: {
     tone: 'd2h',
   })
 
-  const idxTransforms: string[] = []
-  if (pLayout !== dLayout) idxTransforms.push(`${pLayout} → ${dLayout} 步长映射`)
-  if (pdConfig.pDcpSize > 1) {
-    idxTransforms.push(
-      sideModes.dcpIndexerMode === 'replicated'
-        ? `remote_scale=${pdConfig.pDcpSize} → local_scale=1`
-        : `汇聚 dcp_size=${pdConfig.pDcpSize}`,
-    )
-  }
-  const pIdxSplit = pAnatomy.specViews.find(v => v.id.includes('indexer') || v.id === 'flash-kpool')?.contiguousComponents
-  if (pIdxSplit) idxTransforms.push('双描述符分平面 → 页内合装')
-
-  channels.push({
-    id: 'hisparse-idx-d2d',
-    label: 'Indexer → D 端 HBM',
-    pathTag: `Mooncake D2D ${opVerb}`,
-    detail:
-      idxTransforms.length > 0
-        ? `无 dtype 转换；Mooncake 负责 ${idxTransforms.join('，')}`
-        : '无格式转换；Mooncake 1:1 裸传至 D 端 HBM',
-    tip:
-      `hisparse_pd.py::_physical_indexer_pages & base_worker.py:741\n` +
-      `P stride=${formatByteSize(pAnatomy.layoutBlockStrideBytes)} ↔ D BLHNC stride=${formatByteSize(dAnatomy.layoutBlockStrideBytes)}`,
-    tone: 'd2d',
-  })
+  channels.push(buildHisparseIndexerChannel({ pAnatomy, dAnatomy, sideModes, pdConfig, opVerb }))
 
   channels.push({
     id: 'hisparse-res-hot',
@@ -579,7 +633,7 @@ function evaluateMlaHisparseChannels(args: {
     tone: 'local',
   })
 
-  if (dSnap.deviceColumns.some(c => c.id.startsWith('kda-state'))) {
+  if (hasKda) {
     channels.push({
       id: 'hisparse-kda-d2d',
       label: 'KDA 状态 → D 端 HBM',
@@ -593,7 +647,7 @@ function evaluateMlaHisparseChannels(args: {
   return {
     channels,
     errors,
-    headline: `P ${pLayout}${pdConfig.pDcpSize > 1 ? ` (dcp_size=${pdConfig.pDcpSize})` : ''} → D HiSparse (Host LBNHC + HBM ${dLayout})`,
+    headline: `P ${pLayout}${pDcp > 1 ? ` (dcp_size=${pDcp})` : ''} → D HiSparse (Host LBNHC + HBM ${dLayout})`,
   }
 }
 
@@ -683,7 +737,13 @@ function evaluateMlaStandardPdChannels(args: {
     })
   } else {
     const ops: string[] = []
-    if (pdConfig.pDcpSize > 1) ops.push(`汇聚 dcp_size=${pdConfig.pDcpSize}`)
+    const pDcp = pdConfig.pParallel.dcpSize
+    const dDcp = pdConfig.dParallel.dcpSize
+    const pPp = pdConfig.pParallel.ppSize
+    const dPp = pdConfig.dParallel.ppSize
+    if (pDcp !== dDcp) ops.push(`重分片 dcp_size=${pDcp}→${dDcp}`)
+    else if (pDcp > 1) ops.push(`对等 dcp_size=${pDcp} 直传`)
+    if (pPp !== dPp) ops.push(`PP=${pPp}→${dPp} 跨 Stage 层映射`)
     if (pLayout !== dLayout) ops.push(`${pLayout} → ${dLayout} 步长映射`)
     channels.push({
       id: 'mla-raw-d2d',
@@ -791,10 +851,11 @@ export function buildPdTransferBridge(args: {
         fromAnchor: `p-slab-${pairedPBlockId}`,
         toAnchor: `d-host-${pairedDHostId}`,
         fromSide: 'right',
-        toSide: 'right',
+        toSide: 'left',
         label: `Mooncake D2H`,
         color: '#1a5b94',
-        curveStyle: 'col3_right_arc',
+        curveStyle: 'cross_col',
+        labelDy: -14,
       })
     }
     if (pairedDBlockId !== null) {
@@ -809,11 +870,12 @@ export function buildPdTransferBridge(args: {
         id: `pd-arrow-hbm-${pairedPBlockId}-${pairedDBlockId}`,
         fromAnchor: `p-slab-${pairedPBlockId}`,
         toAnchor: `slab-${pairedDBlockId}`,
-        fromSide: 'left',
+        fromSide: 'right',
         toSide: 'left',
         label: targetLabel,
         color: first?.tone === 'transform' ? '#b26219' : '#2d62c6',
-        curveStyle: 'col3_left_arc',
+        curveStyle: 'cross_col',
+        labelDy: pairedDHostId !== null ? 14 : 0,
       })
     }
   }

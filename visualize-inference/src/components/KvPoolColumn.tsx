@@ -11,13 +11,13 @@ import {
   type MainKvFormat,
 } from '../features/kvManagerModel.ts'
 import type { MemoryAnatomyView } from '../features/kvMemoryAnatomy.ts'
-import {
-  getDcpRankForLogicalBlock,
-  type PdBridgeSummary,
-  type PdConfig,
-  type PdFixAction,
-  type PdInspectedSide,
-  type PdUiConstraints,
+import type { KvParallelRankCursor, KvWorkerSliceView } from '../features/kvParallelism.ts'
+import type {
+  PdBridgeSummary,
+  PdConfig,
+  PdFixAction,
+  PdInspectedSide,
+  PdUiConstraints,
 } from '../features/kvPdBridge.ts'
 import type { WalkthroughBlockBadge, WalkthroughFrame } from '../features/kvWalkthrough.ts'
 import { FormulaTip } from './FormulaTip.tsx'
@@ -48,13 +48,13 @@ interface PoolPanelProps {
   anchorPrefix?: string
   hostAnchorPrefix?: string
   hostSubNote?: string | null
-  dcpSize?: number
   pairedPhysId?: number | null
   pairedHostId?: number | null
   showFreeQueue?: boolean
   disabledLayouts?: Partial<Record<KVCacheLayoutName, string>>
   disabledMainFormats?: Partial<Record<MainKvFormat, string>>
   disabledIndexerFormats?: Partial<Record<IndexerKvFormat, string>>
+  onSelectRankCursor?: (patch: Partial<KvParallelRankCursor>) => void
   onSelectLayout: (layout: KVCacheLayoutName) => void
   onSelectMainKvFormat: (fmt: MainKvFormat) => void
   onSelectIndexerFormat?: (fmt: IndexerKvFormat) => void
@@ -94,6 +94,8 @@ interface KvPdPoolColumnProps {
   onSelectDIndexerFormat: (fmt: IndexerKvFormat) => void
   onSelectDPacking: (packing: ComponentPackingId) => void
   onSelectDSpec: (specId: string) => void
+  onSelectPRankCursor?: (patch: Partial<KvParallelRankCursor>) => void
+  onSelectDRankCursor?: (patch: Partial<KvParallelRankCursor>) => void
   onApplyConstraintFix: (patch: KvConstraintFixPatch) => void
   onPickSideBlock: (side: PdInspectedSide, blockId: number) => void
   onPickDHost: (blockId: number | null) => void
@@ -132,27 +134,6 @@ function getRefClassName(state: PhysBlk['state']): string {
   if (state === 'shared') return styles.refShared
   if (state === 'active') return styles.refOne
   return styles.refZero
-}
-
-function buildPhysDcpRankMap(snap: KvManagerSnapshot, dcpSize: number): Map<number, number> {
-  const map = new Map<number, number>()
-  if (dcpSize <= 1) return map
-  const primaryId = snap.deviceColumns.find(c => !c.isTailGroup)?.id
-  if (primaryId) {
-    for (const req of snap.requests) {
-      for (const entry of req.tables[primaryId] ?? []) {
-        if (entry.physicalBlockId >= 0 && !map.has(entry.physicalBlockId)) {
-          map.set(entry.physicalBlockId, getDcpRankForLogicalBlock(entry.logicalIndex, dcpSize))
-        }
-      }
-    }
-  }
-  for (const blk of snap.physicalBlocks) {
-    if ((blk.state === 'active' || blk.state === 'shared') && !map.has(blk.blockId)) {
-      map.set(blk.blockId, Math.max(0, blk.blockId - 1) % dcpSize)
-    }
-  }
-  return map
 }
 
 function HostPoolCell({
@@ -224,7 +205,7 @@ function HostPoolSection({
   return (
     <div className={styles.poolBoxHost}>
       <div className={styles.poolHeader}>
-        <strong>Host DRAM 源池</strong>
+        <strong>Host DRAM 源池（HiSparseHostManager，独立 Host ID）</strong>
         <FormulaTip tip={snap.hostFormula ? `${snap.hostFormula}\n${snap.hostFormulaTooltip ?? ''}`.trim() : null}>
           <span>host_bytes_per_block={formatByteSize(hostCol.payloadBytes)}</span>
         </FormulaTip>
@@ -261,7 +242,6 @@ function SplitPlaneCell({
   blockBytes,
   wtBadge,
   anchorPrefix,
-  dcpRank,
   hit,
   paired,
   dim,
@@ -275,7 +255,6 @@ function SplitPlaneCell({
   blockBytes: number
   wtBadge: WalkthroughFrame['blockBadges'][number] | undefined
   anchorPrefix: string
-  dcpRank: number | null
   hit: boolean
   paired: boolean
   dim: boolean
@@ -309,7 +288,6 @@ function SplitPlaneCell({
     >
       {wtBadge && <em className={`${styles.physWtRibbon} ${styles[`wtBg_${wtBadge.tone}`]}`}>{wtBadge.label}</em>}
       <b>Block #{blk.blockId}</b>
-      {planeIdx === 0 && dcpRank !== null && <span className={styles.dcpPill}>dcp_rank={dcpRank}</span>}
       <span className={`${styles.physRef} ${getRefClassName(blk.state)}`}>{refLabel}</span>
     </div>
   )
@@ -322,7 +300,6 @@ function UnifiedPoolCell({
   groupLabel,
   wtBadge,
   anchorPrefix,
-  dcpRank,
   hit,
   paired,
   dim,
@@ -334,7 +311,6 @@ function UnifiedPoolCell({
   groupLabel: string
   wtBadge: WalkthroughFrame['blockBadges'][number] | undefined
   anchorPrefix: string
-  dcpRank: number | null
   hit: boolean
   paired: boolean
   dim: boolean
@@ -368,7 +344,6 @@ function UnifiedPoolCell({
       <span className={styles.physGroup} style={{ color: blk.groupId ? gColor : '#94a3b8' }}>
         {groupLabel}
       </span>
-      {dcpRank !== null && <span className={styles.dcpPill}>dcp_rank={dcpRank}</span>}
       {hasPacked && (
         <div className={styles.physPackedSlots}>
           {blk.packedPages!.slice(0, 2).map(p => (
@@ -527,6 +502,120 @@ function KvConstraintsStrip({
   )
 }
 
+function CpuBlockPoolLedgerBox({
+  snap,
+  memoryAnatomy,
+  effectiveSelectedPhysId,
+  walkthroughFrame,
+  activeBlockBadges,
+  showFreeQueue,
+  onPickPhys,
+}: {
+  snap: KvManagerSnapshot
+  memoryAnatomy: MemoryAnatomyView
+  effectiveSelectedPhysId: number | null
+  walkthroughFrame?: WalkthroughFrame
+  activeBlockBadges?: Record<number, WalkthroughBlockBadge>
+  showFreeQueue: boolean
+  onPickPhys: (id: number | null) => void
+}) {
+  const { worldSize } = snap.workerSlice
+  const numBlocks = snap.physicalBlocks.length
+  return (
+    <div className={styles.poolBoxCpu} aria-label="EngineCore CPU 逻辑账本 BlockPool">
+      <div className={styles.poolHeader}>
+        <strong>EngineCore (CPU) 逻辑账本：BlockPool</strong>
+        <FormulaTip
+          tip={
+            'vllm/v1/core/kv_cache_planning.py:1290-1317 & block_pool.py:216：\n' +
+            'scheduler_kv_cache_config.kv_cache_tensors = []（CPU 调度器不存任何 KV 字节载荷）；\n' +
+            'num_blocks = min_stage(stage_memory // stage_bytes_per_block)，仅维护 KVCacheBlock(block_id, ref_cnt, block_hash) 与双向链表 FreeKVCacheBlockQueue'
+          }
+        >
+          <span>num_blocks={numBlocks}, 0 B 载荷</span>
+        </FormulaTip>
+      </div>
+      <div className={styles.cpuLedgerNote}>
+        {worldSize > 1
+          ? `全组仅 1 份整数账本，向 ${worldSize} 张 NPU 锁步广播同号 block_id（跨卡零共享物理 HBM；Null Block #0 永久出队）`
+          : '仅维护 block_id / ref_cnt / SHA-256 Hash 指针账本（Null Block #0 永久出队，不进 FreeQueue）'}
+      </div>
+      {showFreeQueue && walkthroughFrame && (
+        <FreeQueueInline
+          anatomy={memoryAnatomy}
+          selectedPhysId={effectiveSelectedPhysId}
+          walkthroughFrame={
+            activeBlockBadges ? { ...walkthroughFrame, blockBadges: activeBlockBadges } : walkthroughFrame
+          }
+          onSelectPhys={id => onPickPhys(id)}
+        />
+      )}
+    </div>
+  )
+}
+
+function WorkerRankStrip({
+  slice,
+  onSelectCursor,
+}: {
+  slice: KvWorkerSliceView
+  onSelectCursor?: (patch: Partial<KvParallelRankCursor>) => void
+}) {
+  const { parallel, cursor, worldSize, globalRank, dcpRank, axisCutSummary } = slice
+  if (worldSize <= 1 && parallel.dcpSize <= 1) return null
+
+  const renderRankPills = (label: string, count: number, activeRank: number, onPick: (r: number) => void) => {
+    if (count <= 1) return null
+    return (
+      <div className={styles.rankAxis}>
+        <span className={styles.rankAxisLabel}>{label}</span>
+        <div className={styles.layoutPills} role="radiogroup" aria-label={`选择 ${label}`}>
+          {Array.from({ length: count }, (_, r) => (
+            <button
+              key={r}
+              type="button"
+              role="radio"
+              aria-checked={activeRank === r}
+              className={`${styles.layoutBtn}${activeRank === r ? ` ${styles.layoutBtnActive}` : ''}`}
+              onClick={() => onPick(r)}
+            >
+              {r}
+            </button>
+          ))}
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div className={styles.workerStrip} aria-label="切换观察的单张 NPU Worker 独立物理池">
+      <div className={styles.workerStripTop}>
+        <FormulaTip
+          tip={
+            `global_rank = pp_rank × (pcp_size × tp_size) + pcp_rank × tp_size + tp_rank = ${globalRank}（parallel_state.py:2316）；\n` +
+            `每张 NPU 各自 torch.empty 独立分配本地 HBM kv_caches[0..num_blocks-1]，用同一套 block_id 寻址本卡切片`
+          }
+        >
+          <span className={styles.workerBadge}>
+            当前检视：Worker #{globalRank} / {worldSize} 本地独立 HBM
+          </span>
+        </FormulaTip>
+        <div className={styles.workerRankSelectors}>
+          {renderRankPills('pp_rank', parallel.ppSize, cursor.ppRank, ppRank => onSelectCursor?.({ ppRank }))}
+          {renderRankPills('pcp_rank', parallel.pcpSize, cursor.pcpRank, pcpRank => onSelectCursor?.({ pcpRank }))}
+          {renderRankPills('tp_rank', parallel.tpSize, cursor.tpRank, tpRank => onSelectCursor?.({ tpRank }))}
+          {parallel.dcpSize > 1 && (
+            <span className={styles.dcpRankTag} title="由 (pcp_rank, tp_rank) 推导的当前 Worker dcp_rank">
+              dcp_rank={dcpRank}
+            </span>
+          )}
+        </div>
+      </div>
+      <div className={styles.workerCutLine}>{axisCutSummary}</div>
+    </div>
+  )
+}
+
 function PoolControlStrips({
   mode,
   snap,
@@ -652,7 +741,6 @@ function SplitPoolPlanes({
   memoryAnatomy,
   blockBadges,
   anchorPrefix,
-  dcpRankMap,
   selectedPhysId,
   pairedPhysId,
   selectedGroupId,
@@ -663,7 +751,6 @@ function SplitPoolPlanes({
   memoryAnatomy: MemoryAnatomyView
   blockBadges?: Record<number, WalkthroughBlockBadge>
   anchorPrefix: string
-  dcpRankMap: Map<number, number>
   selectedPhysId: number | null
   pairedPhysId: number | null
   selectedGroupId: string | null
@@ -712,7 +799,6 @@ function SplitPoolPlanes({
                   blockBytes={blockBytes}
                   wtBadge={pIdx === 0 ? blockBadges?.[blk.blockId] : undefined}
                   anchorPrefix={anchorPrefix}
-                  dcpRank={dcpRankMap.get(blk.blockId) ?? null}
                   hit={hit}
                   paired={paired}
                   dim={hasSelection && !hit}
@@ -725,6 +811,27 @@ function SplitPoolPlanes({
       ))}
     </div>
   )
+}
+
+function resolveDefaultHostSubNote(snap: KvManagerSnapshot): string | null {
+  if (!snap.hostColumn) return null
+  if (snap.workerSlice.parallel.pcpSize > 1) {
+    return `固定 LBNHC, hisparse_shared_host_pool=False（PCP=${snap.workerSlice.parallel.pcpSize}>1 时每张 Worker 私有独立 Host 池，PCPHiSparseConnector AllGather 同步，hisparse/pcp.py:72）`
+  }
+  if (snap.workerSlice.parallel.tpSize > 1) {
+    return '固定 LBNHC, 默认每卡私有 pinned Host 池（仅显式配置 MemFabric 时跨 TP 物理共享 1 份 Host SHM，host_pool.py:403）'
+  }
+  return '固定 LBNHC, 单卡私有 pinned Host DRAM 源池（与设备 HBM 拥有相互独立的 Block ID 空间）'
+}
+
+function resolveHbmPoolTitle(snap: KvManagerSnapshot, isBlockOuter: boolean): string {
+  const outerTag = isBlockOuter ? 'B 外层，1 Slab 跨本卡全层' : 'L 外层，每层独立连续块'
+  if (snap.workerSlice.worldSize > 1 || snap.workerSlice.parallel.dcpSize > 1) {
+    return `Worker #${snap.workerSlice.globalRank} 本地独立 HBM：kv_caches（${outerTag}）`
+  }
+  return isBlockOuter
+    ? 'NPU 本地 HBM：kv_caches（B 外层，1 Slab 跨全层）'
+    : 'NPU 本地 HBM：kv_caches（L 外层，每层独立连续块）'
 }
 
 function PoolInstancePanel({
@@ -748,13 +855,13 @@ function PoolInstancePanel({
   anchorPrefix = '',
   hostAnchorPrefix = '',
   hostSubNote = null,
-  dcpSize = 1,
   pairedPhysId = null,
   pairedHostId = null,
   showFreeQueue = true,
   disabledLayouts,
   disabledMainFormats,
   disabledIndexerFormats,
+  onSelectRankCursor,
   onSelectLayout,
   onSelectMainKvFormat,
   onSelectIndexerFormat,
@@ -766,12 +873,14 @@ function PoolInstancePanel({
 }: PoolPanelProps) {
   const isBlockOuter = memoryAnatomy.activeLayout.isBlockOutermost
   const activeBlockBadges = blockBadges ?? walkthroughFrame?.blockBadges
-  const dcpRankMap = buildPhysDcpRankMap(snap, dcpSize)
   const scopeKey = `${mode}-${mainKvFormat}-${indexerFormat ?? ''}-${memoryAnatomy.activeLayout.name}-${
     memoryAnatomy.activeSpecView?.activePacking ?? ''
   }`
   const [rejected, setRejected] = useState<{ scopeKey: string; label: string; reason: string } | null>(null)
   const visibleRejected = rejected && rejected.scopeKey === scopeKey ? rejected : null
+
+  const effectiveHostSubNote = hostSubNote ?? resolveDefaultHostSubNote(snap)
+  const hbmTitle = resolveHbmPoolTitle(snap, isBlockOuter)
 
   const body = (
     <>
@@ -784,6 +893,16 @@ function PoolInstancePanel({
         </div>
       )}
 
+      <CpuBlockPoolLedgerBox
+        snap={snap}
+        memoryAnatomy={memoryAnatomy}
+        effectiveSelectedPhysId={effectiveSelectedPhysId}
+        walkthroughFrame={walkthroughFrame}
+        activeBlockBadges={activeBlockBadges}
+        showFreeQueue={showFreeQueue}
+        onPickPhys={onPickPhys}
+      />
+
       <HostPoolSection
         snap={snap}
         selectedHostId={selectedHostId}
@@ -791,16 +910,14 @@ function PoolInstancePanel({
         pairedHostId={pairedHostId}
         hasSelection={hasSelection}
         hostAnchorPrefix={hostAnchorPrefix}
-        hostSubNote={hostSubNote}
+        hostSubNote={effectiveHostSubNote}
         hostBadges={hostBadges}
         onPickHost={onPickHost}
       />
 
       <div className={styles.poolBoxHbm}>
         <div className={styles.poolHeader}>
-          <strong>
-            {isBlockOuter ? 'HBM 统一 BlockPool（B 外层，1 Slab 跨全层）' : 'HBM BlockPool（L 外层，每层独立连续块）'}
-          </strong>
+          <strong>{hbmTitle}</strong>
           <FormulaTip tip={`${snap.strideFormulaSymbolic}\n${snap.strideFormulaNumeric}`}>
             <span>
               {isBlockOuter
@@ -809,6 +926,8 @@ function PoolInstancePanel({
             </span>
           </FormulaTip>
         </div>
+
+        <WorkerRankStrip slice={snap.workerSlice} onSelectCursor={onSelectRankCursor} />
 
         <PoolControlStrips
           mode={mode}
@@ -867,10 +986,16 @@ function PoolInstancePanel({
               })
             ) : (
               <>
-                <span className={styles.layerDeckTabActive}>Layer 0</span>
-                <span className={styles.layerDeckTab}>Layer 1</span>
-                <span className={styles.layerDeckTab}>···</span>
-                <span className={styles.layerDeckTab}>Layer {Math.max(1, memoryAnatomy.layoutLayerCount - 1)}</span>
+                <span className={styles.layerDeckTabActive}>Layer {memoryAnatomy.stageLayerStart}</span>
+                {memoryAnatomy.layoutLayerCount > 1 && (
+                  <span className={styles.layerDeckTab}>Layer {memoryAnatomy.stageLayerStart + 1}</span>
+                )}
+                {memoryAnatomy.layoutLayerCount > 2 && <span className={styles.layerDeckTab}>···</span>}
+                {memoryAnatomy.layoutLayerCount > 2 && (
+                  <span className={styles.layerDeckTab}>
+                    Layer {memoryAnatomy.stageLayerStart + memoryAnatomy.layoutLayerCount - 1}
+                  </span>
+                )}
               </>
             )}
           </div>
@@ -882,7 +1007,6 @@ function PoolInstancePanel({
             memoryAnatomy={memoryAnatomy}
             blockBadges={activeBlockBadges}
             anchorPrefix={anchorPrefix}
-            dcpRankMap={dcpRankMap}
             selectedPhysId={selectedPhysId}
             pairedPhysId={pairedPhysId}
             selectedGroupId={selectedGroupId}
@@ -910,7 +1034,6 @@ function PoolInstancePanel({
                   groupLabel={groupLabel}
                   wtBadge={activeBlockBadges?.[blk.blockId]}
                   anchorPrefix={anchorPrefix}
-                  dcpRank={dcpRankMap.get(blk.blockId) ?? null}
                   hit={hit}
                   paired={paired}
                   dim={hasSelection && !hit}
@@ -919,17 +1042,6 @@ function PoolInstancePanel({
               )
             })}
           </div>
-        )}
-
-        {showFreeQueue && walkthroughFrame && (
-          <FreeQueueInline
-            anatomy={memoryAnatomy}
-            selectedPhysId={effectiveSelectedPhysId}
-            walkthroughFrame={
-              activeBlockBadges ? { ...walkthroughFrame, blockBadges: activeBlockBadges } : walkthroughFrame
-            }
-            onSelectPhys={id => onPickPhys(id)}
-          />
         )}
       </div>
     </>
@@ -976,25 +1088,32 @@ export function KvPdPoolColumn({
   onSelectDIndexerFormat,
   onSelectDPacking,
   onSelectDSpec,
+  onSelectPRankCursor,
+  onSelectDRankCursor,
   onApplyConstraintFix,
   onPickSideBlock,
   onPickDHost,
   onSelectTransferMode,
   onApplyGuardFix,
 }: KvPdPoolColumnProps) {
-  const { pMode, dMode, supportsDcp, supportsTpSplit } = bridge.sideModes
+  const { pMode, dMode } = bridge.sideModes
   const pGroupColorMap = new Map(pSnap.deviceColumns.map(col => [col.id, col.color]))
   const pGroupShortLabelMap = new Map(pSnap.deviceColumns.map(col => [col.id, col.shortLabel]))
 
-  const pNodeTitle = supportsTpSplit
-    ? `${MODE_LABELS[pMode]}, tp_size=${pdConfig.pTpSize}`
-    : `${MODE_LABELS[pMode]}${supportsDcp && pdConfig.pDcpSize > 1 ? `, dcp_size=${pdConfig.pDcpSize}` : ''}`
-  const dNodeTitle = supportsTpSplit
-    ? `${MODE_LABELS[dMode]}, tp_size=${pdConfig.dTpSize}`
-    : `${MODE_LABELS[dMode]}${dSnap.hostColumn ? '（Host DRAM + HBM）' : ''}`
+  const fmtPar = (p: PdConfig['pParallel']) => {
+    const parts = [`TP=${p.tpSize}`]
+    if (p.pcpSize > 1) parts.push(`PCP=${p.pcpSize}`)
+    if (p.dcpSize > 1) parts.push(`DCP=${p.dcpSize}`)
+    if (p.ppSize > 1) parts.push(`PP=${p.ppSize}`)
+    return parts.join(', ')
+  }
+  const pNodeTitle = `${MODE_LABELS[pMode]} (${fmtPar(pdConfig.pParallel)})`
+  const dNodeTitle = `${MODE_LABELS[dMode]} (${fmtPar(pdConfig.dParallel)})${dSnap.hostColumn ? '，Host + HBM' : ''}`
 
   const dHostSubNote = dSnap.hostColumn
-    ? '固定 LBNHC, hisparse_shared_host_pool=True（MemFabric PD 自动推导，TP rank 0 导入）'
+    ? pdConfig.dParallel.tpSize > 1
+      ? `固定 LBNHC, hisparse_shared_host_pool=True（同机 ${pdConfig.dParallel.tpSize} 个 TP rank 物理共享 1 份 MemFabric Host SHM，仅 tp_rank=0 写入，host_pool.py:421）`
+      : '固定 LBNHC, 单卡 MemFabric Host DRAM 源池（独立 Host Block ID 空间）'
     : null
 
   const pSelectedPhysId = inspectedSide === 'prefill' ? selectedPhysId : null
@@ -1004,84 +1123,88 @@ export function KvPdPoolColumn({
 
   return (
     <div className={styles.column}>
-      <div className={styles.colTitle}>3. BlockPool &amp; Physical Block / Slab（物理池：Prefill → Decode）</div>
+      <div className={styles.colTitle}>3. BlockPool &amp; Physical Block / Slab（物理池：Prefill → Mooncake P2P → Decode）</div>
 
-      <PoolInstancePanel
-        mode={pMode}
-        snap={pSnap}
-        mainKvFormat={pSnap.mainKvFormat}
-        indexerFormat={pSnap.indexerFormat}
-        memoryAnatomy={pAnatomy}
-        blockBadges={pBlockBadges}
-        selectedPhysId={pSelectedPhysId}
-        effectiveSelectedPhysId={pSelectedPhysId}
-        selectedHostId={null}
-        selectedGroupId={null}
-        hasSelection={pHasSelection}
-        isSplitPlanes={pAnatomy.isSplitComponentPlanes}
-        groupColorMap={pGroupColorMap}
-        groupShortLabelMap={pGroupShortLabelMap}
-        nodeBadge={{ side: 'prefill', title: pNodeTitle }}
-        anchorPrefix="p-"
-        dcpSize={supportsDcp ? pdConfig.pDcpSize : 1}
-        pairedPhysId={inspectedSide === 'decode' ? bridge.pairedPBlockId : null}
-        showFreeQueue={false}
-        disabledLayouts={pdConstraints.pLayoutDisabled}
-        disabledMainFormats={pdConstraints.pMainDisabled}
-        disabledIndexerFormats={pdConstraints.pIndexerDisabled}
-        onSelectLayout={onSelectPLayout}
-        onSelectMainKvFormat={onSelectPMainFormat}
-        onSelectIndexerFormat={onSelectPIndexerFormat}
-        onSelectPacking={onSelectPPacking}
-        onSelectSpec={onSelectPSpec}
-        onApplyConstraintFix={onApplyConstraintFix}
-        onPickPhys={id => id !== null && onPickSideBlock('prefill', id)}
-        onPickHost={() => undefined}
-      />
+      <div className={styles.pdPoolGrid}>
+        <PoolInstancePanel
+          mode={pMode}
+          snap={pSnap}
+          mainKvFormat={pSnap.mainKvFormat}
+          indexerFormat={pSnap.indexerFormat}
+          memoryAnatomy={pAnatomy}
+          blockBadges={pBlockBadges}
+          selectedPhysId={pSelectedPhysId}
+          effectiveSelectedPhysId={pSelectedPhysId}
+          selectedHostId={null}
+          selectedGroupId={null}
+          hasSelection={pHasSelection}
+          isSplitPlanes={pAnatomy.isSplitComponentPlanes}
+          groupColorMap={pGroupColorMap}
+          groupShortLabelMap={pGroupShortLabelMap}
+          nodeBadge={{ side: 'prefill', title: pNodeTitle }}
+          anchorPrefix="p-"
+          pairedPhysId={inspectedSide === 'decode' ? bridge.pairedPBlockId : null}
+          showFreeQueue={false}
+          disabledLayouts={pdConstraints.pLayoutDisabled}
+          disabledMainFormats={pdConstraints.pMainDisabled}
+          disabledIndexerFormats={pdConstraints.pIndexerDisabled}
+          onSelectRankCursor={onSelectPRankCursor}
+          onSelectLayout={onSelectPLayout}
+          onSelectMainKvFormat={onSelectPMainFormat}
+          onSelectIndexerFormat={onSelectPIndexerFormat}
+          onSelectPacking={onSelectPPacking}
+          onSelectSpec={onSelectPSpec}
+          onApplyConstraintFix={onApplyConstraintFix}
+          onPickPhys={id => id !== null && onPickSideBlock('prefill', id)}
+          onPickHost={() => undefined}
+        />
 
-      <PdBridgeStrip
-        transferMode={pdConfig.transferMode}
-        bridge={bridge}
-        onSelectTransferMode={onSelectTransferMode}
-        onApplyGuardFix={onApplyGuardFix}
-      />
+        <PdBridgeStrip
+          transferMode={pdConfig.transferMode}
+          pushDisabledReason={pdConstraints.pushDisabledReason}
+          bridge={bridge}
+          onSelectTransferMode={onSelectTransferMode}
+          onApplyGuardFix={onApplyGuardFix}
+        />
 
-      <PoolInstancePanel
-        mode={dMode}
-        snap={dSnap}
-        mainKvFormat={dSnap.mainKvFormat}
-        indexerFormat={dSnap.indexerFormat}
-        memoryAnatomy={dAnatomy}
-        walkthroughFrame={walkthroughFrame}
-        blockBadges={dBlockBadges}
-        hostBadges={dHostBadges}
-        selectedPhysId={dSelectedPhysId}
-        effectiveSelectedPhysId={inspectedSide === 'decode' ? effectiveSelectedPhysId : null}
-        selectedHostId={selectedHostId}
-        selectedGroupId={selectedGroupId}
-        hasSelection={dHasSelection}
-        isSplitPlanes={dAnatomy.isSplitComponentPlanes}
-        groupColorMap={dGroupColorMap}
-        groupShortLabelMap={dGroupShortLabelMap}
-        nodeBadge={{ side: 'decode', title: dNodeTitle }}
-        anchorPrefix=""
-        hostAnchorPrefix="d-host-"
-        hostSubNote={dHostSubNote}
-        pairedPhysId={inspectedSide === 'prefill' ? bridge.pairedDBlockId : null}
-        pairedHostId={inspectedSide === 'prefill' ? bridge.pairedDHostId : null}
-        showFreeQueue={true}
-        disabledLayouts={pdConstraints.dLayoutDisabled}
-        disabledMainFormats={pdConstraints.dMainDisabled}
-        disabledIndexerFormats={pdConstraints.dIndexerDisabled}
-        onSelectLayout={onSelectDLayout}
-        onSelectMainKvFormat={onSelectDMainFormat}
-        onSelectIndexerFormat={onSelectDIndexerFormat}
-        onSelectPacking={onSelectDPacking}
-        onSelectSpec={onSelectDSpec}
-        onApplyConstraintFix={onApplyConstraintFix}
-        onPickPhys={id => id !== null && onPickSideBlock('decode', id)}
-        onPickHost={onPickDHost}
-      />
+        <PoolInstancePanel
+          mode={dMode}
+          snap={dSnap}
+          mainKvFormat={dSnap.mainKvFormat}
+          indexerFormat={dSnap.indexerFormat}
+          memoryAnatomy={dAnatomy}
+          walkthroughFrame={walkthroughFrame}
+          blockBadges={dBlockBadges}
+          hostBadges={dHostBadges}
+          selectedPhysId={dSelectedPhysId}
+          effectiveSelectedPhysId={inspectedSide === 'decode' ? effectiveSelectedPhysId : null}
+          selectedHostId={selectedHostId}
+          selectedGroupId={selectedGroupId}
+          hasSelection={dHasSelection}
+          isSplitPlanes={dAnatomy.isSplitComponentPlanes}
+          groupColorMap={dGroupColorMap}
+          groupShortLabelMap={dGroupShortLabelMap}
+          nodeBadge={{ side: 'decode', title: dNodeTitle }}
+          anchorPrefix=""
+          hostAnchorPrefix="d-host-"
+          hostSubNote={dHostSubNote}
+          pairedPhysId={inspectedSide === 'prefill' ? bridge.pairedDBlockId : null}
+          pairedHostId={inspectedSide === 'prefill' ? bridge.pairedDHostId : null}
+          showFreeQueue={true}
+          disabledLayouts={pdConstraints.dLayoutDisabled}
+          disabledMainFormats={pdConstraints.dMainDisabled}
+          disabledIndexerFormats={pdConstraints.dIndexerDisabled}
+          onSelectRankCursor={onSelectDRankCursor}
+          onSelectLayout={onSelectDLayout}
+          onSelectMainKvFormat={onSelectDMainFormat}
+          onSelectIndexerFormat={onSelectDIndexerFormat}
+          onSelectPacking={onSelectDPacking}
+          onSelectSpec={onSelectDSpec}
+          onApplyConstraintFix={onApplyConstraintFix}
+          onPickPhys={id => id !== null && onPickSideBlock('decode', id)}
+          onPickHost={onPickDHost}
+        />
+      </div>
     </div>
   )
 }

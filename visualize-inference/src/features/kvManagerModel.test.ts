@@ -155,9 +155,9 @@ describe('kvManagerModel real-formula snapshot invariants', () => {
 
     assert.equal(snap.deviceColumns.length, 1)
     assert.equal(snap.deviceColumns[0].regions.length, 2)
-    assert.equal(snap.deviceColumns[0].regions[0].layerBytes, 72 * 1024)
+    assert.equal(snap.deviceColumns[0].regions[0].layerBytes, 82 * 1024)
     assert.equal(snap.deviceColumns[0].regions[1].layerBytes, 128 * 132)
-    assert.equal(snap.strideBytes, 78 * 72 * 1024 + 21 * 128 * 132)
+    assert.equal(snap.strideBytes, 78 * 82 * 1024 + 21 * 128 * 132)
     assert.equal(snap.totalPadBytesPerReq, 0)
     assert.equal(Object.keys(snap.requests[0].tables).length, 1)
   })

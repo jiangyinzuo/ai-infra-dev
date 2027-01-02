@@ -5,6 +5,7 @@ import {
   type KvManagerMode,
   type KvManagerSnapshot,
 } from './kvManagerModel.ts'
+import { QUANT_FLASH_MLA_SUPPORTED_Q_HEADS } from './kvParallelism.ts'
 
 export type ComponentPackingId = 'block_planar' | 'page_local' | 'token_interleaved'
 
@@ -42,6 +43,7 @@ export interface KvConstraintFixPatch {
   realBlockSize?: number
   realHeadDim?: number
   realGqaKvHeads?: number
+  realQHeads?: number
 }
 
 export interface KvConstraintItem {
@@ -1235,6 +1237,91 @@ function evaluateInt8QfaConstraints(
 
 const FUSED_MLA_ROW_BYTES = new Set([656, 528, 386, 258])
 
+function appendParallelAndMlaConstraints(items: KvConstraintItem[], snap: KvManagerSnapshot): void {
+  const ws = snap.workerSlice
+  if (
+    snap.mode !== 'paged' &&
+    snap.mainKvFormat !== 'bf16' &&
+    !QUANT_FLASH_MLA_SUPPORTED_Q_HEADS.has(snap.localQHeads)
+  ) {
+    const candidates = Array.from(QUANT_FLASH_MLA_SUPPORTED_Q_HEADS)
+      .map(lh => lh * snap.tpSize)
+      .filter(qh => qh >= 2 && qh <= 256 && qh % 2 === 0)
+    const nextQHeads =
+      candidates.sort((a, b) => Math.abs(a - snap.qHeads) - Math.abs(b - snap.qHeads))[0] ?? 64
+    items.push({
+      id: 'quant-flashmla-q-heads',
+      severity: 'warning',
+      label: `local_q_heads=${snap.localQHeads} 不在 QuantFlashMLA 支持列表`,
+      detail: `QuantFlashMLAConfig 要求 num_heads / tp_size = ${snap.qHeads} / ${snap.tpSize} = ${snap.localQHeads} ∈ {1,2,4,6,8,12,16,24,32,48,64,96,128}`,
+      sourceRef: 'vllm_ascend/attention/flashmla.py:198',
+      fix: { buttonLabel: `对齐 num_heads=${nextQHeads}`, patch: { realQHeads: nextQHeads } },
+    })
+  }
+  if (ws.worldSize > 1 || ws.parallel.dcpSize > 1) {
+    items.push({
+      id: 'spmd-lockstep-blockpool',
+      severity: 'info',
+      label: `1 份 CPU BlockPool 锁步寻址 ${ws.worldSize} 张 NPU 独立 HBM（非跨卡共享物理显存）`,
+      detail:
+        'EngineCore 仅维护 1 个逻辑 BlockPool 分配 block_id；每张 NPU Worker 各自独立分配本地 kv_caches[0..num_blocks-1]，用同一 block_id 读写各自负责的层(PP) / 头(TP) / token分片(DCP)',
+      sourceRef: 'vllm/v1/engine/core.py::plan_kv_cache',
+    })
+  }
+  if (
+    ws.parallel.dcpSize > 1 &&
+    ws.parallel.pcpSize === 1 &&
+    (snap.mode === 'glm53' || snap.mode === 'glm53_flash' || snap.mode === 'kimi_k31')
+  ) {
+    items.push({
+      id: 'sfa-dcp-eq-tp',
+      severity: 'info',
+      label: `SFA 无 PCP 时锁定 dcp_size == tp_size=${ws.parallel.tpSize}`,
+      detail: 'vllm-ascend SFA 在 pcp_size=1 时开启 DCP 要求占满整个 TP 组（dcp_size == tp_size），不允许取 TP 的真因子',
+      sourceRef: 'vllm_ascend/feature_validation.py:154',
+    })
+  }
+  if (ws.parallel.dcpSize > 1 && snap.mode === 'glm53' && snap.indexerLayers > 0) {
+    items.push({
+      id: 'glm53-replicated-indexer-dcp',
+      severity: 'info',
+      label: `GLM-5.3 开启 DCP 时：MLA 存本地 ${snap.blockSize} tokens，Indexer 复制存全量 ${snap.blockSize * ws.parallel.dcpSize} tokens`,
+      detail:
+        'sfa_dcp_replicated_indexer_size = dcp_size：Indexer 设 dcp_sharded=True 以与 MLA 共享单张 BlockTable，同时每卡物理页放大 ×dcp_size 存全量索引',
+      sourceRef: 'vllm_ascend/core/kv_cache_interface.py:463',
+    })
+  }
+  if (snap.mode === 'glm53_c8_hisparse' || snap.mode === 'hisparse' || snap.mode === 'kimi_k31_hisparse') {
+    items.push({
+      id: 'hisparse-pp1-dcp1',
+      severity: 'info',
+      label: 'HiSparse 锁定 PP=1, DCP=1；Host 源池与设备池拥有独立 BlockPool ID 空间',
+      detail:
+        'VllmConfig 禁止 HiSparse 开启 PP>1 或 DCP>1；HiSparseCoordinator 绑定独立 Host BlockPool (0..M-1) 与 Device BlockPool (0..N-1)',
+      sourceRef: 'vllm/config/vllm.py:2237 & hisparse/coordinator.py:129',
+    })
+  }
+  if (ws.parallel.dcpSize > 1 && (snap.mode === 'glm53_flash' || snap.mode === 'kimi_k31') && snap.kdaLayers > 0) {
+    items.push({
+      id: 'hybrid-mamba-dcp1',
+      severity: 'info',
+      label: `混合架构开启 DCP 时：MLA 按 ×${ws.parallel.dcpSize} 切 N，KDA 状态组固定 dcp_world_size=1`,
+      detail:
+        '上游 MambaManager 禁止 DCP>1；vllm-ascend 在 Coordinator 中对 MambaSpec 单独覆写 dcp_world_size=1，仅 MLA 组按 dcp_size 扩块切分',
+      sourceRef: 'patch_kv_cache_coordinator.py:189',
+    })
+  }
+  if (ws.parallel.dcpSize > 1 && snap.mode === 'kimi_k31') {
+    items.push({
+      id: 'kimi-sharded-qli-c8',
+      severity: 'info',
+      label: 'Kimi K3.1 分片 Indexer 开启 DCP 时锁定原生 C8 QLI（禁用 BF16 / MXFP4）',
+      detail: 'Sharded Kimi Indexer 的跨卡 distributed_topk 要求原生 C8 QLI 路径（FP8+FP32 或 INT8+FP16）',
+      sourceRef: 'vllm_ascend/attention/indexer.py:1241',
+    })
+  }
+}
+
 export function evaluateKvConstraints(args: {
   snap: KvManagerSnapshot
   activeLayout: KVCacheLayoutSpec
@@ -1243,12 +1330,17 @@ export function evaluateKvConstraints(args: {
 }): KvConstraintItem[] {
   const { snap, activeLayout, groupLogicalBlockSize, activeSpecView } = args
   if (snap.mode === 'paged' && snap.mainKvFormat === 'c8_mxfp') {
-    return evaluateC8MxfpConstraints(snap, activeLayout, groupLogicalBlockSize)
+    const items = evaluateC8MxfpConstraints(snap, activeLayout, groupLogicalBlockSize)
+    appendParallelAndMlaConstraints(items, snap)
+    return items
   }
   if (snap.mode === 'paged' && snap.mainKvFormat === 'int8_c8') {
-    return evaluateInt8QfaConstraints(snap, activeLayout, groupLogicalBlockSize)
+    const items = evaluateInt8QfaConstraints(snap, activeLayout, groupLogicalBlockSize)
+    appendParallelAndMlaConstraints(items, snap)
+    return items
   }
   const items: KvConstraintItem[] = []
+  appendParallelAndMlaConstraints(items, snap)
   if (activeSpecView && FUSED_MLA_ROW_BYTES.has(activeSpecView.contentBytes)) {
     items.push({
       id: 'mla-fused-row',

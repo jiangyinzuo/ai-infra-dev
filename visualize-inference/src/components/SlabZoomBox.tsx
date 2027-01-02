@@ -19,12 +19,14 @@ function InnerOrderMicroStrip({
   orderTag,
   cacheMode,
   headCount,
+  headStart,
   tokenSlots,
   accent,
 }: {
   orderTag: 'HND' | 'NHD' | 'Head-Split'
   cacheMode: 'PA_NZ' | 'PA_BSND' | 'PA_BNSD' | 'ND' | undefined
   headCount: number
+  headStart: number
   tokenSlots: number
   accent: string
 }) {
@@ -37,7 +39,7 @@ function InnerOrderMicroStrip({
       >
         {Array.from({ length: Math.min(headCount, 2) }, (_, h) => (
           <div key={h} className={styles.microRow}>
-            <span className={styles.microAxis}>head {h}</span>
+            <span className={styles.microAxis}>head {headStart + h}</span>
             <div className={styles.microBand} style={{ background: `color-mix(in srgb, ${accent} ${24 + h * 16}%, white)` }}>
               [D/32, N={tokenSlots}, 32]
             </div>
@@ -49,13 +51,16 @@ function InnerOrderMicroStrip({
   const sampleCount = Math.min(headCount, 3)
   if (orderTag === 'NHD') {
     return (
-      <div className={styles.microMatrix} title={`NHD（Token 优先）：每行 1 个 Token 连续存 head 0..${headCount - 1}`}>
+      <div
+        className={styles.microMatrix}
+        title={`NHD（Token 优先）：每行 1 个 Token 连续存 head ${headStart}..${headStart + headCount - 1}`}
+      >
         <div className={styles.microRow}>
           <span className={styles.microAxis}>token 0</span>
           <div className={styles.microCells} style={{ gridTemplateColumns: `repeat(${sampleCount}, 1fr)` }}>
             {Array.from({ length: sampleCount }, (_, h) => (
               <i key={h} style={{ background: `color-mix(in srgb, ${accent} ${22 + h * 14}%, white)` }}>
-                head {h}
+                head {headStart + h}
               </i>
             ))}
           </div>
@@ -65,7 +70,7 @@ function InnerOrderMicroStrip({
           <div className={styles.microCells} style={{ gridTemplateColumns: `repeat(${sampleCount}, 1fr)` }}>
             {Array.from({ length: sampleCount }, (_, h) => (
               <i key={h} style={{ background: `color-mix(in srgb, ${accent} ${22 + h * 14}%, white)` }}>
-                head {h}
+                head {headStart + h}
               </i>
             ))}
           </div>
@@ -77,7 +82,7 @@ function InnerOrderMicroStrip({
     <div className={styles.microMatrix} title={`HND（Head 优先）：每行 1 个 Head 连续存 token 0..${tokenSlots - 1}`}>
       {Array.from({ length: Math.min(headCount, 2) }, (_, h) => (
         <div key={h} className={styles.microRow}>
-          <span className={styles.microAxis}>head {h}</span>
+          <span className={styles.microAxis}>head {headStart + h}</span>
           <div className={styles.microBand} style={{ background: `color-mix(in srgb, ${accent} ${24 + h * 16}%, white)` }}>
             token 0..{tokenSlots - 1}
           </div>
@@ -157,6 +162,7 @@ function SlabBandRow({
             orderTag={anatomy.effectiveInnerOrderTag}
             cacheMode={anatomy.activeSpecView?.cacheMode}
             headCount={anatomy.layoutHeadCount}
+            headStart={anatomy.kvHeadStart}
             tokenSlots={anatomy.layoutTokenSlots}
             accent={seg.color}
           />
@@ -357,14 +363,17 @@ function ZoomBody({
           >
             <div className={styles.sliceTop}>
               <b>
-                head {h}
+                head {anatomy.kvHeadStart + h}
                 {h === headSplitCount - 1 && anatomy.layoutHeadCount > headSplitCount
-                  ? `..${anatomy.layoutHeadCount - 1}`
+                  ? `..${anatomy.kvHeadStart + anatomy.layoutHeadCount - 1}`
                   : ''}
               </b>
             </div>
             <span className={styles.sliceSub}>
-              {isBlockOuter ? `layer 0..${anatomy.layoutLayerCount - 1}, ` : ''}token 0–{anatomy.layoutTokenSlots - 1}
+              {isBlockOuter
+                ? `layer ${anatomy.stageLayerStart}..${anatomy.stageLayerStart + anatomy.layoutLayerCount - 1}, `
+                : ''}
+              token 0–{anatomy.layoutTokenSlots - 1}
             </span>
             <span className={styles.splitWarn}>跨 Head 不连续</span>
           </div>
@@ -453,6 +462,7 @@ function ZoomBody({
                 orderTag={anatomy.effectiveInnerOrderTag}
                 cacheMode={activeSpecView?.cacheMode}
                 headCount={anatomy.layoutHeadCount}
+                headStart={anatomy.kvHeadStart}
                 tokenSlots={anatomy.layoutTokenSlots}
                 accent={accent}
               />

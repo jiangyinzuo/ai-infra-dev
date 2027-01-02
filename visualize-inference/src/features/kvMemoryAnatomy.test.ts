@@ -103,7 +103,7 @@ describe('kvMemoryAnatomy physical slab, FreeQueue, 5D Layout, and Kernel Block 
     assert.equal(viewBl.specViews.length, 2)
     const [mlaBl, idxBl] = viewBl.specViews
     assert.equal(mlaBl.layers, snap.attnLayers)
-    assert.equal(mlaBl.contentBytes, 576)
+    assert.equal(mlaBl.contentBytes, 656)
     assert.equal(mlaBl.offsetBytes, 0)
     assert.equal(idxBl.layers, snap.indexerLayers)
     assert.equal(idxBl.contentBytes, 132)
@@ -123,8 +123,8 @@ describe('kvMemoryAnatomy physical slab, FreeQueue, 5D Layout, and Kernel Block 
     const axisC = viewBl.layoutAxes.find(a => a.axis === 'C')!
     assert.equal(axisL.sizeLabel, `${snap.attnLayers}层MLA + ${snap.indexerLayers}层Indexer`)
     assert.equal(axisN.sizeLabel, `${snap.blockSize} tokens`)
-    assert.deepEqual(axisC.sizeLines, ['MLA: 512+64=576B', 'Indexer: 128+4=132B'])
-    assert.equal(axisC.sizeLabel, 'MLA: 512+64=576B\nIndexer: 128+4=132B')
+    assert.deepEqual(axisC.sizeLines, ['MLA: 512+128+16=656B', 'Indexer: 128+4=132B'])
+    assert.equal(axisC.sizeLabel, 'MLA: 512+128+16=656B\nIndexer: 128+4=132B')
     assert.ok(axisC.detailTip?.includes('kv_lora_rank'))
     assert.ok(axisC.detailTip?.includes('index_head_dim'))
 
@@ -145,7 +145,8 @@ describe('kvMemoryAnatomy physical slab, FreeQueue, 5D Layout, and Kernel Block 
     assert.equal(viewLbIdx.activeSpecView?.offsetBytes, snap.attnLayers * snap.physicalBlocks.length * mlaBl.pageBytes)
     assert.equal(viewLbIdx.activeSpecView?.activePacking, 'block_planar')
 
-    const viewLbNull = buildMemoryAnatomyView(snap, 0, null, 'LBNHC', 'glm53-mla', 'block_planar')
+    const snapBf16 = buildKvManagerSnapshot('glm53', state.config, 'fp8_950dt', 'packed', 'bf16')
+    const viewLbNull = buildMemoryAnatomyView(snapBf16, 0, null, 'LBNHC', 'glm53-mla', 'block_planar')
     assert.equal(viewLbNull.isSplitComponentPlanes, true)
     assert.equal(viewLbNull.inspectedBlockState, 'null')
   })

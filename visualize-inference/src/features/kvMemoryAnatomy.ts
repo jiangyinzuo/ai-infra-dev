@@ -75,6 +75,8 @@ export interface MemoryAnatomyView {
   layoutTokenSlots: number
   layoutContentBytes: number
   layoutLayerCount: number
+  stageLayerStart: number
+  kvHeadStart: number
   /** Independent `KVCacheTensor` views inside this group (e.g. MLA + Indexer in GLM-5.3). */
   specViews: SpecViewDetail[]
   activeSpecId: string | null
@@ -169,6 +171,10 @@ function resolveRegionSlotGeometry(
   if (isHiSparseKpool) {
     const fullN = snap.compressedRowsPerBlock ?? groupLogicalBlockSize
     return { heads, fullN, kernelN: Math.max(1, Math.round(fullN / subBlocksPerLogicalPage)) }
+  }
+  if (region.id === 'glm53-indexer' && snap.workerSlice.parallel.dcpSize > 1) {
+    const rep = snap.workerSlice.parallel.dcpSize
+    return { heads, fullN: groupLogicalBlockSize * rep, kernelN: effectiveKernelBlockSize * rep }
   }
   return { heads, fullN: groupLogicalBlockSize, kernelN: effectiveKernelBlockSize }
 }
@@ -930,6 +936,8 @@ export function buildMemoryAnatomyView(
     layoutTokenSlots: dims5D.N,
     layoutContentBytes: dims5D.C,
     layoutLayerCount: dims5D.L,
+    stageLayerStart: snap.workerSlice.stageLayerStart,
+    kvHeadStart: snap.workerSlice.kvHeadStart,
     specViews,
     activeSpecId,
     activeSpecView,
