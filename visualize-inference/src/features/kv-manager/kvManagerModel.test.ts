@@ -314,8 +314,8 @@ describe('kvManagerModel real-formula snapshot invariants', () => {
     // Diagram 1: Packed Indexer collapses physical slabs in half while keeping 128-token logical entries
     const baseIdxSlabs = snapBase.physicalBlocks.filter(b => b.groupId === 'indexer' && b.state !== 'cached_free')
     const packIdxSlabs = snapPack.physicalBlocks.filter(b => b.groupId === 'indexer' && b.state !== 'cached_free')
-    assert.equal(baseIdxSlabs.length, 6)
-    assert.equal(packIdxSlabs.length, 3)
+    assert.equal(baseIdxSlabs.length, 14)
+    assert.equal(packIdxSlabs.length, 7)
     assert.equal(packIdxSlabs[0].packedPages?.length, 2)
     assert.equal(snapPack.requests[0].tables.indexer[0].packedSlotIndex, 0)
     assert.equal(snapPack.requests[0].tables.indexer[1].packedSlotIndex, 1)

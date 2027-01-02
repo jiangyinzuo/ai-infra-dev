@@ -5,13 +5,15 @@ import kvShared from '../../styles/kvShared.module.css'
 import { FormulaTip } from '../common/FormulaTip.tsx'
 import styles from './KvRequestColumns.module.css'
 
-function LogicalBlockCell({
+export function LogicalBlockCell({
   reqId,
   entry,
   isNewReq,
   hit,
   dim,
   workerSlice,
+  anchorPrefix = '',
+  compact = false,
   onPickPhys,
 }: {
   reqId: string
@@ -20,6 +22,8 @@ function LogicalBlockCell({
   hit: boolean
   dim: boolean
   workerSlice: KvWorkerSliceView
+  anchorPrefix?: string
+  compact?: boolean
   onPickPhys: (blockId: number) => void
 }) {
   const unmapped = entry.physicalBlockId < 0
@@ -36,15 +40,17 @@ function LogicalBlockCell({
         {entry.sharedPrefix ? `共享, ×${dcpSize} DCP` : `×${dcpSize} DCP分片`}
       </em>
     ) : entry.sharedPrefix ? (
-      <em>{reqId === 'req-c' ? 'LRU命中' : '共享'}</em>
+      <em>{reqId === 'req-c' || reqId === 'req-d' ? 'LRU命中' : '共享'}</em>
     ) : null
 
   return (
     <div
-      data-wt-anchor={`log-${reqId}-${entry.logicalIndex}`}
-      className={`${styles.logicalCell}${entry.sharedPrefix ? ` ${styles.logicalShared}` : ''}${
-        unmapped ? ` ${styles.logicalPending}` : ''
-      }${hit ? ` ${styles.cellSelected}` : ''}${dim ? ` ${styles.cellDim}` : ''}`}
+      data-wt-anchor={`${anchorPrefix}log-${reqId}-${entry.logicalIndex}`}
+      className={`${styles.logicalCell}${compact ? ` ${styles.logicalCellCompact}` : ''}${
+        entry.sharedPrefix ? ` ${styles.logicalShared}` : ''
+      }${unmapped ? ` ${styles.logicalPending}` : ''}${hit ? ` ${styles.cellSelected}` : ''}${
+        dim ? ` ${styles.cellDim}` : ''
+      }`}
       onClick={() => !unmapped && onPickPhys(entry.physicalBlockId)}
     >
       <span className={styles.cellTop}>
@@ -84,7 +90,10 @@ function LogicalRequestCard({
   const isNewReq = req.id === 'req-c' || req.id === 'req-d'
 
   return (
-    <div className={`${styles.reqBox}${isNewReq ? ` ${styles.reqBoxNew}` : ''}`}>
+    <div
+      data-wt-anchor={`req-box-${req.id}`}
+      className={`${styles.reqBox}${isNewReq ? ` ${styles.reqBoxNew}` : ''}`}
+    >
       <div className={styles.reqHeader}>
         <strong>{req.label}</strong>
         <FormulaTip tip={req.tokensTooltip}>
@@ -95,15 +104,20 @@ function LogicalRequestCard({
       </div>
       <div className={styles.logicalRow}>
         {seqBlocks.map((entry, idx) => {
+          const splitAt = Math.floor(seqBlocks.length / 2)
           const hit =
             (entry.physicalBlockId >= 0 && selectedPhysId === entry.physicalBlockId) ||
             (selectedHostId !== null && selectedHostId === entry.hostBlockId) ||
             selectedGroupId === entry.groupId
           return (
             <Fragment key={`${req.id}-${entry.logicalIndex}`}>
-              {idx === 2 && req.omittedMiddleBlocks > 0 && (
-                <div className={styles.ellipsisDivider} role="separator">
-                  <span>··· 省略 {req.omittedMiddleBlocks} 块 ···</span>
+              {idx === splitAt && req.omittedMiddleBlocks > 0 && (
+                <div
+                  className={styles.ellipsisDivider}
+                  role="separator"
+                  title={`省略中间 ${req.omittedMiddleBlocks} 个逻辑块`}
+                >
+                  ···
                 </div>
               )}
               <LogicalBlockCell
@@ -123,7 +137,7 @@ function LogicalRequestCard({
   )
 }
 
-function BlockTableGroupRow({
+export function BlockTableGroupRow({
   req,
   col,
   primaryGroupId,
@@ -132,6 +146,7 @@ function BlockTableGroupRow({
   selectedHostId,
   selectedGroupId,
   hasSelection,
+  anchorPrefix = '',
   onPickPhys,
   onPickGroup,
 }: {
@@ -143,6 +158,7 @@ function BlockTableGroupRow({
   selectedHostId: number | null
   selectedGroupId: string | null
   hasSelection: boolean
+  anchorPrefix?: string
   onPickPhys: (blockId: number) => void
   onPickGroup: (groupId: string) => void
 }) {
@@ -159,6 +175,7 @@ function BlockTableGroupRow({
       </span>
       <div className={styles.btCells}>
         {entries.map((entry, idx) => {
+          const splitAt = Math.floor(entries.length / 2)
           const unmapped = entry.physicalBlockId < 0
           const hit =
             (!unmapped && selectedPhysId === entry.physicalBlockId) ||
@@ -167,13 +184,17 @@ function BlockTableGroupRow({
           const dim = hasSelection && !hit
           return (
             <Fragment key={`${col.id}-${entry.logicalIndex}`}>
-              {(isSeq || req.id === 'req-d') && idx === 2 && req.omittedMiddleBlocks > 0 && (
-                <span className={styles.btEllipsisRow} aria-hidden="true">
-                  ··· 省略 {req.omittedMiddleBlocks} 块 ···
+              {(isSeq || req.id === 'req-d') && idx === splitAt && req.omittedMiddleBlocks > 0 && (
+                <span
+                  className={styles.btEllipsisRow}
+                  title={`省略中间 ${req.omittedMiddleBlocks} 个逻辑块`}
+                  aria-hidden="true"
+                >
+                  ···
                 </span>
               )}
               <span
-                data-wt-anchor={col.id === primaryGroupId ? `bt-${req.id}-${entry.logicalIndex}` : undefined}
+                data-wt-anchor={col.id === primaryGroupId ? `${anchorPrefix}bt-${req.id}-${entry.logicalIndex}` : undefined}
                 className={`${styles.btCell}${unmapped ? ` ${styles.btCellPending}` : ''}${
                   hit ? ` ${styles.cellSelected}` : ''
                 }${dim ? ` ${styles.cellDim}` : ''}`}
@@ -186,6 +207,71 @@ function BlockTableGroupRow({
                 {!unmapped && entry.packedSlotIndex !== null && (
                   <em className={styles.btSlotTag}>[Page {entry.packedSlotIndex}]</em>
                 )}
+              </span>
+            </Fragment>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
+export function HostBlockTableRow({
+  req,
+  hostColumn,
+  primaryEntries,
+  selectedPhysId,
+  selectedHostId,
+  selectedGroupId,
+  hasSelection,
+  onPickHost,
+  onPickGroup,
+}: {
+  req: KvManagerSnapshot['requests'][number]
+  hostColumn: NonNullable<KvManagerSnapshot['hostColumn']>
+  primaryEntries: KvManagerSnapshot['requests'][number]['tables'][string]
+  selectedPhysId: number | null
+  selectedHostId: number | null
+  selectedGroupId: string | null
+  hasSelection: boolean
+  onPickHost: (blockId: number) => void
+  onPickGroup: (groupId: string) => void
+}) {
+  return (
+    <div className={styles.btRow}>
+      <span
+        className={styles.btGroupTag}
+        style={{ background: hostColumn.color }}
+        onClick={() => onPickGroup(hostColumn.id)}
+      >
+        {hostColumn.shortLabel}
+      </span>
+      <div className={styles.btCells}>
+        {primaryEntries.map((entry, idx) => {
+          const splitAt = Math.floor(primaryEntries.length / 2)
+          const hid = entry.hostBlockId
+          const hit =
+            (selectedHostId !== null && selectedHostId === hid) ||
+            selectedPhysId === entry.physicalBlockId ||
+            selectedGroupId === hostColumn.id
+          const dim = hasSelection && !hit
+          return (
+            <Fragment key={`h-${entry.logicalIndex}`}>
+              {idx === splitAt && req.omittedMiddleBlocks > 0 && (
+                <span
+                  className={styles.btEllipsisRow}
+                  title={`省略中间 ${req.omittedMiddleBlocks} 个逻辑块`}
+                  aria-hidden="true"
+                >
+                  ···
+                </span>
+              )}
+              <span
+                className={`${styles.btCell}${hit ? ` ${styles.cellSelected}` : ''}${dim ? ` ${styles.cellDim}` : ''}`}
+                style={{ borderColor: hostColumn.color }}
+                onClick={() => hid !== null && onPickHost(hid)}
+              >
+                逻辑块{entry.logicalIndex}→Host#{hid}
               </span>
             </Fragment>
           )
@@ -230,41 +316,17 @@ function BlockTableRequestCard({
     <div className={`${styles.btReqBox}${isNewReq ? ` ${styles.reqBoxNew}` : ''}`}>
       <div className={styles.btReqHead}>{req.label}</div>
       {hostColumn && hasHostRows && (
-        <div className={styles.btRow}>
-          <span
-            className={styles.btGroupTag}
-            style={{ background: hostColumn.color }}
-            onClick={() => onPickGroup(hostColumn.id)}
-          >
-            {hostColumn.shortLabel}
-          </span>
-          <div className={styles.btCells}>
-            {primaryEntries.map((entry, idx) => {
-              const hid = entry.hostBlockId
-              const hit =
-                (selectedHostId !== null && selectedHostId === hid) ||
-                selectedPhysId === entry.physicalBlockId ||
-                selectedGroupId === hostColumn.id
-              const dim = hasSelection && !hit
-              return (
-                <Fragment key={`h-${entry.logicalIndex}`}>
-                  {idx === 2 && req.omittedMiddleBlocks > 0 && (
-                    <span className={styles.btEllipsisRow} aria-hidden="true">
-                      ··· 省略 {req.omittedMiddleBlocks} 块 ···
-                    </span>
-                  )}
-                  <span
-                    className={`${styles.btCell}${hit ? ` ${styles.cellSelected}` : ''}${dim ? ` ${styles.cellDim}` : ''}`}
-                    style={{ borderColor: hostColumn.color }}
-                    onClick={() => hid !== null && onPickHost(hid)}
-                  >
-                    逻辑块{entry.logicalIndex}→Host#{hid}
-                  </span>
-                </Fragment>
-              )
-            })}
-          </div>
-        </div>
+        <HostBlockTableRow
+          req={req}
+          hostColumn={hostColumn}
+          primaryEntries={primaryEntries}
+          selectedPhysId={selectedPhysId}
+          selectedHostId={selectedHostId}
+          selectedGroupId={selectedGroupId}
+          hasSelection={hasSelection}
+          onPickHost={onPickHost}
+          onPickGroup={onPickGroup}
+        />
       )}
       {diagramColumns.map(col => (
         <BlockTableGroupRow
@@ -304,7 +366,7 @@ export function LogicalBlockColumn({
 }) {
   return (
     <div className={kvShared.column}>
-      <div className={kvShared.colTitle}>1. Logical Block（逻辑块，调度视角）</div>
+      <div className={kvShared.colTitle}>Logical Block（逻辑块，调度视角）</div>
       <div className={styles.reqList}>
         {snap.requests.map(req => (
           <LogicalRequestCard
@@ -351,7 +413,7 @@ export function BlockTableColumn({
 }) {
   return (
     <div className={kvShared.column}>
-      <div className={kvShared.colTitle}>2. BlockTable（分组映射表，req_to_blocks）</div>
+      <div className={kvShared.colTitle}>BlockTable（分组映射表，req_to_blocks）</div>
       <div className={styles.tableList}>
         {snap.requests.map(req => (
           <BlockTableRequestCard

@@ -116,9 +116,12 @@ function SlabPreview({
       <div className={styles.metricsList}>
         <div className={styles.metricRow}>
           <span>单块利用率</span>
-          <b className={variant.utilizationPercent >= 80 ? styles.metricGood : styles.metricWarn}>
-            {variant.utilizationPercent.toFixed(2)}%（PAD {formatByteSize(variant.padBytes)}）
-          </b>
+          <FormulaTip tip={variant.padFormulaNumeric}>
+            <b className={variant.utilizationPercent >= 80 ? styles.metricGood : styles.metricWarn}>
+              {variant.utilizationPercent.toFixed(1)}%
+              {padPct > 0 && padPct < 9 ? `（PAD ${formatByteSize(variant.padBytes)}）` : ''}
+            </b>
+          </FormulaTip>
         </div>
         <div className={styles.metricRow}>
           <span>Indexer 物理块</span>

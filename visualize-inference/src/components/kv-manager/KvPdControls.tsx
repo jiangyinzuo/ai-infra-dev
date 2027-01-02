@@ -8,6 +8,7 @@ import {
   type KvParallelConfig,
 } from '../../features/kv-manager/kvParallelism.ts'
 import type { PdBridgeSummary, PdConfig, PdFixAction } from '../../features/kv-manager/kvPdBridge.ts'
+import type { PdClientIngressCard } from '../../features/kv-manager/kvPdWalkthrough.ts'
 import kvShared from '../../styles/kvShared.module.css'
 import { FormulaTip } from '../common/FormulaTip.tsx'
 import styles from './KvPdControls.module.css'
@@ -333,6 +334,40 @@ export function GlobalArchControls({
   )
 }
 
+export function PdClientIngressBox({ ingress }: { ingress: PdClientIngressCard }) {
+  const stages: readonly { id: PdClientIngressCard['stage']; label: string; tip: string }[] = [
+    { id: 'sent', label: '发 Prompt', tip: 'Client → Motor Coordinator: POST /v1/chat/completions (stream=True)' },
+    { id: 'ttft', label: '接收首 token', tip: 'Prefill 产出首 token，经 Coordinator 通过 SSE 返回用户（TTFT）' },
+    { id: 'streaming', label: '流式接收', tip: 'Decode 持续自回归生成 tokens，经 Coordinator SSE 流式推送给用户' },
+    { id: 'done', label: '[DONE]', tip: 'Decode 输出 finish_reason，Coordinator 发送 SSE [DONE] 结束请求' },
+  ]
+  return (
+    <div
+      data-wt-anchor="pd-client-req-c"
+      className={`${styles.coordBox}${ingress.active ? ` ${styles.coordBoxActive}` : ''}`}
+      aria-label="端到端用户请求（Client）"
+    >
+      <div className={styles.coordHead}>
+        <strong>{ingress.reqLabel}</strong>
+        <span className={styles.coordBadge}>
+          {ingress.tokens !== null ? `num_tokens=${ingress.tokens}` : 'OpenAI HTTP / SSE'}
+        </span>
+      </div>
+      <div className={styles.coordHops}>
+        {stages.map((st, idx) => (
+          <FormulaTip key={st.id} tip={st.tip}>
+            <span className={`${kvShared.monoTag}${ingress.stage === st.id ? ` ${styles.coordHopActive}` : ''}`}>
+              {idx > 0 && <i className={styles.coordSep}>›</i>}
+              {st.label}
+            </span>
+          </FormulaTip>
+        ))}
+      </div>
+      <div className={styles.bridgeSub}>{ingress.detail}</div>
+    </div>
+  )
+}
+
 export function PdCoordinatorBox({
   transferMode,
   activeStep,
@@ -343,14 +378,16 @@ export function PdCoordinatorBox({
   const isPush = transferMode === 'push'
   const hops = isPush
     ? [
-        { id: 'c-d', label: '1. 路由 → D', tip: 'Client → MindIE-Motor Coordinator → Decode (do_remote_prefill=True)', active: activeStep === 1 },
-        { id: 'd-m', label: '2. D 上报 Metaserver', tip: 'Decode 预占位后 POST remote_block_ids 至 Coordinator Metaserver', active: activeStep === 2 },
-        { id: 'm-p', label: '3. 派发 → P', tip: 'Coordinator 转发 D 目标地址表至 Prefill (do_remote_decode=True)', active: activeStep === 2 },
+        { id: 'c-in', label: '接入请求', tip: 'Client → MindIE-Motor Coordinator (接收请求 C)', active: activeStep === 1 },
+        { id: 'c-d', label: '建 req_D → D', tip: 'Coordinator → Decode 创建 req_D 预占位 (do_remote_prefill=True)', active: activeStep === 2 },
+        { id: 'd-m', label: 'D 上报 Metaserver', tip: 'Decode 预占位后 POST D 端物理块表至 Coordinator Metaserver', active: activeStep === 3 },
+        { id: 'm-p', label: '建 req_P → P', tip: 'Coordinator 转发 D 块表至 Prefill 创建 req_P (do_remote_decode=True)', active: activeStep === 3 },
       ]
     : [
-        { id: 'c-p', label: '1. 路由 → P', tip: 'Client → MindIE-Motor Coordinator → Prefill (do_remote_decode=True)', active: activeStep === 1 },
-        { id: 'p-c', label: '2. P 回传 params', tip: 'Prefill 锁块并返回 kv_transfer_params (remote_block_ids / host / port)', active: activeStep === 2 },
-        { id: 'c-d', label: '3. 转发 → D', tip: 'Coordinator 携带 remote_block_ids 转发请求至 Decode (do_remote_prefill=True)', active: activeStep === 3 },
+        { id: 'c-in', label: '接入请求', tip: 'Client → MindIE-Motor Coordinator (接收请求 C)', active: activeStep === 1 },
+        { id: 'c-p', label: '建 req_P → P', tip: 'Coordinator → Prefill 创建 req_P (max_tokens=1, do_remote_decode=True)', active: activeStep === 2 },
+        { id: 'p-c', label: 'P 回传 params', tip: 'Prefill 挂起租约并返回 kv_transfer_params (remote_block_ids / remote_request_id)', active: activeStep === 3 },
+        { id: 'c-d', label: '建 req_D → D', tip: 'Coordinator 携带 remote_block_ids 转发至 Decode 创建独立 req_D', active: activeStep === 4 },
       ]
   const isActive = hops.some(h => h.active)
 
@@ -367,7 +404,7 @@ export function PdCoordinatorBox({
       <div className={styles.coordHops}>
         {hops.map((hop, idx) => (
           <FormulaTip key={hop.id} tip={hop.tip}>
-            <span className={`${styles.coordHop}${hop.active ? ` ${styles.coordHopActive}` : ''}`}>
+            <span className={`${kvShared.monoTag}${hop.active ? ` ${styles.coordHopActive}` : ''}`}>
               {idx > 0 && <i className={styles.coordSep}>›</i>}
               {hop.label}
             </span>

@@ -119,14 +119,14 @@ function scatterPoolSlots<T extends { blockId: number }>(
   return { scattered, remap }
 }
 
-/** Pick up to 4 representative logical block indices (first 2 + last 2) when `total > 4`. */
+/** Pick up to 8 representative logical block indices (first 4 + last 4) when `total > 8`. */
 function sampleLogicalIndices(total: number): { indices: number[]; omitted: number } {
-  if (total <= 4) {
+  if (total <= 8) {
     return { indices: Array.from({ length: total }, (_, i) => i), omitted: 0 }
   }
   return {
-    indices: [0, 1, total - 2, total - 1],
-    omitted: total - 4,
+    indices: [0, 1, 2, 3, total - 4, total - 3, total - 2, total - 1],
+    omitted: total - 8,
   }
 }
 
@@ -183,9 +183,8 @@ function buildHostSampleBlocks(
   return { hostBlocks, hostIdByA, hostIdByB }
 }
 
-function populatePackedSeqColumn(args: {
+interface SeqColumnBuildArgs {
   col: KvGroupColumn
-  pagesPerSlab: number
   sampleAIndices: number[]
   sampleBIndices: number[]
   sharedLogicalSet: Set<number>
@@ -195,7 +194,11 @@ function populatePackedSeqColumn(args: {
   ctx: ModeBuildContext
   physicalBlocks: PhysicalBlockSlot[]
   sampleBlocksByCol: Map<string, number>
-}): { aEntries: LogicalBlockEntry[]; bEntries: LogicalBlockEntry[] } {
+}
+
+function populatePackedSeqColumn(
+  args: SeqColumnBuildArgs & { pagesPerSlab: number },
+): { aEntries: LogicalBlockEntry[]; bEntries: LogicalBlockEntry[] } {
   const {
     col,
     pagesPerSlab,
@@ -301,18 +304,9 @@ function populatePackedSeqColumn(args: {
   }
 }
 
-function populateUnpackedSeqColumn(args: {
-  col: KvGroupColumn
-  sampleAIndices: number[]
-  sampleBIndices: number[]
-  sharedLogicalSet: Set<number>
-  hashBook: ReturnType<typeof buildChainedHashBook>
-  hostIdByA: Map<number, number>
-  hostIdByB: Map<number, number>
-  ctx: ModeBuildContext
-  physicalBlocks: PhysicalBlockSlot[]
-  sampleBlocksByCol: Map<string, number>
-}): { aEntries: LogicalBlockEntry[]; bEntries: LogicalBlockEntry[] } {
+function populateUnpackedSeqColumn(
+  args: SeqColumnBuildArgs,
+): { aEntries: LogicalBlockEntry[]; bEntries: LogicalBlockEntry[] } {
   const {
     col,
     sampleAIndices,

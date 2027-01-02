@@ -23,7 +23,7 @@ export interface WalkthroughBlockBadge {
   tone: WalkthroughBadgeTone
 }
 
-type ConnectorCurveStyle = 'cross_col' | 'col3_left_arc' | 'col3_right_arc' | 'col3_inner_s'
+type ConnectorCurveStyle = 'cross_col' | 'col3_left_arc' | 'col3_right_arc' | 'col3_inner_s' | 'coord_under'
 
 export interface WalkthroughConnectorArrow {
   id: string

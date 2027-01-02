@@ -94,10 +94,13 @@ function StrideGroupCard({
   onPickGroup: (groupId: string) => void
 }) {
   const padPct = (col.padBytes / strideBytes) * 100
+  const utilPct = Math.max(0, 100 - col.padPercent)
   const multiRegion = col.regions.length > 1
   const payloadTip =
     col.packFormulaNumeric ??
     `group_payload_bytes = ${col.regions.map(r => `${r.layers} × ${formatByteSize(r.layerBytes)}`).join(' + ')} = ${formatByteSize(col.payloadBytes)}`
+  const padTip = `${col.padFormulaNumeric}\npad_ratio = ${formatByteSize(col.padBytes)} / ${formatByteSize(strideBytes)} = ${col.padPercent.toFixed(1)}%`
+  const padInlineVisible = col.padBytes > 0 && padPct >= 10
 
   return (
     <div
@@ -140,30 +143,27 @@ function StrideGroupCard({
           <RegionSlabVisual key={region.id} region={region} strideBytes={strideBytes} multiRegion={multiRegion} />
         ))}
         {col.padBytes > 0 && (
-          <div
-            className={styles.padSlice}
-            style={{ height: `${padPct}%` }}
-            title={`步长 PAD：${formatByteSize(col.padBytes)}（${col.padPercent.toFixed(1)}%）`}
-          >
-            {padPct >= 8 && <span>PAD {col.padPercent.toFixed(1)}%</span>}
+          <div className={styles.padSlice} style={{ height: `${padPct}%` }} title={padTip}>
+            {padInlineVisible && (
+              <span>
+                PAD {formatByteSize(col.padBytes)}（{col.padPercent.toFixed(1)}%）
+              </span>
+            )}
           </div>
         )}
       </div>
 
-      <div className={styles.groupColFoot}>
-        <code className={styles.colPadFormula}>{col.padFormulaNumeric}</code>
-        <div className={styles.groupColFootRow}>
-          <FormulaTip tip={payloadTip}>
-            <span>有效 {formatByteSize(col.payloadBytes)}</span>
-          </FormulaTip>
-          <FormulaTip
-            tip={`${col.padFormulaNumeric}\npad_ratio = ${formatByteSize(col.padBytes)} / ${formatByteSize(strideBytes)} = ${col.padPercent.toFixed(1)}%`}
-          >
-            <span className={col.padBytes > 0 ? styles.padText : styles.okText}>
-              PAD {formatByteSize(col.padBytes)}
-            </span>
-          </FormulaTip>
-        </div>
+      <div className={styles.groupColFootRow}>
+        <FormulaTip tip={payloadTip}>
+          <span>有效载荷 {formatByteSize(col.payloadBytes)}</span>
+        </FormulaTip>
+        <FormulaTip tip={padTip}>
+          <span className={col.padBytes > 0 && !padInlineVisible ? styles.padThinText : undefined}>
+            {col.padBytes > 0 && !padInlineVisible
+              ? `PAD ${formatByteSize(col.padBytes)} (${col.padPercent.toFixed(1)}%)`
+              : `利用率 ${col.padBytes === 0 ? '100%' : `${utilPct.toFixed(1)}%`}`}
+          </span>
+        </FormulaTip>
       </div>
     </div>
   )
@@ -185,7 +185,7 @@ export function KvStrideSection({ snap, selectedGroupId, hasSelection, onPickGro
               单请求 <b>{snap.totalDeviceBlocksPerReq}</b> 块（{formatByteSize(snap.totalDeviceBytesPerReq)}）
             </span>
           </FormulaTip>
-          <FormulaTip tip={snap.totalPadTooltip}>
+          <FormulaTip tip={`${snap.padFormula}\n${snap.totalPadTooltip}`}>
             <span className={snap.totalPadBytesPerReq > 0 ? styles.padWarn : styles.padZero}>
               步长 PAD <b>{formatByteSize(snap.totalPadBytesPerReq)}</b>（{snap.padPercent.toFixed(1)}%）
             </span>
@@ -203,7 +203,6 @@ export function KvStrideSection({ snap, selectedGroupId, hasSelection, onPickGro
             <code className={kvShared.formulaChip}>{snap.layersPerGroupFormula}</code>
           </FormulaTip>
         )}
-        <code className={kvShared.formulaChip}>{snap.padFormula}</code>
       </div>
 
       <div className={styles.layoutSections}>
@@ -261,7 +260,7 @@ export function KvStrideSection({ snap, selectedGroupId, hasSelection, onPickGro
                     >
                       {formatByteSize(sec.hostColumn.blocksPerRequest * sec.hostColumn.payloadBytes)}
                     </FormulaTip>
-                    ），PAD 0%
+                    ）
                   </span>
                 </span>
               </div>

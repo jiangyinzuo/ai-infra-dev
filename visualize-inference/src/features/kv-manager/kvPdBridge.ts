@@ -533,14 +533,18 @@ function collectHisparseErrors(pSnap: KvManagerSnapshot, dSnap: KvManagerSnapsho
   return errors
 }
 
-function evaluateMlaHisparseChannels(args: {
+interface PdMlaChannelEvalArgs {
   pSnap: KvManagerSnapshot
   pAnatomy: MemoryAnatomyView
   dSnap: KvManagerSnapshot
   dAnatomy: MemoryAnatomyView
   sideModes: PdSideModes
   pdConfig: PdConfig
-}): { channels: PdTransferChannel[]; errors: PdGuardError[]; headline: string } {
+}
+
+function evaluateMlaHisparseChannels(
+  args: PdMlaChannelEvalArgs,
+): { channels: PdTransferChannel[]; errors: PdGuardError[]; headline: string } {
   const { pSnap, pAnatomy, dSnap, dAnatomy, sideModes, pdConfig } = args
   const channels: PdTransferChannel[] = []
   const errors = collectHisparseErrors(pSnap, dSnap)
@@ -642,14 +646,9 @@ function evaluateStandardIndexerChannel(args: {
   }
 }
 
-function evaluateMlaStandardPdChannels(args: {
-  pSnap: KvManagerSnapshot
-  pAnatomy: MemoryAnatomyView
-  dSnap: KvManagerSnapshot
-  dAnatomy: MemoryAnatomyView
-  sideModes: PdSideModes
-  pdConfig: PdConfig
-}): { channels: PdTransferChannel[]; errors: PdGuardError[]; headline: string } {
+function evaluateMlaStandardPdChannels(
+  args: PdMlaChannelEvalArgs,
+): { channels: PdTransferChannel[]; errors: PdGuardError[]; headline: string } {
   const { pSnap, pAnatomy, dSnap, dAnatomy, sideModes, pdConfig } = args
   const channels: PdTransferChannel[] = []
   const errors: PdGuardError[] = []

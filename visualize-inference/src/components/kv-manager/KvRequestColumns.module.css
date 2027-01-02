@@ -51,14 +51,12 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  height: 20px;
-  border-radius: var(--radius-sm);
-  border: 1px dashed var(--border-strong);
-  background: var(--surface-subtle);
-  font-size: 10.5px;
-  font-weight: 600;
-  color: var(--muted);
-  white-space: nowrap;
+  height: 14px;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.28em;
+  color: var(--text-faint);
+  line-height: 1;
 }
 
 .logicalCell {
@@ -128,6 +126,9 @@
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .cellHash {
@@ -147,7 +148,7 @@
 
 .btRow {
   display: grid;
-  grid-template-columns: 84px minmax(0, 1fr);
+  grid-template-columns: minmax(88px, auto) minmax(0, 1fr);
   align-items: center;
   gap: 6px;
 }
@@ -189,8 +190,9 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  min-width: 0;
   height: 26px;
-  padding: 0 4px;
+  padding: 0 6px;
   border-radius: 4px;
   border: 1.5px solid var(--border-strong);
   background: var(--surface);
@@ -227,4 +229,118 @@
 
 .cellDim {
   opacity: 0.34;
+}
+
+.pdReqPanel {
+  display: grid;
+  gap: 7px;
+}
+
+.pdPanelHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.pdReqCard {
+  display: grid;
+  gap: 6px;
+  padding: 8px 9px;
+  border: 1px solid #dce5ef;
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+
+.pdReqCardLease {
+  border-color: #7c3aed;
+  background: #faf5ff;
+  box-shadow: 0 0 0 1px rgba(124, 58, 237, 0.16);
+}
+
+.pdReqCardWaiting {
+  border-color: #d97706;
+  background: #fffbeb;
+}
+
+.pdReqCardDestroyed {
+  border-style: dashed;
+  border-color: #94a3b8;
+  background: #f8fafc;
+}
+
+.pdReqTitleRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.pdStatusBadge {
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.pdStatus_active {
+  background: #dbeafe;
+  color: #1e40af;
+}
+
+.pdStatus_lease {
+  background: #ede9fe;
+  color: #6d28d9;
+}
+
+.pdStatus_waiting {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.pdStatus_destroyed {
+  background: #e2e8f0;
+  color: #475569;
+}
+
+.pdLogicalRow {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 5px;
+  align-items: stretch;
+}
+
+.logicalCellCompact {
+  height: 56px;
+  padding: 5px 6px;
+}
+
+.logicalCellCompact .cellTop {
+  font-size: 11px;
+}
+
+.logicalCellCompact .cellMid {
+  font-size: 10px;
+}
+
+.logicalCellCompact .cellHash {
+  font-size: 9.5px;
+}
+
+.pdSubDivider {
+  padding-top: 6px;
+  border-top: 1px dashed #e2e8f0;
+  display: grid;
+  gap: 5px;
+}
+
+.pdSubTag {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text-subtle);
 }

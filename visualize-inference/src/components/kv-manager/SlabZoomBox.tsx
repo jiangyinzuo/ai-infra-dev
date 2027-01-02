@@ -56,26 +56,18 @@ function InnerOrderMicroStrip({
         className={styles.microMatrix}
         title={`NHD（Token 优先）：每行 1 个 Token 连续存 head ${headStart}..${headStart + headCount - 1}`}
       >
-        <div className={styles.microRow}>
-          <span className={styles.microAxis}>token 0</span>
-          <div className={styles.microCells} style={{ gridTemplateColumns: `repeat(${sampleCount}, 1fr)` }}>
-            {Array.from({ length: sampleCount }, (_, h) => (
-              <i key={h} style={{ background: `color-mix(in srgb, ${accent} ${22 + h * 14}%, white)` }}>
-                head {headStart + h}
-              </i>
-            ))}
+        {[0, 1].map(tokIdx => (
+          <div key={tokIdx} className={styles.microRow}>
+            <span className={styles.microAxis}>token {tokIdx}</span>
+            <div className={styles.microCells} style={{ gridTemplateColumns: `repeat(${sampleCount}, 1fr)` }}>
+              {Array.from({ length: sampleCount }, (_, h) => (
+                <i key={h} style={{ background: `color-mix(in srgb, ${accent} ${22 + h * 14}%, white)` }}>
+                  head {headStart + h}
+                </i>
+              ))}
+            </div>
           </div>
-        </div>
-        <div className={styles.microRow}>
-          <span className={styles.microAxis}>token 1</span>
-          <div className={styles.microCells} style={{ gridTemplateColumns: `repeat(${sampleCount}, 1fr)` }}>
-            {Array.from({ length: sampleCount }, (_, h) => (
-              <i key={h} style={{ background: `color-mix(in srgb, ${accent} ${22 + h * 14}%, white)` }}>
-                head {headStart + h}
-              </i>
-            ))}
-          </div>
-        </div>
+        ))}
       </div>
     )
   }

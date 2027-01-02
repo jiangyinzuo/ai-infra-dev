@@ -58,6 +58,35 @@ function estimatePillWidth(label: string): number {
   return Math.max(118, Math.ceil(width))
 }
 
+function buildCoordUnderCurve(
+  arrow: WalkthroughConnectorArrow,
+  p0: [number, number],
+  p3: [number, number],
+  containerWidth: number,
+  pillWidth: number,
+): Omit<ComputedPath, 'id' | 'label' | 'color' | 'dashed' | 'pillWidth'> {
+  const [x0, y0] = p0
+  const [x3, y3] = p3
+  const isFromCoord = arrow.fromSide === 'bottom'
+  const coordX = isFromCoord ? x0 : x3
+  const coordY = isFromCoord ? y0 : y3
+  const nodeX = isFromCoord ? x3 : x0
+  const laneY = coordY + 34 + (arrow.labelDy ?? 0)
+  const gutterX = nodeX + (coordX > nodeX ? 14 : -14)
+  const cx1 = isFromCoord ? coordX : gutterX
+  const cy1 = isFromCoord ? laneY + 18 : laneY + 10
+  const cx2 = isFromCoord ? gutterX : coordX
+  const cy2 = isFromCoord ? laneY + 10 : laneY + 18
+  const labelX = Math.max(pillWidth / 2 + 6, Math.min(containerWidth - pillWidth / 2 - 6, coordX))
+  return {
+    d: `M ${x0.toFixed(1)} ${y0.toFixed(1)} C ${cx1.toFixed(1)} ${cy1.toFixed(1)}, ${cx2.toFixed(1)} ${cy2.toFixed(1)}, ${x3.toFixed(1)} ${y3.toFixed(1)}`,
+    x0,
+    y0,
+    labelX,
+    labelY: laneY,
+  }
+}
+
 function buildCurveGeometry(
   arrow: WalkthroughConnectorArrow,
   p0: [number, number],
@@ -65,6 +94,9 @@ function buildCurveGeometry(
   containerWidth: number,
   pillWidth: number,
 ): Omit<ComputedPath, 'id' | 'label' | 'color' | 'dashed' | 'pillWidth'> {
+  if (arrow.curveStyle === 'coord_under') {
+    return buildCoordUnderCurve(arrow, p0, p3, containerWidth, pillWidth)
+  }
   const [x0, y0] = p0
   const [x3, y3] = p3
   let cx1: number
@@ -94,13 +126,13 @@ function buildCurveGeometry(
     (arrow.fromSide === 'bottom' || arrow.fromSide === 'top') &&
     (arrow.toSide === 'top' || arrow.toSide === 'bottom')
   ) {
-    const dy = Math.max(36, Math.abs(y3 - y0) * 0.45)
+    const dy = Math.max(8, Math.min(Math.abs(y3 - y0) * 0.45, 72))
     cx1 = x0
     cy1 = y0 + (arrow.fromSide === 'bottom' ? dy : -dy)
     cx2 = x3
     cy2 = y3 + (arrow.toSide === 'bottom' ? dy : -dy)
   } else {
-    const dx = Math.max(54, Math.abs(x3 - x0) * 0.45)
+    const dx = Math.max(10, Math.min(Math.abs(x3 - x0) * 0.45, 84))
     const fromDir = arrow.fromSide === 'left' ? -1 : 1
     const toDir = arrow.toSide === 'right' ? 1 : -1
     cx1 = x0 + fromDir * dx

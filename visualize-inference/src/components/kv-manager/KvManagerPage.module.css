@@ -95,24 +95,11 @@
   gap: 12px;
 }
 
-.pdTopRow {
-  display: grid;
-  grid-template-columns: minmax(320px, 1fr) 18px minmax(380px, 1.18fr);
-  gap: 8px;
-  align-items: start;
-}
-
 .pdZoomRow {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
   gap: 10px;
   align-items: start;
-}
-
-@media (max-width: 1180px) {
-  .pdTopRow {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }
 
 .colLeftStack,

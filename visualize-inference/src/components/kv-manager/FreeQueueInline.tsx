@@ -1,18 +1,24 @@
 import { Fragment } from 'react'
 import type { MemoryAnatomyView } from '../../features/kv-manager/kvMemoryAnatomy.ts'
-import type { WalkthroughFrame } from '../../features/kv-manager/kvWalkthrough.ts'
+import type { WalkthroughBlockBadge } from '../../features/kv-manager/kvWalkthrough.ts'
 import styles from './FreeQueueInline.module.css'
 
 interface Props {
   anatomy: MemoryAnatomyView
   selectedPhysId: number | null
-  walkthroughFrame: WalkthroughFrame
+  blockBadges: Record<number, WalkthroughBlockBadge>
+  anchorPrefix?: string
   onSelectPhys: (blockId: number) => void
 }
 
-export function FreeQueueInline({ anatomy, selectedPhysId, walkthroughFrame, onSelectPhys }: Props) {
+export function FreeQueueInline({
+  anatomy,
+  selectedPhysId,
+  blockBadges,
+  anchorPrefix = '',
+  onSelectPhys,
+}: Props) {
   const { freeQueueSummary: fq } = anatomy
-  const { blockBadges } = walkthroughFrame
   const totalFree = fq.cleanFreeCount + fq.cachedEvictableCount
   const firstFreeId = fq.cleanFreeIds[0] ?? fq.cachedFreeBlocks[0]?.blockId ?? null
   const firstCachedId = fq.cachedFreeBlocks[0]?.blockId ?? null
@@ -42,7 +48,7 @@ export function FreeQueueInline({ anatomy, selectedPhysId, walkthroughFrame, onS
         <div className={styles.chain}>
           <span
             className={styles.sentinel}
-            data-wt-anchor="fq-head"
+            data-wt-anchor={`${anchorPrefix}fq-head`}
             title={`队头（popleft_n 出口），next=${firstFreeId !== null ? `#${firstFreeId}` : 'tail'}`}
           >
             head
@@ -68,7 +74,7 @@ export function FreeQueueInline({ anatomy, selectedPhysId, walkthroughFrame, onS
                   {idx > 0 && <i className={styles.link}>⇄</i>}
                   <button
                     type="button"
-                    data-wt-anchor={`fq-node-${id}`}
+                    data-wt-anchor={`${anchorPrefix}fq-node-${id}`}
                     className={`${styles.nodeFree}${selected ? ` ${styles.nodeSelected}` : ''}`}
                     onClick={() => onSelectPhys(id)}
                     title={`KVCacheBlock(#${id}, ref_cnt=0, block_hash=None)\nprev_free_block=${prev}, next_free_block=${next}`}
@@ -84,7 +90,7 @@ export function FreeQueueInline({ anatomy, selectedPhysId, walkthroughFrame, onS
       </div>
 
       {/* Segment 2: Cached Blocks -> tail */}
-      <div className={styles.segCached} data-wt-anchor="fq-cached-seg">
+      <div className={styles.segCached} data-wt-anchor={`${anchorPrefix}fq-cached-seg`}>
         <div className={styles.segTop}>
           <b>Cached</b>
           <code>ref_cnt==0 and block_hash is not None</code>
@@ -106,7 +112,7 @@ export function FreeQueueInline({ anatomy, selectedPhysId, walkthroughFrame, onS
                 {idx > 0 && <i className={styles.link}>⇄</i>}
                 <button
                   type="button"
-                  data-wt-anchor={`fq-node-${cb.blockId}`}
+                  data-wt-anchor={`${anchorPrefix}fq-node-${cb.blockId}`}
                   className={`${styles.nodeCached}${selected ? ` ${styles.nodeSelected}` : ''}`}
                   onClick={() => onSelectPhys(cb.blockId)}
                   title={`KVCacheBlock(#${cb.blockId}, ref_cnt=0, block_hash=${cb.blockHash})\nprev_free_block=${prev}, next_free_block=${next}\nHBM 数据与 HashMap 仍保留，可驱逐，也可随时被 touch() 复用`}
